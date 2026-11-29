@@ -10,6 +10,30 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / '.github/workflows/public-ci.yml'
+SIGNING_SECRETS = (
+    'MACOS_CERTIFICATE_P12_BASE64', 'MACOS_CERTIFICATE_PASSWORD', 'MACOS_SIGNING_IDENTITY',
+    'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_NOTARY_PASSWORD',
+)
+TRUSTED_SIGNING_SOURCE = (
+    "github.repository == 'megamen32/gptadmin_opensource' && "
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+)
+SIGNING_BINDINGS = {
+    name: '${{ ' + TRUSTED_SIGNING_SOURCE + ' && secrets.' + name + " || '' }}"
+    for name in SIGNING_SECRETS
+}
+
+
+def _assert_no_secret_inputs(value):
+    if isinstance(value, dict):
+        assert 'secrets' not in value
+        for item in value.values():
+            _assert_no_secret_inputs(item)
+    elif isinstance(value, list):
+        for item in value:
+            _assert_no_secret_inputs(item)
+    elif isinstance(value, str):
+        assert not re.search(r'\bsecrets\s*(?:\.|\[)', value)
 
 
 def test_public_product_gate_requires_all_actual_product_jobs():
@@ -17,7 +41,7 @@ def test_public_product_gate_requires_all_actual_product_jobs():
     gate = workflow['jobs']['ci-gate']
     expected = {'go-unit-tests', 'go-unit-tests-linux', 'admin-ui-build', 'failover-e2e',
                 'installer-e2e-linux', 'candidate-client-contract', 'macos-release-packages', 'macos-build',
-                'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact',
+                'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact', 'desktop-installers',
                 'release-platform-critical', 'release-platform-android', 'release-platform'}
     assert set(gate['needs']) == expected
     assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate'}
@@ -34,14 +58,18 @@ def test_public_product_gate_requires_all_actual_product_jobs():
             assert not admitted({**results, job: {'result': status}})
 
 
-def test_public_checks_have_no_secret_input_or_private_checkout():
+def test_public_checks_have_no_untrusted_secret_input_or_private_checkout():
     text = WORKFLOW.read_text()
-    assert 'secrets.' not in text
     assert 'self-hosted' not in text
     assert 'repository:' not in text
     workflow = yaml.safe_load(text)
     assert workflow['permissions'] == {'contents': 'read'}
     jobs = workflow['jobs']
+    desktop = jobs['desktop-installers']
+    assert desktop['uses'] == './.github/workflows/native-installers.yml'
+    assert 'permissions' not in desktop
+    assert desktop.pop('secrets') == SIGNING_BINDINGS
+    _assert_no_secret_inputs(workflow)
     node = jobs['node-artifact']
     assert node['strategy']['fail-fast'] is False
     assert set(node['strategy']['matrix']['platform']) == {'linux', 'darwin'}
@@ -62,6 +90,31 @@ def test_public_checks_have_no_secret_input_or_private_checkout():
     token_config = (ROOT / 'bezhook/internal/bezhook/config.go').read_text()
     assert re.search(r'(?m)^\s*DefaultToken\s*=\s*""\s*(?://.*)?$', token_config)
     assert "FRPC_TOKEN_DEFAULT = os.environ.get('GPTADMIN_FRP_TOKEN', '').strip()" in (ROOT / 'cli.py').read_text()
+
+
+def test_native_installers_have_no_untrusted_secret_input():
+    text = (ROOT / '.github/workflows/native-installers.yml').read_text()
+    assert 'self-hosted' not in text
+    assert 'repository:' not in text
+    workflow = yaml.safe_load(text)
+    assert workflow['permissions'] == {'contents': 'read'}
+    assert all('permissions' not in job for job in workflow['jobs'].values())
+    trigger = workflow.get('on', workflow.get(True))
+    declared = trigger['workflow_call'].pop('secrets')
+    assert declared == {name: {'required': False} for name in SIGNING_SECRETS}
+    steps = workflow['jobs']['macos']['steps']
+    signing = [step for step in steps if step.get('id') == 'signing']
+    assert len(signing) == 1
+    assert signing[0]['if'] == TRUSTED_SIGNING_SOURCE
+    assert signing[0]['run'] == 'python3 tools/macos_signing_ci.py prepare'
+    assert signing[0].pop('env') == {
+        name: '${{ secrets.' + name + ' }}' for name in SIGNING_SECRETS
+    }
+    build = [step for step in steps
+             if step.get('name') == 'Build the universal versioned application and DMG']
+    assert len(build) == 1
+    assert build[0]['env'].pop('SIGNING_IDENTITY') == SIGNING_BINDINGS['MACOS_SIGNING_IDENTITY']
+    _assert_no_secret_inputs(workflow)
 
 
 def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):

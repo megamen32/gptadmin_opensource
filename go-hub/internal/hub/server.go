@@ -6691,7 +6691,7 @@ func (s *Server) shellQueueAgentState(target string) *Agent {
 
 func hubTools() []map[string]any {
 	tools := []map[string]any{
-		{"name": "discover", "description": "List registered targets; query and status filter the compact list. Query password, secret or API key for the human input tool. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
+		{"name": "discover", "description": "Find hosts/children by name/ref; client adds setup. Query password/secret/API key for human input. Install/topology/auth: control:hub control_catalog(section=deployment).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
 		searchToolDefinition(),
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
 		{"name": "demo", "description": "Run a safe read-only connection check; optional probe, iteration and locale metadata are ignored", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"probe": map[string]any{"type": "string"}, "iteration": map[string]any{"type": "integer"}, "locale": map[string]any{"type": "string"}}, "additionalProperties": false}},
@@ -11409,7 +11409,7 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "discover",
 			"title":           "Discover",
-			"description":     "Find hosts and children by name/ref. A matching child includes health and connector URL/auth when available. Set client for setup instructions. Query password, secret or API key for the human input tool. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).",
+			"description":     "Find hosts/children by name/ref; client adds setup. Query password/secret/API key for human input. Install/topology/auth: control:hub control_catalog(section=deployment).",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"detail": toolOutputDetailSchema(), "query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "client": connectorClientSchema()}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"servers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}}, "required": []string{"servers"}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},

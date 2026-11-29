@@ -435,6 +435,16 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
     initial_instructions = initialized.get("instructions")
     assert isinstance(initial_instructions, str) and initial_instructions.strip()
 
+    # The compact initialize map points to the full profile document. Only an
+    # actual read of that document can establish its delivery receipt.
+    startup_uri = "gptadmin://startup-instructions"
+    profile = hub_contract.rpc("/mcp", "resources/read", {"uri": startup_uri}, 10)
+    contents = profile.get("contents")
+    assert isinstance(contents, list) and len(contents) == 1
+    assert contents[0].get("uri") == startup_uri
+    profile_instructions = contents[0].get("text")
+    assert isinstance(profile_instructions, str) and profile_instructions.strip()
+
     tools_result = hub_contract.rpc("/mcp", "tools/list", {}, 2)
     tools = tools_result.get("tools")
     assert isinstance(tools, list)

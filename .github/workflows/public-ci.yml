@@ -632,12 +632,12 @@ jobs:
     needs: [node-artifact]
     uses: ./.github/workflows/native-installers.yml
     secrets:
-      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-      APPLE_ID: ${{ secrets.APPLE_ID }}
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+      MACOS_CERTIFICATE_P12_BASE64: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_P12_BASE64 || '' }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+      MACOS_SIGNING_IDENTITY: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+      APPLE_ID: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_ID || '' }}
+      APPLE_TEAM_ID: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_TEAM_ID || '' }}
+      APPLE_NOTARY_PASSWORD: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_NOTARY_PASSWORD || '' }}
   ci-gate:
     name: Public product CI gate
     if: always()

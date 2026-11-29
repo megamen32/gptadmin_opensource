@@ -70,6 +70,18 @@ def run_canary(binary, protocol, legacy_probe=None):
         assert 'result' in response, response
         versions[name] = response['result']['protocolVersion']
         request(name, '/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+        # Initialize delivers the compact agent map. Read the actual profile
+        # document at each authorizing endpoint before performing a write.
+        uri = 'gptadmin://startup-instructions'
+        profile = request(name, '/mcp', {'jsonrpc': '2.0', 'id': 3,
+            'method': 'resources/read', 'params': {'uri': uri}})
+        assert 'error' not in profile, profile
+        contents = profile.get('result', {}).get('contents')
+        assert isinstance(contents, list) and len(contents) == 1, profile
+        assert contents[0].get('uri') == uri, contents
+        instructions = contents[0].get('text')
+        assert isinstance(instructions, str) and instructions.strip(), contents
+        assert instructions != response['result']['instructions'], 'profile read returned only the agent map'
 
     def mcp_tool(name, tool, arguments, authenticated=True):
         response = request(name, '/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
