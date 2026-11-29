@@ -1,5 +1,10 @@
 # AI-first access administration and operation history
 
+Run the complete isolated topology matrix with `python3 tests/e2e/node/topology_matrix.py .tmp/e2e-bin/gptadmin-node .tmp/e2e-bin/shellmcp-go`.
+It starts the peer, nested, central, and mixed real-process canaries on random loopback ports.
+The final line is one JSON object with `peer`, `nested`, `central`, and `mixed` results.
+Build the binaries first from `go-hub` and `go-shellmcp` as described in the task.
+
 ## One management contract
 
 The Hub exposes `access_profiles`, `access_clients`, `instruction_sets`, and `operations` through

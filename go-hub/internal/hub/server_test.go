@@ -3678,7 +3678,7 @@ func TestStartupInstructionsMCPDelivery(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := response["result"].(map[string]any)
-		if got := result["instructions"]; got != expectedSharedInstructions(instructions) {
+		if got := result["instructions"]; got != agentMap {
 			t.Fatalf("initialize %s instructions=%q", endpoint, got)
 		}
 	}

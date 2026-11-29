@@ -49,23 +49,23 @@ func TestInstructionReceiptProtocolDeliveryCounts(t *testing.T) {
 	if s.validInstructionContext(r) {
 		t.Fatal("no delivery yet")
 	}
-	s.noteInstructionsDelivered(r)
+	s.protocolResourceRead(r, startupInstructionsResourceURI)
 	if !s.validInstructionContext(r) {
-		t.Fatal("server/discover or initialize delivery was not recorded")
+		t.Fatal("resource delivery was not recorded")
 	}
 }
 
 func TestInstructionReceiptIsPerCredential(t *testing.T) {
 	s, r, _ := instructionFixture(t)
 	s.cfg.InstructionSessionReceipts = true
-	s.noteInstructionsDelivered(r)
+	s.protocolResourceRead(r, startupInstructionsResourceURI)
 	other := httptest.NewRequest("POST", "/mcp", nil)
 	other.Header.Set("Authorization", "Bearer someone-else")
 	if s.hasInstructionReceipt(other) {
 		t.Fatal("receipt leaked to another credential")
 	}
 	anonymous := httptest.NewRequest("POST", "/mcp", nil)
-	s.noteInstructionsDelivered(anonymous)
+	s.protocolResourceRead(anonymous, startupInstructionsResourceURI)
 	if s.hasInstructionReceipt(anonymous) {
 		t.Fatal("unauthenticated callers must never hold a receipt")
 	}
@@ -74,7 +74,7 @@ func TestInstructionReceiptIsPerCredential(t *testing.T) {
 func TestInstructionReceiptInvalidatedByChangedDocument(t *testing.T) {
 	s, r, path := instructionFixture(t)
 	s.cfg.InstructionSessionReceipts = true
-	s.noteInstructionsDelivered(r)
+	s.protocolResourceRead(r, startupInstructionsResourceURI)
 	if !s.hasInstructionReceipt(r) {
 		t.Fatal("receipt missing")
 	}
@@ -89,7 +89,7 @@ func TestInstructionReceiptInvalidatedByChangedDocument(t *testing.T) {
 func TestInstructionReceiptDisabledKeepsPerCallReceipts(t *testing.T) {
 	s, r, _ := instructionFixture(t)
 	s.cfg.InstructionSessionReceipts = false
-	s.noteInstructionsDelivered(r)
+	s.protocolResourceRead(r, startupInstructionsResourceURI)
 	if s.hasInstructionReceipt(r) {
 		t.Fatal("receipts must be off when the setting is off")
 	}

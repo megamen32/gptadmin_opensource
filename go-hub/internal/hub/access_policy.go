@@ -335,7 +335,10 @@ func authorizeToolAction(r *http.Request, target, tool string, args map[string]a
 		return err
 	}
 	if readOnlyExecRequest(r) && !readOnlyExecToolAllowed(r, target, tool, args) {
-		return errors.New("read-only execution refuses this target/tool/action")
+		if strings.HasPrefix(target, "shell:") && (tool == "mcp_list" || tool == "mcp_tools") {
+			return fmt.Errorf("ro refuses %s on a shell target. Use discover({query:childName}) for the ref, then ro on control:%s with mcp_tools({ref}). Use exec for authorized changes", tool, strings.TrimPrefix(target, "shell:"))
+		}
+		return errors.New("read-only execution refuses this target/tool/action. Check schema(target,tool) for an allowed read action or use exec if authorized")
 	}
 	return nil
 }

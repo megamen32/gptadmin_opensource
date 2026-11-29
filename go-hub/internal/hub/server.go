@@ -408,6 +408,7 @@ func intPtr(v int) *int { return &v }
 
 var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
+	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
 	{Key: "mcp_auto_cleanup_enabled", Type: "boolean", Category: "mcp_registry", Title: "Автоочистка stale MCP", Description: "Автоматически удалять stale non-shell MCP по retention policy.", Default: true, RestartRequired: false, Order: 5},
 	{Key: "stale_mcp_retention_days", Type: "integer", Category: "mcp_registry", Title: "Удаление stale MCP", Description: "Удалять stale non-shell MCP из registry после указанного срока.", Default: defaultStaleMCPRetentionDays, Minimum: intPtr(1), Maximum: intPtr(3650), Unit: "days", RestartRequired: false, Order: 10},
@@ -4753,6 +4754,9 @@ func (s *Server) publicServersLockedWithDetail(r *http.Request, detail bool) []m
 	agents := s.publicAgentsLocked(r)
 	servers := make([]map[string]any, 0, len(agents))
 	for _, a := range agents {
+		if r != nil && (!profileAllowsTarget(r, a.AgentID) || !agentOwnerProfileAllowed(r, a)) {
+			continue
+		}
 		server := agentAsServer(a)
 		if hostname := firstString(a.Meta, "hostname"); hostname != "" && strings.HasPrefix(a.AgentID, "shell:") {
 			server["name"] = hostname
@@ -5012,7 +5016,7 @@ func childMCPAgents(parent Agent) []Agent {
 			childMeta["health"] = health
 			protocol := mapValue(health["protocol"])
 			process := mapValue(health["process"])
-			if protocol["state"] == "failed" || process["state"] == "exited" {
+			if protocol["state"] == "failed" || protocol["state"] == "auth_required" || process["state"] == "exited" {
 				status = "failed"
 			}
 		}
@@ -6687,7 +6691,7 @@ func (s *Server) shellQueueAgentState(target string) *Agent {
 
 func hubTools() []map[string]any {
 	tools := []map[string]any{
-		{"name": "discover", "description": "List registered targets; query and status filter the compact list", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}}},
+		{"name": "discover", "description": "List registered targets; query and status filter the compact list. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
 		searchToolDefinition(),
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
 		{"name": "demo", "description": "Run a safe read-only connection check; optional probe, iteration and locale metadata are ignored", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"probe": map[string]any{"type": "string"}, "iteration": map[string]any{"type": "integer"}, "locale": map[string]any{"type": "string"}}, "additionalProperties": false}},
@@ -6727,7 +6731,7 @@ func hubTools() []map[string]any {
 		{
 			"name":         "exec",
 			"title":        "Think in Code",
-			"description":  "Typed MCP tool runner. Prefer search({query,limit}).items (legacy .results remains), then await tools[\"<exact target>\"].tool(args); short aliases work only if unique. For shell use native argv without Bash. For multiline Python/Ruby/Node use mcp.shell(target,[interpreter,\"-\"],{stdin:source}) or file_editor.create followed by argv; never nest code inside shell quotes, heredocs or base64. Raw cmd strings remain for intentional shell syntax. For long work await mcp.tasks.start(target,tool,args), then get/wait/cancel/update by task ID, never resubmit for polling. Tool calls are returned separately with no secret arguments; verbose:true enables diagnostics. Existing mcp.call/files and all profile, approval and read-only rules remain enforced.",
+			"description":  "Typed MCP tool runner. Prefer search({query,limit}).items (legacy .results remains), then await tools[\"<exact target>\"].tool(args); short aliases work only if unique. " + shellHelperDescription + " For shell use native argv without Bash. For multiline Python/Ruby/Node use mcp.shell(target,[interpreter,\"-\"],{stdin:source}) or file_editor.create followed by argv; never nest code inside shell quotes, heredocs or base64. Raw cmd strings remain for intentional shell syntax. For long work await mcp.tasks.start(target,tool,args), then get/wait/cancel/update by task ID, never resubmit for polling. Tool calls are returned separately with no secret arguments; verbose:true enables diagnostics. Existing mcp.call/files and all profile, approval and read-only rules remain enforced.",
 			"inputSchema":  codeModeInputSchema(),
 			"outputSchema": codeModeOutputSchema(),
 			"annotations":  map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
@@ -6749,7 +6753,7 @@ func shellTools() []map[string]any {
 // guessing a second routing convention.
 func childMCPToolDefinitions() []map[string]any {
 	return []map[string]any{
-		{"name": "mcp_manage", "description": "Inspect or manage child MCP definitions on this ShellMCP host. Configuration is persisted by ShellMCP; restart action is explicit.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"action"}, "additionalProperties": false}},
+		{"name": "mcp_manage", "description": "Inspect or manage child MCP definitions on this ShellMCP host, including starting an outbound OAuth authorization URL and reading its state. Configuration is persisted by ShellMCP; restart action is explicit.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"action"}, "additionalProperties": false}},
 		{"name": "mcp_tools", "description": "Read tools/list for one configured child MCP. Use the ref returned by mcp_manage.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref"}, "additionalProperties": false}},
 		{"name": "mcp_call", "description": "Call a named tool on a child MCP hosted by this node.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object", "additionalProperties": true}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "name"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one owned child MCP connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
@@ -6777,7 +6781,7 @@ func controlTools(target string) []map[string]any {
 }
 
 func searchToolDefinition() map[string]any {
-	return map[string]any{"name": "search", "title": "Search MCP tools", "description": "Search caller-visible MCP tool names, descriptions, schemas and control settings; this searches the tool catalog. When a project path is known, use local rg for file or content search; use GrepMesh search or find_paths for unknown locations or cross-host search, then read_text for the exact result. Returns matching schemas and short JavaScript call hints. Covers the hub and the MCP servers nested on every online host. Nested catalogs load in the background: if coverage.status is incomplete, repeat the search in a few seconds. Hosts that are offline are listed in coverage.unreachable and do not make the result incomplete.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "target": map[string]any{"type": "string"}, "detail": map[string]any{"type": "string", "enum": []string{"compact", "full"}, "default": "compact"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20}}, "required": []string{"query"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
+	return map[string]any{"name": "search", "title": "Search MCP tools", "description": "Search caller-visible MCP tool names, descriptions, schemas and control settings; this searches the tool catalog. When a project path is known, use local rg for file or content search; use GrepMesh search or find_paths for unknown locations or cross-host search, then read_text for the exact result. Returns matching schemas and short JavaScript call hints. Covers the hub and the MCP servers nested on every online host. For a server name use discover({query:name}). Incomplete coverage identifies missing catalogs; scope search to the returned target. Hosts that are offline are listed in coverage.unreachable and do not make the result incomplete.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "target": map[string]any{"type": "string"}, "detail": map[string]any{"type": "string", "enum": []string{"compact", "full"}, "default": "compact"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20}}, "required": []string{"query"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
 }
 
 func fileTools() []map[string]any {
@@ -8134,6 +8138,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func mcpToolResult(payload any) map[string]any {
+	if m, ok := payload.(map[string]any); ok && firstString(m, "status") == "failed" && m["next_action"] == nil && firstString(mapValue(m["error"]), "code") != "execute_facade_retired" {
+		result := cloneMap(m)
+		result["next_action"] = "Inspect the error and any job receipt. Use discover for the target and schema for exact tool arguments before another call."
+		payload = result
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		b = []byte(`{"error":"json encode failed"}`)
@@ -9455,7 +9464,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	case "server/discover":
 		if agent.AgentID == "hub" || strings.HasPrefix(agent.AgentID, "shell:") || strings.HasPrefix(agent.AgentID, "file:") || strings.HasPrefix(agent.AgentID, "control:") || isVirtualMCPAgent(agent) || isChildMCPAgent(agent) {
 			result := mcpDiscoverResult("gptadmin-server-"+exposedAgentSlug(agent), BuildVersion)
-			if s.cfg.InstructionContextRequired {
+			if agent.AgentID == "hub" {
+				result["instructions"] = agentMap
+			} else if s.cfg.InstructionContextRequired {
 				result["instructions"] = instructionBootstrapHint
 			}
 			return result, nil, false
@@ -9466,7 +9477,11 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	case "initialize":
 		// Legacy compatibility shim for pre-2026-07-28 MCP clients.
 		if agent.AgentID == "hub" || strings.HasPrefix(agent.AgentID, "shell:") || strings.HasPrefix(agent.AgentID, "file:") || strings.HasPrefix(agent.AgentID, "control:") || isVirtualMCPAgent(agent) || isChildMCPAgent(agent) {
-			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": s.startupInstructionsTextForRequest(r)}, nil, false
+			instructions := agentMap
+			if agent.AgentID != "hub" {
+				instructions = s.startupInstructionsTextForRequest(r)
+			}
+			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
 		}
 		jobID := s.enqueueRelayWithTraceParentForRequest(r, agent.AgentID, method, params, requestTraceID(r), requestTraceParent(r))
 		result, rpcErr := unwrapMCPUpstream(s.waitRelay(jobID, s.cfg.DefaultTimeout))
@@ -9696,7 +9711,7 @@ func (s *Server) agentToolsListForRequest(r *http.Request, agent Agent) (any, an
 			if local {
 				result := s.directChildSchemaForRequest(r, agent)
 				if firstString(result, "status") != "completed" {
-					return nil, map[string]any{"code": -32000, "message": "child schema owner unavailable", "data": result["error"]}
+					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root GPTAdmin connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": result["error"]}
 				}
 				return mapValue(result["response"]), nil
 			}
@@ -9712,7 +9727,7 @@ func (s *Server) agentToolsListForRequest(r *http.Request, agent Agent) (any, an
 			if s.forwardNodePeerRequest(peer, r, parent, payload, "/mcp-relay/tools") {
 				var reply map[string]any
 				if json.Unmarshal(peer.Body.Bytes(), &reply) != nil || peer.Code >= 400 || firstString(reply, "status") != "completed" {
-					return nil, map[string]any{"code": -32000, "message": "child schema owner unavailable", "data": reply}
+					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root GPTAdmin connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": reply}
 				}
 				response := mapValue(reply["response"])
 				if isLogicalBrowserAgent(agent) {
@@ -9931,7 +9946,7 @@ func (s *Server) agentResourceRead(r *http.Request, agent Agent, uri string) (an
 	}
 	releaseAuthAdmission(r)
 	if agent.AgentID == "hub" {
-		result := s.appsSDKResourceRead(r, uri)
+		result := s.protocolResourceRead(r, uri)
 		return result, schemaResourceRPCError(result)
 	}
 	if !profileAllowsTarget(r, agent.AgentID) {
@@ -10129,19 +10144,17 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 	var rpcErr any
 	switch method {
 	case "server/discover":
-		result = mcpDiscoverResult("gptadmin-go-hub", BuildVersion)
+		discovery := mcpDiscoverResult("gptadmin-go-hub", BuildVersion)
+		discovery["instructions"] = agentMap
 		if s.cfg.InstructionContextRequired {
-			discovery := mapValue(result)
-			discovery["instructions"] = s.startupInstructionsTextForRequest(r)
-			s.noteInstructionsDelivered(r)
 			discovery["cacheScope"] = "private"
 		}
+		result = discovery
 	case "initialize":
 		// Legacy compatibility shim; MCP 2026-07-28 itself is stateless.
 		protocol := connectionProtocol(firstString(params, "protocolVersion"))
 		w.Header().Set("MCP-Protocol-Version", protocol)
-		s.noteInstructionsDelivered(r)
-		result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-go-hub", "version": BuildVersion}, "instructions": s.startupInstructionsTextForRequest(r)}
+		result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-go-hub", "version": BuildVersion}, "instructions": agentMap}
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -10329,7 +10342,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		if uri == "" {
 			rpcErr = map[string]any{"code": -32602, "message": "resource uri is required"}
 		} else {
-			payload := s.appsSDKResourceRead(r, uri)
+			payload := s.protocolResourceRead(r, uri)
 			if rpcErr = schemaResourceRPCError(payload); rpcErr == nil {
 				ttl := 5000
 				if isMCPSchemaResourceURI(uri) {
@@ -11396,8 +11409,8 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "discover",
 			"title":           "Discover",
-			"description":     "List online hosts and MCP servers; stale/failed are counted (status= or detail=full lists them). pending_approvals names devices for approve_pending_server.",
-			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"detail": toolOutputDetailSchema(), "query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}}, "additionalProperties": false},
+			"description":     "Find hosts and children by name/ref. A matching child includes health and connector URL/auth when available. Set client for setup instructions. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).",
+			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"detail": toolOutputDetailSchema(), "query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "client": connectorClientSchema()}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"servers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}}, "required": []string{"servers"}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
 			"securitySchemes": readSecurity,
@@ -11596,6 +11609,19 @@ func (s *Server) appsSDKResourceReceipt(r *http.Request, uri string) map[string]
 		"content_count": len(contents),
 		"ok":            true,
 	}
+}
+
+// Only an actual protocol read delivers the selected document. A metadata-only
+// receipt internally reads the same resource to hash it and must not acknowledge it.
+func (s *Server) protocolResourceRead(r *http.Request, uri string) map[string]any {
+	if uri == startupInstructionsResourceURI && s.cfg.InstructionContextRequired && s.cfg.InstructionSessionReceipts {
+		set, _, err := s.instructionDocument(r)
+		if err == nil {
+			s.rememberInstructionReceipt(r, set)
+			return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/markdown", "text": set.Content}}}
+		}
+	}
+	return s.appsSDKResourceRead(r, uri)
 }
 
 func (s *Server) startupInstructionsResourceRead(r *http.Request, uri string) map[string]any {
@@ -11954,7 +11980,7 @@ func (s *Server) mcpAuth(w http.ResponseWriter, r *http.Request) bool {
 			if !s.legacyCtlTokenAllowed() {
 				s.authAudit("mcp_auth_denied", r, map[string]any{"reason": "legacy ctl token migration deadline passed"})
 				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.oauthResourceMetadataURL(r)+`", scope="gptadmin.read gptadmin.exec"`)
-				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "legacy token expired; use OAuth connection"})
+				writeJSON(w, http.StatusUnauthorized, s.mcpReauthorization(r, "legacy token expired; use OAuth connection"))
 				return false
 			}
 			s.authAudit("mcp_auth_ok", r, map[string]any{"auth_kind": "ctl_token"})
@@ -11988,7 +12014,7 @@ func (s *Server) mcpAuth(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.oauthResourceMetadataURL(r)+`", scope="gptadmin.read gptadmin.exec"`)
-	writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+	writeJSON(w, http.StatusUnauthorized, s.mcpReauthorization(r, "unauthorized"))
 	return false
 }
 

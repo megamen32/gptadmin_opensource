@@ -25,6 +25,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/job"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
@@ -249,8 +250,9 @@ func normalizeTraceID(value string) string {
 }
 
 type Server struct {
-	displayHostname string
-	transfers       binaryTransfers
+	displayHostname  string
+	localCatalogSink func([]map[string]any)
+	transfers        binaryTransfers
 	// The five Hub-updated queue/spool/backoff fields are guarded by
 	// callbackMu; all other configuration stays immutable after New.
 	cfg                   Config
@@ -264,6 +266,7 @@ type Server struct {
 	preserveMax           int
 	sshClient             *sshexec.Client
 	childMCP              *mcpclient.Client
+	oauthManager          *oauth.Manager
 	connectionInstance    string
 	storageLimit          atomic.Int64
 	storageProtectedBytes atomic.Int64
@@ -393,6 +396,13 @@ func New(cfg Config) *Server {
 	}
 
 	childMCP := mcpclient.New()
+	oauthManager := oauth.New(oauth.StorePath(cfg.MCPConfig), cfg.BaseURL, childMCP.HTTP)
+	childMCP.SetOAuthResolver(func(ctx context.Context, agent supervisor.Agent) (string, error) {
+		if agent.OAuth == nil || !agent.OAuth.Enabled {
+			return "", nil
+		}
+		return oauthManager.AccessToken(ctx, agent.Ref, agent.URL, *agent.OAuth)
+	})
 	childMCP.SetAgentValidator(func(candidate supervisor.Agent) bool {
 		current, err := mgr.Agent(candidate.Ref)
 		return err == nil && current.Enabled && reflect.DeepEqual(current, candidate)
@@ -411,6 +421,7 @@ func New(cfg Config) *Server {
 		preserveMax:        maxFiles,
 		sshClient:          sshClient,
 		childMCP:           childMCP,
+		oauthManager:       oauthManager,
 		connectionInstance: connectionInstance,
 		callbackCancels:    map[string]context.CancelFunc{},
 		callbackCancelled:  map[string]bool{},
@@ -517,6 +528,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/metrics", s.authed(s.metrics))
 	mux.HandleFunc("/capabilities", s.authed(s.capabilities))
 	mux.HandleFunc("/mcp", s.authed(s.mcpHTTP))
+	mux.HandleFunc("/mcp/oauth/callback", s.oauthCallback)
 	mux.HandleFunc("/exec", s.authed(s.exec))
 	mux.HandleFunc("/exec/live", s.authed(s.execLive))
 	mux.HandleFunc("/exec/stream", s.authed(s.execStream))
@@ -1201,6 +1213,10 @@ func (s *Server) refreshMCPHealth(ctx context.Context) {
 			protocol["state"] = "failed"
 			protocol["last_handshake_at"] = nil
 			protocol["last_error"] = "health check failed"
+			if mcpclient.IsAuthorizationRequired(err) {
+				protocol["state"] = "auth_required"
+				protocol["last_error"] = "MCP authorization required (HTTP 401)"
+			}
 		} else {
 			protocol["tools_count"] = len(tools)
 			protocol["catalog_digest"] = mcpCatalogDigest(tools)
@@ -1260,6 +1276,9 @@ func (s *Server) sendHeartbeat(ctx context.Context) {
 		return
 	}
 	beat := s.newBeat()
+	if s.localCatalogSink != nil {
+		s.localCatalogSink(beat.MCPAgents)
+	}
 	beatCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	resp, body, err := s.hub.Heartbeat(beatCtx, beat)

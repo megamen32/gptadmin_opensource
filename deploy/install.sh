@@ -148,6 +148,9 @@ elif [ "$ACTION" = "setup" ]; then
   if [ "${GPTADMIN_INSTALL_SILENT:-0}" = "1" ] || [ "${GPTADMIN_INSTALL_SILENT:-}" = "true" ]; then
     _setup_tunnel="${GPTADMIN_SETUP_TUNNEL:-frp}"
     _setup_args=(setup --$INSTALL_MODE --silent --tunnel "$_setup_tunnel" --pkg-all "$PKG_ALL_URL" --pkg-hub "$PKG_HUB_URL" --pkg-shellmcp "$PKG_SHELLMCP_URL")
+    if [ -n "${GPTADMIN_INSTALL_ROLE:-}" ]; then
+      _setup_args+=(--role "$GPTADMIN_INSTALL_ROLE")
+    fi
     if [ -n "${GPTADMIN_SETUP_HUB_URL:-}" ]; then
       _setup_args+=(--hub-url "$GPTADMIN_SETUP_HUB_URL")
     fi

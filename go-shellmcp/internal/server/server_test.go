@@ -333,7 +333,7 @@ func TestMCPHTTPEndpointToolsAndShellExec(t *testing.T) {
 		tool := raw.(map[string]any)
 		if tool["name"] == "mcp_manage" {
 			actions := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]any)
-			if len(actions) != 8 || actions[0] != "list" || actions[1] != "upsert" || actions[2] != "remove" || actions[3] != "enable" || actions[4] != "disable" {
+			if len(actions) != 10 || actions[0] != "list" || actions[1] != "upsert" || actions[2] != "remove" || actions[3] != "enable" || actions[4] != "disable" || actions[8] != "oauth_start" || actions[9] != "oauth_state" {
 				t.Fatalf("unexpected mcp_manage actions: %#v", actions)
 			}
 		}
