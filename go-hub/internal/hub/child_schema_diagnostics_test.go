@@ -148,6 +148,14 @@ func TestSyntheticRemoteChildSchemaFailureReasons(t *testing.T) {
 			got := s.directChildSchemaForRequest(req, child)
 			log.SetOutput(oldLogOutput)
 			correlation := requireSyntheticSchemaFailure(t, got, tc.stage, tc.reason, tc.status)
+			if tc.reason == "upstream_http_failure" {
+				message := firstString(mapValue(got["error"]), "message")
+				for _, want := range []string{fmt.Sprintf("HTTP %d", tc.status), "mcp_tools", firstString(child.Meta, "parent_server_id"), firstString(child.Meta, "child_ref")} {
+					if !strings.Contains(message, want) {
+						t.Fatalf("missing recovery detail %q in %q", want, message)
+					}
+				}
+			}
 			if !strings.Contains(logs.String(), "correlation_id="+correlation) ||
 				!strings.Contains(logs.String(), "reason_code="+tc.reason) {
 				t.Fatalf("safe correlation was not logged")

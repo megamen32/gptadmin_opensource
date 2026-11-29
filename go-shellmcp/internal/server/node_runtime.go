@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// SetLocalCatalogSink connects the embedded executor before its heartbeat loop starts.
+func (s *Server) SetLocalCatalogSink(sink func([]map[string]any)) {
+	s.localCatalogSink = sink
+	sink(s.mcpAgentsForCapabilities())
+}
+
 // LocalIdentity returns public enrollment fields; private keys never leave the
 // executor. A combined node must fail startup if identity loading failed.
 func (s *Server) LocalIdentity() (string, map[string]string, error) {

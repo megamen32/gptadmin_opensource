@@ -1,0 +1,7 @@
+# Recovering child OAuth from an agent result
+
+An explicit child tool invocation that receives an authorization-required error can start the configured provider's PKCE flow. The owner executor returns an MCP error result with the child ref, a one-line instruction, and a clickable reauthorization_url. The operator opens the link and authorizes the child. The agent retries the original tool after consent. The URL is specific to an authorization attempt.
+
+This implementation builds on the outbound OAuth manager in the child OAuth feature branch. Production build 1180 lacks that manager. Integrating outbound OAuth requires reviewing the earlier revert before enabling this behavior on a deployed Node.
+
+For discovery and search, classify the typed authorization failure in go-shellmcp/internal/server/mcp.go, at mcpChildTools. In go-hub/internal/hub/child_schema_direct.go, directChildSchemaForRequest must preserve that category for the authenticated caller. Keep only the category in the shared search_child_catalog.go snapshot. In the caller-facing projection in search_catalog.go, resolve or reuse a pending PKCE authorization for the authorized owner, child and connection instance, and attach the link and instruction. The same request-time projection belongs in agentToolsListForRequest for public tools/list. Background refresh must not start new grants or write live authorization URLs into shared snapshots or logs.

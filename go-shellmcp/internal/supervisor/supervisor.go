@@ -27,6 +27,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 )
 
 // Agent is one MCP agent definition tracked by the supervisor. It mirrors the
@@ -72,6 +74,9 @@ type Agent struct {
 	// environment variables using the ${NAME} form; resolution happens only
 	// at request time so persisted config does not need to contain secrets.
 	Headers map[string]string `json:"headers,omitempty"`
+	// OAuth enables a public-client authorization flow for one remote child.
+	// Tokens are stored by the ShellMCP OAuth manager, never in this registry.
+	OAuth *oauth.Config `json:"oauth,omitempty"`
 	// ToolAllowlist optionally projects a large child MCP down to a bounded
 	// public surface. Empty means expose all child tools.
 	ToolAllowlist []string `json:"tool_allowlist,omitempty"`
@@ -318,6 +323,17 @@ func validateAgent(agent Agent) error {
 	default:
 		return fmt.Errorf("supervisor: unsupported MCP transport %q", agent.Transport)
 	}
+	if agent.OAuth != nil && agent.OAuth.Enabled {
+		if agent.Transport != "streamable-http" && agent.Transport != "sse" {
+			return errors.New("supervisor: OAuth requires a remote MCP transport")
+		}
+		if agent.OAuth.Resource != "" && strings.TrimSpace(agent.OAuth.Resource) != agent.OAuth.Resource {
+			return errors.New("supervisor: OAuth resource must not have surrounding whitespace")
+		}
+		if agent.OAuth.RedirectURI != "" && strings.TrimSpace(agent.OAuth.RedirectURI) != agent.OAuth.RedirectURI {
+			return errors.New("supervisor: OAuth redirect_uri must not have surrounding whitespace")
+		}
+	}
 	return nil
 }
 
@@ -328,6 +344,10 @@ func cloneAgent(agent Agent) Agent {
 	}
 	if agent.Headers != nil {
 		agent.Headers = cloneStringMap(agent.Headers)
+	}
+	if agent.OAuth != nil {
+		copy := *agent.OAuth
+		agent.OAuth = &copy
 	}
 	return agent
 }
@@ -361,6 +381,10 @@ func (m *Manager) Agents() []Agent {
 			for k, v := range a.Headers {
 				cp.Headers[k] = v
 			}
+		}
+		if a.OAuth != nil {
+			oauthConfig := *a.OAuth
+			cp.OAuth = &oauthConfig
 		}
 		out = append(out, cp)
 	}

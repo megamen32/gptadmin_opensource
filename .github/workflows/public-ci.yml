@@ -627,6 +627,17 @@ jobs:
         shard:
         - 0
         - 1
+  desktop-installers:
+    name: Desktop installers
+    needs: [node-artifact]
+    uses: ./.github/workflows/native-installers.yml
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
   ci-gate:
     name: Public product CI gate
     if: always()
@@ -642,6 +653,7 @@ jobs:
     - macos-release-packages
     - macos-build
     - windows-shellmcp
+    - desktop-installers
     - public-python
     - release-platform-critical
     - release-platform-android

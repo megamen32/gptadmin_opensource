@@ -54,15 +54,15 @@ func (s *Server) handleAdminMCPManage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "target must be hub or an enrolled shell:<host>"})
 		return
 	}
-	if action != "list" && action != "status" {
-		writeJSON(w, http.StatusNotImplemented, map[string]any{"detail": "This endpoint supports MCP inventory and status reads only"})
+	if action != "list" && action != "status" && action != "oauth_start" && action != "oauth_state" {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"detail": "This endpoint supports MCP inventory/status and outbound OAuth authorization"})
 		return
 	}
 	args := map[string]any{"action": action}
-	if action == "status" {
+	if action == "status" || action == "oauth_start" || action == "oauth_state" {
 		ref := strings.TrimSpace(firstString(req, "ref", "name"))
 		if ref == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "ref is required for MCP status"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "ref is required for MCP status or OAuth authorization"})
 			return
 		}
 		args["ref"] = ref
@@ -88,6 +88,15 @@ func (s *Server) handleAdminMCPManage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": target, "action": action, "response": response})
 		return
 	}
+	if action == "oauth_start" || action == "oauth_state" {
+		response, err := extractMCPManageOAuth(result)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"detail": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": target, "action": action, "response": response})
+		return
+	}
 	items, err := extractMCPManageAgents(result)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": err.Error()})
@@ -99,6 +108,21 @@ func (s *Server) handleAdminMCPManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "target": target, "action": action, "response": map[string]any{"servers": servers, "complete": true, "source": "shellmcp_supervisor"}})
+}
+
+func extractMCPManageOAuth(raw map[string]any) (map[string]any, error) {
+	value, err := findMCPManagePayload(raw, "oauth", 0)
+	if err != nil {
+		return nil, err
+	}
+	if value == nil {
+		return nil, errors.New("ShellMCP response did not contain outbound OAuth state")
+	}
+	response := mapValue(value)
+	if len(response) == 0 {
+		return nil, errors.New("ShellMCP outbound OAuth state has an invalid shape")
+	}
+	return response, nil
 }
 
 // adminHubMCPInventoryLocked projects the Hub's target registry without
@@ -187,6 +211,9 @@ func nodeMCPConfiguredStatus(item map[string]any, enabled bool) string {
 	health := mapValue(item["health"])
 	protocol := mapValue(health["protocol"])
 	process := mapValue(health["process"])
+	if firstString(protocol, "state") == "auth_required" {
+		return "auth_required"
+	}
 	if firstString(protocol, "state") == "failed" || firstString(process, "state") == "exited" {
 		return "failed"
 	}

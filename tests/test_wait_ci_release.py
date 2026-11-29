@@ -72,16 +72,17 @@ def test_ready_artifacts_can_be_read_while_ci_still_runs_and_ignore_unrelated_or
     result = api.wait()
     assert len(result["node_ids"].split(",")) == 4
     assert len(result["full_ids"].split(",")) == 8
-    assert set(result["node_ids"].split(",")) | set(result["full_ids"].split(",")) == {str(i) for i in range(100, 112)}
+    assert len(result["desktop_ids"].split(",")) == 2
+    assert set().union(*(value.split(",") for value in result.values())) == {str(i) for i in range(100, 114)}
     assert api.sleeps == []
     assert api.runs_read == 2
     assert api.run["status"] == "in_progress"
 
 
-def test_polling_waits_for_all_twelve_artifacts_with_no_real_sleep():
+def test_polling_waits_for_all_fourteen_artifacts_with_no_real_sleep():
     api = API()
     complete = api.artifacts
-    api.artifacts = complete[:11]
+    api.artifacts = complete[:-1]
     original = api.sleep
     def sleep(seconds):
         original(seconds)
@@ -105,7 +106,7 @@ def test_incomplete_active_listing_waits_for_a_fresh_complete_snapshot(empty_fir
     def fetch(path, timeout):
         value = original_fetch(path, timeout)
         if "/artifacts?" in path and not api.sleeps:
-            value["total_count"] = 13
+            value["total_count"] = len(api.artifacts) + 1
             if empty_first_page:
                 value["artifacts"] = []
         return value
@@ -115,8 +116,8 @@ def test_incomplete_active_listing_waits_for_a_fresh_complete_snapshot(empty_fir
             artifact["id"] += 1000
     api.fetch, api.sleep = fetch, sleep
     result = api.wait()
-    returned = set(result["node_ids"].split(",")) | set(result["full_ids"].split(","))
-    assert returned == {str(i) for i in range(1100, 1112)}
+    returned = set().union(*(value.split(",") for value in result.values()))
+    assert returned == {str(i) for i in range(1100, 1114)}
     assert api.sleeps == [3]
 
 
@@ -314,7 +315,7 @@ def test_early_preparation_keeps_every_tag_and_publication_after_success_gate():
     assert '--attempt "$CI_RUN_ATTEMPT"' in gate
     early = steps[:gate_index]
     assert any("darwin_package.py" in step.get("run", "") for step in early)
-    assert sum(step.get("uses", "").startswith("actions/download-artifact@") for step in early) == 2
+    assert sum(step.get("uses", "").startswith("actions/download-artifact@") for step in early) == 3
     for step in early:
         command = step.get("run", "")
         assert not any(value in command for value in ("git tag ", "gh release ", "python3 tools/publish_node_release.py", "python3 tools/publish_full_release.py"))
@@ -342,11 +343,19 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
     assert jobs["release-platform"]["needs"] == "release-platform-critical"
     for name in ("admin-ui-build", "installer-e2e-linux", "android-dns"):
         assert jobs[name]["needs"] == ["release-platform-critical"]
+    assert jobs["desktop-installers"].get("needs"), "native jobs must not consume the publisher's initial reserved slot"
     expanded_jobs = 0
     for job in jobs.values():
-        matrix = job.get("strategy", {}).get("matrix", {})
-        expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    assert expanded_jobs == 36
+        children = [job]
+        if job.get("uses", "").startswith("./.github/workflows/"):
+            nested = yaml.safe_load((WORKFLOWS / Path(job["uses"]).name).read_text())
+            children = list(nested["jobs"].values())
+        for child in children:
+            matrix = child.get("strategy", {}).get("matrix", {})
+            expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
+    assert expanded_jobs == 39
+    native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())["jobs"]
+    assert native["windows"]["needs"] == "windows-package"
 
     visiting, visited = set(), set()
 

@@ -122,7 +122,7 @@ func (s *Server) adminAccessProfileTree(w http.ResponseWriter, r *http.Request) 
 	case http.MethodPut:
 		action = "apply_tree"
 		if r.Header.Get("If-Match") == "" {
-			writeJSON(w, 428, map[string]any{"detail": "plan_tree etag is required"})
+			writeJSON(w, 428, map[string]any{"detail": "plan_tree etag is required. Call hub access_profiles with action=plan_tree and the same id and groups, review the changes, then pass its etag to apply_tree."})
 			return
 		}
 	default:

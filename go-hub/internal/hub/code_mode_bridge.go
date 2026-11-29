@@ -43,7 +43,7 @@ const __facadeMCP = globalThis.__codeModeFacade;
 const __tasksMCP = globalThis.__codeModeTask;
 const __fileMCP = globalThis.__codeModeFile;
 const call = (target, tool, args={}, opts={}) => { const v = typeof target === 'object' ? {...target} : {target, tool, args}; if (opts && opts.task === true) { v.__task = true; } if (opts && opts.idempotency_key) { v.idempotency_key = opts.idempotency_key; } if (opts && opts.index === true) { v.__indexResult = true; v.__indexText = opts.text || ''; v.__indexName = opts.name || ''; } if (opts && opts.allowPartial === true) { v.__indexAllowPartial = true; } if (v.index === true) { v.__indexResult = true; v.__indexText = v.text || ''; v.__indexName = v.name || ''; delete v.index; } if (v.allowPartial === true) { v.__indexAllowPartial = true; delete v.allowPartial; } const id=__startMCP(v); return (async()=>{ await Promise.resolve(); for(;;){ const state=__pollMCP(id); if(state.ready){ if(state.error){ const e=state.validation?new TypeError(state.error):new Error(state.error); if(state.validation){e.code='invalid_arguments';e.validation=state.validation;} throw e;} return state.value; } __yieldMCP(); await Promise.resolve(); } })(); };
-const shell = (target, command, options={}) => {
+const shellCommand = (target, command, options={}) => {
   if (typeof target !== 'string' || !target.startsWith('shell:') || target.length <= 6) throw new TypeError('shell target must be shell:<host>');
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('shell options must be an object');
   const spec = command !== null && typeof command === 'object' && !Array.isArray(command) ? command : {};
@@ -76,13 +76,42 @@ const shell = (target, command, options={}) => {
   }
   if (opts.cwd !== undefined) args.cwd=opts.cwd;
   if (opts.timeout !== undefined) args.timeout=opts.timeout;
-  return call(target,'shell_exec',args).then((result)=>{
-    if (opts.full === true || !result || typeof result !== 'object' || typeof result.returncode !== 'number' || typeof result.stdout !== 'string') return result;
-    const out={ok:result.returncode===0,exit_code:result.returncode,stdout:result.stdout};
-    if (typeof result.stderr === 'string' && result.stderr) out.stderr=result.stderr;
-    for (const key of ['truncated','stdout_truncated','stderr_truncated','timed_out','signal','job_id','task_id','output_uri','resource_uri']) if (Object.prototype.hasOwnProperty.call(result,key)) out[key]=result[key];
+  return call({target,tool:'shell_exec',args,__shell:true}).then((result)=>{
+    if (result.status === 'running' && result.wait) return result;
+    const code=result.returncode ?? result.exit_code ?? null;
+    const out={...(opts.full || code===null ? result : {}),ok:code===0,exit_code:code,
+      stdout:result.stdout ?? '',stderr:result.stderr ?? '',duration_ms:result.duration_ms ?? null,
+      truncated:Boolean(result.truncated || result.stdout_truncated || result.stderr_truncated)};
+    if (!out.ok) out.error='Shell '+(code===null?'returned no exit code':'exited with code '+code)+'. Inspect stdout and stderr.';
+    for (const key of ['stdout_truncated','stderr_truncated','timed_out','signal','job_id','task_id','output_uri','resource_uri']) if (Object.prototype.hasOwnProperty.call(result,key)) out[key]=result[key];
     return out;
   });
+};
+const shell = (target,command,options) => {
+  try { return shellCommand(target,command,options); }
+  catch (err) {
+    if (err instanceof TypeError) throw new TypeError(err.message.replace(/[\r\n]+/g,' ') + '. Check the shell target, argv and options.');
+    throw err;
+  }
+};
+const rawValues = new WeakMap();
+const raw = value => {
+  const token = Object.freeze({});
+  rawValues.set(token,String(value));
+  return token;
+};
+const sh = (host, script, options={}) => {
+  if (typeof host !== 'string' || !host.trim() || host.length > 256 || /[\r\n]/.test(host))
+    throw new TypeError('Invalid shell host. Choose a name from mcp.discover().');
+  const target=host.startsWith('shell:') ? host : 'shell:'+host;
+  if (script === undefined) return (parts,...values) => {
+    const quoted=values.map(value=>rawValues.has(value) ? rawValues.get(value) : "'" + String(value).replace(/'/g, "'\"'\"'") + "'");
+    return sh(target,String.raw(parts,...quoted));
+  };
+  if (typeof script !== 'string') throw new TypeError('Invalid shell script. Pass Bash source as text.');
+  if (!options || typeof options !== 'object' || Array.isArray(options) || 'stdin' in options)
+    throw new TypeError('Invalid sh options. Pass options as an object and supply stdin through the script.');
+  return shell(target,['bash','-s'],{...options,stdin:script});
 };
 const search = (query, opts={}) => {
   const objectQuery = query !== null && typeof query==='object' && !Array.isArray(query);
@@ -119,13 +148,13 @@ globalThis.mcp = Object.freeze({
   discover: (...a) => __discoverMCP(...a),
   schema: (...a) => __schemaMCP(...a),
   inspect: (target,tool) => __inspectMCP(target,tool),
-  search, call, shell,
+  search, call, shell, sh, raw,
   tasks: Object.freeze({
     start: (target,tool,args={},opts={}) => call(target,tool,args,{...opts,task:true}),
     list: (opts={}) => __tasksMCP("list",opts),
     get: (taskId,opts={}) => __tasksMCP("get",{...opts,taskId}),
     result: (taskId,opts={}) => __tasksMCP("result",{...opts,taskId}),
-    wait: (taskId,opts={}) => __tasksMCP("wait",{taskId,...opts}),
+    wait: (taskId,opts={}) => __tasksMCP("wait",typeof taskId === "object" ? taskId : {taskId,...opts}),
     cancel: (taskId) => __tasksMCP("cancel",{taskId}),
     update: (taskId,inputResponses) => __tasksMCP("update",{taskId,inputResponses}),
   }),
@@ -353,6 +382,10 @@ type codeModeFatal struct {
 }
 
 func newCodeModeBridge(s *Server, r *http.Request, ctx context.Context, deadline time.Time, limits codeModeLimits) *codeModeBridge {
+	// The request deadline includes admission and sandbox initialization.
+	if actual, ok := ctx.Deadline(); ok && actual.Before(deadline) {
+		deadline = actual
+	}
 	return &codeModeBridge{server: s, request: r, ctx: ctx, deadline: deadline, limits: limits, readOnly: readOnlyExecRequest(r)}
 }
 
@@ -770,22 +803,25 @@ func (b *codeModeBridge) discover(this *qjs.This) (*qjs.Value, error) {
 	if err := b.server.authorizePublicFacade(request, "discover", args); err != nil {
 		return nil, b.fail("forbidden", err.Error(), nil)
 	}
-	result := mapValue(b.server.compactTargetDescriptors("discover", b.server.appsSDKCallRawForRequest(request, "discover", args)))
-	if firstString(result, "status") == "failed" {
-		return nil, b.fail("discover_unavailable", firstString(result, "error", "detail"), nil)
+	raw := mapValue(b.server.appsSDKCallRawForRequest(request, "discover", args))
+	if firstString(raw, "status") == "failed" {
+		return nil, b.fail("discover_unavailable", firstString(raw, "error", "detail"), nil)
 	}
-	servers := make([]any, 0, len(outputRows(result["servers"])))
-	for _, item := range outputRows(result["servers"]) {
+	servers := []map[string]any{}
+	for _, item := range outputRows(raw["servers"]) {
 		row := mapValue(item)
-		// The sandbox never receives hidden connection material.
-		delete(row, "meta")
-		if query != "" && !strings.Contains(strings.ToLower(firstString(row, "server_id", "name", "status")), strings.ToLower(query)) {
+		if !discoveryRowMatchesQuery(row, strings.ToLower(query)) {
 			continue
 		}
+		if query != "" {
+			addChildLookup(row, row, "")
+		}
+		delete(row, "meta")
 		servers = append(servers, row)
 	}
+	result := b.server.compactTargetDescriptors("discover", map[string]any{"servers": servers})
 	b.recordToolCall("hub", "discover", "completed")
-	return b.jsonValue(this, map[string]any{"servers": servers}), nil
+	return b.jsonValue(this, result), nil
 }
 
 // schema returns one tool schema plus the call reference execute understands,
@@ -931,7 +967,7 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		return b.jsonValue(this, payload), nil
 	}
 	// An unknown tool is an explicit miss, not a silent empty result.
-	return nil, b.fail("unknown_tool", fmt.Sprintf("target %q has no tool %q", target, tool), nil)
+	return nil, b.fail("unknown_tool", fmt.Sprintf("target %q has no tool %q. Use schema({target:%q}) to list accessible names", target, tool, target), nil)
 }
 
 // call runs exactly one tool through the normal authorized execute path.
@@ -1180,6 +1216,11 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	defer cancel()
 	callRequest := b.request.WithContext(callCtx)
 
+	shellHelper := truthy(args["__shell"]) && strings.HasPrefix(target, "shell:") && tool == "shell_exec"
+	if shellHelper {
+		// Leave time for QuickJS to return the durable handle before its deadline.
+		remaining = min(remaining, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
+	}
 	response, status := b.dispatchMode(callRequest, target, tool, resolvedArgs, contract, remaining, firstString(args, "idempotency_key"), asTask)
 	if asTask && status >= 200 && status < 300 {
 		if result, ok, taskErr := b.createdTask(callRequest, response, target, tool); ok || taskErr != nil {
@@ -1187,6 +1228,12 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		}
 	}
 	payload := codeModeCallPayload(response, status, target, tool)
+	if shellHelper && status >= 200 && status < 300 && payload["status"] == "nonterminal" &&
+		(response["status"] == "running" || response["status"] == "queued") && firstString(payload, "job_id") != "" {
+		b.recordOrigin(target, tool)
+		b.recordToolCall(target, tool, "running")
+		return shellWaitReceipt(response), nil
+	}
 	b.recordToolCall(target, tool, firstString(payload, "status"))
 	if payload["ok"] != true {
 		// Stop the run on the first non-completing call. The script still sees
@@ -1203,6 +1250,9 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		}
 		if intFromAny(payload["http_status"]) == http.StatusForbidden {
 			code = "forbidden"
+		}
+		if shellHelper {
+			payload["detail"] = b.shellFailureDetail(target, status, firstString(payload, "detail"))
 		}
 		b.fail(code, firstString(payload, "detail"), payload)
 		return payload, nil

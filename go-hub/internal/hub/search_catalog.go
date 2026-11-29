@@ -279,7 +279,7 @@ func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]
 		return nil, nil
 	}
 	hits, err := i.queryMatchLocked(strings.Join(quoted, " AND "), query, targetFilter, limit)
-	if err != nil || len(hits) > 0 || len(quoted) == 1 {
+	if err != nil || len(hits) > 0 || len(quoted) == 1 || !strings.ContainsAny(query, " \t") {
 		return hits, err
 	}
 	// A missing qualifier must not hide every relevant capability.
@@ -562,6 +562,7 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 			if desc := firstString(hit, "description"); len(desc) > 180 {
 				hit["description"] = string(utf8Prefix([]byte(desc), 180))
 			}
+			delete(hit, "score")
 			delete(hit, "labels")
 			delete(hit, "settings")
 			hit["schema_ref"] = map[string]any{"target": target, "tool": callName}
@@ -605,6 +606,26 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		// Keep search uncertainty visible, but do not flood the AI context
 		// with failures from unrelated servers. Use detail=full to debug.
 		summary := map[string]any{"status": childCoverage["status"], "complete": childCoverage["complete"], "pending": childCoverage["pending"], "failed": childCoverage["failed"], "search_schema_complete": childCoverage["search_schema_complete"]}
+		if reasons, ok := childCoverage["failure_reasons"].(map[string]string); ok && targetFilter != "" && reasons[targetFilter] != "" {
+			summary["failure_reasons"] = map[string]string{targetFilter: reasons[targetFilter]}
+		}
+		if !truthy(childCoverage["complete"]) {
+			for _, key := range []string{"missing", "unreachable"} {
+				ids := stringSlice(childCoverage[key])
+				if len(ids) == 0 {
+					continue
+				}
+				if len(ids) > 12 {
+					summary[key+"_omitted"] = len(ids) - 12
+					ids = ids[:12]
+				}
+				summary[key] = ids
+			}
+			if intFromAny(childCoverage["pending"]) > 0 {
+				summary["retry_after_ms"] = 1000
+			}
+			summary["next_action"] = "For a server name use discover({query:name}); for missing tool schemas use search with the returned target and detail=full for failure reasons."
+		}
 		if hint := firstString(childCoverage, "retry_hint"); hint != "" {
 			summary["retry_hint"] = hint
 		}
@@ -613,7 +634,29 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		}
 		childCoverage = summary
 	}
-	return map[string]any{"status": "completed", "query": query, "results": out, "coverage": childCoverage}
+	result := map[string]any{"status": "completed", "query": query, "results": out, "coverage": childCoverage}
+	if targetFilter == "" && s.authorizePublicFacade(r, "discover", map[string]any{"query": query}) == nil {
+		matches := []map[string]any{}
+		for _, agent := range agents {
+			if !isChildMCPAgent(agent) || !agentOwnerConnectionAllowed(r, agent) || !profileAllowsTarget(r, agent.AgentID) {
+				continue
+			}
+			if !strings.EqualFold(query, agent.Name) && !strings.EqualFold(query, firstString(agent.Meta, "child_ref")) && !strings.EqualFold(query, agent.AgentID) {
+				continue
+			}
+			entry := map[string]any{"server_id": agent.AgentID, "name": agent.Name, "status": agent.Status}
+			addChildLookup(entry, agentAsServer(agent), "")
+			matches = append(matches, entry)
+			if len(matches) == limit {
+				result["server_lookup_hint"] = "Use discover with the same query for all registered matches."
+				break
+			}
+		}
+		if len(matches) > 0 {
+			result["matching_servers"] = matches
+		}
+	}
+	return result
 }
 
 func compactSearchInputSchema(raw any, depth int) any {

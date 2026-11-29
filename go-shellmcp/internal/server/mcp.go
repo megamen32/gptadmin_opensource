@@ -254,7 +254,7 @@ func (s *Server) mcpTools() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config"}},
+					"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state"}},
 					"ref":    map[string]any{"type": []string{"string", "null"}},
 					"config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
 				},
@@ -422,7 +422,7 @@ func (s *Server) callMCPTool(ctx context.Context, name string, args map[string]a
 		if err := requireNoFilesystemACL(ctx, name); err != nil {
 			return nil, err
 		}
-		return s.mcpManage(args)
+		return s.mcpManageContext(ctx, args)
 	case "mcp_tools":
 		if err := requireNoFilesystemACL(ctx, name); err != nil {
 			return nil, err
@@ -522,6 +522,10 @@ func (s *Server) mcpSystemInspectWithACL(args map[string]any, acl *fsacl.Policy)
 }
 
 func (s *Server) mcpManage(args map[string]any) (map[string]any, error) {
+	return s.mcpManageContext(context.Background(), args)
+}
+
+func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map[string]any, error) {
 	action, _ := args["action"].(string)
 	ref, _ := args["ref"].(string)
 	if action == "list" {
@@ -550,6 +554,30 @@ func (s *Server) mcpManage(args map[string]any) (map[string]any, error) {
 	}
 	if ref == "" {
 		return nil, errors.New("mcp_manage requires ref for action " + action)
+	}
+	if action == "oauth_start" || action == "oauth_state" {
+		agent, agentErr := s.supervisor.Agent(ref)
+		if agentErr != nil {
+			return nil, agentErr
+		}
+		if agent.OAuth == nil || !agent.OAuth.Enabled {
+			return nil, fmt.Errorf("MCP child %q has no outbound OAuth configuration", ref)
+		}
+		if s.oauthManager == nil {
+			return nil, errors.New("outbound OAuth is unavailable")
+		}
+		if action == "oauth_state" {
+			status, statusErr := s.oauthManager.Status(ref)
+			if statusErr != nil {
+				return nil, statusErr
+			}
+			return mcpText("MCP OAuth status", map[string]any{"ref": ref, "oauth": status}), nil
+		}
+		started, startErr := s.oauthManager.Start(ctx, ref, agent.URL, *agent.OAuth)
+		if startErr != nil {
+			return nil, startErr
+		}
+		return mcpText("MCP OAuth authorization started", map[string]any{"ref": ref, "oauth": started}), nil
 	}
 	var err error
 	switch action {
@@ -925,9 +953,26 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 	}
 	result, err := s.childMCP.CallToolScopedWithMeta(callCtx, agent, name, arguments, meta, scope)
 	if err != nil {
-		return nil, err
+		return s.childAuthorizationAction(callCtx, agent, err)
 	}
 	return mcpText("Child MCP tool completed", map[string]any{"ref": ref, "name": name, "result": result}), nil
+}
+
+// Only the configured provider can issue a link for this child.
+func (s *Server) childAuthorizationAction(ctx context.Context, agent supervisor.Agent, cause error) (map[string]any, error) {
+	if !mcpclient.IsAuthorizationRequired(cause) || agent.OAuth == nil || !agent.OAuth.Enabled || s.oauthManager == nil {
+		return nil, cause
+	}
+	started, err := s.oauthManager.Start(ctx, agent.Ref, agent.URL, *agent.OAuth)
+	if err != nil {
+		return nil, fmt.Errorf("%w; unable to start authorization; check this child's OAuth configuration", cause)
+	}
+	const instruction = "Open the link to authorize this child MCP, then retry."
+	result := mcpText(instruction+" "+started.AuthorizationURL, map[string]any{
+		"code": "auth_required", "ref": agent.Ref, "reauthorization_url": started.AuthorizationURL, "instruction": instruction,
+	})
+	result["isError"] = true
+	return result, nil
 }
 
 func childConnectionScope(args map[string]any) (string, error) {

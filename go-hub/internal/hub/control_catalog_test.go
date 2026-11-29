@@ -145,7 +145,7 @@ func TestDeploymentCatalogGuidesSetupWithoutLeakingCurrentTopology(t *testing.T)
 	t.Cleanup(func() { s.Close() })
 	r := httptest.NewRequest("POST", "/mcp", nil)
 	section := mapValue(s.controlCatalog(r, "control:hub", "deployment")["section"])
-	if section["writable"] != false || section["values"] != nil {
+	if section["writable"] != false || section["values"] != nil || section["state"] != nil || section["missing"] != nil {
 		t.Fatalf("unexpected deployment access: %#v", section)
 	}
 	roles, ok := section["installations"].([]map[string]string)
@@ -157,11 +157,33 @@ func TestDeploymentCatalogGuidesSetupWithoutLeakingCurrentTopology(t *testing.T)
 	s.mu.Unlock()
 	r = r.WithContext(context.WithValue(r.Context(), authClaimsContextKey{}, map[string]any{"client_id": "catalog-owner", "scope": "gptadmin.exec"}))
 	section = mapValue(s.controlCatalog(r, "control:hub", "deployment")["section"])
+	intents := mapValue(section["intents"])
+	for _, key := range []string{"connect_executors", "department_heads", "personal_peers", "add_machine", "inspect_installation"} {
+		if len(sliceValue(intents[key])) == 0 {
+			t.Errorf("missing deployment intent %s", key)
+		}
+	}
+	if firstString(mapValue(section["state"]), "mode") != "standalone" {
+		t.Error("missing live mesh state")
+	}
+	if !strings.Contains(string(mustJSON(t, section["missing"])), "access_profiles") {
+		t.Error("missing profile creation hint")
+	}
+	t.Logf("deployment JSON: %s", mustJSON(t, section))
 	if got := firstString(mapValue(section["values"]), "membership_mode"); got != "standalone" {
 		t.Fatalf("current Hub mode = %q, want standalone", got)
 	}
 	section = mapValue(s.controlCatalog(r, "control:remote-host", "deployment")["section"])
-	if section["values"] != nil {
+	if section["values"] != nil || section["state"] != nil || section["missing"] != nil {
 		t.Fatalf("Hub mode attributed to remote host: %#v", section["values"])
 	}
+}
+
+func TestDeploymentDiscoverPointer(t *testing.T) {
+	for _, tool := range appsSDKTools() {
+		if tool["name"] == "discover" && strings.Contains(firstString(tool, "description"), "control:hub") && strings.Contains(firstString(tool, "description"), "control_catalog") && strings.Contains(firstString(tool, "description"), "deployment") {
+			return
+		}
+	}
+	t.Fatal("discover lacks deployment catalog pointer")
 }

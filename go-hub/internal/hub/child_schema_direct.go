@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -118,8 +119,12 @@ func (s *Server) directChildSchemaForRequest(r *http.Request, candidate Agent) m
 			return fail("direct child schema transport unavailable", "remote_owner", reason, 0)
 		}
 		if recorder.Code >= http.StatusBadRequest {
-			return fail("direct child schema owner unavailable", "remote_owner",
-				childSchemaRemoteResponseReason(recorder.Code, recorder.Body.Bytes()), recorder.Code)
+			reason := childSchemaRemoteResponseReason(recorder.Code, recorder.Body.Bytes())
+			message := "direct child schema owner unavailable"
+			if reason == "upstream_http_failure" {
+				message = fmt.Sprintf("Child catalog request returned HTTP %d. To list tools, call mcp_tools on %q with ref %q.", recorder.Code, parentID, ref)
+			}
+			return fail(message, "remote_owner", reason, recorder.Code)
 		}
 		reply, parsed := childSchemaParseOwnerReply(recorder.Body.Bytes())
 		if !parsed {

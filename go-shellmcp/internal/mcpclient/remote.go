@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
 
@@ -38,6 +39,7 @@ type streamableSession struct {
 	nextID          atomic.Int64
 	initialized     atomic.Bool
 	frozenHeaders   bool
+	oauthResolver   OAuthResolver
 	generation      uint64 // guarded by mu, including across reused session IDs
 	closed          bool   // prevents an admitted waiter from reopening an evicted session
 }
@@ -85,11 +87,22 @@ type legacySSESession struct {
 	nextID        int64
 	initialized   bool
 	frozenHeaders bool
+	oauthResolver OAuthResolver
 }
 
 type httpStatusError struct {
 	status int
 	err    error
+}
+
+// IsAuthorizationRequired reports a transport-level HTTP 401, including a
+// wrapped initialization error. Do not infer it from upstream message text.
+func IsAuthorizationRequired(err error) bool {
+	if oauth.IsAuthRequired(err) {
+		return true
+	}
+	var statusErr *httpStatusError
+	return errors.As(err, &statusErr) && statusErr.status == http.StatusUnauthorized
 }
 
 // A tool execution may legitimately outlive the discovery/handshake timeout.
@@ -120,16 +133,17 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 	}
 	session := c.remote[agent.Ref]
 	if session == nil {
+		resolver := c.oauthResolver
 		if agent.ProtocolAdapter == "agentmemory-rest-v1" {
 			session = &agentMemoryRESTSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders}
 		} else {
 			switch agent.Transport {
 			case "streamable-http":
-				streamable := &streamableSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders}
+				streamable := &streamableSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
 				streamable.protocolVersion.Store(protocolVersion)
 				session = streamable
 			case "sse":
-				session = &legacySSESession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders}
+				session = &legacySSESession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
 			default:
 				c.mu.Unlock()
 				return nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
@@ -255,7 +269,9 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	if err != nil {
 		return nil, state.sessionID, err
 	}
-	setRemoteHeadersResolved(req, s.agent, state.protocolVersion, s.frozenHeaders)
+	if err := setRemoteHeadersForRequest(ctx, req, s.agent, state.protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
+		return nil, state.sessionID, err
+	}
 	if state.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", state.sessionID)
 	}
@@ -311,7 +327,13 @@ func (s *streamableSession) closeLocked() error {
 	if err != nil {
 		return err
 	}
-	setRemoteHeadersResolved(req, s.agent, s.protocolVersionString(), s.frozenHeaders)
+	if err := setRemoteHeadersForRequest(ctx, req, s.agent, s.protocolVersionString(), s.frozenHeaders, s.oauthResolver); err != nil {
+		if oauth.IsAuthRequired(err) {
+			s.reset()
+			return nil
+		}
+		return err
+	}
 	req.Header.Set("Mcp-Session-Id", s.sessionIDString())
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -363,7 +385,11 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		cancel()
 		return err
 	}
-	setRemoteHeadersResolved(req, s.agent, protocolVersion, s.frozenHeaders)
+	if err := setRemoteHeadersForRequest(ctx, req, s.agent, protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
+		stopCancellation()
+		cancel()
+		return err
+	}
 	streamClient := *s.httpClient
 	streamClient.Timeout = 0
 	resp, err := streamClient.Do(req)
@@ -379,7 +405,7 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		defer resp.Body.Close()
 		stopCancellation()
 		cancel()
-		return fmt.Errorf("mcp child %q SSE GET HTTP %d", s.agent.Ref, resp.StatusCode)
+		return &httpStatusError{status: resp.StatusCode, err: fmt.Errorf("mcp child %q SSE GET HTTP %d", s.agent.Ref, resp.StatusCode)}
 	}
 	scanner := newSSEScanner(resp.Body)
 	endpoint, err := readSSEData(scanner)
@@ -434,7 +460,9 @@ func (s *legacySSESession) rpc(ctx context.Context, payload rpcRequest) (map[str
 	if err != nil {
 		return nil, err
 	}
-	setRemoteHeadersResolved(req, s.agent, protocolVersion, s.frozenHeaders)
+	if err := setRemoteHeadersForRequest(ctx, req, s.agent, protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
+		return nil, err
+	}
 	resp, err := executionHTTPClient(s.httpClient, ctx, payload.Method).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("mcp child %q SSE POST: %w", s.agent.Ref, err)
@@ -442,7 +470,7 @@ func (s *legacySSESession) rpc(ctx context.Context, payload rpcRequest) (map[str
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp child %q SSE POST HTTP %d", s.agent.Ref, resp.StatusCode)
+		return nil, &httpStatusError{status: resp.StatusCode, err: fmt.Errorf("mcp child %q SSE POST HTTP %d", s.agent.Ref, resp.StatusCode)}
 	}
 	if payload.ID == nil {
 		return map[string]any{}, nil
@@ -492,6 +520,25 @@ func setRemoteHeadersResolved(req *http.Request, agent supervisor.Agent, version
 		}
 		req.Header.Set(key, value)
 	}
+}
+
+func setRemoteHeadersForRequest(ctx context.Context, req *http.Request, agent supervisor.Agent, version string, frozen bool, resolver OAuthResolver) error {
+	setRemoteHeadersResolved(req, agent, version, frozen)
+	if agent.OAuth == nil || !agent.OAuth.Enabled {
+		return nil
+	}
+	if resolver == nil {
+		return &oauth.AuthRequiredError{Ref: agent.Ref}
+	}
+	token, err := resolver(ctx, agent)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(token) == "" {
+		return &oauth.AuthRequiredError{Ref: agent.Ref}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
 }
 
 func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, error) {
