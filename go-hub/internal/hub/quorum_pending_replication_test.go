@@ -7,8 +7,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -19,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -285,6 +288,81 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	if json.Unmarshal(plain, &input) != nil || input.Arguments["cmd"] != "replicated-secret-sentinel" {
 		t.Fatal("follower could not authenticate replicated input")
 	}
+	t.Run("follower catalog with former writer slot", func(t *testing.T) {
+		follower := servers[1]
+
+		follower.cfg.AuthSourceID = "former-writer"
+		follower.quorumPrivateTLS = leader.quorumPrivateTLS
+		parent := Agent{AgentID: "shell:fixture", Kind: "virtual_shell", Status: "online", Meta: map[string]any{"approved": true, "mcp_agents": []any{map[string]any{"ref": "sample", "enabled": true, "transport": "stdio"}}}}
+		follower.mu.Lock()
+		follower.agents[parent.AgentID] = &parent
+		follower.localExecutors = map[string]map[string]string{parent.AgentID: {"server_id": "fixture"}}
+		reader := &ownerIntegrationReader{}
+		follower.nodeRuntime = reader
+		follower.mu.Unlock()
+		const token = "gptk_fixture_synthetic"
+		sum := sha256.Sum256([]byte(token))
+		bundle := authSnapshot{Version: 1, WriterID: "current-writer", Generation: 2, Clients: &oauthClientsState{}, Tokens: &managedMCPTokenState{Tokens: map[string]managedMCPToken{"fixture": {ID: "fixture", IssuedAt: time.Now().Unix(), TokenKind: "durable", Issuer: "https://example.com", Audience: "https://example.com", Scope: "gptadmin.read gptadmin.exec", TokenDigest: hex.EncodeToString(sum[:])}}}}
+		err := leader.withQuorumDatabase(func(tx *taskTransaction) error {
+			if err := leader.stageQuorumAuthorityState(tx, "auth", "bundle", bundle); err != nil {
+				return err
+			}
+			return leader.stageQuorumAuthorityState(tx, "security", "settings", leader.security)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := nodes[0].ExternalAppliedIndex()
+		deadline := time.Now().Add(5 * time.Second)
+		for nodes[1].ExternalAppliedIndex() < index && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		// Project the fixture's replicated DB into the owner-local read path.
+		dir := t.TempDir()
+		db, err := sql.Open("sqlite", follower.taskDatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec("VACUUM INTO ?", filepath.Join(dir, "hub-control.sqlite"))
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		follower.quorumSnapshotDataDir = dir
+		follower.quorumMode = quorum.OwnerLocal
+		defer func() { follower.quorumMode = leader.quorumMode }()
+		certPEM, err := os.ReadFile(certs[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, _ := pem.Decode(certPEM)
+		leaf, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := func(bearer string, fence uint64) *httptest.ResponseRecorder {
+			req := httptest.NewRequest("POST", "/mcp-relay/tools", strings.NewReader(`{"target":"mcp:shell:fixture:sample","detail":"full"}`))
+			req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf, ca}}, PeerCertificates: []*x509.Certificate{leaf}}
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			req.Header.Set(nodePeerHopHeader, "1")
+			req.Header.Set("X-GPTAdmin-Catalog-Index", strconv.FormatUint(fence, 10))
+			rec := httptest.NewRecorder()
+			follower.Handler().ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := request(token, index); rec.Code != 200 || !strings.Contains(rec.Body.String(), "sample_tool") {
+			t.Fatalf("catalog read: %d %s", rec.Code, rec.Body.String())
+		}
+		if rec := request("gptk_fixture_invalid", index); rec.Code != 401 {
+			t.Fatalf("invalid credential accepted: %d", rec.Code)
+		}
+		if rec := request(token, index+10000); rec.Code != 503 {
+			t.Fatalf("lagging snapshot accepted: %d", rec.Code)
+		}
+		if reader.calls != 1 {
+			t.Fatalf("reader calls %d", reader.calls)
+		}
+	})
 	if err = servers[0].Close(); err != nil {
 		t.Fatal(err)
 	}

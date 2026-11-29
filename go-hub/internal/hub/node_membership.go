@@ -992,7 +992,7 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 	}
 	member := s.nodeMemberAuth(r)
 	if member == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, nodeHeartbeatBodyLimit+1))
@@ -1012,6 +1012,7 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		SnapshotRev           uint64          `json:"snapshot_revision"`
 		ExecutorCatalog       json.RawMessage `json:"executor_catalog"`
 		ExecutorCatalogStatus string          `json:"executor_catalog_status"`
+		ExecutorToolCounts    map[string]int  `json:"executor_tool_counts"`
 		OutboundWS            bool            `json:"outbound_ws"`
 		QuorumQueue           bool            `json:"quorum_queue"`
 		Endpoint              string          `json:"endpoint,omitempty"`
@@ -1032,7 +1033,7 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "incomplete executor catalog cannot replace descriptors"})
 		return
 	}
-	catalog, catalogErr := decodeNodeExecutorCatalog(request.ExecutorCatalog)
+	catalog, catalogErr := decodeNodeExecutorCatalog(request.ExecutorCatalog, request.ExecutorToolCounts)
 	if catalogErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": catalogErr.Error()})
 		return
@@ -1267,7 +1268,7 @@ func (s *Server) nodeMembershipGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if member := s.nodeMemberAuth(r); member == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
 		return
 	}
 	s.membershipMu.Lock()
@@ -1287,7 +1288,7 @@ func (s *Server) nodeMembershipControlSnapshot(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if member := s.nodeMemberAuth(r); member == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
 		return
 	}
 	if !s.authContinuityEnabled() {
@@ -1684,7 +1685,7 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 		viewRevision = s.membershipView.Revision
 	}
 	s.membershipMu.Unlock()
-	catalog, err := s.localNodeExecutorCatalog()
+	catalog, counts, err := s.localNodeExecutorCatalog()
 	if err != nil {
 		log.Printf("membership executor catalog incomplete: %v", err)
 	}
@@ -1713,10 +1714,19 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 	if err != nil {
 		payload["executor_catalog_status"] = "incomplete"
 	} else if catalog != nil {
+		// Older writers strictly decode each descriptor but ignore additional
+		// heartbeat fields. Keep counts outside the legacy descriptor array.
+		if len(counts) > 0 {
+			payload["executor_tool_counts"] = counts
+		}
 		payload["executor_catalog"] = catalog
 		payload["executor_catalog_status"] = "complete"
 	}
 	body, _ := json.Marshal(payload)
+	if len(body) > nodeHeartbeatBodyLimit && len(counts) > 0 {
+		delete(payload, "executor_tool_counts")
+		body, _ = json.Marshal(payload)
+	}
 	response, err := postNodeJSON(client, writer+"/admin/api/nodes/heartbeat",
 		"Bearer "+s.memberNodeKey(), body, nodeMembershipStateLimit)
 	if err != nil {

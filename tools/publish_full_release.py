@@ -12,9 +12,11 @@ from pathlib import Path
 try:
     from . import publish_node_release as node
     from . import verify_macos_release as macos
+    from . import verify_desktop_installers as desktop
 except ImportError:
     import publish_node_release as node
     import verify_macos_release as macos
+    import verify_desktop_installers as desktop
 
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
@@ -131,7 +133,7 @@ def verify_ci_and_node(repository: str, source: str, private_source: str,
 
 
 def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attempt: int,
-                                *, _state: dict | None = None) -> None:
+                                *, version: int | None = None, _state: dict | None = None) -> None:
     """Require the exact CI attempt that built and exercised these release artifacts."""
     if (repository != REPOSITORY or not re.fullmatch(r'[0-9a-f]{40}', source)
             or type(attempt) is not int or attempt < 1):
@@ -164,6 +166,14 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
             or lifecycle[0].get('conclusion') != 'success'):
         raise ValueError('CI did not exercise the exact release Ubuntu lifecycle')
 
+    if version is not None and version >= desktop.MIN_DESKTOP_VERSION:
+        for name in desktop.DESKTOP_JOB_NAMES:
+            matches = [job for job in jobs if job.get('name') == name]
+            if (len(matches) != 1 or matches[0].get('status') != 'completed'
+                    or matches[0].get('conclusion') != 'success'
+                    or matches[0].get('run_id') != ci_run):
+                raise ValueError('CI did not pass exact desktop installer job: ' + name)
+
 
 def latest_release_tag(repository: str) -> str | None:
     """Read the current stable latest release; API errors remain UNKNOWN/fatal."""
@@ -190,14 +200,32 @@ def latest_release_tag(repository: str) -> str | None:
 
 
 def publish(directory: Path, source: str, private_source: str, version: int,
-            ci_run: int, node_dir: Path, *, ci_artifact_attempt: int | None = None) -> None:
+            ci_run: int, node_dir: Path, *, ci_artifact_attempt: int | None = None,
+            desktop_directory: Path | None = None) -> None:
     if version < 1074:
         raise ValueError('full release build must be at least 1074')
     repository = REPOSITORY
+    native_required = version >= desktop.MIN_DESKTOP_VERSION
+    if native_required and desktop_directory is None:
+        raise ValueError('desktop installer directory is required for every release since v1181')
+    if native_required and (type(ci_artifact_attempt) is not int or ci_artifact_attempt < 1):
+        raise ValueError('desktop publication requires the exact CI artifact attempt')
+    if not native_required and desktop_directory is not None:
+        raise ValueError('legacy releases retain their exact asset set without desktop installers')
     assets = checked_assets(directory, source, version)
+    desktop_note = ''
+    if native_required:
+        manifest, native_assets = desktop.verify_desktop_installers(
+            desktop_directory, source, version, attempt=ci_artifact_attempt)
+        manifest_path = directory / 'desktop-installers.json'
+        desktop.write_manifest(manifest_path, manifest)
+        assets = [*assets, *native_assets, manifest_path]
+        mac_ready = manifest['installers']['macos']['status'] == 'ready'
+        desktop_note = ('\nDesktop installers: Windows and notarized macOS available.' if mac_ready else
+                        '\nDesktop installers: Windows available; macOS pending Apple signing and notarization. The macOS candidate remains CI-only.')
     ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir)
     if ci_artifact_attempt is not None:
-        verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, _state=ci_state)
+        verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, version=version, _state=ci_state)
     tag = f'v{version}'
     # These reads all precede the first mutation. Keep complete pagination,
     # but use the maximum page size as release history grows.
@@ -221,7 +249,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         '-f', 'make_latest=false', '-f', 'name=GPTAdmin ' + tag,
         '-f', 'body=Public source: ' + source + '\nSource-Commit: ' + private_source
         + '\nPublic CI run: ' + str(ci_run)
-        + '\nmacOS binaries are not Apple Developer ID signed or notarized.'))
+        + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.' + desktop_note))
     if type(release.get('id')) is not int or release.get('tag_name') != tag or not release.get('draft'):
         raise ValueError('unexpected draft release response')
 
@@ -248,7 +276,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     # shared with the artifact gate; nothing is reused across the uploads.
     ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir)
     if ci_artifact_attempt is not None:
-        verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, _state=ci_state)
+        verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, version=version, _state=ci_state)
     node.verify_tag(repository, tag, source)
     final = json.loads(node.gh('api', f'repos/{repository}/releases/{release["id"]}',
                                '--method', 'PATCH', '-F', 'draft=false', '-f', 'make_latest=false'))
@@ -269,6 +297,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--node-directory', required=True, type=Path)
+    parser.add_argument('--desktop-directory', type=Path,
+                        help='Exact Windows and macOS CI artifact directories; required since v1181')
     parser.add_argument('--source', required=True)
     parser.add_argument('--private-source', required=True)
     parser.add_argument('--version', required=True, type=int)
@@ -277,7 +307,8 @@ def main() -> None:
                         help='Require release jobs and lifecycle from this exact CI attempt')
     args = parser.parse_args()
     publish(args.directory, args.source, args.private_source, args.version,
-            args.ci_run, args.node_directory, ci_artifact_attempt=args.ci_artifact_attempt)
+            args.ci_run, args.node_directory, ci_artifact_attempt=args.ci_artifact_attempt,
+            desktop_directory=args.desktop_directory)
 
 
 if __name__ == '__main__':

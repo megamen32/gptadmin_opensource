@@ -157,6 +157,12 @@ All three connect to the **same hub**. Same capabilities. Pick what fits your AI
 
 ## Install paths
 
+The default installation is one unified GPTAdmin Node with the control plane,
+routing and embedded executor. To install an executor-only machine, set
+`GPTADMIN_INSTALL_ROLE=executor` or run
+`gptadmin setup --role executor --hub-url URL`. Standalone ShellMCP is managed
+by a Node and contains no Hub or control-plane code.
+
 | OS | user-mode (default) | system-mode (`sudo`) |
 |----|---------------------|----------------------|
 | Linux / macOS | `~/.local/share/gptadmin` | `/opt/gptadmin` |

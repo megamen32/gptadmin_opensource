@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,6 +219,49 @@ func TestSecretStorePreservesSharedConfigTraverseACL(t *testing.T) {
 		}
 		if info.Mode().Perm() != mode {
 			t.Fatalf("%s mode %o want %o", path, info.Mode().Perm(), mode)
+		}
+	}
+}
+
+func TestReadySecretExpires(t *testing.T) {
+	clock := newTestClock(time.Unix(100, 0))
+	store := newTestSecretStoreWithClock(t, clock)
+	request, token, err := store.CreateRequest("owner", "Database password", "DB_PASSWORD", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ConsumeRequest(token, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Minute)
+	if _, err := store.Resolve(request.Ref, "owner"); !errors.Is(err, ErrSecretRequestExpired) {
+		t.Errorf("resolve at expiry: %v", err)
+	}
+	if _, err := store.Status(request.Ref, "owner"); !errors.Is(err, ErrSecretRequestExpired) {
+		t.Errorf("status at expiry: %v", err)
+	}
+}
+
+func TestSecretRequestSingleUseReference(t *testing.T) {
+	s := newSecretTestServer(t)
+	r := httptest.NewRequest("POST", "/mcp", nil)
+	r.Header.Set("Authorization", "Bearer ctl")
+	receipt := s.secretRequestForOwner(r, secretOwnerFingerprint(r), map[string]any{"label": "QA", "single_use": true})
+	ref := firstString(receipt, "secret_ref")
+	if ref == "" {
+		t.Fatal("single-use request was not issued")
+	}
+	token := strings.TrimPrefix(firstString(receipt, "input_url"), "https://hub.example/secret-input/")
+	if _, err := s.secretStore.ConsumeRequest(token, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		value, err := s.secretStore.Resolve(ref, secretOwnerFingerprint(r))
+		if i == 0 && (err != nil || value != "fixture") {
+			t.Fatal("first resolve failed")
+		}
+		if i == 1 && (err == nil || value != "") {
+			t.Fatal("reference resolved twice")
 		}
 	}
 }

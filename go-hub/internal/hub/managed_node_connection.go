@@ -31,6 +31,17 @@ func (s *Server) forwardManagedConnection(w http.ResponseWriter, r *http.Request
 	}
 	s.mu.Lock()
 	local := s.localExecutors[parent] != nil
+	// A quorum voter's HTTP ingress returns managed session requests to the
+	// writer. For an explicitly stateless personal connection keep its front
+	// session on the admitted writer and send scoped callbacks over the
+	// existing enrolled executor queue. The executor owns the upstream bearer.
+	if !local && s.quorumControlOnly() && connectionMode(agent) == "stateless" &&
+		firstString(agent.Meta, "owner_profile_id") != "" {
+		owner, err := s.executorEnrollmentLocked(parent)
+		if err == nil && owner != nil && owner.voter && owner.State == nodeStateReady {
+			local = true
+		}
+	}
 	s.mu.Unlock()
 	if local {
 		return false

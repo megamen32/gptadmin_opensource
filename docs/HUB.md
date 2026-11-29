@@ -26,6 +26,8 @@ lived one-time `input_url`; it never returns the token separately or accepts
 the value in MCP JSON. Open `input_url` in a browser, submit the value once, then call
 `secret_status` to confirm `ready` without receiving plaintext.
 
+The browser link accepts one submission. The ready reference can be used by its owner until the original `expires_at` deadline, including on an enrolled executor. Pass `single_use: true` to retire the reference on its first resolution. Request a new link after expiry or retirement.
+
 To use the value in a managed shell job, pass only the reference:
 
 ```json

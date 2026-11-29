@@ -30,18 +30,6 @@ func TestNodeSecretResolveRemoteOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("remote secret resolution: %v", err)
 	}
-	// Ready references retain the same ingress-TTL semantics on both nodes.
-	writer.secretStore.mu.Lock()
-	stored := writer.secretStore.requests[secret.Ref]
-	stored.ExpiresAt = time.Now().Add(-time.Minute).UnixNano()
-	writer.secretStore.requests[secret.Ref] = stored
-	writer.secretStore.mu.Unlock()
-	if _, err := writer.secretStore.Resolve(secret.Ref, secretOwnerFingerprint(request)); err != nil {
-		t.Fatal("local ready TTL changed", err)
-	}
-	if _, _, err := member.resolveSecretEnvForRequest(request, "shell:member-a", map[string]any{"secret_env": map[string]any{"TEST_SECRET": secret.Ref}}); err != nil {
-		t.Fatal("remote ready TTL changed", err)
-	}
 	if _, _, err := member.resolveSecretEnvForRequest(request, "shell:other", map[string]any{"secret_env": map[string]any{"TEST_SECRET": secret.Ref}}); err == nil {
 		t.Fatal("nonlocal target resolved")
 	}
@@ -90,6 +78,18 @@ func TestNodeSecretResolveRemoteOwner(t *testing.T) {
 	member.mu.Unlock()
 	if err == nil {
 		t.Fatal("unavailable writer did not fail closed")
+	}
+	// Ready references retain the same ingress-TTL semantics on both nodes.
+	writer.secretStore.mu.Lock()
+	stored := writer.secretStore.requests[secret.Ref]
+	stored.ExpiresAt = time.Now().Add(-time.Minute).UnixNano()
+	writer.secretStore.requests[secret.Ref] = stored
+	writer.secretStore.mu.Unlock()
+	if _, err := writer.secretStore.Resolve(secret.Ref, secretOwnerFingerprint(request)); err == nil {
+		t.Fatal("writer resolved an expired reference", err)
+	}
+	if _, _, err := member.resolveSecretEnvForRequest(request, "shell:member-a", map[string]any{"secret_env": map[string]any{"TEST_SECRET": secret.Ref}}); err == nil {
+		t.Fatal("reader resolved an expired reference", err)
 	}
 }
 

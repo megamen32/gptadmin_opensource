@@ -538,7 +538,7 @@ func (s *Server) authSnapshotHTTP(w http.ResponseWriter, r *http.Request) {
 	// Bootstrap/recovery uses the existing owner control credential. Ordinary
 	// and delegated admin credentials must not export the private token store.
 	if s.cfg.CtlToken == "" || strings.TrimSpace(r.Header.Get("Authorization")) != "Bearer "+s.cfg.CtlToken {
-		writeJSON(w, 403, map[string]any{"detail": "owner control credential required"})
+		writeJSON(w, 403, map[string]any{"detail": "owner control credential required", "next_step": secretCredentialHint})
 		return
 	}
 	s.authMu.Lock()

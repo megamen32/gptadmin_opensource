@@ -41,6 +41,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("node_binary", type=Path)
 parser.add_argument("private_tmp", type=Path)
 mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--secret-handoff", action="store_true", help="verify follower ingress, leader browser entry and use on an enrolled executor")
 mode.add_argument("--immediate-auth", action="store_true")
 mode.add_argument("--legacy-shared-probe", action="store_true")
 mode.add_argument("--owner-local-receipt-probe", action="store_true")
@@ -60,7 +61,7 @@ if options.legacy_executor_binary and not (options.secret_receipt_fixture and op
     parser.error("legacy executor verification requires both the member and secret receipt fixtures")
 if (options.additional_member_fixture or options.secret_receipt_fixture or options.freeze_owner) and not options.owner_local_receipt_probe:
     parser.error("optional receipt fixtures require the owner-local receipt probe")
-member_matrix = not (options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
+member_matrix = not (options.secret_handoff or options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
 BINARY = options.node_binary.resolve(strict=True)
 BASE = options.private_tmp.resolve()
 BASE.mkdir(parents=True, exist_ok=True)
@@ -248,7 +249,7 @@ def oauth_client(callback, resource, name, *, bind_profile=False):
 
 def main(services):
     edge_port = port()
-    issuer = f"https://localhost:{edge_port}" if member_matrix else "https://quorum-test.invalid"
+    issuer = f"https://localhost:{edge_port}" if (member_matrix or options.secret_handoff) else "https://quorum-test.invalid"
     resource = issuer + "/mcp"
     shell_token = secrets.token_urlsafe(32)
     ca_key = ec.generate_private_key(ec.SECP256R1())
@@ -262,7 +263,7 @@ def main(services):
     private(ca_path, ca.public_bytes(serialization.Encoding.PEM))
     state_key = ROOT / "state.key"
     private(state_key, secrets.token_bytes(32))
-    fixture_count = 4 if options.additional_member_fixture else 3
+    fixture_count = 4 if options.additional_member_fixture or options.secret_handoff else 3
     for i in range(fixture_count):
         directory = ROOT / f"node{i}"
         directory.mkdir(mode=0o700)
@@ -280,8 +281,10 @@ def main(services):
             SHELL_DEFAULT_HOME=str(directory), SHELLMCP_MCP_CONFIG=str(directory / "no-child.json"),
             HUB_URL="http://127.0.0.1:1", SHELLMCP_SELF_REPAIR_DISABLE="1", NO_PROXY="*", SSL_CERT_FILE=str(ca_path),
             GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
-        nodes.append({"dir": directory, "http": int(env["GPTADMIN_HUB_PORT"]), "raft": port(), "private": port(), "public": port(),
+        nodes.append({"dir": directory, "http": int(env["GPTADMIN_HUB_PORT"]), "raft": port(), "private": port(), "public": edge_port if options.secret_handoff and i == 0 else port(),
             "key": secrets.token_hex(32), "cert": crt, "cert_key": key, "env": env})
+        if options.secret_handoff:
+            env["GPTADMIN_PUBLIC_DIR"] = str(Path(__file__).resolve().parents[3] / "public")
         if i == 3 and options.legacy_executor_binary:
             nodes[i]["binary"] = options.legacy_executor_binary.resolve(strict=True)
         physical_host = f"node{i}.test" if member_matrix else "localhost"
@@ -368,7 +371,7 @@ def main(services):
             # Exercise the real Raft snapshot path sooner, retaining its production
             # 1024-entry threshold, 2048 trailing logs and the full control workload.
             "snapshot_interval": 1000000000}
-        if options.owner_local_receipt_probe:
+        if options.owner_local_receipt_probe or options.secret_handoff:
             config["mode"] = "owner_local"
             n["env"]["GPTADMIN_RECEIPT_COPY_GENERATION"] = "isolated-receipt-fixture"
         elif not member_matrix:
@@ -390,7 +393,7 @@ def main(services):
     for i in (1, 2):
         start(i)
     wait_for("three-voter leader ready", lambda: health(0), 90)
-    if options.additional_member_fixture:
+    if options.additional_member_fixture or options.secret_handoff:
         ordinary = nodes[3]
         path = ordinary["dir"] / "node-identity.json"
         identity = json.loads(path.read_text())
@@ -437,6 +440,10 @@ def main(services):
             approval["context"] = response["context"]
             status, response, _ = request(0, "/mcp-relay/call", approval, nodes[0]["env"]["CTL_TOKEN"])
         assert status == 200 and response and not response.get("error"), f"approval failed for {target}: HTTP {status}"
+    if options.secret_handoff:
+        import secret_handoff
+        secret_handoff.verify(nodes, rpc, request, ca_path, oauth["access_token"])
+        return
     if member_matrix and options.case == "outages":
         # Reach the active writer from a follower that also supports offline shell.
         follower_origin = f"https://localhost:{nodes[2]['public']}"

@@ -111,7 +111,7 @@ func (s *Server) nodeBearerAdmissionHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	member := s.nodeMemberAuth(r)
 	if member == nil {
-		writeJSON(w, 401, map[string]any{"detail": "node credential required"})
+		writeJSON(w, 401, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
 		return
 	}
 	if member.State != nodeStateReady || !member.LeaseExpires.After(s.now()) {

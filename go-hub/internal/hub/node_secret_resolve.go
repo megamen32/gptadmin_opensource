@@ -21,8 +21,7 @@ type nodeSecretResolveRequest struct {
 	Args   map[string]any `json:"args"`
 }
 
-// A ready secret currently outlives its ingress TTL; preserve SecretStore.Resolve
-// semantics here. The ingress plan describes expiry of refs more broadly. Owner
+// The writer checks the reference lifetime during resolution. Owner
 // identity is the existing secretOwnerFingerprint principal (sub before client_id),
 // not a new guarantee that OAuth clients sharing a subject are isolated.
 func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {

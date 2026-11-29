@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -361,10 +362,25 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 				if !discoveryRowMatchesQuery(row, q) {
 					continue
 				}
+				if q != "" {
+					row = cloneMap(row)
+					addChildLookup(row, row, firstString(args, "client"))
+					entry = row
+				}
 				filtered = append(filtered, entry)
 			}
 			value = cloneMap(value)
+			sort.SliceStable(filtered, func(i, j int) bool {
+				return exactDiscoveryMatch(mapValue(filtered[i]), q) && !exactDiscoveryMatch(mapValue(filtered[j]), q)
+			})
 			value["servers"] = filtered
+			switch strings.TrimSpace(q) {
+			case "password", "secret", "api key", "token":
+				if st == "" && authorizeToolCall(r, "hub", "secret_request") == nil {
+					value["suggested_tool"] = map[string]any{"target": "hub", "name": "secret_request", "call": secretRequestExample}
+				}
+			}
+			delete(value, "mesh")
 			raw = value
 		}
 	}
@@ -613,13 +629,17 @@ func hasMediaOrFailure(value any) bool {
 // matches only when the query names the surface itself and never on the host
 // name alone. Without this rule a host query returns the host and every
 // surface of that host, and the caller cannot tell them apart.
+func exactDiscoveryMatch(row map[string]any, query string) bool {
+	return query != "" && (strings.EqualFold(firstString(row, "server_id"), query) || strings.EqualFold(firstString(row, "name"), query) || strings.EqualFold(firstString(row, "ref"), query) || strings.EqualFold(firstString(mapValue(row["meta"]), "child_ref"), query))
+}
+
 func discoveryRowMatchesQuery(row map[string]any, query string) bool {
 	if query == "" {
 		return true
 	}
 	id := firstString(row, "server_id")
 	name := firstString(row, "name")
-	if !strings.Contains(strings.ToLower(id+" "+name), query) {
+	if !strings.Contains(strings.ToLower(id+" "+name+" "+firstString(mapValue(row["meta"]), "child_ref")), query) {
 		return false
 	}
 	paired, _ := row["paired"].(bool)
@@ -669,9 +689,15 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 		if name != "" && !strings.HasPrefix(name, "Shell: ") && !strings.HasPrefix(name, "Files: ") {
 			entry["name"] = name
 		}
+		if query != "" {
+			addChildLookup(entry, server, firstString(args, "client"))
+		}
 		servers = append(servers, entry)
 	}
 	out := map[string]any{"servers": servers}
+	if suggestion := raw["suggested_tool"]; suggestion != nil {
+		out["suggested_tool"] = suggestion
+	}
 	if len(notListed) > 0 {
 		out["not_listed"] = notListed
 		out["hint"] = "Only online targets are listed. Use status=<stale|failed|awaiting_approval> or detail=full for the rest."

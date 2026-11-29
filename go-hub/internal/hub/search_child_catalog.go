@@ -521,7 +521,7 @@ func (s *Server) recoverChildProtocolHealth(child Agent, before, succeededAt tim
 		protocol := mapValue(mapValue(descriptor["health"])["protocol"])
 		currentHealth, _ := json.Marshal(protocol)
 		checked, err := time.Parse(time.RFC3339Nano, firstString(protocol, "last_checked_at"))
-		if observedHealth == "" || string(currentHealth) != observedHealth || firstString(protocol, "state") != "failed" || err != nil || !checked.Before(before) {
+		if observedHealth == "" || string(currentHealth) != observedHealth || (firstString(protocol, "state") != "failed" && firstString(protocol, "state") != "auth_required") || err != nil || !checked.Before(before) {
 			return
 		}
 		protocol["state"] = "ready"

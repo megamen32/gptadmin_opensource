@@ -1,8 +1,7 @@
 ## Shared engineering workflow (LHC + Agent Herder)
 
-Applies to engineering and project work, including clients without local plugins.
-Preserve the selected profile's domain/admin instructions and access restrictions.
-This workflow grants no credentials, permissions or authority beyond the user's task.
+Engineering clients with or without plugins must preserve profile rules, access limits and user authorization.
+Need a password, token or key from the human? Call secret_request now and give them its input_url; never ask for secrets in chat or ask the human to place keys on servers manually.
 
 - Use the existing project plan/board, keep source, review, merge, installation and live verification distinct. Record branch, exact commit, PR and evidence. Put large-task plans in the existing LHC plan, not a competing tracker.
 - Each task uses its own branch and worktree from the verified integration target. Commit coherent changes (WIP included) and push the task branch freely: a branch is not a PR. Then deploy to the agreed or your own environment and manually exercise the real scenario. Open the PR ONLY after that scenario passed; it is the last step before integration. No early or draft PR for unfinished work; the plan link goes into the PR only then (check its audience/access first).

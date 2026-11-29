@@ -1,0 +1,175 @@
+name: Native desktop installer acceptance
+
+'on':
+  push:
+    branches: ['qa/native-installers-*']
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_NOTARY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installers-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  windows-package:
+    name: Package Windows installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install the cross-platform packaging compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends nsis
+          makensis -VERSION
+      - name: Build the versioned Windows executable
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          python3 tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
+      - name: Transfer the exact executable to Windows acceptance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            build/native/gptadmin-setup.exe
+            build/native/gptadmin-setup.exe.sha256
+            build/native/gptadmin-setup.exe.build.json
+          retention-days: 1
+          compression-level: 0
+
+  windows:
+    name: Windows native installer
+    needs: windows-package
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Download this attempt's exact Windows executable
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: native-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: build/native
+      - name: Verify the transferred source, version and executable bytes
+        shell: pwsh
+        run: |
+          $metadata = Get-Content -Raw build/native/gptadmin-setup.exe.build.json | ConvertFrom-Json
+          $version = [int](Get-Content -Raw VERSION).Trim()
+          $file = Get-Item build/native/gptadmin-setup.exe
+          $digest = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLowerInvariant()
+          if ($metadata.source_commit -ne $env:GITHUB_SHA -or $metadata.build_version -ne $version) { throw 'Transferred installer differs from the tested source or VERSION' }
+          if ($metadata.version -ne "1.0.$version.0" -or $metadata.sha256 -ne $digest -or $metadata.bytes -ne $file.Length) { throw 'Transferred installer digest, size or product version is invalid' }
+          $sidecar = (Get-Content -Raw build/native/gptadmin-setup.exe.sha256).Trim()
+          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Transferred checksum sidecar is invalid' }
+      - name: Exercise the real wizard, both roles, update and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain the exact tested Windows release payload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            build/native/gptadmin-setup.exe
+            build/native/gptadmin-setup.exe.sha256
+            build/native/gptadmin-setup.exe.build.json
+          retention-days: 14
+          compression-level: 0
+      - name: Retain the real wizard screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: build/native/windows-role-choice.png
+          retention-days: 14
+
+  macos:
+    name: macOS native installer
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Prepare an isolated signing keychain for trusted release source
+        id: signing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: python3 tools/macos_signing_ci.py prepare
+      - name: Build the universal versioned application and DMG
+        shell: bash
+        env:
+          SIGNING_READY: ${{ steps.signing.outputs.ready }}
+          SIGNING_IDENTITY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          NOTARY_PROFILE: ${{ steps.signing.outputs.profile }}
+          SIGNING_KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          args=(--output "$RUNNER_TEMP/gptadmin-macos" --cache "$RUNNER_TEMP/gptadmin-python-cache"
+                --version "1.0.$version" --build "$version")
+          if [[ "$SIGNING_READY" == 'true' ]]; then
+            args+=(--release --signing-identity "$SIGNING_IDENTITY"
+                   --notary-profile "$NOTARY_PROFILE" --keychain "$SIGNING_KEYCHAIN")
+          fi
+          python3 tools/build-macos-installer.py "${args[@]}"
+      - name: Exercise the real application and bundled runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/e2e/install/macos_gui_smoke.sh "$RUNNER_TEMP/gptadmin-macos/GPT Admin.app" "$RUNNER_TEMP/gptadmin-macos/qa"
+      - name: Retain the exact tested macOS release payload or marked candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-macos-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/gptadmin-macos/*.dmg
+            ${{ runner.temp }}/gptadmin-macos/*.dmg.sha256
+            ${{ runner.temp }}/gptadmin-macos/build-result.json
+          retention-days: 14
+          compression-level: 0
+      - name: Retain native macOS UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-macos-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/gptadmin-macos/qa/*.png
+          retention-days: 14
+      - name: Remove this job's signing keychain
+        if: always() && steps.signing.outputs.directory != ''
+        env:
+          SIGNING_DIRECTORY: ${{ steps.signing.outputs.directory }}
+        run: python3 tools/macos_signing_ci.py cleanup --directory "$SIGNING_DIRECTORY"

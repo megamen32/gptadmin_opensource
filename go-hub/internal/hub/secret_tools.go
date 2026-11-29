@@ -42,7 +42,7 @@ func (s *Server) secretToolForRequest(r *http.Request, name string, args map[str
 	}
 	owner := secretOwnerFingerprint(r)
 	if owner == "" {
-		return map[string]any{"status": "failed", "error": "authenticated secret owner is required"}
+		return map[string]any{"status": "failed", "error": "authenticated secret owner is required", "next_step": secretCredentialHint}
 	}
 	switch name {
 	case "secret_request":
@@ -56,8 +56,8 @@ func (s *Server) secretToolForRequest(r *http.Request, name string, args map[str
 
 func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
 	for key := range args {
-		if key != "label" && key != "env_name" && key != "ttl_seconds" {
-			return map[string]any{"status": "failed", "error": "secret_request accepts only label, env_name and ttl_seconds"}
+		if key != "label" && key != "env_name" && key != "ttl_seconds" && key != "single_use" {
+			return map[string]any{"status": "failed", "error": "secret_request accepts only label, env_name, ttl_seconds and single_use"}
 		}
 	}
 	label := firstString(args, "label")
@@ -69,7 +69,11 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	if seconds := intFromAny(args["ttl_seconds"]); seconds != 0 {
 		ttl = time.Duration(seconds) * time.Second
 	}
-	request, token, err := s.secretStore.CreateRequest(owner, label, envName, ttl)
+	singleUse, valid := args["single_use"].(bool)
+	if _, supplied := args["single_use"]; supplied && !valid {
+		return map[string]any{"status": "failed", "error": "single_use must be a boolean"}
+	}
+	request, token, err := s.secretStore.createRequest(owner, label, envName, ttl, singleUse)
 	if err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}
 	}
@@ -126,6 +130,7 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 	}
 	env := cloneMap(mapValue(args["env"]))
 	values := make([]string, 0, len(secretEnv))
+	resolved := make(map[string]string, len(secretEnv))
 	for envName, rawRef := range secretEnv {
 		if !validSecretEnvName.MatchString(envName) {
 			return nil, nil, ErrSecretInvalidEnvironment
@@ -134,6 +139,10 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 		if !ok || strings.TrimSpace(ref) == "" {
 			return nil, nil, ErrSecretNotFound
 		}
+		if value, exists := resolved[ref]; exists {
+			env[envName] = value
+			continue
+		}
 		value, err := s.secretStore.Resolve(ref, owner)
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
@@ -141,6 +150,7 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 		if err != nil {
 			return nil, nil, err
 		}
+		resolved[ref] = value
 		env[envName] = value
 		values = append(values, value)
 	}
@@ -196,14 +206,19 @@ func redactSecretValues(value any, secrets []string) any {
 	return receiptredaction.Values(value, secrets)
 }
 
+const secretRequestRule = "Need a password, token or key from the human? Call secret_request now and give them its input_url; never ask for secrets in chat or ask the human to place keys on servers manually."
+const secretRequestExample = `secret_request({label:"Database password"})`
+const secretCredentialHint = "With authorized Hub access, use secret_request for a credential the human must supply."
+
 func secretHubTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "secret_request",
-			"description": "Create a short-lived one-time browser input link. The value must never be sent through MCP.",
+			"description": "Need a password, token or API key from the user? Call " + secretRequestExample + " and share input_url for one-time browser entry.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"label":       map[string]any{"type": "string", "minLength": 1},
 				"env_name":    map[string]any{"type": "string"},
+				"single_use":  map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
 				"ttl_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
 			}, "required": []string{"label"}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},

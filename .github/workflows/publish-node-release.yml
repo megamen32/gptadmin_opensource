@@ -91,7 +91,7 @@ jobs:
         source_changed=false
         while IFS= read -r path; do
           case "$path" in
-            VERSION|cli.py|go-hub/*|go-shellmcp/*|scripts/gptadmin_node_*.py|tools/build_node.py)
+            VERSION|cli.py|go-hub/*|go-shellmcp/*|scripts/gptadmin_node_*.py|tools/build_node.py|deploy/windows-gui/*|deploy/macos-gui/*|deploy/install_win.ps1|public/install_win.ps1|deploy/install.sh|tools/build-windows-installer.py|tools/build-macos-installer.py|tools/macos_signing_ci.py|.github/workflows/native-installers.yml)
               source_changed=true
               break
               ;;
@@ -191,6 +191,15 @@ jobs:
         merge-multiple: false
         run-id: ${{ github.event.workflow_run.id }}
         github-token: ${{ github.token }}
+    - name: Download native installers from the same exact CI attempt
+      if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        artifact-ids: ${{ steps.artifacts.outputs.desktop_ids }}
+        path: .tmp/desktop-installers
+        merge-multiple: false
+        run-id: ${{ github.event.workflow_run.id }}
+        github-token: ${{ github.token }}
     - name: Require all product and lifecycle gates before creating any release tag
       if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
       run: |
@@ -200,9 +209,11 @@ jobs:
           --source "$SOURCE_SHA" --run-id "$CI_RUN_ID" --attempt "$CI_RUN_ATTEMPT"
         python3 - "$SOURCE_SHA" "$CI_RUN_ID" "$CI_RUN_ATTEMPT" <<'PY'
         import sys
+        from pathlib import Path
         from tools.publish_full_release import verify_ci_release_artifacts
         verify_ci_release_artifacts('megamen32/gptadmin_opensource', sys.argv[1],
-                                    int(sys.argv[2]), int(sys.argv[3]))
+                                    int(sys.argv[2]), int(sys.argv[3]),
+                                    version=int(Path('VERSION').read_text().strip()))
         PY
     - name: Verify all release artifacts after the exact CI lifecycle gate
       if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
@@ -214,6 +225,7 @@ jobs:
         python3 tools/merge_release_shards.py --shards-dir .tmp/release-shards --output build --source "$SOURCE_SHA" --version "$version"
         python3 tools/verify_release_manifest.py verify --root "$GITHUB_WORKSPACE" --manifest "$GITHUB_WORKSPACE/build/manifest.json"
         python3 tools/verify_macos_release.py --build-dir build --minimum-build 1074
+        python3 tools/verify_desktop_installers.py --directory .tmp/desktop-installers --source "$SOURCE_SHA" --version "$version" --attempt "$CI_RUN_ATTEMPT"
     - name: Publish immutable Node release for this public source commit
       if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
       env:
@@ -233,6 +245,7 @@ jobs:
         set -euo pipefail
         python3 tools/publish_full_release.py \
           --directory build --node-directory .tmp/node-packages \
+          --desktop-directory .tmp/desktop-installers \
           --source "$SOURCE_SHA" --private-source "$PRIVATE_SOURCE" \
           --version "$(tr -d '[:space:]' < VERSION)" --ci-run "$CI_RUN_ID" \
           --ci-artifact-attempt "$CI_RUN_ATTEMPT"

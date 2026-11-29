@@ -189,7 +189,7 @@ func (s *Server) nodeConnectHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	member := s.nodeMemberAuth(r)
 	if member == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
 		return
 	}
 	if member.State == nodeStateDisabled {

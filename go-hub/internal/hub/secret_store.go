@@ -70,6 +70,7 @@ type SecretReference struct {
 }
 
 type persistedSecretRequest struct {
+	SingleUse        bool   `json:"single_use,omitempty"`
 	Ref              string `json:"ref"`
 	TokenHash        string `json:"token_hash"`
 	OwnerFingerprint string `json:"owner_fingerprint"`
@@ -175,6 +176,10 @@ func newSecretStore(configDir, storeDir, keyFile, stateFile string, now func() t
 
 // CreateRequest creates a caller-owned, single-use browser request.
 func (s *SecretStore) CreateRequest(ownerFingerprint, label, envName string, ttl time.Duration) (SecretIngressRequest, string, error) {
+	return s.createRequest(ownerFingerprint, label, envName, ttl, false)
+}
+
+func (s *SecretStore) createRequest(ownerFingerprint, label, envName string, ttl time.Duration, singleUse bool) (SecretIngressRequest, string, error) {
 	if strings.TrimSpace(ownerFingerprint) == "" {
 		return SecretIngressRequest{}, "", ErrSecretInvalidOwner
 	}
@@ -199,6 +204,7 @@ func (s *SecretStore) CreateRequest(ownerFingerprint, label, envName string, ttl
 	}
 	now := s.now()
 	persisted := persistedSecretRequest{
+		SingleUse:        singleUse,
 		Ref:              ref,
 		TokenHash:        hashSecretToken(rawToken),
 		OwnerFingerprint: ownerFingerprint,
@@ -266,7 +272,7 @@ func (s *SecretStore) Status(ref, ownerFingerprint string) (SecretReference, err
 	if !ok || request.OwnerFingerprint != ownerFingerprint {
 		return SecretReference{}, ErrSecretNotFound
 	}
-	if request.Status == "pending" && s.now().UnixNano() >= request.ExpiresAt {
+	if s.now().UnixNano() >= request.ExpiresAt {
 		return SecretReference{}, ErrSecretRequestExpired
 	}
 	if request.Status == "ready" {
@@ -288,16 +294,30 @@ func (s *SecretStore) Resolve(ref, ownerFingerprint string) (string, error) {
 	if !ok || request.OwnerFingerprint != ownerFingerprint {
 		return "", ErrSecretNotFound
 	}
+	if s.now().UnixNano() >= request.ExpiresAt {
+		return "", ErrSecretRequestExpired
+	}
 	if request.Status == "pending" {
-		if s.now().UnixNano() >= request.ExpiresAt {
-			return "", ErrSecretRequestExpired
-		}
 		return "", ErrSecretRequestNotReady
 	}
 	if request.Status != "ready" {
 		return "", ErrSecretNotFound
 	}
-	return s.decryptRecord(ref)
+	value, err := s.decryptRecord(ref)
+	if err != nil || !request.SingleUse {
+		return value, err
+	}
+	// Commit retirement before releasing plaintext. Concurrent resolves on this
+	// writer share the same lock, and a successor restores the committed map.
+	delete(s.requests, ref)
+	if err := s.saveStateLocked(); err != nil {
+		s.requests[ref] = request
+		return "", err
+	}
+	if err := os.Remove(s.recordPath(ref)); err != nil {
+		return "", fmt.Errorf("remove retired secret record: %w", err)
+	}
+	return value, nil
 }
 
 func (s *SecretStore) findRequestByTokenHashLocked(tokenHash string) (string, persistedSecretRequest, bool) {

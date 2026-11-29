@@ -39,6 +39,7 @@ chmod +x "$SHELLMCP_BIN"
 
 export SHELLMCP_TOKEN
 export HUB_URL="$HUB_URL"
+export GPTADMIN_INSTALL_ROLE=executor
 
 nohup "$SHELLMCP_BIN" >/tmp/shellmcp.log 2>&1 &
 

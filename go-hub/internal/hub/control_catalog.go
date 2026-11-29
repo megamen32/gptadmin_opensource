@@ -181,7 +181,7 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 			return nil
 		}(),
 		"schema":   map[string]any{"child_mcp_lifecycle": selectedToolDefinitions(controlTools("control:catalog"), "mcp_manage", "mcp_tools", "mcp_call"), "runtime_settings": schema},
-		"writable": canNodeWrite, "access": map[string]any{"read": canNodeRead, "write": canNodeWrite}, "writer": catalogWriter(canNodeWrite, []string{"control:<host>.mcp_manage action=list|config|status|upsert|remove|enable|disable|restart"}),
+		"writable": canNodeWrite, "access": map[string]any{"read": canNodeRead, "write": canNodeWrite}, "writer": catalogWriter(canNodeWrite, []string{"control:<host>.mcp_manage action=list|config|status|oauth_start|oauth_state|upsert|remove|enable|disable|restart"}),
 		"read_api":         []string{"control:<host>.mcp_manage action=list|config|status", "control:<host>.mcp_tools"},
 		"persistence":      "child MCP definitions are persisted by the ShellMCP node",
 		"restart_required": "per child MCP operation; restart is an explicit action",
@@ -194,6 +194,12 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 
 	// Guidance is public product metadata. Report live membership only for the
 	// selected Hub, using the same scope as the failover reader.
+	enroll := []any{
+		"On the managed computer: gptadmin setup --role executor --hub-url URL",
+		"On the managing Hub use exec: return await mcp.call('hub','pending',{}); match the displayed fingerprint to the device.",
+		"After explicit confirmation: approve_pending_server({server_id: ID}) with the matched ID.",
+		"discover({query: ID}); with the intended credential use exec: return await mcp.call(ID, 'shell_exec', {cmd:'hostname'}) if permitted.",
+	}
 	deployment := map[string]any{
 		"id": "deployment", "title": "Choose an installation and configure topology",
 		"writable": false,
@@ -207,10 +213,36 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 			"member":     "Join the intended writer with a device-specific grant. Routes follow the membership view.",
 		},
 		"authorization": "Map each operator to an access profile with explicit targets and tools. Plan department changes with access_profiles plan_tree, review the target changes, then use apply_tree with its revision. Verify an allowed descendant and a sibling refusal as the operator.",
-		"access_tools":  allowedCatalogTools(r, "hub", "access_profiles", "access_clients"),
-		"references":    []string{"docs/NODE_PUBLIC_AUTOUPDATE.md", "docs/NODE_PEER_ROUTING.md", "docs/ACCESS_OPERATIONS.md"},
+		"intents": map[string]any{
+			"connect_executors": append([]any{"For each of N machines, using the same managing Hub URL:"}, enroll...),
+			"add_machine":       enroll,
+			"department_heads": []any{
+				"In exec, call return await mcp.call('hub','access_profiles',ARGS) for each of the following arguments.",
+				"{action:'list'}; then for each missing group use {action:'create',id:ID,profile:{allowed_targets:[],allowed_tools:['shell_exec'],access_mode:'full',approval_mode:'bounded_autonomous'}} with the intended tools.",
+				"{action:'plan_tree',id:ROOT,groups:GROUPS}; e.g. GROUPS={company:{},sales:{parent:'company',targets:[SALES_ID]},ops:{parent:'company',targets:[OPS_ID]}}.",
+				"Review the returned target changes. After confirmation use {action:'apply_tree',id:ROOT,groups:GROUPS,etag:ETAG} with the reviewed groups and returned etag.",
+				"For an existing head connection, after review use exec: return await mcp.call('hub','access_clients',{action:'bind',id:CLIENT,profile_id:DEPT}).",
+				"With each head's department-bound credential, use exec: return await mcp.call(ID,'shell_exec',{cmd:'hostname'}); expect success on an allowed descendant and refusal on a sibling.",
+			},
+			"personal_peers": []any{
+				"Install each peer with GPTADMIN_INSTALL_ROLE=node.",
+				"On each node configure its destinations, e.g. GPTADMIN_NODE_PEERS='{\"shell:office\":\"https://office.example\"}'.",
+				"Use the destination credential to verify the direct route. Automatic membership and shared policy changes require a writer.",
+			},
+			"inspect_installation": []any{"discover({detail:'full'})", "In exec: return await mcp.call('control:hub','control_catalog',{section:'deployment'}); inspect state and missing when available."},
+		},
+		"access_tools": allowedCatalogTools(r, "hub", "access_profiles", "access_clients"),
+		"references":   []string{"docs/NODE_PUBLIC_AUTOUPDATE.md", "docs/NODE_PEER_ROUTING.md", "docs/ACCESS_OPERATIONS.md"},
 	}
-	if target == "control:hub" && canFailoverRead {
+	if (section == "" || section == "deployment") && target == "control:hub" && canFailoverRead {
+		s.mu.Lock()
+		deployment["state"] = s.meshSummaryLocked()
+		s.mu.Unlock()
+		if authorizeToolAction(r, "hub", "access_profiles", map[string]any{"action": "list"}) == nil {
+			if profiles, err := s.accessProfilesSnapshot(); err == nil && len(profiles) == 0 {
+				deployment["missing"] = []string{"No access profiles defined. For delegated access, follow department_heads using access_profiles."}
+			}
+		}
 		deployment["values"] = map[string]any{"membership_mode": membershipMode}
 	}
 	sections := []map[string]any{hubSection, nodeSection, webhooks, failoverSection, proxy, deployment}
