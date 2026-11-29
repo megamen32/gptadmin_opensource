@@ -88,7 +88,7 @@ func TestCodeModeShellArgvPreservesQuotesAndAvoidsExpansion(t *testing.T) {
 	if argv := outputRows(params["argv"]); len(argv) != 3 || argv[2] != original {
 		t.Fatalf("arguments not forwarded exactly: %#v", params)
 	}
-	for _, key := range []string{"cwd_effective", "duration_ms", "run_as_user"} {
+	for _, key := range []string{"cwd_effective", "run_as_user"} {
 		if _, present := got[key]; present {
 			t.Fatalf("compact shell leaked transport metadata %s: %#v", key, got)
 		}

@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Build the native Windows GUI bootstrapper, using the reviewed PowerShell installer."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+def find_makensis(explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    found = shutil.which("makensis")
+    if found:
+        return found
+    for name in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(name)
+        if base:
+            candidate = Path(base) / "NSIS" / "makensis.exe"
+            if candidate.is_file():
+                return str(candidate)
+    raise SystemExit("NSIS is required: install nsis on Linux or NSIS on Windows.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path("build/native/gptadmin-setup.exe"))
+    parser.add_argument("--version", default="1.0.0.0")
+    parser.add_argument("--makensis")
+    args = parser.parse_args()
+    if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", args.version) or any(int(x) > 65535 for x in args.version.split(".")):
+        parser.error("--version must contain four integers in 0..65535")
+    root = Path(__file__).resolve().parents[1]
+    output = args.output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    sources = [root / "deploy/install_win.ps1", root / "deploy/windows-gui/bridge.ps1", root / "deploy/windows-gui/setup.nsi"]
+    if (root / "public/install_win.ps1").read_bytes() != sources[0].read_bytes():
+        raise SystemExit("deploy/install_win.ps1 and public/install_win.ps1 differ; review the bootstrap before packaging.")
+    license_path = next((root / name for name in ("LICENSE", "LICENSE.md", "LICENSE.txt") if (root / name).is_file()), None)
+    if license_path is None:
+        raise SystemExit("Repository license is missing.")
+    prefix = "/" if os.name == "nt" else "-"
+    with tempfile.TemporaryDirectory(prefix="gptadmin-nsis-") as temp:
+        staging = Path(temp)
+        for source in sources[:2]:
+            # Windows PowerShell 5.1 needs a BOM for non-ASCII UI messages.
+            (staging / source.name).write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+        shutil.copyfile(license_path, staging / "LICENSE")
+        command = [find_makensis(args.makensis), prefix + "V3", prefix + "WX",
+                   prefix + "INPUTCHARSET", "UTF8",
+                   prefix + "DPRODUCT_VERSION=" + args.version,
+                   prefix + "DOUTPUT_FILE=" + str(output),
+                   prefix + "DINSTALL_SCRIPT=" + str(staging / "install_win.ps1"),
+                   prefix + "DBRIDGE_SCRIPT=" + str(staging / "bridge.ps1"),
+                   prefix + "DLICENSE_FILE=" + str(staging / "LICENSE"), str(sources[2])]
+        subprocess.run(command, check=True)
+    data = output.read_bytes()
+    if data[:2] != b"MZ":
+        raise SystemExit("Compiler did not produce a Windows executable.")
+    digest = hashlib.sha256(data).hexdigest()
+    output.with_name(output.name + ".sha256").write_text(f"{digest}  {output.name}\n", encoding="ascii")
+    revision = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=False)
+    manifest = {"format": "gptadmin.native-installer/v1", "platform": "windows", "version": args.version,
+                "source_commit": revision.stdout.strip(), "bytes": len(data), "sha256": digest,
+                "sources": {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
+                "runtime_source": "Official numeric public release selected and verified by install_win.ps1"}
+    output.with_name(output.name + ".build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({"output": str(output), "bytes": len(data), "sha256": digest}))
+
+
+if __name__ == "__main__":
+    main()

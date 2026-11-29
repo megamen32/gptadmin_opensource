@@ -54,7 +54,13 @@ type Client struct {
 	scopedBlockedUntil  time.Time
 	frozenEnv           []string
 	frozenHeaders       bool
+	oauthResolver       OAuthResolver
 }
+
+// OAuthResolver supplies a short-lived access token for one configured child.
+// It is called immediately before each remote request, so refresh and
+// auth_required remain on the child owner rather than in a proxy process.
+type OAuthResolver func(context.Context, supervisor.Agent) (string, error)
 
 type startingSession struct {
 	cancel     context.CancelFunc
@@ -109,6 +115,20 @@ func (c *Client) SetAgentValidator(validator func(supervisor.Agent) bool) {
 	c.mu.Lock()
 	c.validator = validator
 	c.mu.Unlock()
+}
+
+// SetOAuthResolver installs the owner-side token provider for OAuth-enabled
+// remote children. Existing static headers remain unchanged for all others.
+func (c *Client) SetOAuthResolver(resolver OAuthResolver) {
+	c.mu.Lock()
+	c.oauthResolver = resolver
+	c.mu.Unlock()
+}
+
+func (c *Client) OAuthResolver() OAuthResolver {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.oauthResolver
 }
 
 // Generation is the lifecycle epoch of the original configured child ref.

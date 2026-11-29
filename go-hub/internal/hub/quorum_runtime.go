@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -399,6 +400,20 @@ func (s *Server) withQuorumAdmission(next http.Handler) http.Handler {
 		case receiptCopyPath:
 			s.terminalCopyHTTP(w, r)
 			return
+		case "/mcp-relay/tools":
+			if fence := r.Header.Get(catalogIndexHeader); fence != "" {
+				index, err := strconv.ParseUint(fence, 10, 64)
+				if err != nil || !s.quorumControlOnly() || !s.quorumLocalChildSchemaRequest(r) {
+					writeJSON(w, http.StatusServiceUnavailable, readOffline)
+					return
+				}
+				// authenticateVoterRead requires the elected leader's mTLS
+				// identity and an applied authority image at or past its fence.
+				if verified, ok := s.authenticateVoterRead(w, r, index); ok {
+					s.mcpRelayTools(w, verified)
+				}
+				return
+			}
 		case ownerReadPath:
 			// This exact read authenticates against the applied voter policy.
 			// Ordinary reader slots may still name a former writer.

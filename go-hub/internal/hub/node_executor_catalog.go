@@ -27,10 +27,11 @@ type nodeExecutorDescriptor struct {
 	ConfigDigest            string `json:"catalog_config_digest,omitempty"`
 	CatalogDigest           string `json:"catalog_digest,omitempty"`
 	ProtocolState           string `json:"protocol_state,omitempty"`
+	ToolsCount              *int   `json:"tools_count,omitempty"`
 	ProcessState            string `json:"process_state,omitempty"`
 }
 
-func decodeNodeExecutorCatalog(raw json.RawMessage) ([]nodeExecutorDescriptor, error) {
+func decodeNodeExecutorCatalog(raw json.RawMessage, counts map[string]int) ([]nodeExecutorDescriptor, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -44,7 +45,14 @@ func decodeNodeExecutorCatalog(raw json.RawMessage) ([]nodeExecutorDescriptor, e
 		return nil, errors.New("executor_catalog descriptor limit exceeded")
 	}
 	seen := map[string]bool{}
-	for _, item := range items {
+	for i := range items {
+		item := &items[i]
+		if n, ok := counts[item.Ref]; ok {
+			item.ToolsCount = &n
+		}
+		if item.ToolsCount != nil && *item.ToolsCount < 0 {
+			return nil, errors.New("invalid catalog tool count")
+		}
 		if item.Ref == "" || strings.TrimSpace(item.Ref) != item.Ref || strings.ContainsAny(item.Ref, ":/\\") || seen[item.Ref] {
 			return nil, errors.New("invalid or duplicate executor catalog ref")
 		}
@@ -68,10 +76,15 @@ func nodeExecutorCatalogMaps(items []nodeExecutorDescriptor) []any {
 		raw, _ := json.Marshal(item)
 		descriptor := map[string]any{}
 		_ = json.Unmarshal(raw, &descriptor)
+		delete(descriptor, "tools_count")
 		delete(descriptor, "protocol_state")
 		delete(descriptor, "process_state")
 		if item.ProtocolState != "" || item.ProcessState != "" {
-			descriptor["health"] = map[string]any{"protocol": map[string]any{"state": item.ProtocolState}, "process": map[string]any{"state": item.ProcessState}}
+			protocol := map[string]any{"state": item.ProtocolState}
+			if item.ToolsCount != nil && item.ProtocolState == "ready" {
+				protocol["tools_count"] = *item.ToolsCount
+			}
+			descriptor["health"] = map[string]any{"protocol": protocol, "process": map[string]any{"state": item.ProcessState}}
 		}
 		out = append(out, descriptor)
 	}
@@ -80,7 +93,7 @@ func nodeExecutorCatalogMaps(items []nodeExecutorDescriptor) []any {
 
 // Only the in-process installed executor can supply the member's catalog.
 // Missing metadata means not initialized, never an authoritative empty list.
-func (s *Server) localNodeExecutorCatalog() (json.RawMessage, error) {
+func (s *Server) localNodeExecutorCatalog() (json.RawMessage, map[string]int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var parent *Agent
@@ -90,25 +103,30 @@ func (s *Server) localNodeExecutorCatalog() (json.RawMessage, error) {
 			continue
 		}
 		if parent != nil {
-			return nil, errors.New("multiple local executor catalogs")
+			return nil, nil, errors.New("multiple local executor catalogs")
 		}
 		parent = candidate
 	}
 	if parent == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	raw, present := parent.Meta["mcp_agents"]
 	if !present {
-		return nil, nil
+		return nil, nil, nil
 	}
 	descriptors := sliceValue(raw)
 	if len(descriptors) > nodeExecutorCatalogLimit {
-		return nil, errors.New("executor catalog descriptor limit exceeded")
+		return nil, nil, errors.New("executor catalog descriptor limit exceeded")
 	}
 	items := make([]nodeExecutorDescriptor, 0, len(descriptors))
+	counts := make(map[string]int)
 	for _, value := range descriptors {
 		m := mapValue(value)
 		health := mapValue(m["health"])
+		protocol := mapValue(health["protocol"])
+		if protocol["tools_count"] != nil && firstString(protocol, "state") == "ready" {
+			counts[firstString(m, "ref")] = intFromAny(protocol["tools_count"])
+		}
 		items = append(items, nodeExecutorDescriptor{
 			Ref: firstString(m, "ref"), Name: firstString(m, "name"), Transport: firstString(m, "transport"), Enabled: truthyAny(m["enabled"]),
 			OwnerProfileID: firstString(m, "owner_profile_id"), ConnectionMode: firstString(m, "connection_mode"),
@@ -120,15 +138,15 @@ func (s *Server) localNodeExecutorCatalog() (json.RawMessage, error) {
 	}
 	encoded, err := json.Marshal(items)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err = decodeNodeExecutorCatalog(encoded); err != nil {
-		return nil, err
+	if _, err = decodeNodeExecutorCatalog(encoded, counts); err != nil {
+		return nil, nil, err
 	}
 	if len(encoded) > nodeHeartbeatBodyLimit-2048 {
-		return nil, errors.New("executor catalog byte limit exceeded")
+		return nil, nil, errors.New("executor catalog byte limit exceeded")
 	}
-	return encoded, nil
+	return encoded, counts, nil
 }
 
 // Lock order matches registry readers: registry first, then membership.

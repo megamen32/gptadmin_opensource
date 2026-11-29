@@ -92,7 +92,7 @@ func (s *Server) browserMCPAliasesLocked() []Agent {
 		status := owner.Status
 		health := mapValue(descriptor["health"])
 		protocol := mapValue(health["protocol"])
-		if firstString(protocol, "state") == "failed" {
+		if firstString(protocol, "state") == "failed" || firstString(protocol, "state") == "auth_required" {
 			status = "failed"
 		}
 		name := strings.TrimSpace(rule.Name)

@@ -120,6 +120,37 @@ def test_fresh_role_and_legacy_component_selection(monkeypatch, flags, existing,
     assert cli.selected_install_role(Namespace(**flags), existing) == role
 
 
+@pytest.mark.parametrize(('flags', 'existing', 'role'), [
+    ({'shellmcp': True}, {}, 'executor'),
+    ({'no_hub': True}, {}, 'executor'),
+    ({'legacy_split': True}, {}, 'legacy-split'),
+])
+def test_install_role_matrix_covers_executor_and_explicit_legacy_split(monkeypatch, flags, existing, role):
+    from argparse import Namespace
+    monkeypatch.delenv('GPTADMIN_INSTALL_ROLE', raising=False)
+    assert cli.selected_install_role(Namespace(**flags), existing) == role
+
+
+def test_install_menu_has_only_unified_node_and_executor_choices() -> None:
+    source = inspect.getsource(cli.setup_interactive)
+    assert '1) Node' in source
+    assert '2) Executor only' in source
+    assert 'gptadmin_hub и ShellMCP agent' not in source
+
+
+def test_new_executor_rejects_admin_password_with_device_approval_replacement(capsys) -> None:
+    from argparse import Namespace
+    with pytest.raises(SystemExit):
+        cli._reject_new_executor_admin_password(Namespace(admin_password='secret'), {})
+    assert 'approve the device fingerprint' in capsys.readouterr().err.lower()
+
+
+def test_executor_completion_mentions_device_fingerprint_and_hub() -> None:
+    source = inspect.getsource(cli.setup_interactive)
+    assert 'approve device' in source
+    assert 'fingerprint' in source
+
+
 def test_persisted_role_cannot_be_changed_by_install_environment(monkeypatch):
     from argparse import Namespace
     monkeypatch.setenv('GPTADMIN_INSTALL_ROLE', 'node')

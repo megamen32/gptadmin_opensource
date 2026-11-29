@@ -1,0 +1,56 @@
+name: Native desktop installer acceptance
+
+'on':
+  push:
+    branches:
+      - 'qa/native-installers-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows wizard and installation
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install the packaging compiler
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS was not installed' }
+          & $compiler /VERSION
+      - name: Build the GUI installer from this source
+        shell: pwsh
+        run: |
+          python tools/build-windows-installer.py --output build/native/gptadmin-setup.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise the real wizard, both roles, update and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the exact tested installer and evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-installer
+          if-no-files-found: error
+          path: |
+            build/native/gptadmin-setup.exe
+            build/native/gptadmin-setup.exe.sha256
+            build/native/gptadmin-setup.exe.build.json
+            build/native/windows-role-choice.png
+          retention-days: 14

@@ -9,9 +9,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const catalogIndexHeader = "X-GPTAdmin-Catalog-Index"
 
 const nodePeerHopHeader = "X-Gptadmin-Node-Hop"
 
@@ -445,18 +448,33 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	defer releaseSubmission()
+	// A physical voter can retain an earlier writer's ordinary reader slot.
+	// Send catalog reads to its enrolled private listener with a Raft fence.
+	var catalogPeer string
+	if endpoint == "/mcp-relay/tools" && s.quorumControlOnly() && s.quorumNode != nil && s.quorumPrivateTLS != nil {
+		s.mu.Lock()
+		owner, err := s.executorEnrollmentLocked(target)
+		s.mu.Unlock()
+		if err != nil {
+			fail(http.StatusServiceUnavailable, err.Error(), false)
+			return true
+		}
+		if owner != nil && owner.voter {
+			catalogPeer = owner.NodeID
+		}
+	}
 	// The live outbound connection wins over the advertised-origin dial:
 	// it reaches members behind NAT or with unreachable origins. A frame
 	// that was actually written is never retried over HTTP — the call may
 	// already have executed at the owner.
-	if s.forwardOverNodeConn(w, r, target, origin, body, endpoint, readingJob) {
+	if catalogPeer == "" && s.forwardOverNodeConn(w, r, target, origin, body, endpoint, readingJob) {
 		return true
 	}
 	if route.OutboundWS && !readingJob && endpoint != "/mcp-relay/tools" {
 		fail(http.StatusServiceUnavailable, "executor WebSocket is reconnecting", false)
 		return true
 	}
-	if !routed {
+	if !routed && catalogPeer == "" {
 		return false
 	}
 	failure := func(detail string) {
@@ -496,6 +514,27 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 	client := s.nodePeerClient
 	if route.ConnectTo != "" {
 		client = pinned
+	}
+	if catalogPeer != "" {
+		if err := s.quorumNode.VerifyLeader(r.Context()); err != nil {
+			fail(http.StatusServiceUnavailable, "catalog leader verification failed", false)
+			return true
+		}
+		peer := s.quorumPrivateTLS.peers[catalogPeer]
+		privateURL, err := url.Parse(strings.TrimRight(peer.InternalHubURL, "/") + endpoint)
+		if err != nil {
+			fail(http.StatusServiceUnavailable, "invalid private catalog route", false)
+			return true
+		}
+		transport, err := s.quorumPrivateTLS.transport(catalogPeer)
+		if err != nil {
+			fail(http.StatusServiceUnavailable, "private catalog identity unavailable", false)
+			return true
+		}
+		defer transport.CloseIdleConnections()
+		upstream.URL, upstream.Host = privateURL, privateURL.Host
+		upstream.Header.Set(catalogIndexHeader, strconv.FormatUint(s.quorumNode.ExternalAppliedIndex(), 10))
+		client = &http.Client{Transport: transport, Timeout: s.nodePeerClient.Timeout, CheckRedirect: refuseNodeRedirect}
 	}
 	response, err := client.Do(upstream)
 	if err != nil {

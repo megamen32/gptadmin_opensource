@@ -60,6 +60,24 @@ func (s *Server) RegisterLocalExecutor(name string, identity map[string]string, 
 	return nil
 }
 
+// UpdateLocalChildCatalog retains the embedded executor's own descriptors when
+// quorum admission forwards its HTTP heartbeat to another node.
+func (s *Server) UpdateLocalChildCatalog(name string, children []map[string]any) {
+	id := "shell:" + name
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	parent := s.agents[id]
+	if parent == nil || s.localExecutors[id] == nil || !truthy(parent.Meta["approved"]) {
+		return
+	}
+	items := make([]any, len(children))
+	for i, child := range children {
+		items[i] = child
+	}
+	parent.Meta = cloneMap(parent.Meta)
+	parent.Meta["mcp_agents"] = items
+}
+
 func (s *Server) localExecutorMatchesLocked(id string, identity map[string]string) bool {
 	for key, value := range s.localExecutors[id] {
 		if identity[key] != value {

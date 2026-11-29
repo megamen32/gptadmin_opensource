@@ -57,7 +57,10 @@ func TestRootModernDiscoverUsesAuthenticatedProfileInstructions(t *testing.T) {
 				AllowedTargets: []string{"hub"}, AllowedTools: []string{"search"},
 			})
 			got := rootMCPResultForContractTest(t, s, r, "server/discover", map[string]any{})
-			text := firstString(got, "instructions")
+			if got["instructions"] != agentMap {
+				t.Fatal("root discovery omitted onboarding")
+			}
+			text := s.startupInstructionsTextForRequest(r)
 			if !strings.Contains(text, tc.want) || strings.Contains(text, tc.absent) {
 				t.Fatalf("modern discover instructions=%q, want marker %q and no cross-profile marker %q", text, tc.want, tc.absent)
 			}
@@ -73,13 +76,13 @@ func TestRootModernDiscoverUsesAuthenticatedProfileInstructions(t *testing.T) {
 		AllowedTargets: []string{"hub"}, AllowedTools: []string{"search"},
 	})
 	legacy := rootMCPResultForContractTest(t, s, legacyRequest, "initialize", map[string]any{"protocolVersion": "2025-11-25"})
-	if !strings.Contains(firstString(legacy, "instructions"), "QA marker profile beta") {
+	if legacy["instructions"] != agentMap || s.hasInstructionReceipt(legacyRequest) {
 		t.Fatalf("legacy initialize profile instructions=%v", legacy)
 	}
 
 	unbound := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	defaultResult := rootMCPResultForContractTest(t, s, unbound, "server/discover", map[string]any{})
-	if !strings.Contains(firstString(defaultResult, "instructions"), "Fixture instructions version one") ||
+	if defaultResult["instructions"] != agentMap ||
 		strings.Contains(firstString(defaultResult, "instructions"), "QA marker profile") {
 		t.Fatalf("unbound request did not receive only default instructions: %v", defaultResult)
 	}
