@@ -7,11 +7,17 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import hashlib
 from pathlib import Path
 import re
 import subprocess
 import time
 from typing import Callable
+
+try:
+    from . import verify_desktop_installers as desktop
+except ImportError:
+    import verify_desktop_installers as desktop
 
 PUBLIC_REPOSITORY = "megamen32/gptadmin_opensource"
 WORKFLOW_PATH = ".github/workflows/public-ci.yml"
@@ -43,6 +49,8 @@ class Identity:
         return {
             **{f"gptadmin-node-{pair}{suffix}": "node" for pair in NODE_PAIRS},
             **{f"gptadmin-full-{pair}{suffix}": "full" for pair in FULL_PAIRS},
+            **{f"native-{platform}-{self.source}-attempt-{self.attempt}": "desktop"
+               for platform in ("windows", "macos")},
         }
 
 
@@ -56,7 +64,16 @@ def github_get(path: str, timeout: float) -> dict:
     return value
 
 
-def verify_completed_release(identity: Identity, version: int, *, fetch: Callable = github_get) -> None:
+def github_asset_bytes(path: str, timeout: float) -> bytes:
+    """Download one exact release asset through the authenticated read-only API."""
+    result = subprocess.run(["gh", "api", "--method", "GET", path,
+                             "-H", "Accept: application/octet-stream"],
+                            check=True, capture_output=True, timeout=timeout)
+    return result.stdout
+
+
+def verify_completed_release(identity: Identity, version: int, *, fetch: Callable = github_get,
+                             fetch_asset: Callable = github_asset_bytes) -> None:
     """Reconcile an exact already published pair using bounded GETs only."""
     if type(version) is not int or version <= 0:
         raise ValueError("version must be a positive integer")
@@ -83,15 +100,14 @@ def verify_completed_release(identity: Identity, version: int, *, fetch: Callabl
                 or not isinstance(release.get("published_at"), str) or not release["published_at"]):
             raise ValueError("existing release is not published for this exact source")
         ref = responses[f"git/ref/tags/{tag}"]
-        # Both publishers create lightweight immutable tags.
         obj = ref.get("object") or {}
         if (ref.get("ref") != f"refs/tags/{tag}" or obj.get("type") != "commit"
                 or obj.get("sha") != identity.source):
             raise ValueError("existing release tag does not bind this exact source")
         assets = release.get("assets")
-        if (not isinstance(assets, list) or len(assets) != len(expected)
-                or not all(isinstance(asset, dict) for asset in assets)
-                or {asset.get("name") for asset in assets} != expected):
+        if (not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets)
+                or any(not isinstance(asset.get("name"), str) for asset in assets)
+                or len({asset["name"] for asset in assets}) != len(assets)):
             raise ValueError("existing release asset set is incomplete or duplicated")
         for asset in assets:
             if (type(asset.get("id")) is not int or asset["id"] <= 0
@@ -100,6 +116,25 @@ def verify_completed_release(identity: Identity, version: int, *, fetch: Callabl
                     or not isinstance(asset.get("digest"), str)
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"])):
                 raise ValueError("existing release asset metadata is incomplete")
+        remote = {asset["name"]: asset for asset in assets}
+        if tag == full_tag and version >= desktop.MIN_DESKTOP_VERSION:
+            manifest_asset = remote.get("desktop-installers.json")
+            if manifest_asset is None or manifest_asset["size"] > desktop.MAX_MANIFEST_BYTES:
+                raise ValueError("existing release is missing its bounded desktop manifest")
+            data = fetch_asset(prefix + f"releases/assets/{manifest_asset['id']}", 30)
+            if (not isinstance(data, bytes) or len(data) != manifest_asset["size"]
+                    or "sha256:" + hashlib.sha256(data).hexdigest() != manifest_asset["digest"]):
+                raise ValueError("downloaded desktop manifest digest or size differs from GitHub")
+            # An earlier successful attempt may already have published this immutable
+            # source. Reconciliation never substitutes its artifacts into a new publish.
+            files = desktop.validate_manifest(desktop.parse_json(data), identity.source, version)
+            expected |= {"desktop-installers.json"} | {item["file"] for item in files}
+            for item in files:
+                asset = remote.get(item["file"])
+                if asset is None or asset["size"] != item["bytes"] or asset["digest"] != "sha256:" + item["sha256"]:
+                    raise ValueError("published desktop asset differs from its verified manifest")
+        if set(remote) != expected:
+            raise ValueError("existing release asset set is incomplete or duplicated")
 
 
 def validate_run(run: dict, identity: Identity) -> None:
@@ -156,7 +191,7 @@ def validate_artifacts(artifacts: list[dict], identity: Identity, now: float) ->
     if set(selected) != set(expected):
         return None
     return {kind + "_ids": ",".join(str(selected[name]) for name in sorted(expected)
-                                   if expected[name] == kind) for kind in ("node", "full")}
+                                   if expected[name] == kind) for kind in ("node", "full", "desktop")}
 
 
 def wait_for(identity: Identity, mode: str, *, fetch: Callable = github_get,

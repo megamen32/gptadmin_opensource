@@ -246,18 +246,6 @@ func (s *Server) rememberInstructionReceipt(r *http.Request, set InstructionSet)
 	s.instructionReceipts[key] = instructionReceipt{digest: instructionSetDigest(set), expires: now.Add(instructionReceiptTTL)}
 }
 
-// noteInstructionsDelivered records a delivery made through the protocol
-// channel (initialize / server/discover instructions), not through a tool.
-func (s *Server) noteInstructionsDelivered(r *http.Request) {
-	if !s.cfg.InstructionContextRequired || !s.cfg.InstructionSessionReceipts {
-		return
-	}
-	set, _, err := s.instructionDocument(r)
-	if err != nil {
-		return
-	}
-	s.rememberInstructionReceipt(r, set)
-}
 func (s *Server) hasInstructionReceipt(r *http.Request) bool {
 	if !s.cfg.InstructionSessionReceipts {
 		return false
@@ -410,6 +398,9 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 	if ref != "" && out["operation_id"] == ref {
 		delete(out, "operation_id")
 	}
+	if name == "schema" && firstString(args, "target") == "hub" && fullDetailRequested(args["detail"]) {
+		out["instructions"] = s.startupInstructionsTextForRequest(r)
+	}
 	if !s.cfg.InstructionContextRequired {
 		return out
 	}
@@ -419,6 +410,12 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 	}
 	token := instructionToken(r)
 	if !s.validInstructionContext(r) {
+		if name == "discover" && firstString(args, "query") != "" {
+			out["instructions_status"] = "available"
+			out["instruction_version"] = set.Version
+			out["instructions_uri"] = startupInstructionsResourceURI
+			return out
+		}
 		token, err = s.issueInstructionContext(r, set)
 		if err != nil {
 			return s.instructionFailure(r)

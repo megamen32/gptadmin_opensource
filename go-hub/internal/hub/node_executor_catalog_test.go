@@ -126,16 +126,19 @@ func TestLocalExecutorCatalogSanitizedAndUnchanged(t *testing.T) {
 	s.agents["shell:writer"].Meta["mcp_agents"] = []any{map[string]any{
 		"ref": "Vibe", "name": "Vibe Chrome", "enabled": true, "transport": "streamable-http",
 		"url": "https://secret", "headers": map[string]any{"Authorization": "secret"}, "env": map[string]any{"SECRET": "secret"},
-		"catalog_digest": "digest", "health": map[string]any{"protocol": map[string]any{"state": "ready", "error": "secret"}},
+		"catalog_digest": "digest", "health": map[string]any{"protocol": map[string]any{"state": "ready", "tools_count": 84, "error": "secret"}},
 	}}
-	raw, err := s.localNodeExecutorCatalog()
+	raw, counts, err := s.localNodeExecutorCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "https") {
 		t.Fatalf("unsanitized: %s", raw)
 	}
-	items, err := decodeNodeExecutorCatalog(raw)
+	if strings.Contains(string(raw), "tools_count") {
+		t.Fatal("legacy heartbeat contains new descriptor field")
+	}
+	items, err := decodeNodeExecutorCatalog(raw, counts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +148,10 @@ func TestLocalExecutorCatalogSanitizedAndUnchanged(t *testing.T) {
 	changed, err := s.applyNodeExecutorCatalog(member, items)
 	if err != nil || !changed {
 		t.Fatalf("first %v %v", changed, err)
+	}
+	childHealth := mapValue(mapValue(sliceValue(s.agents["shell:peer"].Meta["mcp_agents"])[0])["health"])
+	if got := intFromAny(mapValue(childHealth["protocol"])["tools_count"]); got != 84 {
+		t.Fatalf("remote catalog count=%d want 84", got)
 	}
 	changed, err = s.applyNodeExecutorCatalog(member, items)
 	if err != nil || changed {

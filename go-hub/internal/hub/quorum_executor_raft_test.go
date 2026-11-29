@@ -191,6 +191,17 @@ func TestQuorumFollowerExecutorAuthenticatedForwarding(t *testing.T) {
 	}
 	follower.quorumNode = nodes[1]
 	follower.quorumPrivateTLS = tlsPeers[1]
+	// A stale ordinary auth slot cannot authorize a catalog request carrying
+	// a voter read fence. Only a verified leader can supply that fence.
+	t.Run("follower rejects unverified catalog read fence", func(t *testing.T) {
+		req := httptest.NewRequest("POST", "/mcp-relay/tools", strings.NewReader(`{"target":"mcp:shell:haos:fixture"}`))
+		req.Header.Set("X-GPTAdmin-Catalog-Index", "1")
+		rec := httptest.NewRecorder()
+		follower.withQuorumAdmission(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })).ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("unverified catalog fence returned %d", rec.Code)
+		}
+	})
 	check := func(method, path, body, token, forged string) int {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		if method == http.MethodGet {

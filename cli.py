@@ -16,6 +16,7 @@ import hashlib
 import json
 import subprocess
 import shutil
+import shlex
 import socket
 import re
 import secrets
@@ -1061,6 +1062,26 @@ def install_component_from_pkg(pkg_tgz: Path, component: str):
 # ===== Service management =====
 
 if IS_MACOS:
+    def _autoupdate_wrapper_source() -> str:
+        # launchd does not inherit the installer's PATH. Retain the exact
+        # interpreter and CLI target, including a bundled user-local Python.
+        quote = lambda value: shlex.quote(str(value))
+        python = Path(sys.executable).resolve()
+        return (
+            '#!/bin/sh\n'
+            f'set -a; [ -f {quote(ENV_FILE)} ] && . {quote(ENV_FILE)}; set +a\n'
+            f'export GPTADMIN_INSTALL_MODE={quote(INSTALL_SCOPE)}\n'
+            f'export GPTADMIN_USER_HOME={quote(USER_HOME)}\n'
+            f'export GPTADMIN_HOME={quote(INSTALL_DIR)}\n'
+            f'export GPTADMIN_CONFIG_DIR={quote(ETC_DIR)}\n'
+            f'export GPTADMIN_CLI_PATH={quote(CLI_PATH)}\n'
+            f'export PATH={quote(python.parent)}:"$PATH"\n'
+            'unset PYTHONHOME PYTHONPATH\n'
+            'export PYTHONNOUSERSITE=1\n'
+            'if [ -f /etc/ssl/cert.pem ] && [ -z "${SSL_CERT_FILE:-}" ]; then export SSL_CERT_FILE=/etc/ssl/cert.pem; fi\n'
+            f'exec {quote(python)} {quote(CLI_PATH)} --{INSTALL_SCOPE} update --auto\n'
+        )
+
     def _plist_path(label: str) -> Path:
         return SERVICES_DIR / f'{label}.plist'
 
@@ -1353,11 +1374,7 @@ if IS_MACOS:
         BIN_DIR.mkdir(parents=True, exist_ok=True)
         SERVICES_DIR.mkdir(parents=True, exist_ok=True)
         wrapper = BIN_DIR / 'run_auto_update.sh'
-        wrapper.write_text(
-            f'#!/bin/sh\n'
-            f'set -a; [ -f {ENV_FILE} ] && . {ENV_FILE}; set +a\n'
-            f'exec {CLI_PATH} --{INSTALL_SCOPE} update --auto\n'
-        )
+        wrapper.write_text(_autoupdate_wrapper_source())
         os.chmod(wrapper, 0o755)
         # Always present, oneshot-style: RunAtLoad/KeepAlive are false so the
         # job does nothing on its own. StartInterval is omitted entirely so we
@@ -1385,11 +1402,7 @@ if IS_MACOS:
         BIN_DIR.mkdir(parents=True, exist_ok=True)
         SERVICES_DIR.mkdir(parents=True, exist_ok=True)
         wrapper = BIN_DIR / 'run_auto_update.sh'
-        wrapper.write_text(
-            f'#!/bin/sh\n'
-            f'set -a; [ -f {ENV_FILE} ] && . {ENV_FILE}; set +a\n'
-            f'exec {CLI_PATH} --{INSTALL_SCOPE} update --auto\n'
-        )
+        wrapper.write_text(_autoupdate_wrapper_source())
         os.chmod(wrapper, 0o755)
         # Rewrite the plist WITH StartInterval so launchd schedules the
         # periodic trigger, then (re)load via the existing helper. The job
@@ -2654,6 +2667,10 @@ def selected_install_role(args, env):
     shell = bool(getattr(args, 'shellmcp', False))
     no_hub = bool(getattr(args, 'no_hub', False))
     no_shell = bool(getattr(args, 'no_shellmcp', False))
+    if getattr(args, 'legacy_split', False):
+        if role or any((hub, shell, no_hub, no_shell)):
+            die('--legacy-split cannot be combined with a role or component flag')
+        return 'legacy-split'
     if (role == 'node' and (shell or no_hub)) or (role == 'executor' and (hub or no_shell)):
         die('The selected component flags conflict with the installed or requested role')
     if role:
@@ -2663,6 +2680,13 @@ def selected_install_role(args, env):
     if shell or no_hub:
         return 'executor' if not hub and not no_shell else ''
     return '' if hub or no_shell else 'node'
+
+
+def _reject_new_executor_admin_password(args, env):
+    password = getattr(args, 'admin_password', None) or os.environ.get('GPTADMIN_MCP_RELAY_ENROLLMENT_PASSWORD')
+    existing_install = bool(env.get('GPTADMIN_INSTALL_ROLE') or 'INSTALL_HUB' in env or 'INSTALL_SHELLMCP' in env)
+    if password and not existing_install:
+        die('Admin password enrollment is not supported for a new executor. Approve the device fingerprint on the managing Hub, or pass a one-time scoped device grant via --mcp-relay-token.')
 
 
 def setup_interactive(args):
@@ -2676,7 +2700,11 @@ def setup_interactive(args):
     print(f'Install mode: {INSTALL_SCOPE}  install_dir={INSTALL_DIR}  config_dir={ETC_DIR}')
     env = env_read()
     role = selected_install_role(args, env)
-    if role:
+    if role == 'legacy-split':
+        print('Migration layout: legacy split Hub + ShellMCP is enabled explicitly.')
+        install_hub = True
+        install_shellmcp = True
+    elif role:
         install_hub = role == 'node'
         install_shellmcp = role == 'executor'
         env['GPTADMIN_INSTALL_ROLE'] = role
@@ -2686,8 +2714,13 @@ def setup_interactive(args):
         no_hub = bool(getattr(args, 'no_hub', False))
         no_shell = bool(getattr(args, 'no_shellmcp', False))
         if not wants_hub and not wants_shell:
-            wants_hub = env.get('INSTALL_HUB', 'true') == 'true'
-            wants_shell = env.get('INSTALL_SHELLMCP', 'true') == 'true'
+            if 'INSTALL_HUB' in env or 'INSTALL_SHELLMCP' in env:
+                wants_hub = env.get('INSTALL_HUB', 'false') == 'true'
+                wants_shell = env.get('INSTALL_SHELLMCP', 'false') == 'true'
+                print('Сохранённая legacy-конфигурация обновляется прежним способом. Для новой установки используйте Node или Executor.')
+            else:
+                wants_hub = True
+                wants_shell = False
         install_hub = wants_hub and not no_hub
         install_shellmcp = wants_shell and not no_shell
         if not install_hub and not install_shellmcp:
@@ -2695,12 +2728,12 @@ def setup_interactive(args):
         print(f'Non-interactive install: hub={install_hub} shellmcp={install_shellmcp}')
     else:
         print('Что устанавливать?')
-        print('  1) gptadmin_hub и ShellMCP agent')
-        print('  2) только gptadmin_hub')
-        print('  3) только ShellMCP agent')
+        print('  1) Node (единый GPTAdmin Node)')
+        print('  2) Executor only (ShellMCP под управлением существующего Hub)')
+        print('  Для миграции старой схемы используйте --legacy-split.')
         ch = ask('Ваш выбор', '1')
-        install_hub = ch in ('1', '2')
-        install_shellmcp = ch in ('1', '3')
+        install_hub = ch == '1'
+        install_shellmcp = ch == '2'
 
     install_grepmesh = _grepmesh_enabled_from_args(args, env, install_shellmcp or role == 'node')
     env['GREPMESH_ENABLE'] = 'true' if install_grepmesh else 'false'
@@ -2803,6 +2836,7 @@ def setup_interactive(args):
             die('unknown tunnel mode. Use: frp, manual, cloudflare, none')
     else:
         print('\nУстановка только ShellMCP agent.')
+        _reject_new_executor_admin_password(args, env)
         url = getattr(args, 'hub_url', None) if silent else ask('Введите HUB_URL (публичный HTTPS адрес вашего хаба, например, https://gptadmin.example.com)')
         ensure_https(url)
         env['FRP_ENABLE'] = 'false'
@@ -2813,6 +2847,7 @@ def setup_interactive(args):
             _remove_known_legacy_standalone_token(_known_standalone_admin_credentials(env))
             _prepare_standalone_credentials(env, enrollment_token=relay_token)
         elif enrollment_password:
+            print('Legacy update: using the existing administrator enrollment path. New executors must use device approval or --mcp-relay-token.')
             _remove_known_legacy_standalone_token(_known_standalone_admin_credentials(env, enrollment_password))
             _prepare_standalone_credentials(env, admin_password=enrollment_password)
         elif not silent:
@@ -2992,6 +3027,10 @@ def setup_interactive(args):
         print(f"HUB_URL для ShellMCP: {env.get('HUB_URL', '—')}")
     if install_shellmcp:
         print('ShellMCP agent установлен.')
+        if not install_hub:
+            identity = _normalize_local_shell_identity(_load_local_shellmcp_identity(env_read(), timeout_s=30))
+            fingerprint = identity.get('fingerprint') or identity.get('server_id') or 'созданный fingerprint'
+            print(f'Следующий шаг: approve device {fingerprint} on {env.get("HUB_URL", "указанном Hub")}.')
 
     installed = [n for n, p in [
         ('gptadmin-hub' if not IS_MACOS else SVC_HUB_LABEL, UNIT_PATH_HUB),
@@ -8208,8 +8247,9 @@ def main():
     ap_setup.add_argument('--no-grepmesh', dest='no_grepmesh', action='store_true', help='Opt out of bundled GrepMesh companion')
     ap_setup.add_argument('--tunnel', choices=['frp', 'manual', 'cloudflare', 'none'], help='Public hub tunnel mode; --silent defaults to frp')
     ap_setup.add_argument('--hub-url', help='Existing public hub URL for manual tunnel or shell-only install')
-    ap_setup.add_argument('--admin-password', help='One-time administrator password for secure shell-only MCP relay enrollment')
-    ap_setup.add_argument('--mcp-relay-token', help='Legacy migration credential for an existing Hub; new installs use --admin-password')
+    ap_setup.add_argument('--admin-password', help='Deprecated for new executors. Approve the device fingerprint or use --mcp-relay-token.')
+    ap_setup.add_argument('--mcp-relay-token', help='One-time scoped device grant for executor enrollment')
+    ap_setup.add_argument('--legacy-split', action='store_true', help='Explicit migration layout with separate Hub and ShellMCP')
     ap_setup.add_argument('--hub-port', help='Local hub port; default 9001')
     ap_setup.add_argument('--shell-transport', choices=['polling', 'webhook', 'websocket'], default='polling', help='Internal hub↔ShellMCP transport; default polling')
     ap_setup.add_argument('--shell-heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')

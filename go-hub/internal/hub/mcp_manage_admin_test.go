@@ -28,6 +28,24 @@ func TestExtractMCPManageAgentsFromStructuredResult(t *testing.T) {
 	}
 }
 
+func TestExtractMCPManageOAuthFromStructuredResult(t *testing.T) {
+	raw := map[string]any{
+		"status": "completed",
+		"response": map[string]any{
+			"structuredContent": map[string]any{
+				"oauth": map[string]any{
+					"authorization_url": "https://issuer.example/authorize?state=opaque",
+					"state":             "opaque",
+				},
+			},
+		},
+	}
+	got, err := extractMCPManageOAuth(raw)
+	if err != nil || firstString(got, "authorization_url") == "" || firstString(got, "state") != "opaque" {
+		t.Fatalf("extractMCPManageOAuth() = %#v, %v", got, err)
+	}
+}
+
 func TestExtractMCPManageAgentsFromJSONTextAndConfirmedEmpty(t *testing.T) {
 	textResult := map[string]any{"response": map[string]any{"content": []any{
 		map[string]any{"type": "text", "text": `{"agents":[{"ref":"remote","enabled":false}]}`},
@@ -196,5 +214,15 @@ func TestAdminMCPManageRouterReturnsHubRegistryUnderAdminSession(t *testing.T) {
 	}
 	if _, present := byID["file:fixture-node"]; present {
 		t.Fatalf("paired file surface was listed as an installed MCP: %#v", byID["file:fixture-node"])
+	}
+}
+
+func TestNodeMCPConfiguredStatusAuthorizationRequired(t *testing.T) {
+	item := map[string]any{"health": map[string]any{"protocol": map[string]any{"state": "auth_required"}, "process": map[string]any{"state": "remote"}}}
+	if got := nodeMCPConfiguredStatus(item, true); got != "auth_required" {
+		t.Fatalf("status=%s", got)
+	}
+	if got := nodeMCPConfiguredStatus(item, false); got != "disabled" {
+		t.Fatalf("status=%s", got)
 	}
 }

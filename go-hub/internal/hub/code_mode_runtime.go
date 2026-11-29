@@ -55,6 +55,7 @@ const (
 
 // codeModeLimits is the resolved, clamped budget for one run.
 type codeModeLimits struct {
+	query    string
 	timeout  time.Duration
 	maxCalls int
 	heap     int
@@ -63,10 +64,18 @@ type codeModeLimits struct {
 
 func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
 	limits := codeModeLimits{
+		query:    firstString(args, "context"),
 		timeout:  codeModeDefaultTimeout,
 		maxCalls: codeModeDefaultMaxCalls,
 		heap:     codeModeDefaultHeapBytes,
 		maxOut:   codeModeDefaultOutBytes,
+	}
+	if q, present := args["query"]; present {
+		query, ok := q.(string)
+		if !ok {
+			return limits, errors.New("query must be a string")
+		}
+		limits.query = query
 	}
 	if raw, ok := args["timeout_ms"]; ok && raw != nil {
 		ms := intFromAny(raw)
@@ -131,6 +140,9 @@ type codeModeError struct {
 func (e *codeModeError) Error() string { return e.detail }
 
 func codeModeFailure(code, detail string) *codeModeError {
+	if code == "timeout" {
+		detail += ". Inspect returned job/task receipts before retrying. Narrow the search to one host or start a supported long call as a task."
+	}
 	return &codeModeError{code: code, detail: detail}
 }
 
@@ -286,7 +298,7 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		// honest about the operations that already executed.
 		return nil, bridge.annotate(&codeModeError{code: "output_too_large", detail: fmt.Sprintf("the serialized result and logs use %d bytes; limit is %d. A read-only run cannot store the result", len(encoded)+len(logsJSON), limits.maxOut), call: bridge.calls(), receipt: bridge.lastReceiptSnapshot()})
 	}
-	descriptor, saveErr := s.saveCodeModeResult(r, bridge, decoded, encoded)
+	descriptor, saveErr := s.saveCodeModeResult(r, bridge, decoded, encoded, limits, len(logsJSON))
 	if saveErr != nil {
 		// A storage failure is reported honestly, together with the number of
 		// operations that already executed.
@@ -320,7 +332,7 @@ const codeModeResultSourceName = "exec-result"
 //
 // The source is bound to every target/tool the run read, so a right that is
 // withdrawn from any of them withdraws the saved result too.
-func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, decoded any, encoded []byte) (map[string]any, error) {
+func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, decoded any, encoded []byte, limits codeModeLimits, logBytes int) (map[string]any, error) {
 	principal := operationPrincipal(r)
 	if principal == "" {
 		return nil, errors.New("an authenticated principal is required to store a result")
@@ -349,7 +361,7 @@ func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, dec
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	descriptor := map[string]any{
 		"saved":      true,
 		"source":     source.ID,
 		"name":       source.Name,
@@ -366,7 +378,14 @@ func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, dec
 		"search":     map[string]any{"call": "mcp.content.search", "args": map[string]any{"source": source.ID, "query": "<term>"}},
 		"index":      map[string]any{"call": "mcp.content.indexSource", "args": map[string]any{"source": source.ID}},
 		"note":       "The result did not fit the output budget and was stored in full. It was not re-run. Unindexed exec results may be reclaimed oldest-first under storage pressure; indexSource retains this result until its expiry. Read it with mcp.content.read, find something in it with mcp.content.search (the first search builds the index), or build the index now with mcp.content.indexSource.",
-	}, nil
+	}
+	s.mu.Lock()
+	enabled := s.hubSettingBoolLocked("overflow_ranked_chunks")
+	s.mu.Unlock()
+	if enabled && bridge.contentSourceAllowed(source) {
+		store.addOverflowPreview(principal, source, limits.query, descriptor, limits.maxOut, logBytes)
+	}
+	return descriptor, nil
 }
 
 // codeModeResultPayload returns the text that is stored for a returned value.

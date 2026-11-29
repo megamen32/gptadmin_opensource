@@ -1,0 +1,144 @@
+name: Native desktop installer acceptance
+
+'on':
+  push:
+    branches: ['qa/native-installers-*']
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      MACOS_CERTIFICATE_P12_BASE64:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_SIGNING_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_NOTARY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-installers-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows native installer
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install the packaging compiler
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path -LiteralPath $compiler)) {
+            choco install nsis --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw 'NSIS was not installed' }
+          & $compiler /VERSION
+      - name: Build the versioned GUI installer from this source
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw VERSION).Trim()
+          if ($version -notmatch '^[1-9][0-9]*$') { throw 'VERSION must be a positive integer' }
+          python tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise the real wizard, both roles, update and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Retain the exact tested Windows release payload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            build/native/gptadmin-setup.exe
+            build/native/gptadmin-setup.exe.sha256
+            build/native/gptadmin-setup.exe.build.json
+          retention-days: 14
+          compression-level: 0
+      - name: Retain the real wizard screenshot
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: build/native/windows-role-choice.png
+          retention-days: 14
+
+  macos:
+    name: macOS native installer
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Prepare an isolated signing keychain for trusted release source
+        id: signing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: python3 tools/macos_signing_ci.py prepare
+      - name: Build the universal versioned application and DMG
+        shell: bash
+        env:
+          SIGNING_READY: ${{ steps.signing.outputs.ready }}
+          SIGNING_IDENTITY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          NOTARY_PROFILE: ${{ steps.signing.outputs.profile }}
+          SIGNING_KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          args=(--output "$RUNNER_TEMP/gptadmin-macos" --cache "$RUNNER_TEMP/gptadmin-python-cache"
+                --version "1.0.$version" --build "$version")
+          if [[ "$SIGNING_READY" == 'true' ]]; then
+            args+=(--release --signing-identity "$SIGNING_IDENTITY"
+                   --notary-profile "$NOTARY_PROFILE" --keychain "$SIGNING_KEYCHAIN")
+          fi
+          python3 tools/build-macos-installer.py "${args[@]}"
+      - name: Exercise the real application and bundled runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash tests/e2e/install/macos_gui_smoke.sh "$RUNNER_TEMP/gptadmin-macos/GPT Admin.app" "$RUNNER_TEMP/gptadmin-macos/qa"
+      - name: Retain the exact tested macOS release payload or marked candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-macos-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/gptadmin-macos/*.dmg
+            ${{ runner.temp }}/gptadmin-macos/*.dmg.sha256
+            ${{ runner.temp }}/gptadmin-macos/build-result.json
+          retention-days: 14
+          compression-level: 0
+      - name: Retain native macOS UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-macos-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/gptadmin-macos/qa/*.png
+          retention-days: 14
+      - name: Remove this job's signing keychain
+        if: always() && steps.signing.outputs.directory != ''
+        env:
+          SIGNING_DIRECTORY: ${{ steps.signing.outputs.directory }}
+        run: python3 tools/macos_signing_ci.py cleanup --directory "$SIGNING_DIRECTORY"

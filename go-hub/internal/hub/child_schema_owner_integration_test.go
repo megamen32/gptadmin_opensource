@@ -31,13 +31,16 @@ func TestChildSchemaOwnerRealHandlersNoQueue(t *testing.T) {
 	reader := &ownerIntegrationReader{}
 	parent := Agent{AgentID: "shell:peer", Kind: "virtual_shell", Status: "online", Meta: map[string]any{"approved": true, "mcp_agents": []any{map[string]any{"ref": "sample", "enabled": true, "name": "sample", "transport": "streamable-http"}}}}
 	owner.mu.Lock()
-	owner.agents[parent.AgentID] = &parent
+	localParent := parent
+	localParent.Meta = map[string]any{"approved": true}
+	owner.agents[parent.AgentID] = &localParent
 	if owner.localExecutors == nil {
 		owner.localExecutors = make(map[string]map[string]string)
 	}
 	owner.localExecutors[parent.AgentID] = map[string]string{"server_id": "fixture"}
 	owner.nodeRuntime = reader
 	owner.mu.Unlock()
+	owner.UpdateLocalChildCatalog("peer", []map[string]any{mapValue(sliceValue(parent.Meta["mcp_agents"])[0])})
 	peer := httptest.NewServer(owner.Handler())
 	t.Cleanup(peer.Close)
 	ingress := peerTestHub(t, token, map[string]string{parent.AgentID: peer.URL})
