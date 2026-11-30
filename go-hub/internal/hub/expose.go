@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -19,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -73,16 +76,70 @@ func (g exposeGrant) label() string {
 }
 
 type exposeState struct {
-	Key    []byte                 `json:"key"`
-	Grants map[string]exposeGrant `json:"grants"`
+	Key        []byte                 `json:"key"`
+	Grants     map[string]exposeGrant `json:"grants"`
+	BaseDomain string                 `json:"base_domain,omitempty"`
 }
 
 type exposeStore struct {
 	mu   sync.Mutex
 	path string
+	srv  *Server // optional: replicates state through the quorum authority store
+
+	cacheAt    time.Time
+	cacheState exposeState
+	cacheOK    bool
+	lastLocal  []byte
+}
+
+const exposeAuthorityDomain, exposeAuthorityKey = "expose_service", "current"
+
+var exposeBaseFromState atomic.Value // string; replicated base domain
+
+// replicatedRead returns the quorum-committed exposure state when this node has
+// a readable replica. Any failure means "no replica": callers fall back to the
+// local file so ingress keeps serving (availability over consistency).
+func (st *exposeStore) replicatedRead() (exposeState, bool) {
+	var state exposeState
+	if st.srv == nil || st.srv.quorumNode == nil {
+		return state, false
+	}
+	if st.cacheOK && time.Since(st.cacheAt) < time.Second {
+		return st.cacheState, true
+	}
+	img, err := st.srv.readQuorumAuthorityImageFor(map[string]string{exposeAuthorityDomain: exposeAuthorityKey})
+	if err != nil {
+		return state, false
+	}
+	raw := img.Values[exposeAuthorityDomain+"/"+exposeAuthorityKey]
+	if len(raw) == 0 || json.Unmarshal(raw, &state) != nil || len(state.Key) != 32 {
+		return exposeState{}, false
+	}
+	if state.Grants == nil {
+		state.Grants = map[string]exposeGrant{}
+	}
+	st.cacheState, st.cacheAt, st.cacheOK = state, time.Now(), true
+	// Keep the local file in step so a later quorum outage still serves it.
+	if data, err := json.Marshal(state); err == nil && !bytes.Equal(data, st.lastLocal) {
+		if writeAccessProfilesStateAtomic(st.path, data) == nil {
+			st.lastLocal = data
+		}
+	}
+	return state, true
 }
 
 func (st *exposeStore) read() (exposeState, error) {
+	state, err := st.readLocalOrReplica()
+	if err == nil && state.BaseDomain != "" {
+		exposeBaseFromState.Store(state.BaseDomain)
+	}
+	return state, err
+}
+
+func (st *exposeStore) readLocalOrReplica() (exposeState, error) {
+	if rs, ok := st.replicatedRead(); ok {
+		return rs, nil
+	}
 	var state exposeState
 	data, err := os.ReadFile(st.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -109,6 +166,15 @@ func (st *exposeStore) write(state exposeState) error {
 	if err != nil {
 		return err
 	}
+	if st.srv != nil {
+		if err := st.srv.commitQuorumAuthorityState(exposeAuthorityDomain, exposeAuthorityKey, state); err != nil {
+			// Fail open: the local copy still serves exposures on this node.
+			log.Printf("expose state replication failed: %v", err)
+		} else {
+			st.cacheState, st.cacheAt, st.cacheOK = state, time.Now(), true
+		}
+	}
+	st.lastLocal = data
 	return writeAccessProfilesStateAtomic(st.path, data)
 }
 
@@ -157,6 +223,8 @@ type exposeRequest struct {
 	ID      string `json:"id"`
 	Private *bool  `json:"private"`
 	TTL     int64  `json:"ttl_seconds"`
+	// BaseDomain sets the replicated wildcard domain once for the whole fleet.
+	BaseDomain string `json:"base_domain"`
 }
 
 func exposeToolDefinition() map[string]any {
@@ -175,8 +243,16 @@ func exposeToolDefinition() map[string]any {
 	}
 }
 
+func normalizeExposeDomain(v string) string {
+	return strings.ToLower(strings.Trim(strings.TrimSpace(v), "."))
+}
+
+// exposeBaseDomain prefers the replicated setting, then the per-node env.
 func exposeBaseDomain() string {
-	return strings.ToLower(strings.Trim(strings.TrimSpace(os.Getenv("GPTADMIN_EXPOSE_BASE_DOMAIN")), "."))
+	if v, _ := exposeBaseFromState.Load().(string); v != "" {
+		return v
+	}
+	return normalizeExposeDomain(os.Getenv("GPTADMIN_EXPOSE_BASE_DOMAIN"))
 }
 
 func exposeScheme() string {
@@ -238,9 +314,19 @@ func (s *Server) exposeForRequest(r *http.Request, args map[string]any) (map[str
 	default:
 		return fileShareFailure("unknown expose_service action", http.StatusBadRequest)
 	}
+	if bd := normalizeExposeDomain(req.BaseDomain); bd != "" {
+		if strings.ContainsAny(bd, "/\\:@ ?#") || !strings.Contains(bd, ".") {
+			return fileShareFailure("invalid base_domain", http.StatusBadRequest)
+		}
+		if err := s.exposures.update(func(st *exposeState) error { st.BaseDomain = bd; return nil }); err != nil {
+			return fileShareFailure("expose storage unavailable", http.StatusServiceUnavailable)
+		}
+	} else if env := normalizeExposeDomain(os.Getenv("GPTADMIN_EXPOSE_BASE_DOMAIN")); env != "" && exposeBaseDomain() == "" {
+		_ = s.exposures.update(func(st *exposeState) error { st.BaseDomain = env; return nil })
+	}
 	base := exposeBaseDomain()
 	if base == "" {
-		return fileShareFailure("set GPTADMIN_EXPOSE_BASE_DOMAIN to a wildcard-DNS/TLS domain that routes *.<domain> to this Hub", http.StatusServiceUnavailable)
+		return fileShareFailure("pass base_domain once (a wildcard-DNS/TLS domain routing *.<domain> to the Hub; it is stored fleet-wide) or set GPTADMIN_EXPOSE_BASE_DOMAIN to a wildcard-DNS/TLS domain that routes *.<domain> to this Hub", http.StatusServiceUnavailable)
 	}
 	node := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(req.Target), "shell:"), "file:")
 	if node == "" || node != canonicalShellQueueName(node) || strings.ContainsAny(node, "/\\:") {

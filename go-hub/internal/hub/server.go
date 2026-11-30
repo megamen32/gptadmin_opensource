@@ -1005,6 +1005,7 @@ func New(cfg Config) *Server {
 	s.updateStatePath = home + "/update_state.json"
 	s.updateLockPath = home + "/update.lock"
 	s.updateLauncher = DefaultUpdateLauncher()
+	s.exposures.srv = s
 	return s
 }
 
