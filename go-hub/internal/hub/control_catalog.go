@@ -229,6 +229,17 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 				"On each node configure its destinations, e.g. GPTADMIN_NODE_PEERS='{\"shell:office\":\"https://office.example\"}'.",
 				"Use the destination credential to verify the direct route. Automatic membership and shared policy changes require a writer.",
 			},
+			"files": []any{
+				"Push from local bash to node-44: file_share({action:'upload_url',target:'file:node-44',path:'/srv/files/report.bin'}), then run next_step: curl --upload-file ./report.bin URL.",
+				"Pull from node-100: file_share({action:'download_url',target:'file:node-100',path:'/srv/files/report.bin'}), then run next_step: curl -fL -C - -o ./report.bin URL.",
+				"To resume an upload, use curl -I URL to read Upload-Offset, then add -C OFFSET to next_step.",
+				"To revoke a link use file_share({action:'revoke',id:ID}).",
+			},
+			"expose": []any{
+				"Open a service from any fleet host in a browser: expose_service({action:'create',target:'node-100',port:3000}) returns an https url (own subdomain, like code-server port forwarding).",
+				"private defaults to true: the first visit asks for the Hub admin login, then a persistent per-exposure cookie is kept until expiry. Use private:false only for a link anyone may open.",
+				"list shows live exposures; revoke with expose_service({action:'revoke',id:ID}). ttl_seconds default 3600, max 86400. Requires GPTADMIN_EXPOSE_BASE_DOMAIN (wildcard DNS/TLS to the Hub).",
+			},
 			"inspect_installation": []any{"discover({detail:'full'})", "In exec: return await mcp.call('control:hub','control_catalog',{section:'deployment'}); inspect state and missing when available."},
 		},
 		"access_tools": allowedCatalogTools(r, "hub", "access_profiles", "access_clients"),

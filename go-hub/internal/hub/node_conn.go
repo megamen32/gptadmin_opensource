@@ -445,7 +445,9 @@ func (s *Server) nodeConnDialLoop() {
 		ws.SetReadLimit(nodeConnBodyLimit + (1 << 20))
 		backoff = nodeConnDialBackoffMin
 		log.Printf("node connection established writer=%s", writer)
-		s.nodeConnServeLoop(ctx, ws)
+		s.nodeConnServeLoop(ctx, ws, func(ctx context.Context, ticket string) {
+			s.attachNodeStream(ctx, writer, key, client, ticket)
+		})
 		cancel()
 		ws.CloseNow()
 		if s.quorumPrivateTLS != nil {
@@ -478,7 +480,10 @@ func newNodeConnDialClient(connectTo string) *http.Client {
 // nodeConnServeLoop serves forwarded calls on the member side. Reads stay
 // on this goroutine; each call executes under a small concurrency limit so
 // a slow owner cannot starve the keepalive path.
-func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn) {
+func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn, attach ...func(context.Context, string)) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	streams := make(chan struct{}, 64)
 	var writeMu sync.Mutex
 	write := func(frame nodeConnFrame) error {
 		data, err := json.Marshal(frame)
@@ -493,7 +498,7 @@ func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn) {
 	}
 	limiter := make(chan struct{}, 8)
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() { cancel(); wg.Wait() }()
 	for {
 		_, data, err := ws.Read(ctx)
 		if err != nil {
@@ -507,6 +512,24 @@ func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn) {
 		case "ping":
 			if err := write(nodeConnFrame{Op: "pong"}); err != nil {
 				return
+			}
+		case "file_stream", exposeStreamOpPrefix:
+			if len(attach) == 0 || frame.ID == "" {
+				continue
+			}
+			if frame.Op == exposeStreamOpPrefix {
+				// expose streams carry the service address after "@".
+				frame.ID += "@" + frame.Endpoint
+			}
+			select {
+			case streams <- struct{}{}:
+				wg.Add(1)
+				go func(ticket string) {
+					defer wg.Done()
+					defer func() { <-streams }()
+					attach[0](ctx, ticket)
+				}(frame.ID)
+			default:
 			}
 		case "call":
 			if frame.ID == "" {

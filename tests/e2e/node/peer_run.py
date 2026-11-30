@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real static peer routing: B owns the job even when ingress A disappears."""
 import argparse
+import hashlib
+import shlex
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 
 
 def main():
@@ -22,12 +25,15 @@ def main():
     parser.add_argument('binary', type=Path)
     parser.add_argument('--protocol', choices=('rest', 'mcp', 'both'), default='both')
     parser.add_argument('--legacy-probe', type=Path, help='optional preserved probe expected to fail peer receipt reads')
+    parser.add_argument('--file-share', action='store_true', help='probe remote file sharing over MCP')
+    parser.add_argument('--share-bytes', type=int, default=4096)
+    parser.add_argument('--share-copy', action='store_true')
     args = parser.parse_args()
     for protocol in (('rest', 'mcp') if args.protocol == 'both' else (args.protocol,)):
-        run_canary(args.binary.resolve(), protocol, args.legacy_probe)
+        run_canary(args.binary.resolve(), protocol, args.legacy_probe, args.file_share, args.share_bytes, args.share_copy)
 
 
-def run_canary(binary, protocol, legacy_probe=None):
+def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_bytes=4096, share_copy=False):
     project = Path(__file__).resolve().parents[3]
     root = Path(tempfile.mkdtemp(prefix='node-peer-canary-', dir=project / '.tmp'))
     token = secrets.token_urlsafe(32)
@@ -46,6 +52,7 @@ def run_canary(binary, protocol, legacy_probe=None):
 
     versions = {}
     proxy = None
+    ingress = None
     peer_route = nodes['nodeB']['origin']
     peer_origin = peer_route
 
@@ -83,11 +90,19 @@ def run_canary(binary, protocol, legacy_probe=None):
         assert isinstance(instructions, str) and instructions.strip(), contents
         assert instructions != response['result']['instructions'], 'profile read returned only the agent map'
 
-    def mcp_tool(name, tool, arguments, authenticated=True):
+    def mcp_tool(name, tool, arguments, authenticated=True, expect_error=False):
         response = request(name, '/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
             'params': {'name': tool, 'arguments': arguments}}, authenticated)
         assert 'error' not in response, response
         result = response['result']
+        if file_share and result.get('isError'):
+            detail = result.get('structuredContent', {})
+            error = detail.get('error')
+            if isinstance(error, dict) and error.get('code') == 'instructions_required' and 'context' not in arguments:
+                return mcp_tool(name, tool, {**arguments, 'context': detail['context']}, authenticated, expect_error)
+            if expect_error:
+                return detail
+            raise AssertionError((tool, error.get('message', 'call failed') if isinstance(error, dict) else error))
         assert not result.get('isError'), result
         payload = dict(result['structuredContent'])
         payload.update({key: value for key, value in result.get('_meta', {}).items()
@@ -121,7 +136,7 @@ def run_canary(binary, protocol, legacy_probe=None):
         if protocol == 'mcp':
             certificate, key = root / 'peer.crt', root / 'peer.key'
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                '-subj', '/CN=peer-route.test', '-addext', 'subjectAltName=DNS:peer-route.test',
+                '-subj', '/CN=peer-route.test', '-addext', 'subjectAltName=DNS:peer-route.test,DNS:peer-auth.example',
                 '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(certificate, key)
@@ -129,7 +144,7 @@ def run_canary(binary, protocol, legacy_probe=None):
                 def handle(self):
                     try:
                         with tls.wrap_socket(self.request, server_side=True) as client, \
-                                socket.create_connection(('127.0.0.1', nodes['nodeB']['port']), timeout=3) as upstream:
+                                socket.create_connection(('127.0.0.1', self.server.upstream_port), timeout=3) as upstream:
                             while True:
                                 ready, _, _ = select.select([client, upstream], [], [], 10)
                                 if client.pending() and client not in ready:
@@ -144,6 +159,12 @@ def run_canary(binary, protocol, legacy_probe=None):
                     except (OSError, ssl.SSLError):
                         pass
             proxy = socketserver.ThreadingTCPServer(('127.0.0.1', 0), TLSForward)
+            proxy.upstream_port = nodes['nodeB']['port']
+            if file_share:
+                ingress = socketserver.ThreadingTCPServer(('127.0.0.1', 0), TLSForward)
+                ingress.daemon_threads = True
+                ingress.upstream_port = nodes['nodeA']['port']
+                threading.Thread(target=ingress.serve_forever, daemon=True).start()
             proxy.daemon_threads = True
             threading.Thread(target=proxy.serve_forever, daemon=True).start()
             peer_origin = f'https://peer-route.test:{proxy.server_address[1]}'
@@ -192,6 +213,7 @@ def run_canary(binary, protocol, legacy_probe=None):
             snapshot = request('nodeA', '/admin/api/auth-snapshot/export', {})
             ack = request('nodeB', '/admin/api/auth-snapshot/apply', snapshot)
             assert ack['generation'] == snapshot['generation']
+        stream_versions = {}
         for name, node in nodes.items():
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
@@ -199,7 +221,9 @@ def run_canary(binary, protocol, legacy_probe=None):
                     raise AssertionError(f'{name} exited; see {node["directory"] / "runtime.log"}')
                 try:
                     inventory = request(name, '/servers')
-                    if any(x['name'] == name and x['status'] == 'online' for x in inventory['servers']):
+                    row = next((x for x in inventory['servers'] if x['name'] == name and x['status'] == 'online'), None)
+                    if row is not None:
+                        stream_versions[name] = row.get('meta', {}).get('file_stream_version')
                         break
                 except (urllib.error.URLError, TimeoutError):
                     pass
@@ -220,6 +244,130 @@ def run_canary(binary, protocol, legacy_probe=None):
             tools = request('nodeA', '/mcp', {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'})['result']['tools']
             job_schema = next(tool['inputSchema'] for tool in tools if tool['name'] == 'job')
             assert 'owner_target' in job_schema['properties']
+        if file_share:
+            discovery = mcp_tool('nodeA', 'discover', {'query': 'download link'})
+            assert discovery.get('files', {}).get('tool') == 'file_share', 'discover omitted the file tool'
+            search = mcp_tool('nodeA', 'search', {'query': 'share file', 'target': 'hub'})
+            assert '"file_share"' in json.dumps(search), 'search omitted the file tool'
+            schema = mcp_tool('nodeA', 'schema', {'target': 'hub', 'tool': 'file_share'})
+            assert 'download_url' in json.dumps(schema) and 'upload_url' in json.dumps(schema), 'schema omitted actions'
+            sandbox = root / 'curl-client'
+            sandbox.mkdir()
+            local = sandbox / 'share.bin'
+            def digest(path):
+                result = hashlib.sha256()
+                with path.open('rb') as file:
+                    for chunk in iter(lambda: file.read(1 << 20), b''):
+                        result.update(chunk)
+                return result.hexdigest()
+
+            with local.open('wb') as file:
+                remaining = share_bytes
+                while remaining:
+                    chunk = secrets.token_bytes(min(1 << 20, remaining))
+                    file.write(chunk)
+                    remaining -= len(chunk)
+            expected = digest(local)
+            remote = nodes['nodeB']['directory'] / local.name
+            curl = ['curl', '--disable', '--silent', '--show-error', '--noproxy', '*',
+                    '--cacert', str(certificate), '--connect-to',
+                    f'peer-auth.example:443:127.0.0.1:{ingress.server_address[1]}']
+            ingress_status = Path(f'/proc/{nodes["nodeA"]["proc"].pid}/status')
+
+            def rss(key):
+                return int(next(line.split()[1] for line in ingress_status.read_text().splitlines()
+                                if line.startswith(key + ':')))
+
+            def check_missing(link):
+                status = subprocess.run(curl + ['--head', '-o', '/dev/null', '-w', '%{http_code}', link],
+                                        cwd=sandbox, capture_output=True, timeout=30, check=True)
+                assert status.stdout in (b'404', b'410'), status.stdout
+
+            baseline = rss('VmRSS')
+            for action in ('upload_url', 'download_url'):
+                grant = mcp_tool('nodeA', 'file_share', {
+                    'action': action, 'target': 'file:nodeB', 'path': str(remote)})
+                if 'url' not in grant or 'next_step' not in grant:
+                    raise AssertionError(f"{action}: {grant.get('error')!r}")
+                url = urllib.parse.urlsplit(grant['url'])
+                assert url.scheme == 'https' and url.hostname == 'peer-auth.example'
+                argv = shlex.split(grant['next_step'])
+                assert argv[0] == 'curl' and grant['url'] in argv
+                check_missing(grant['url'] + 'x')
+                started = time.monotonic()
+                offset = 0
+                opts = []
+                if share_bytes >= 8 << 20:
+                    with subprocess.Popen(curl + ['--limit-rate', '96M'] + argv[1:],
+                                          cwd=sandbox, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as first:
+                        deadline = time.monotonic() + 90
+                        while first.poll() is None and time.monotonic() < deadline:
+                            if action == 'upload_url':
+                                partials = list(remote.parent.glob('.gptadmin-upload-*'))
+                                staged = max((item.stat().st_size for item in partials if item.exists()), default=0)
+                            else:
+                                staged = local.stat().st_size if local.exists() else 0
+                            if staged >= share_bytes // 2:
+                                first.terminate()
+                                break
+                            time.sleep(.05)
+                        assert first.wait(timeout=10) != 0, f'{action}: transfer did not interrupt'
+                    if action == 'upload_url':
+                        head = subprocess.run(curl + ['--head', '--fail', grant['url']],
+                                              cwd=sandbox, capture_output=True, timeout=30, check=True)
+                        offset = int(next(line.split(b':', 1)[1] for line in head.stdout.splitlines()
+                                          if line.lower().startswith(b'upload-offset:')))
+                        assert not remote.exists(), 'interrupted upload was published'
+                        opts = ['-C', str(offset)]
+                    else:
+                        offset = local.stat().st_size
+                    assert 0 < offset < share_bytes, f'{action}: invalid offset {offset}'
+                proc = subprocess.run(curl + opts + argv[1:], cwd=sandbox, capture_output=True, timeout=120)
+                assert proc.returncode == 0, f'{action}: curl exit {proc.returncode}'
+                duration = time.monotonic() - started
+                if action == 'upload_url':
+                    assert digest(remote) == expected
+                    assert json.loads(proc.stdout)['sha256'] == expected
+                    local.unlink()
+                else:
+                    assert digest(local) == expected
+                print(json.dumps({'action': action, 'bytes': share_bytes, 'resume_offset': offset,
+                                  'sha256': expected, 'elapsed_seconds': round(duration, 3),
+                                  'MB_per_second': round(share_bytes / duration / 1e6, 2),
+                                  'hub_baseline_kib': baseline, 'hub_peak_kib': rss('VmHWM')}), flush=True)
+                mcp_tool('nodeA', 'file_share', {'action': 'revoke', 'id': grant['id']})
+                check_missing(grant['url'])
+
+            outside = mcp_tool('nodeA', 'file_share', {
+                'action': 'upload_url', 'target': 'file:nodeB', 'path': str(sandbox / 'denied.bin')}, expect_error=True)
+            assert 'url' not in outside and outside.get('error'), 'outside roots unexpectedly permitted'
+            expired = mcp_tool('nodeA', 'file_share', {
+                'action': 'download_url', 'target': 'file:nodeB', 'path': str(remote), 'ttl_seconds': 1})
+            assert expired.get('url'), f"expiry fixture was not admitted: {expired.get('error')!r}"
+            time.sleep(1.2)
+            check_missing(expired['url'])
+            small = remote.with_name('single.bin')
+            small.write_bytes(b'one completion')
+            single = mcp_tool('nodeA', 'file_share', {
+                'action': 'download_url', 'target': 'file:nodeB', 'path': str(small), 'single_use': True, 'hash': True})
+            assert single.get('sha256') == digest(small)
+            received = subprocess.run(curl + ['--fail', single['url']], capture_output=True, timeout=30, check=True)
+            assert received.stdout == small.read_bytes()
+            check_missing(single['url'])
+            if share_copy:
+                copied = nodes['nodeA']['directory'] / 'copied.bin'
+                started = time.monotonic()
+                receipt = mcp_tool('nodeA', 'fleet_transfer', {
+                    'source': 'file:nodeB', 'destination': 'file:nodeA',
+                    'source_path': str(remote), 'destination_path': str(copied)})
+                assert receipt.get('path') == 'node_stream', {
+                    'path': receipt.get('path'), 'error': receipt.get('error'), 'advertised': stream_versions}
+                assert receipt.get('verified') and digest(copied) == expected == receipt.get('sha256')
+                elapsed = time.monotonic() - started
+                print(json.dumps({'action':'fleet_transfer','bytes':share_bytes,
+                                  'elapsed_seconds':round(elapsed, 3),
+                                  'MB_per_second':round(share_bytes / elapsed / 1e6, 2)}), flush=True)
+            return
         marker = secrets.token_hex(16)
         body = {'target': 'shell:nodeB', 'tool': 'shell_exec', 'background': True,
                 'idempotency_key': 'peer-' + marker,
@@ -307,6 +455,9 @@ def run_canary(binary, protocol, legacy_probe=None):
                           'unknown_nonowned_receipts_rejected': protocol == 'mcp', 'peer_forced_https': protocol == 'mcp',
                           'evidence_dir': str(root)}))
     finally:
+        if ingress:
+            ingress.shutdown()
+            ingress.server_close()
         if proxy:
             proxy.shutdown(); proxy.server_close()
         for node in nodes.values():

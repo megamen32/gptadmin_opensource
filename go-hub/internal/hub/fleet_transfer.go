@@ -32,7 +32,7 @@ func fleetTransferToolDefinition() map[string]any {
 	return map[string]any{
 		"name":        fleetTransferToolName,
 		"title":       "Fleet transfer",
-		"description": "Move one bounded file between an explicitly allowlisted pair of enrolled GPTAdmin file targets through the existing authenticated Hub path. No direct LAN/SSH access is opened. The destination must be a new file. The receipt includes source, destination, size and SHA-256.",
+		"description": "Copy a bounded file between enrolled GPTAdmin file targets. The caller needs file_transfer read on the source path and write on the new destination path. The hub_relay receipt reports the applicable size limit, byte count and verified SHA-256.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -56,6 +56,8 @@ func fleetTransferToolDefinition() map[string]any {
 				"size":             map[string]any{"type": "integer", "minimum": 0, "maximum": transferFileLimit},
 				"sha256":           map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
 				"verified":         map[string]any{"type": "boolean"},
+				"path":             map[string]any{"type": "string", "description": "Transfer path used by this receipt."},
+				"max_size":         map[string]any{"type": "integer", "minimum": 0},
 			},
 			"required": []string{"status", "operation", "source", "destination", "size", "sha256", "verified"},
 		},
@@ -155,8 +157,12 @@ func fleetTransferPayload(value any) map[string]any {
 func (s *Server) fleetTransferPairAllowed(source, destination string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.fleetTransferAllowlist[fleetTransferPairKey(source, destination)]
-	return ok
+	key := fleetTransferPairKey(source, destination)
+	if _, denied := s.fleetTransferDenylist[key]; denied {
+		return false
+	}
+	_, allowed := s.fleetTransferAllowlist[key]
+	return s.cfg.FleetTransferAllowlistJSON == "" || allowed
 }
 
 func (s *Server) fleetTransferFileCall(r *http.Request, target string, args map[string]any) (map[string]any, int, error) {
@@ -224,16 +230,24 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 	if req.SourcePath == "" || req.DestinationPath == "" {
 		return map[string]any{"status": "failed", "error": "source_path and destination_path are required"}, http.StatusBadRequest
 	}
-	if !s.fleetTransferPairAllowed(source, destination) {
-		return map[string]any{"status": "failed", "error": "fleet transfer pair is not allowlisted", "source": source, "destination": destination}, http.StatusForbidden
+	for _, endpoint := range []struct {
+		target, action, path string
+	}{
+		{source, "download_begin", req.SourcePath},
+		{destination, "upload_begin", req.DestinationPath},
+	} {
+		if err := authorizeToolAction(r, endpoint.target, "file_transfer", map[string]any{"action": endpoint.action, "path": endpoint.path}); err != nil {
+			return map[string]any{"status": "failed", "error": err.Error(), "target": endpoint.target}, http.StatusForbidden
+		}
 	}
+	if !s.fleetTransferPairAllowed(source, destination) {
+		return map[string]any{"status": "failed", "error": "fleet transfer pair is not allowlisted", "source": source, "destination": destination, "next_action": "Remove this pair from GPTADMIN_FLEET_TRANSFER_DENYLIST. If GPTADMIN_FLEET_TRANSFER_ALLOWLIST is configured, add this source/destination pair or unset the legacy allowlist."}, http.StatusForbidden
+	}
+	chunkLimit := int64(transferChunkLimit)
+	fileLimit := int64(transferFileLimit)
 	if s.fileTransferVersion(source) < 3 || s.fileTransferVersion(destination) < 3 {
-		return map[string]any{
-			"status":      "failed",
-			"error":       "fleet transfer requires file_transfer_version 3 on both peers",
-			"source":      source,
-			"destination": destination,
-		}, http.StatusPreconditionFailed
+		chunkLimit = legacyTransferChunkLimit
+		fileLimit = legacyTransferFileLimit
 	}
 
 	receipt := map[string]any{
@@ -244,6 +258,8 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 		"source_path":      req.SourcePath,
 		"destination_path": req.DestinationPath,
 		"verified":         false,
+		"path":             "hub_relay",
+		"max_size":         fileLimit,
 	}
 	phase := "source_begin"
 	sourceBegin, status, err := s.fleetTransferFileCall(r, source, map[string]any{"action": "download_begin", "path": req.SourcePath})
@@ -266,7 +282,7 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 	defer cleanup()
 	size, sizeOK := int64FromAny(sourceBegin["size"])
 	digest := firstString(sourceBegin, "sha256")
-	if sourceID == "" || !sizeOK || size < 0 || size > transferFileLimit || !validFleetTransferDigest(digest) {
+	if sourceID == "" || !sizeOK || size < 0 || size > fileLimit || !validFleetTransferDigest(digest) {
 		receipt["phase"] = phase
 		receipt["error"] = "source download receipt is invalid"
 		return receipt, http.StatusBadGateway
@@ -298,7 +314,7 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 		}
 		phase = "download_chunk"
 		chunk, status, err := s.fleetTransferFileCall(r, source, map[string]any{
-			"action": "download_chunk", "path": req.SourcePath, "transfer_id": sourceID, "offset": offset, "max_bytes": transferChunkLimit,
+			"action": "download_chunk", "path": req.SourcePath, "transfer_id": sourceID, "offset": offset, "max_bytes": chunkLimit,
 		})
 		if err != nil {
 			receipt["phase"] = phase
@@ -309,7 +325,7 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 		data, decodeErr := base64.StdEncoding.Strict().DecodeString(encoded)
 		nextOffset, nextOK := int64FromAny(chunk["next_offset"])
 		chunkDigest := firstString(chunk, "chunk_sha256")
-		if decodeErr != nil || len(data) == 0 || len(data) > transferChunkLimit || !nextOK || nextOffset != offset+int64(len(data)) || nextOffset > size || !validFleetTransferDigest(chunkDigest) || fleetTransferDigest(data) != chunkDigest {
+		if decodeErr != nil || len(data) == 0 || int64(len(data)) > chunkLimit || !nextOK || nextOffset != offset+int64(len(data)) || nextOffset > size || !validFleetTransferDigest(chunkDigest) || fleetTransferDigest(data) != chunkDigest {
 			receipt["phase"] = phase
 			receipt["error"] = "source chunk receipt failed digest or offset verification"
 			return receipt, http.StatusBadGateway

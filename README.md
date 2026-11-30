@@ -248,3 +248,5 @@ The default output focuses on the hub and ShellMCP endpoints. `--all` also inclu
 - [MCP Proxy Relay](./docs/MCP_PROXY_RELAY.md)
 - [Webhooks](./docs/WEBHOOKS.md)
 - [Self-hosted DNS and ingress adapters](./docs/INGRESS_ADAPTERS.md) and [the AI skill for adding your provider](./plugins/gptadmin/skills/gptadmin-dns-adapter/SKILL.md)
+
+For HTTPS upload and download from a local shell, see [File sharing](docs/FILE_SHARE.md).

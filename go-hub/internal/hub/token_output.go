@@ -695,6 +695,9 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 		servers = append(servers, entry)
 	}
 	out := map[string]any{"servers": servers}
+	if files := raw["files"]; files != nil {
+		out["files"] = files
+	}
 	if suggestion := raw["suggested_tool"]; suggestion != nil {
 		out["suggested_tool"] = suggestion
 	}

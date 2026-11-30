@@ -1528,7 +1528,7 @@ func (s *Server) memberNodeKey() string {
 // executor capability fields a member may mirror to the writer. The set
 // mirrors the legacy queue-poll announcement so paired file targets and
 // capability gates observe the same fields for remote executors.
-var nodeExecutorMetaIntKeys = []string{"build_version", "file_transfer_version", "filesystem_acl_version", "cores", "mem_mb"}
+var nodeExecutorMetaIntKeys = []string{"build_version", "file_transfer_version", "file_stream_version", "filesystem_acl_version", "cores", "mem_mb"}
 
 var nodeExecutorMetaStringKeys = []string{"git_commit", "os", "hostname", "backend", "mode", "default_user", "default_home", "default_cwd"}
 

@@ -86,6 +86,7 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	}
 	// Drain readiness reads the executor's callbacks and outbox depth.
 	router.SetNodeRuntimeCounters(executor)
+	router.SetLocalFileShareExecutor(executor)
 	executor.SetLocalCatalogSink(func(children []map[string]any) {
 		router.UpdateLocalChildCatalog(name, children)
 	})

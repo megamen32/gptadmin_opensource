@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -186,4 +187,17 @@ func TestDeploymentDiscoverPointer(t *testing.T) {
 		}
 	}
 	t.Fatal("discover lacks deployment catalog pointer")
+}
+
+func TestDeploymentFilesIntent(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir()})
+	defer s.Close()
+	catalog := s.controlCatalog(nil, "control:hub", "deployment")
+	intent := mapValue(mapValue(catalog["section"])["intents"])["files"]
+	encoded, _ := json.Marshal(intent)
+	for _, term := range []string{"file_share", "upload_url", "download_url", "next_step", "curl", "file:node-44", "file:node-100", "resume"} {
+		if !strings.Contains(string(encoded), term) {
+			t.Fatalf("files intent missing %q", term)
+		}
+	}
 }

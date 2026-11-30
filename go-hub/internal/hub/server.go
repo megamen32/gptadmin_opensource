@@ -73,6 +73,7 @@ type Config struct {
 	NodePeersJSON string
 	// FleetTransferAllowlistJSON contains exact file:<node> source/destination pairs.
 	FleetTransferAllowlistJSON string
+	FleetTransferDenylistJSON  string
 	MeshCoreSocket             string
 	MeshCoreHostID             string
 	// NodeIdentityFile pins this node's mesh identity; membership heartbeat
@@ -199,6 +200,7 @@ func FromEnv() Config {
 		ShellToken:                 env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "")),
 		NodePeersJSON:              env("GPTADMIN_NODE_PEERS", ""),
 		FleetTransferAllowlistJSON: env("GPTADMIN_FLEET_TRANSFER_ALLOWLIST", ""),
+		FleetTransferDenylistJSON:  env("GPTADMIN_FLEET_TRANSFER_DENYLIST", ""),
 		MeshCoreSocket:             env("GPTADMIN_MESH_CORE_SOCKET", ""),
 		MeshCoreHostID:             env("GPTADMIN_MESH_CORE_HOST_ID", ""),
 		NodeIdentityFile:           env("GPTADMIN_NODE_IDENTITY", ""),
@@ -643,6 +645,14 @@ type Server struct {
 	nodePeersErr                  error
 	remoteJobOwners               map[string]remoteJobOwner
 	fleetTransferAllowlist        map[string]struct{}
+	fleetTransferDenylist         map[string]struct{}
+	fileShares                    fileShareStore
+	fileShareExecutor             fileShareExecutor
+	fileShareStreams              sync.Map
+	fileShareActive               sync.Map
+	exposures                     exposeStore
+	exposeRuns                    sync.Map
+	exposeCodes                   sync.Map
 	fleetTransferAllowlistErr     error
 	meshCore                      *meshroute.Verifier
 	meshCoreErr                   error
@@ -818,6 +828,8 @@ func New(cfg Config) *Server {
 	s := &Server{
 		taskRuntimeStop:   make(chan struct{}),
 		nodeConns:         newNodeConnRegistry(),
+		fileShares:        fileShareStore{path: filepath.Join(cfg.ConfigDir, "file-shares.json")},
+		exposures:         exposeStore{path: filepath.Join(cfg.ConfigDir, "exposures.json")},
 		cfg:               cfg,
 		agents:            map[string]*Agent{},
 		relayCredentials:  map[string]string{},
@@ -861,6 +873,13 @@ func New(cfg Config) *Server {
 	s.memoryBudget = &hubMemoryBudget{limit: hubManagedMemoryBudget}
 	s.nodePeers, s.nodePeersErr = parseNodePeers(cfg.NodePeersJSON)
 	s.fleetTransferAllowlist, s.fleetTransferAllowlistErr = parseFleetTransferAllowlist(cfg.FleetTransferAllowlistJSON)
+	if s.fleetTransferAllowlistErr == nil {
+		var err error
+		s.fleetTransferDenylist, err = parseFleetTransferAllowlist(cfg.FleetTransferDenylistJSON)
+		if err != nil {
+			s.fleetTransferAllowlistErr = fmt.Errorf("invalid GPTADMIN_FLEET_TRANSFER_DENYLIST: %w", err)
+		}
+	}
 	s.meshCore, s.meshCoreErr = meshroute.New(cfg.MeshCoreSocket, cfg.MeshCoreHostID)
 	s.nodePeerClient = newNodePeerClient(cfg.DefaultTimeout + 10*time.Second)
 	s.nodeBearerAdmissionClient = newNodeBearerAdmissionClient(cfg.NodeWriterConnectTo)
@@ -1885,6 +1904,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/connect.json", s.connectionPage)
 	mux.HandleFunc("/connect/callback", s.browserOAuthCallback)
 	mux.HandleFunc("/secret-input/", s.secretIngress)
+	mux.HandleFunc(fileSharePath, s.httpFileShare)
+	mux.HandleFunc(fileShareAttachPath, s.acceptFileShareStream)
 	mux.HandleFunc("/_services/", s.httpServiceEndpoint)
 	mux.HandleFunc(browserGrepMeshPrefix, s.browserGrepMeshEndpoint)
 	mux.HandleFunc("/server/", s.serverMCPEndpoint)
@@ -1966,6 +1987,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/clients", s.requireCtl(s.adminClients))
 	mux.HandleFunc("/admin/login", s.adminLogin)
 	mux.HandleFunc("/admin/logout", s.adminLogout)
+	mux.HandleFunc(exposeAuthPath, s.exposeAuthHTTP)
 	mux.HandleFunc("/cloudos", s.cloudOSUI)
 	mux.HandleFunc("/cloudos/", s.cloudOSUI)
 	// The hub's own entry point is the lightweight, password-gated admin UI.
@@ -1978,7 +2000,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/", s.adminStatic)
 	mux.HandleFunc("/admin", s.adminIndex)
 	handler := withRequestTrace(withIngressAudit(withCORS(s.withCloudOSAuth(s.withOwnerReceiptRouting(s.withQuorumAdmission(s.authSnapshotGate(mux)))))))
-	return s.withLocalIngressReadiness(handler)
+	return s.withLocalIngressReadiness(s.withExposeIngress(handler))
 }
 
 // cloudOSUI serves the locally installed CloudOS UI (cloudos-ui build output
@@ -4161,6 +4183,9 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 	// Capability absence on a fresh authenticated poll must clear a previous
 	// announcement, including an executor rollback to an older binary.
 	meta["file_transfer_version"] = intFromString(r.URL.Query().Get("file_transfer_version"))
+	if s.localExecutors[agentID] != nil && s.fileShareExecutor != nil {
+		meta["file_stream_version"] = 1
+	}
 	for _, key := range []string{"cores", "mem_mb", "build_version", "filesystem_acl_version", "spool_bytes", "storage_bytes", "outbox_depth", "outbox_retry_attempts", "queue_poll_count", "queue_poll_errors", "queue_poll_latency_ms", "outbox_retry_failures", "outbox_delivered", "self_repair_desired"} {
 		if v := intFromString(r.URL.Query().Get(key)); v > 0 {
 			meta[key] = v
@@ -6314,6 +6339,12 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 	if name == "search" {
 		return s.searchToolsForRequest(r, args), http.StatusOK
 	}
+	if name == fileShareToolName {
+		return s.fileShareForRequest(r, args)
+	}
+	if name == exposeToolName {
+		return s.exposeForRequest(r, args)
+	}
 	if name == fleetTransferToolName {
 		return s.fleetTransferForRequest(r, args)
 	}
@@ -6706,6 +6737,8 @@ func hubTools() []map[string]any {
 		{"name": "approve_pending_server", "description": "Approve a device waiting for enrollment; server_id is the exact shell:<name> from pending. Only on the user's explicit request.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"server_id": map[string]any{"type": "string", "description": "Exact shell:<name> returned by pending"}}, "required": []string{"server_id"}, "additionalProperties": false}},
 		{"name": "fleetExec", "description": "Run one shell command across multiple ShellMCP targets; returns one parent task. Use approval_ids for per-target approvals.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"servers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "cmd": map[string]any{"type": "string"}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}}, "approval_ids": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "idempotency_key": map[string]any{"type": "string", "minLength": 1, "maxLength": idempotencyKeyMax}}, "required": []string{"cmd"}, "additionalProperties": false}},
 		fleetTransferToolDefinition(),
+		fileShareToolDefinition(),
+		exposeToolDefinition(),
 		{"name": "status", "description": "Return Hub status", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "settings_schema", "description": "Describe the unified typed Hub settings registry", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_get", "description": "Read persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
@@ -6814,7 +6847,7 @@ func supportsPairedFileTarget(shell Agent) bool {
 
 func fileAgentForShell(shell Agent) Agent {
 	host := strings.TrimPrefix(shell.AgentID, "shell:")
-	meta := map[string]any{"backing_server_id": shell.AgentID, "paired": true, "file_transfer_version": shell.Meta["file_transfer_version"]}
+	meta := map[string]any{"backing_server_id": shell.AgentID, "paired": true, "file_transfer_version": shell.Meta["file_transfer_version"], "file_stream_version": shell.Meta["file_stream_version"]}
 	return Agent{AgentID: "file:" + host, Name: "Files: " + host, Kind: "virtual_file", Transport: shell.Transport, Status: shell.Status, LastSeen: shell.LastSeen, Capabilities: []string{"files", "checkpoints"}, Meta: meta}
 }
 
@@ -8015,6 +8048,15 @@ func (s *Server) adminSessionValid(r *http.Request) bool {
 	}
 	if s.cfg.AdminPassword == "" {
 		return true
+	}
+	return s.authenticatedAdminCookie(r)
+}
+
+// authenticatedAdminCookie requires proof of a browser login even on installations
+// where the admin UI itself may be opened without a configured password.
+func (s *Server) authenticatedAdminCookie(r *http.Request) bool {
+	if s.cfg.AdminPassword == "" {
+		return false
 	}
 	for _, cookie := range r.Cookies() {
 		if cookie.Name != adminSessionCookieName || cookie.Value == "" {
@@ -11123,7 +11165,14 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 	if name == "discover" || name == "list_mcp_servers" || name == "listMcpServers" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return map[string]any{"servers": s.publicServersLockedWithDetail(r, true), "mesh": s.meshSummaryLocked()}
+		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true), "mesh": s.meshSummaryLocked()}
+		if name == "discover" && exposeDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, exposeToolName) {
+			result["expose"] = map[string]any{"tool": exposeToolName, "schema": "schema({target:'hub',tool:'expose_service'})", "catalog": "control:hub control_catalog({section:'deployment'}) -> intents.expose"}
+		}
+		if name == "discover" && fileShareDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, fileShareToolName) {
+			result["files"] = map[string]any{"tool": fileShareToolName, "schema": "schema({target:'hub',tool:'file_share'})", "catalog": "control:hub control_catalog({section:'deployment'}) → intents.files"}
+		}
+		return result
 	}
 	if id := virtualMCPToolID(name); id != "" {
 		return map[string]any{"status": "failed", "error": "tool is exposed only by the optional virtual MCP " + id}
@@ -11150,7 +11199,7 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		result, _ := s.callHubToolForRequest(r, name, args)
 		return result
 	}
-	if name == fleetTransferToolName {
+	if name == fleetTransferToolName || name == fileShareToolName || name == exposeToolName {
 		result, _ := s.callHubToolForRequest(r, name, args)
 		return result
 	}

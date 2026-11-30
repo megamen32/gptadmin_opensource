@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
 // The node connection tests exercise the real WebSocket surface between an
@@ -381,5 +385,64 @@ func TestNodeConnectAuth(t *testing.T) {
 	}
 	if response := membershipHTTP(writer, http.MethodGet, "/admin/api/nodes/connect", nodeKey, nil); response.Code != http.StatusForbidden {
 		t.Fatalf("disabled member connect accepted: %d", response.Code)
+	}
+}
+
+func TestNodeConnStreamsFileShareOverOutboundConnection(t *testing.T) {
+	writer := nodeConnWriterNode(t, "writer")
+	key := strings.Repeat("w", 32)
+	member := &nodeMember{NodeID: "edge", Name: "shell:edge", KeyHash: hashNodeSecret(key), OutboundWS: true,
+		State: nodeStateReady, LeaseExpires: time.Now().Add(time.Minute), Endpoints: []string{"http://127.0.0.1:1"}}
+	writer.membership.Nodes[member.NodeID] = member
+	writer.rebuildMembershipRoutes()
+	web := httptest.NewServer(writer.Handler())
+	defer web.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.bin")
+	if err := os.WriteFile(source, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executor := shell.New(shell.Config{SpillDir: dir, InspectRoots: []string{dir}})
+	defer executor.Close()
+	owner := New(Config{ConfigDir: t.TempDir()})
+	defer owner.Close()
+	owner.SetLocalFileShareExecutor(executor)
+	now := time.Now()
+	size, mtime, err := executor.PrepareFileStream(shell.FileStreamSpec{Path: source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, upstream, err := owner.fileShares.issue(fileShareGrant{Target: "file:edge", Path: source, Name: "source.bin", Size: size, Mtime: mtime, Expires: now.Add(time.Minute).Unix()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.Dial(ctx, nodeConnDialURL(web.URL), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	go owner.nodeConnServeLoop(ctx, ws, func(ctx context.Context, ticket string) {
+		owner.attachFileShareStream(ctx, web.URL, key, web.Client(), ticket)
+	})
+	waitForNodeConn(t, writer, member.Name)
+	_, token, err := writer.fileShares.issue(fileShareGrant{Target: "file:edge", Name: "source.bin", Size: size, Upstream: upstream, Expires: now.Add(time.Minute).Unix()}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, web.URL+fileSharePath+token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Range", "bytes=2-4")
+	response, err := web.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusPartialContent || string(data) != "cde" {
+		t.Fatalf("outbound range response status=%d body=%q err=%v", response.StatusCode, data, err)
 	}
 }

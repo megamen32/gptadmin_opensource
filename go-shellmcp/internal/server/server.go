@@ -253,6 +253,8 @@ type Server struct {
 	displayHostname  string
 	localCatalogSink func([]map[string]any)
 	transfers        binaryTransfers
+	streamUploadsMu  sync.Mutex
+	streamUploads    map[string]*streamUpload
 	// The five Hub-updated queue/spool/backoff fields are guarded by
 	// callbackMu; all other configuration stays immutable after New.
 	cfg                   Config

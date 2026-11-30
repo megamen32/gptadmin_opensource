@@ -71,11 +71,10 @@ The Hub-owned `fleet_transfer` tool composes the existing download and upload
 contracts for two explicit paired file targets. It never opens a direct LAN
 listener and never changes SSH keys, firewall or VPN state.
 
-Enable exact source/destination pairs in the Hub environment:
-
-```json
-GPTADMIN_FLEET_TRANSFER_ALLOWLIST='[{"source":"file:node-a","destination":"file:node-b"}]'
-```
+The caller needs download access on the source path and upload access on the
+destination path. Set `GPTADMIN_FLEET_TRANSFER_DENYLIST` to a JSON array of
+exact pairs when a pair requires an additional denial. Existing deployments
+that configure `GPTADMIN_FLEET_TRANSFER_ALLOWLIST` retain that restriction.
 
 Use the existing authenticated MCP code path:
 
@@ -88,20 +87,12 @@ return await mcp.call("hub", "fleet_transfer", {
 });
 ```
 
-The pair must be present exactly in the Hub allowlist and each file target
-must resolve through the existing enrolled-node identity and peer route. The
-destination is created atomically and must not already exist. The completed
-receipt binds both target IDs and paths to the byte count and SHA-256, and
-sets `verified=true` only after the destination commit receipt matches the
-source snapshot.
+Both file targets must resolve through the enrolled-node identity and peer
+route. The destination is created atomically and must be new. The receipt
+binds both target IDs and paths to the byte count and SHA-256. It sets
+`verified=true` after the destination commit receipt matches the source
+snapshot.
 
-Fleet transfer requires `file_transfer_version=3` on both peers. It uses the
-same bounded 256 MiB and 1 MiB chunk limits, so a signed desktop archive can
-move without a public URL or a direct node-to-node listener.
-
-Release safety: the lifecycle updater accepts --expected-revision with the full
-installed Git SHA. It checks before preflight and again under a cooperating
-current-pointer lock, and refuses a stale revision. Rollback checks the actual
-candidate revision before changing code/configuration. This supplements the
-required shared release lease; it does not replace it. For sanitized builds,
-keep the public installed SHA and its private Source-Commit provenance distinct.
+A receipt with `path: hub_relay` reports the bounded relay. The relay allows
+256 MiB with 1 MiB chunks when both peers advertise version 3 or newer. With
+version 1 or 2 on either peer, it allows 16 MiB with 32 KiB chunks.

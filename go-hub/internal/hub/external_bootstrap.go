@@ -30,6 +30,9 @@ import (
 var externalBootstrapAssets embed.FS
 
 func bootstrapAuditPath(path string) string {
+	if strings.HasPrefix(path, fileSharePath) {
+		return fileSharePath + "[redacted]"
+	}
 	if strings.HasPrefix(path, "/bootstrap/") {
 		return "/bootstrap/[redacted]"
 	}
@@ -37,6 +40,9 @@ func bootstrapAuditPath(path string) string {
 }
 
 func bootstrapAuditReferer(value string) string {
+	if strings.Contains(value, fileSharePath) {
+		return "[redacted file share URL]"
+	}
 	parsed, err := url.Parse(value)
 	if (err == nil && strings.HasPrefix(parsed.Path, "/bootstrap/")) || strings.Contains(value, "/bootstrap/") {
 		return "[redacted bootstrap URL]"
