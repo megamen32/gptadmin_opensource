@@ -16,16 +16,18 @@ import (
 // tool arguments. The authenticated executor checks it against the job and
 // asks the Hub to revalidate it immediately before running the callback.
 type filesystemACLPolicy struct {
-	Version         int       `json:"version"`
-	ProfileID       string    `json:"profile_id"`
-	ProfileVersion  int64     `json:"profile_version"`
-	RootsDigest     string    `json:"roots_digest"`
-	JobID           string    `json:"job_id"`
-	Target          string    `json:"target"`
-	Tool            string    `json:"tool"`
-	ArgumentsSHA256 string    `json:"args_sha256"`
-	ReadRoots       *[]string `json:"read_roots,omitempty"`
-	WriteRoots      *[]string `json:"write_roots,omitempty"`
+	FullClient       bool      `json:"full_client,omitempty"`
+	CredentialExpiry int64     `json:"credential_expiry,omitempty"`
+	Version          int       `json:"version"`
+	ProfileID        string    `json:"profile_id"`
+	ProfileVersion   int64     `json:"profile_version"`
+	RootsDigest      string    `json:"roots_digest"`
+	JobID            string    `json:"job_id"`
+	Target           string    `json:"target"`
+	Tool             string    `json:"tool"`
+	ArgumentsSHA256  string    `json:"args_sha256"`
+	ReadRoots        *[]string `json:"read_roots,omitempty"`
+	WriteRoots       *[]string `json:"write_roots,omitempty"`
 }
 
 func cloneFilesystemACLPolicy(policy *filesystemACLPolicy) *filesystemACLPolicy {
@@ -59,7 +61,7 @@ func filesystemACLArgumentsDigest(args map[string]any) (string, error) {
 // Apply an installation's explicit child read grant to a copy of the verified
 // profile. Recompute it during executor revalidation so revocation is effective
 // for queued calls. An existing scoped profile always keeps its own policy.
-func effectiveChildReadProfile(profile AccessProfile, target, tool string, args map[string]any) (AccessProfile, error) {
+func effectiveChildReadProfile(profile AccessProfile, fullClient bool, target, tool string, args map[string]any) (AccessProfile, error) {
 	if filesystemACLActive(profile) || profile.AccessMode != accessModeFull || tool != "mcp_call" || !filesystemACLSearchCall(target, args) {
 		return profile, nil
 	}
@@ -75,7 +77,7 @@ func effectiveChildReadProfile(profile AccessProfile, target, tool string, args 
 	if err := json.Unmarshal([]byte(raw), &grant); err != nil || grant.Profile == "" || !strings.HasPrefix(grant.Target, "shell:") || len(grant.Roots) == 0 {
 		return profile, errors.New("invalid GPTADMIN_GREPMESH_READ_GRANT")
 	}
-	if grant.Profile != profile.ID || grant.Target != target {
+	if (!fullClient && grant.Profile != profile.ID) || grant.Target != target {
 		return profile, nil
 	}
 	for _, root := range grant.Roots {
@@ -91,12 +93,35 @@ func effectiveChildReadProfile(profile AccessProfile, target, tool string, args 
 	return profile, nil
 }
 
+// A full-shell client can already change every file in these roots. Refusing
+// the same files through GrepMesh adds no security and breaks fleet search.
+// Use the authenticated caller, never tool arguments, for an unbound grant.
+func fullClientReadProfile(caller *taskCaller) AccessProfile {
+	digest := sha256.Sum256([]byte(caller.ClientID + "\x00" + caller.TokenID + "\x00" + caller.Subject))
+	return AccessProfile{ID: "full-client:" + hex.EncodeToString(digest[:]), Version: 1, AccessMode: accessModeFull}
+}
+
 func filesystemACLForRequest(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
-	profile, ok := AccessProfileFromRequest(r)
-	if !ok {
+	profile, bound := AccessProfileFromRequest(r)
+	var expiry int64
+	fullClient := false
+	if r != nil && tool == "mcp_call" && filesystemACLSearchCall(target, args) && !filesystemACLActive(profile) {
+		caller := taskCallerFromRequest(r)
+		fullClient = caller != nil && requestAccessMode(r) == accessModeFull && authorizeToolCall(r, target, "shell_exec") == nil
+		if fullClient {
+			claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+			expiry = int64FromAnyValue(claims["exp"])
+			if !bound {
+				profile = fullClientReadProfile(caller)
+			}
+		} else if bound && requestAccessMode(r) == accessModeReadonly {
+			return nil, nil
+		}
+	}
+	if !bound && !fullClient {
 		return nil, nil
 	}
-	profile, err := effectiveChildReadProfile(profile, target, tool, args)
+	profile, err := effectiveChildReadProfile(profile, fullClient, target, tool, args)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +143,7 @@ func filesystemACLForRequest(r *http.Request, target, tool string, args map[stri
 		return nil, fmt.Errorf("cannot bind filesystem ACL to arguments: %w", err)
 	}
 	return &filesystemACLPolicy{
+		FullClient: fullClient, CredentialExpiry: expiry,
 		Version: 1, ProfileID: profile.ID, ProfileVersion: profile.Version,
 		RootsDigest: filesystemACLRootsDigest(profile), Target: target, Tool: tool,
 		ArgumentsSHA256: digest, ReadRoots: cloneStringSlicePointer(profile.ReadRoots),
@@ -153,10 +179,37 @@ func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string
 		return errors.New("filesystem ACL target does not match executor")
 	}
 	profile, ok := s.accessProfiles[policy.ProfileID]
+	if policy.FullClient {
+		c := job.Caller
+		if c == nil {
+			return errors.New("GrepMesh read grant lost its authenticated caller")
+		}
+		now := s.now().Unix()
+		record, managed := s.managedMCP[c.TokenID]
+		credentialExpired := policy.CredentialExpiry > 0 && now >= policy.CredentialExpiry
+		recordInactive := record.RevokedAt != 0 || record.AccessMode == accessModeReadonly || (record.ExpiresAt > 0 && now >= record.ExpiresAt)
+		if credentialExpired || (managed && recordInactive) {
+			return errors.New("GrepMesh caller credential expired, revoked, or downgraded")
+		}
+		binding := record.ProfileID
+		if binding == "" {
+			binding = s.oauthClients[c.ClientID].ProfileID
+		}
+		if binding != c.ProfileID {
+			return errors.New("GrepMesh caller profile binding changed after enqueue")
+		}
+		if c.ProfileID == "" {
+			profile = fullClientReadProfile(c)
+			ok = true
+		}
+		if profile.ID != policy.ProfileID {
+			return errors.New("GrepMesh read grant belongs to a different caller")
+		}
+	}
 	if !ok || profile.Version != policy.ProfileVersion {
 		return errors.New("filesystem ACL profile changed after enqueue")
 	}
-	profile, err := effectiveChildReadProfile(profile, policy.Target, job.ToolName, job.Arguments)
+	profile, err := effectiveChildReadProfile(profile, policy.FullClient, policy.Target, job.ToolName, job.Arguments)
 	if err != nil {
 		return err
 	}

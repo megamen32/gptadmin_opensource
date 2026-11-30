@@ -186,3 +186,57 @@ func TestGrepMeshOwnerGrantIsBoundAndRevocable(t *testing.T) {
 		t.Fatal("revoked grant accepted")
 	}
 }
+
+func TestUnboundFullClientGrepMeshRead(t *testing.T) {
+	t.Setenv("GPTADMIN_GREPMESH_READ_GRANT", `{"profile":"owner","target":"shell:node","roots":["/srv/files"]}`)
+	args := map[string]any{"ref": "node-GrepMesh", "name": "search", "arguments": map[string]any{"query": "aifence-js-executor"}}
+	request := func(scope string) *http.Request {
+		return requestWithAuthClaims(httptest.NewRequest("POST", "/mcp", nil), map[string]any{"client_id": "claude", "jti": "credential", "scope": scope})
+	}
+	req := request("gptadmin.exec")
+	p, err := filesystemACLForRequest(req, "shell:node", "mcp_call", args)
+	if err != nil || p == nil || p.ReadRoots == nil || len(*p.ReadRoots) != 1 || (*p.ReadRoots)[0] != "/srv/files" || p.WriteRoots != nil {
+		t.Fatalf("missing full-client read grant: %v", err)
+	}
+	p.JobID = "j"
+	j := &shellJob{ID: "j", Server: "node", ToolName: "mcp_call", Arguments: args, FilesystemACL: p, Caller: taskCallerFromRequest(req)}
+	s := &Server{}
+	if err = s.validateFilesystemACLJobLocked(j, p.ArgumentsSHA256); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.authorizeTaskReceipt(req, j.Caller, p); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.authorizeTaskReceipt(request("gptadmin.read"), j.Caller, p); err == nil {
+		t.Fatal("readonly receipt after downgrade")
+	}
+	for _, r := range []*http.Request{request("gptadmin.read"), httptest.NewRequest("POST", "/mcp", nil)} {
+		if policy, e := filesystemACLForRequest(r, "shell:node", "mcp_call", args); e != nil || policy != nil {
+			t.Fatal("unexpected read grant")
+		}
+	}
+	roots := []string{"/srv/narrow"}
+	scoped := requestWithAccessProfile(request("gptadmin.read"), AccessProfile{ID: "reader", AccessMode: accessModeReadonly, ReadRoots: &roots, Version: 2})
+	if q, e := filesystemACLForRequest(scoped, "shell:node", "mcp_call", args); e != nil || q == nil || (*q.ReadRoots)[0] != "/srv/narrow" {
+		t.Fatal("lost profile roots")
+	}
+	s.managedMCP = map[string]managedMCPToken{"credential": {RevokedAt: 1}}
+	if err = s.validateFilesystemACLJobLocked(j, p.ArgumentsSHA256); err == nil {
+		t.Fatal("revoked credential retained access")
+	}
+	delete(s.managedMCP, "credential")
+	p.CredentialExpiry = 1
+	if err = s.validateFilesystemACLJobLocked(j, p.ArgumentsSHA256); err == nil {
+		t.Fatal("expired credential retained access")
+	}
+	p.CredentialExpiry = 0
+	j.Caller.ClientID = "other"
+	if err = s.validateFilesystemACLJobLocked(j, p.ArgumentsSHA256); err == nil {
+		t.Fatal("grant accepted a different caller")
+	}
+	j.Caller.ClientID = "claude"
+	s.oauthClients = map[string]oauthClientMetadata{"claude": {ProfileID: "reader"}}
+	if err = s.validateFilesystemACLJobLocked(j, p.ArgumentsSHA256); err == nil {
+		t.Fatal("grant survived client rebind")
+	}
+}

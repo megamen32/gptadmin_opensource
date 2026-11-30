@@ -92,6 +92,12 @@ func (s *Server) authorizeTaskReceipt(r *http.Request, owner *taskCaller, filesy
 			return errors.New("task receipt profile is stale")
 		}
 	}
+	if filesystemACL != nil && filesystemACL.FullClient && !bound && owner.ProfileID == "" {
+		if requestAccessMode(r) != accessModeFull || fullClientReadProfile(caller).ID != filesystemACL.ProfileID {
+			return errors.New("GrepMesh receipt requires its submitting full client")
+		}
+		return nil
+	}
 	if filesystemACL != nil && (!bound || owner.ProfileID == "" || int64(profile.Version) != filesystemACL.ProfileVersion) {
 		return errors.New("filesystem-scoped task receipt is not available under the current profile")
 	}
