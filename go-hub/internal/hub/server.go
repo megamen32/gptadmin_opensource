@@ -9938,9 +9938,12 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 			if isLogicalBrowserAgent(agent) {
 				return nil, map[string]any{"code": -32000, "message": "Browser owner Node is unavailable"}
 			}
-			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childConnectionArguments(r, agent, map[string]any{
-				"ref": ref, "name": name, "arguments": args,
-			}), false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
+			childArgs := childConnectionArguments(r, agent, map[string]any{"ref": ref, "name": name, "arguments": args})
+			policy, err := filesystemACLForRequest(r, parent, "mcp_call", childArgs)
+			if err != nil {
+				return nil, map[string]any{"code": -32003, "message": err.Error()}
+			}
+			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childArgs, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, policy)
 		}
 		if firstString(raw, "status") == "failed" || truthy(raw["background"]) {
 			return unwrapMCPUpstream(raw)

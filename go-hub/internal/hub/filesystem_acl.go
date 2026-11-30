@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 )
 
@@ -54,13 +56,55 @@ func filesystemACLArgumentsDigest(args map[string]any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// Apply an installation's explicit child read grant to a copy of the verified
+// profile. Recompute it during executor revalidation so revocation is effective
+// for queued calls. An existing scoped profile always keeps its own policy.
+func effectiveChildReadProfile(profile AccessProfile, target, tool string, args map[string]any) (AccessProfile, error) {
+	if filesystemACLActive(profile) || profile.AccessMode != accessModeFull || tool != "mcp_call" || !filesystemACLSearchCall(target, args) {
+		return profile, nil
+	}
+	raw := os.Getenv("GPTADMIN_GREPMESH_READ_GRANT")
+	if raw == "" {
+		return profile, nil
+	}
+	var grant struct {
+		Profile string
+		Target  string
+		Roots   []string
+	}
+	if err := json.Unmarshal([]byte(raw), &grant); err != nil || grant.Profile == "" || !strings.HasPrefix(grant.Target, "shell:") || len(grant.Roots) == 0 {
+		return profile, errors.New("invalid GPTADMIN_GREPMESH_READ_GRANT")
+	}
+	if grant.Profile != profile.ID || grant.Target != target {
+		return profile, nil
+	}
+	for _, root := range grant.Roots {
+		if !path.IsAbs(root) || path.Clean(root) != root {
+			return profile, errors.New("invalid GrepMesh read grant directory")
+		}
+	}
+	roots, err := normalizeFilesystemRoots(&grant.Roots, "GrepMesh grant roots")
+	if err != nil {
+		return profile, err
+	}
+	profile.ReadRoots = roots
+	return profile, nil
+}
+
 func filesystemACLForRequest(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
 	profile, ok := AccessProfileFromRequest(r)
-	if !ok || !filesystemACLActive(profile) {
+	if !ok {
+		return nil, nil
+	}
+	profile, err := effectiveChildReadProfile(profile, target, tool, args)
+	if err != nil {
+		return nil, err
+	}
+	if !filesystemACLActive(profile) {
 		return nil, nil
 	}
 	if tool == "mcp_call" {
-		if !filesystemACLSearchCall(args) {
+		if !filesystemACLSearchCall(target, args) {
 			return nil, errors.New("filesystem-bound profile permits only GrepMesh search/read_text")
 		}
 		if profile.ReadRoots == nil || len(*profile.ReadRoots) == 0 {
@@ -81,10 +125,12 @@ func filesystemACLForRequest(r *http.Request, target, tool string, args map[stri
 	}, nil
 }
 
-func filesystemACLSearchCall(args map[string]any) bool {
+func filesystemACLSearchCall(target string, args map[string]any) bool {
 	ref := strings.ToLower(strings.TrimSpace(firstString(args, "ref")))
 	name := strings.ToLower(strings.TrimSpace(firstString(args, "name")))
-	if ref != "grepmesh" || (name != "search" && name != "search_text" && name != "read_text") {
+	host, shellTarget := strings.CutPrefix(target, "shell:")
+	qualified := shellTarget && host != "" && strings.EqualFold(ref, host+"-GrepMesh")
+	if (ref != "grepmesh" && !qualified) || (name != "search" && name != "search_text" && name != "read_text" && name != "find_paths") {
 		return false
 	}
 	return true
@@ -107,7 +153,14 @@ func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string
 		return errors.New("filesystem ACL target does not match executor")
 	}
 	profile, ok := s.accessProfiles[policy.ProfileID]
-	if !ok || profile.Version != policy.ProfileVersion || !filesystemACLActive(profile) ||
+	if !ok || profile.Version != policy.ProfileVersion {
+		return errors.New("filesystem ACL profile changed after enqueue")
+	}
+	profile, err := effectiveChildReadProfile(profile, policy.Target, job.ToolName, job.Arguments)
+	if err != nil {
+		return err
+	}
+	if !filesystemACLActive(profile) ||
 		filesystemACLRootsDigest(profile) != policy.RootsDigest {
 		return errors.New("filesystem ACL profile changed after enqueue")
 	}

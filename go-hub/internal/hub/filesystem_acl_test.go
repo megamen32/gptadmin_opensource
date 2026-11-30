@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -151,5 +152,37 @@ func TestFilesystemResourceSummaryIsReadOnlyForBoundAndReadonlyProfiles(t *testi
 	}
 	if operationIsWrite("shell:node-a", "system_resource_summary", map[string]any{}) {
 		t.Fatal("typed resource summary was classified as a write")
+	}
+}
+
+func TestGrepMeshOwnerGrantIsBoundAndRevocable(t *testing.T) {
+	t.Setenv("GPTADMIN_GREPMESH_READ_GRANT", `{"profile":"owner","target":"shell:admin-node-100","roots":["/srv/images"]}`)
+	owner := AccessProfile{ID: "owner", AccessMode: accessModeFull, Version: 4}
+	args := map[string]any{"ref": "admin-node-100-GrepMesh", "name": "search", "arguments": map[string]any{"query": "image"}}
+	req := requestWithAccessProfile(httptest.NewRequest("POST", "/mcp", nil), owner)
+	policy, err := filesystemACLForRequest(req, "shell:admin-node-100", "mcp_call", args)
+	if err != nil || policy == nil || len(*policy.ReadRoots) != 1 || (*policy.ReadRoots)[0] != "/srv/images" {
+		t.Fatal("missing read grant", err)
+	}
+	policy.JobID = "j"
+	job := &shellJob{ID: "j", Server: "admin-node-100", ToolName: "mcp_call", Arguments: args, FilesystemACL: policy}
+	hub := &Server{accessProfiles: map[string]AccessProfile{"owner": owner}}
+	if err = hub.validateFilesystemACLJobLocked(job, policy.ArgumentsSHA256); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []*http.Request{httptest.NewRequest("POST", "/mcp", nil), requestWithAccessProfile(req, AccessProfile{ID: "other", AccessMode: accessModeFull})} {
+		if p, e := filesystemACLForRequest(r, "shell:admin-node-100", "mcp_call", args); e != nil || p != nil {
+			t.Fatal("unexpected grant")
+		}
+	}
+	empty := []string{}
+	scoped := owner
+	scoped.ReadRoots = &empty
+	if _, err := filesystemACLForRequest(requestWithAccessProfile(req, scoped), "shell:admin-node-100", "mcp_call", args); err == nil {
+		t.Fatal("explicit denial lost")
+	}
+	t.Setenv("GPTADMIN_GREPMESH_READ_GRANT", "")
+	if err = hub.validateFilesystemACLJobLocked(job, policy.ArgumentsSHA256); err == nil {
+		t.Fatal("revoked grant accepted")
 	}
 }

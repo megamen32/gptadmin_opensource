@@ -65,8 +65,11 @@ func filesystemACLMetaForChildCall(ctx context.Context, ref, tool string) (map[s
 	if !active {
 		return nil, nil
 	}
-	if !strings.EqualFold(strings.TrimSpace(ref), "grepmesh") ||
-		(tool != "search" && tool != "search_text" && tool != "read_text") ||
+	host, shellTarget := strings.CutPrefix(acl.Target, "shell:")
+	ref = strings.TrimSpace(ref)
+	qualified := shellTarget && host != "" && strings.EqualFold(ref, host+"-GrepMesh")
+	if (!strings.EqualFold(ref, "grepmesh") && !qualified) ||
+		(tool != "search" && tool != "search_text" && tool != "read_text" && tool != "find_paths") ||
 		acl.ReadRoots == nil || len(*acl.ReadRoots) == 0 {
 		return nil, errors.New("filesystem-bound child call permits only GrepMesh reads within non-empty read_roots")
 	}

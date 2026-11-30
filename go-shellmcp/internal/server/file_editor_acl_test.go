@@ -14,15 +14,15 @@ func TestFilesystemACLChildCallPassesOnlyHubVerifiedGrepMeshReadScope(t *testing
 	roots := []string{"/srv/docs"}
 	policy := &hub.FilesystemACL{
 		Version: 1, ProfileID: "reader", ProfileVersion: 3, RootsDigest: "roots",
-		JobID: "job", Target: "shell:100", Tool: "mcp_call", ArgumentsSHA256: "args",
+		JobID: "job", Target: "shell:admin-node-100", Tool: "mcp_call", ArgumentsSHA256: "args",
 		ReadRoots: &roots,
 	}
 	ctx := withFilesystemACL(context.Background(), policy)
-	meta, err := filesystemACLMetaForChildCall(ctx, "GrepMesh", "search")
+	meta, err := filesystemACLMetaForChildCall(ctx, "admin-node-100-GrepMesh", "search")
 	if err != nil || meta["io.gptadmin/filesystem-acl"] != policy {
 		t.Fatalf("verified ACL metadata=%v err=%v", meta, err)
 	}
-	for _, denied := range [][2]string{{"OtherMCP", "search"}, {"GrepMesh", "find_duplicates"}, {"GrepMesh", "delete"}} {
+	for _, denied := range [][2]string{{"admin-node-44-GrepMesh", "search"}, {"OtherMCP", "search"}, {"GrepMesh", "find_duplicates"}, {"GrepMesh", "delete"}} {
 		if _, err := filesystemACLMetaForChildCall(ctx, denied[0], denied[1]); err == nil {
 			t.Fatalf("filesystem ACL reached disallowed child operation %v", denied)
 		}
