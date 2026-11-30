@@ -238,7 +238,7 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 			"expose": []any{
 				"Open a service from any fleet host in a browser: expose_service({action:'create',target:'node-100',port:3000}) returns an https url (own subdomain, like code-server port forwarding).",
 				"private defaults to true: the first visit asks for the Hub admin login, then a persistent per-exposure cookie is kept until expiry. Use private:false only for a link anyone may open.",
-				"list shows live exposures; revoke with expose_service({action:'revoke',id:ID}). ttl_seconds default 3600, max 86400. Requires GPTADMIN_EXPOSE_BASE_DOMAIN (wildcard DNS/TLS to the Hub).",
+				"list shows live exposures; revoke with expose_service({action:'revoke',id:ID}). ttl_seconds default 3600, max 86400. Pass base_domain once (wildcard DNS/TLS to the Hub; stored fleet-wide) or set GPTADMIN_EXPOSE_BASE_DOMAIN.",
 			},
 			"inspect_installation": []any{"discover({detail:'full'})", "In exec: return await mcp.call('control:hub','control_catalog',{section:'deployment'}); inspect state and missing when available."},
 		},

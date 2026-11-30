@@ -239,6 +239,7 @@ func exposeToolDefinition() map[string]any {
 			"name":        map[string]any{"type": "string"},
 			"id":          map[string]any{"type": "string"},
 			"ttl_seconds": map[string]any{"type": "integer", "minimum": 1, "maximum": exposeMaxTTL},
+			"base_domain": map[string]any{"type": "string", "description": "Wildcard domain for exposure URLs; pass once, it is stored fleet-wide (replicated)."},
 		}},
 	}
 }
