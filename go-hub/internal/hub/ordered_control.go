@@ -1,0 +1,504 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
+)
+
+const orderedSyncPath = "/internal/ordered/sync"
+
+type orderedControl struct {
+	*quorum.OrderedLwwStore
+	id, statusFile string
+}
+
+type meshRoleView struct {
+	Roles map[string]struct {
+		Owner string `json:"owner_node_id"`
+	} `json:"roles"`
+	Candidates map[string]json.RawMessage `json:"alive_table"`
+}
+
+// mesh-node publishes this atomic view after verifying the operator's signed
+// roster. The mesh process owns the ping interval, miss count and return delay.
+func (o *orderedControl) view() meshRoleView {
+	var view meshRoleView
+	if raw, err := os.ReadFile(o.statusFile); err == nil {
+		_ = json.Unmarshal(raw, &view)
+	}
+	return view
+}
+
+func (o *orderedControl) writable() error {
+	if id := o.view().Roles["coordinator"].Owner; id != "" && id != o.id {
+		return fmt.Errorf("ordered writer is %s", id)
+	}
+	return nil
+}
+
+func (s *Server) orderedNodeID() string {
+	if s.nodeIdentity != nil && s.nodeIdentity.NodeID != "" {
+		return s.nodeIdentity.NodeID
+	}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		return host
+	}
+	return "local"
+}
+
+func (s *Server) startOrdered(ctx context.Context) error {
+	if s.cfg.MeshMode != "ordered" {
+		return nil
+	}
+	raw, err := os.ReadFile(s.cfg.OrderedConfigFile)
+	var cfg struct {
+		quorum.Config
+		StatusFile string `json:"status_file"`
+	}
+	configured := err == nil
+	if configured {
+		if err = json.Unmarshal(raw, &cfg); err != nil {
+			return err
+		}
+	}
+	if cfg.NodeID == "" {
+		cfg.NodeID = s.orderedNodeID()
+	}
+	var transport *quorumPrivateTLS
+	if configured {
+		transport, err = prepareQuorumPrivateTLS(cfg.Config)
+		if err != nil {
+			return err
+		}
+		if transport == nil || cfg.StatusFile == "" {
+			return errors.New("ordered mode configured peers require mesh status_file and private peer HTTPS configuration")
+		}
+	}
+	store, err := quorum.OpenOrderedLwwStore(filepath.Join(s.cfg.ConfigDir, "ordered-control.json"), cfg.NodeID)
+	if err != nil {
+		return err
+	}
+	s.ordered = &orderedControl{store, cfg.NodeID, cfg.StatusFile}
+	s.quorumPrivateTLS = transport
+	if err := s.seedOrderedFromLocal(); err != nil {
+		return err
+	}
+	if err := s.loadAccessProfilesState(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	err = s.applyOrderedEnrollmentsLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if err := s.applyOrderedMembers(); err != nil {
+		return err
+	}
+	for id, peer := range transportPeers(transport) {
+		if id == cfg.NodeID {
+			continue
+		}
+		tr, err := transport.transport(id)
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer tr.CloseIdleConnections()
+			client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.taskRuntimeStop:
+					return
+				case <-ticker.C:
+				}
+				if _, ok := s.ordered.view().Candidates[id]; !ok {
+					continue
+				}
+				_ = s.pullOrdered(ctx, client, peer.InternalHubURL+orderedSyncPath)
+			}
+		}()
+	}
+	return nil
+}
+
+func transportPeers(transport *quorumPrivateTLS) map[string]quorum.Peer {
+	if transport == nil {
+		return nil
+	}
+	return transport.peers
+}
+
+func (s *Server) seedOrderedFromLocal() error {
+	seed := func(namespace, key string, value any, ttl time.Duration) error {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		return s.ordered.Seed(context.Background(), namespace, key, raw, ttl)
+	}
+	for id, profile := range s.accessProfiles {
+		if err := seed("policy", id, profile, 0); err != nil {
+			return err
+		}
+	}
+	if state, err := readRegistrySnapshot(s.registryStatePath()); err == nil {
+		for id, row := range enrollmentRows(state) {
+			if err := seed("enrollment", id, row, 0); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if membership, err := loadNodeMembershipState(s.membershipStatePath()); err == nil {
+		for id, member := range membership.Nodes {
+			if err := seed("member", id, member, 0); err != nil {
+				return err
+			}
+		}
+		for id, grant := range membership.Grants {
+			if err := seed("grant", id, grant, 0); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if raw, err := os.ReadFile(s.exposures.path); err == nil {
+		var exposure exposeState
+		if json.Unmarshal(raw, &exposure) == nil {
+			for id, grant := range exposure.Grants {
+				if err := seed("expose_route", id, grant, 0); err != nil {
+					return err
+				}
+			}
+			if err := seed("expose_meta", "settings", exposeState{Key: exposure.Key, BaseDomain: exposure.BaseDomain}, 0); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	for key, entry := range s.idempotency {
+		if entry == nil || entry.Response == nil || entry.JobID == "" || s.now().Sub(entry.CreatedAt) >= idempotencyTTL {
+			continue
+		}
+		value := persistedIdempotencyEntry{Fingerprint: entry.Fingerprint, CreatedAt: entry.CreatedAt, JobID: entry.JobID, Response: entry.Response, Status: entry.Status}
+		if err := seed("idempotency", key, value, idempotencyTTL-s.now().Sub(entry.CreatedAt)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readRegistrySnapshot(path string) (persistentRegistryState, error) {
+	var state persistentRegistryState
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return state, err
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return state, err
+	}
+	return state, nil
+}
+
+type orderedExchange struct {
+	Digests []quorum.Digest        `json:"digests,omitempty"`
+	Records []quorum.ControlRecord `json:"records,omitempty"`
+}
+
+func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
+	peer := s.receiptPeerID(r)
+	if _, ok := s.ordered.view().Candidates[peer]; peer == "" || !ok {
+		http.Error(w, "peer access required", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var have []quorum.Digest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&have); err != nil {
+		http.Error(w, "invalid digest", 400)
+		return
+	}
+	advertised, _ := s.ordered.Digests(r.Context())
+	newer, err := s.ordered.Pull(r.Context(), quorum.MissingDigests(have, advertised))
+	if err != nil {
+		http.Error(w, "read replica", 500)
+		return
+	}
+	writeJSON(w, 200, orderedExchange{Records: newer})
+}
+
+func (s *Server) pullOrdered(ctx context.Context, client *http.Client, endpoint string) error {
+	digests, err := s.ordered.Digests(ctx)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(digests)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("ordered peer HTTP %d", resp.StatusCode)
+	}
+	var reply orderedExchange
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&reply); err != nil {
+		return err
+	}
+	if len(reply.Records) == 0 {
+		return nil
+	}
+	if err := s.ordered.Merge(ctx, reply.Records); err != nil {
+		return err
+	}
+	return s.projectOrdered(reply.Records)
+}
+func (s *Server) projectOrdered(records []quorum.ControlRecord) error {
+	var registry, membership bool
+	for _, r := range records {
+		switch r.Namespace {
+		case "enrollment":
+			registry = true
+		case "member", "grant":
+			membership = true
+		}
+	}
+	if registry {
+		s.mu.Lock()
+		err := s.applyOrderedEnrollmentsLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if membership {
+		return s.applyOrderedMembers()
+	}
+	return nil
+}
+
+// Read all visible records in one namespace. Tombstones remove corresponding
+// local bootstrap entries, including entries retained on disk across restart.
+func overlayOrdered[T any](o *orderedControl, domain string, values map[string]T) error {
+	for _, r := range o.Records(domain) {
+		if r.Deleted {
+			delete(values, r.Key)
+			continue
+		}
+		var v T
+		if err := json.Unmarshal(r.Value, &v); err != nil {
+			return err
+		}
+		values[r.Key] = v
+	}
+	return nil
+}
+
+func writeOrderedChanges[T any](o *orderedControl, domain string, before, after map[string]T) error {
+	changes, err := orderedChanges(domain, before, after)
+	if err != nil {
+		return err
+	}
+	return commitOrderedChanges(o, changes)
+}
+func orderedChanges[T any](domain string, before, after map[string]T) ([]quorum.Mutation, error) {
+	var changes []quorum.Mutation
+	for key, v := range after {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		if prev, ok := before[key]; ok {
+			old, err := json.Marshal(prev)
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Equal(old, raw) {
+				continue
+			}
+		}
+		changes = append(changes, quorum.Mutation{Namespace: domain, Key: key, Record: quorum.Record{Value: raw}})
+	}
+	for key := range before {
+		if _, ok := after[key]; !ok {
+			changes = append(changes, quorum.Mutation{Namespace: domain, Key: key, Record: quorum.Record{Deleted: true}})
+		}
+	}
+	return changes, nil
+}
+func commitOrderedChanges(o *orderedControl, changes []quorum.Mutation) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := o.writable(); err != nil {
+		return err
+	}
+	return o.ApplyBatch(context.Background(), changes)
+}
+
+type orderedEnrollment struct {
+	Agent      Agent
+	Credential string
+	Relay      relayEnrollment
+}
+
+func enrollmentRows(state persistentRegistryState) map[string]orderedEnrollment {
+	state = registryEnrollments(state)
+	rows := make(map[string]orderedEnrollment, len(state.Agents))
+	for id, agent := range state.Agents {
+		rows[id] = orderedEnrollment{agent, state.RelayCredentials[id], state.RelayEnrollments[id]}
+	}
+	return rows
+}
+
+func (s *Server) saveOrderedEnrollments(path string, state persistentRegistryState) error {
+	var previous persistentRegistryState
+	if err := readAccessStateJSON(path, 16<<20, &previous); err != nil {
+		return err
+	}
+	return writeOrderedChanges(s.ordered, "enrollment", enrollmentRows(previous), enrollmentRows(state))
+}
+
+func (s *Server) applyOrderedEnrollmentsLocked() error {
+	records := s.ordered.Records("enrollment")
+	if len(records) == 0 {
+		return nil
+	}
+	path := s.registryStatePath()
+	var disk persistentRegistryState
+	if err := readAccessStateJSON(path, 16<<20, &disk); err != nil {
+		return err
+	}
+	rows := enrollmentRows(disk)
+	if err := overlayOrdered(s.ordered, "enrollment", rows); err != nil {
+		return err
+	}
+	image := persistentRegistryState{Agents: map[string]Agent{}, RelayCredentials: map[string]string{}, RelayEnrollments: map[string]relayEnrollment{}}
+	for id, row := range rows {
+		image.Agents[id] = row.Agent
+		if row.Credential != "" {
+			image.RelayCredentials[id] = row.Credential
+		}
+		if row.Relay.AgentID != "" {
+			image.RelayEnrollments[id] = row.Relay
+		}
+	}
+	state, err := restoreRegistryEnrollments(path, image)
+	if err != nil {
+		return err
+	}
+	state.LocalExecutorTokens = disk.LocalExecutorTokens
+	for _, r := range records {
+		if r.Deleted {
+			delete(state.LocalExecutorTokens, r.Key)
+			continue
+		}
+		if t := state.LocalExecutorTokens[r.Key]; t != "" && shellTokenHash(t) != firstString(state.Agents[r.Key].Meta, shellTokenHashMetaKey) {
+			delete(state.LocalExecutorTokens, r.Key)
+		}
+	}
+	if err = writeAccessStateJSON(path, state, 16<<20); err != nil {
+		return err
+	}
+	for _, r := range records {
+		if r.Deleted {
+			delete(s.agents, r.Key)
+			delete(s.localExecutorTokens, r.Key)
+			continue
+		}
+		agent := state.Agents[r.Key]
+		if local := s.agents[r.Key]; local != nil && firstString(local.Meta, "fingerprint") == firstString(agent.Meta, "fingerprint") && agent.Status == "offline" {
+			agent.LastSeen = local.LastSeen
+			agent.Status = local.Status
+		}
+		s.agents[r.Key] = &agent
+		if _, ok := state.LocalExecutorTokens[r.Key]; !ok && len(s.localExecutors[r.Key]) == 0 {
+			delete(s.localExecutorTokens, r.Key)
+		}
+	}
+	s.relayCredentials = state.RelayCredentials
+	s.relayEnrollments = state.RelayEnrollments
+	return nil
+}
+
+func (s *Server) applyOrderedMembers() error {
+	s.membershipMu.Lock()
+	state, err := loadNodeMembershipState(s.membershipStatePath())
+	if err == nil {
+		for _, r := range s.ordered.Records("member") {
+			if r.Deleted {
+				delete(state.Nodes, r.Key)
+				continue
+			}
+			var member nodeMember
+			if err = json.Unmarshal(r.Value, &member); err != nil {
+				break
+			}
+			if old := state.Nodes[r.Key]; old != nil {
+				member.LastSeen = old.LastSeen
+				member.LeaseExpires = old.LeaseExpires
+				member.Build = old.Build
+				member.SnapshotRev = old.SnapshotRev
+			}
+			state.Nodes[r.Key] = &member
+		}
+	}
+	if err == nil {
+		err = overlayOrdered(s.ordered, "grant", state.Grants)
+	}
+	if err == nil {
+		state.Revision++
+		err = s.writeMembershipStateLocked(state)
+	}
+	if err == nil {
+		s.membership = state
+	}
+	s.membershipMu.Unlock()
+	if err == nil {
+		s.rebuildMembershipRoutes()
+	}
+	return err
+}
+func (s *Server) recordOrderedMembers(state *nodeMembershipState) error {
+	disk, err := loadNodeMembershipState(s.membershipStatePath())
+	if err != nil {
+		return err
+	}
+	before, after := membershipQuorumAuthorityState(disk), membershipQuorumAuthorityState(state)
+	members, err := orderedChanges("member", before.Nodes, after.Nodes)
+	if err != nil {
+		return err
+	}
+	grants, err := orderedChanges("grant", before.Grants, after.Grants)
+	if err != nil {
+		return err
+	}
+	return commitOrderedChanges(s.ordered, append(members, grants...))
+}

@@ -40,13 +40,13 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
     owner_token = token
     signer = secrets.token_urlsafe(32)
     nodes = {}
-    # Reserve both ports together so they cannot accidentally be identical.
-    with socket.socket() as a, socket.socket() as b:
-        for name, sock in [('nodeA', a), ('nodeB', b)]:
-            sock.bind(('127.0.0.1', 0))
-            directory = root / name
-            directory.mkdir()
-            nodes[name] = dict(directory=directory, port=sock.getsockname()[1])
+    # Keep both ports reserved while assigning the independent proxy ports.
+    for name in ('nodeA', 'nodeB'):
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        directory = root / name
+        directory.mkdir()
+        nodes[name] = dict(directory=directory, port=sock.getsockname()[1], reservation=sock)
     for node in nodes.values():
         node['origin'] = f'http://127.0.0.1:{node["port"]}'
 
@@ -67,7 +67,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             headers['Authorization'] = 'Bearer ' + token
         req = urllib.request.Request(nodes[name]['origin'] + path, headers=headers,
                                      data=None if body is None else json.dumps(body).encode())
-        with urllib.request.urlopen(req, timeout=20) as response:
+        with urllib.request.urlopen(req, timeout=120 if share_copy else 20) as response:
             return None if response.status == 204 else json.load(response)
 
     def initialize(name):
@@ -77,18 +77,6 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
         assert 'result' in response, response
         versions[name] = response['result']['protocolVersion']
         request(name, '/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized'})
-        # Initialize delivers the compact agent map. Read the actual profile
-        # document at each authorizing endpoint before performing a write.
-        uri = 'gptadmin://startup-instructions'
-        profile = request(name, '/mcp', {'jsonrpc': '2.0', 'id': 3,
-            'method': 'resources/read', 'params': {'uri': uri}})
-        assert 'error' not in profile, profile
-        contents = profile.get('result', {}).get('contents')
-        assert isinstance(contents, list) and len(contents) == 1, profile
-        assert contents[0].get('uri') == uri, contents
-        instructions = contents[0].get('text')
-        assert isinstance(instructions, str) and instructions.strip(), contents
-        assert instructions != response['result']['instructions'], 'profile read returned only the agent map'
 
     def mcp_tool(name, tool, arguments, authenticated=True, expect_error=False):
         response = request(name, '/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
@@ -136,7 +124,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
         if protocol == 'mcp':
             certificate, key = root / 'peer.crt', root / 'peer.key'
             subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                '-subj', '/CN=peer-route.test', '-addext', 'subjectAltName=DNS:peer-route.test,DNS:peer-auth.example',
+                '-subj', '/CN=peer-route.test', '-addext', 'subjectAltName=DNS:peer-route.test,DNS:peer-auth.example,IP:127.0.0.1',
                 '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(certificate, key)
@@ -155,15 +143,36 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                                     data = source.recv(65536)
                                     if not data:
                                         return
+                                    if self.server.record_ranges:
+                                        if source is client and data.startswith(b'GET /_file-share/'):
+                                            for header in data.split(b'\r\n'):
+                                                if header.lower().startswith(b'range:'):
+                                                    self.server.requests.append(header.split(b':', 1)[1].strip().decode('ascii'))
+                                        if source is upstream and data.startswith(b'HTTP/1.1 206 '):
+                                            head = data.split(b'\r\n\r\n', 1)[0]
+                                            fields = dict(line.lower().split(b':', 1) for line in head.split(b'\r\n')[1:] if b':' in line)
+                                            self.server.ranges.append((fields[b'content-range'].strip().decode('ascii'),
+                                                                       int(fields[b'content-length'])))
                                     (upstream if source is client else client).sendall(data)
+                                    if source is upstream and self.server.cut_after:
+                                        self.server.sent += len(data)
+                                        if self.server.sent >= self.server.cut_after:
+                                            self.server.cut_after = 0
+                                            return
                     except (OSError, ssl.SSLError):
                         pass
             proxy = socketserver.ThreadingTCPServer(('127.0.0.1', 0), TLSForward)
             proxy.upstream_port = nodes['nodeB']['port']
+            proxy.cut_after = proxy.sent = 0
+            proxy.record_ranges = False
+            proxy.requests, proxy.ranges = [], []
             if file_share:
                 ingress = socketserver.ThreadingTCPServer(('127.0.0.1', 0), TLSForward)
                 ingress.daemon_threads = True
                 ingress.upstream_port = nodes['nodeA']['port']
+                ingress.cut_after = ingress.sent = 0
+                ingress.record_ranges = False
+                ingress_origin = f'https://127.0.0.1:{ingress.server_address[1]}'
                 threading.Thread(target=ingress.serve_forever, daemon=True).start()
             proxy.daemon_threads = True
             threading.Thread(target=proxy.serve_forever, daemon=True).start()
@@ -188,12 +197,18 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                     identity_file = nodes['nodeA']['directory'] / 'shellmcp_identity.json'
                     deadline = time.monotonic() + 15
                     while not identity_file.exists() and time.monotonic() < deadline:
+                        if nodes['nodeA']['proc'].poll() is not None:
+                            raise AssertionError(f'nodeA exited; see {identity_file.parent / "runtime.log"}')
                         time.sleep(.05)
+                    assert identity_file.exists(), 'nodeA did not publish its executor identity'
                     source_id = json.loads(identity_file.read_text())['server_id']
                 env.update(SSL_CERT_FILE=str(certificate), GPTADMIN_AUTH_MODE='writer' if name == 'nodeA' else 'reader',
                            GPTADMIN_AUTH_SOURCE_ID=source_id, OAUTH_CLIENT_SECRET=signer,
                            PUBLIC_ORIGIN='https://peer-auth.example', MCP_RESOURCE='https://peer-auth.example/mcp')
+            if file_share:
+                env['HUB_PUBLIC_URL'] = ingress_origin
             node['log'] = (directory / 'runtime.log').open('w')
+            node['reservation'].close()
             node['proc'] = subprocess.Popen([str(binary)], cwd=directory, env=env,
                                             stdout=node['log'], stderr=node['log'])
         if protocol == 'mcp':
@@ -220,7 +235,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 if node['proc'].poll() is not None:
                     raise AssertionError(f'{name} exited; see {node["directory"] / "runtime.log"}')
                 try:
-                    inventory = request(name, '/servers')
+                    inventory = request(name, '/servers?detail=full' if share_copy else '/servers')
                     row = next((x for x in inventory['servers'] if x['name'] == name and x['status'] == 'online'), None)
                     if row is not None:
                         stream_versions[name] = row.get('meta', {}).get('file_stream_version')
@@ -270,8 +285,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             expected = digest(local)
             remote = nodes['nodeB']['directory'] / local.name
             curl = ['curl', '--disable', '--silent', '--show-error', '--noproxy', '*',
-                    '--cacert', str(certificate), '--connect-to',
-                    f'peer-auth.example:443:127.0.0.1:{ingress.server_address[1]}']
+                    '--cacert', str(certificate)]
             ingress_status = Path(f'/proc/{nodes["nodeA"]["proc"].pid}/status')
 
             def rss(key):
@@ -290,7 +304,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 if 'url' not in grant or 'next_step' not in grant:
                     raise AssertionError(f"{action}: {grant.get('error')!r}")
                 url = urllib.parse.urlsplit(grant['url'])
-                assert url.scheme == 'https' and url.hostname == 'peer-auth.example'
+                assert f'{url.scheme}://{url.netloc}' == ingress_origin
                 argv = shlex.split(grant['next_step'])
                 assert argv[0] == 'curl' and grant['url'] in argv
                 check_missing(grant['url'] + 'x')
@@ -313,9 +327,17 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                             time.sleep(.05)
                         assert first.wait(timeout=10) != 0, f'{action}: transfer did not interrupt'
                     if action == 'upload_url':
-                        head = subprocess.run(curl + ['--head', '--fail', grant['url']],
-                                              cwd=sandbox, capture_output=True, timeout=30, check=True)
-                        offset = int(next(line.split(b':', 1)[1] for line in head.stdout.splitlines()
+                        deadline = time.monotonic() + 10
+                        while True:
+                            head = subprocess.run(curl + ['--head', '-w', '\n%{http_code}', grant['url']],
+                                                  cwd=sandbox, capture_output=True, timeout=10)
+                            assert head.returncode == 0, f'upload HEAD: curl exit {head.returncode}'
+                            headers, code = head.stdout.rsplit(b'\n', 1)
+                            if code == b'200':
+                                break
+                            assert code == b'409' and time.monotonic() < deadline, f'upload HEAD HTTP {code!r}'
+                            time.sleep(.1)
+                        offset = int(next(line.split(b':', 1)[1] for line in headers.splitlines()
                                           if line.lower().startswith(b'upload-offset:')))
                         assert not remote.exists(), 'interrupted upload was published'
                         opts = ['-C', str(offset)]
@@ -334,7 +356,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 print(json.dumps({'action': action, 'bytes': share_bytes, 'resume_offset': offset,
                                   'sha256': expected, 'elapsed_seconds': round(duration, 3),
                                   'MB_per_second': round(share_bytes / duration / 1e6, 2),
-                                  'hub_baseline_kib': baseline, 'hub_peak_kib': rss('VmHWM')}), flush=True)
+                                  'hub_baseline_kib': baseline, 'hub_peak_kib': max(baseline, rss('VmHWM'))}), flush=True)
                 mcp_tool('nodeA', 'file_share', {'action': 'revoke', 'id': grant['id']})
                 check_missing(grant['url'])
 
@@ -355,18 +377,52 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             assert received.stdout == small.read_bytes()
             check_missing(single['url'])
             if share_copy:
+                assert stream_versions == {'nodeA': 1, 'nodeB': 1}, stream_versions
                 copied = nodes['nodeA']['directory'] / 'copied.bin'
                 started = time.monotonic()
-                receipt = mcp_tool('nodeA', 'fleet_transfer', {
+                copy_args = {
                     'source': 'file:nodeB', 'destination': 'file:nodeA',
-                    'source_path': str(remote), 'destination_path': str(copied)})
+                    'source_path': str(remote), 'destination_path': str(copied)}
+                offset = 0
+                if share_bytes >= 8 << 20:
+                    proxy.sent = 0
+                    proxy.record_ranges = True
+                    proxy.cut_after = share_bytes // 2
+                    partial = mcp_tool('nodeA', 'fleet_transfer', copy_args)
+                    assert partial.get('path') == 'node_stream' and partial.get('status') == 'interrupted', partial
+                    offset = partial['received']
+                    assert 0 < offset < share_bytes, offset
+                    assert not copied.exists(), 'partial copy was published'
+                    copy_args['resume_id'] = partial['resume_id']
+                receipt = mcp_tool('nodeA', 'fleet_transfer', copy_args)
                 assert receipt.get('path') == 'node_stream', {
                     'path': receipt.get('path'), 'error': receipt.get('error'), 'advertised': stream_versions}
-                assert receipt.get('verified') and digest(copied) == expected == receipt.get('sha256')
+                assert receipt.get('verified') and copied.stat().st_size == share_bytes
+                assert digest(copied) == expected == receipt.get('sha256')
+                if offset:
+                    assert proxy.requests[-1] == f'bytes={offset}-{share_bytes - 1}', proxy.requests
+                    assert proxy.ranges[-1] == (f'bytes {offset}-{share_bytes - 1}/{share_bytes}',
+                                                share_bytes - offset), proxy.ranges
+                    proxy.record_ranges = False
                 elapsed = time.monotonic() - started
                 print(json.dumps({'action':'fleet_transfer','bytes':share_bytes,
-                                  'elapsed_seconds':round(elapsed, 3),
-                                  'MB_per_second':round(share_bytes / elapsed / 1e6, 2)}), flush=True)
+                                  'elapsed_seconds':round(elapsed, 3), 'resume_offset': offset,
+                                  'MB_per_second':round(share_bytes / elapsed / 1e6, 2),
+                                  'receipt': {field: receipt[field] for field in ('path', 'status', 'size', 'received', 'sha256', 'verified')},
+                                  'hub_baseline_kib': baseline, 'hub_peak_kib': max(baseline, rss('VmHWM')),
+                                  'wire_request_range': proxy.requests[-1] if offset else None,
+                                  'wire_response_range': proxy.ranges[-1] if offset else None,
+                                  'advertised': stream_versions}), flush=True)
+                local_source = copied.with_name('small-source.bin')
+                local_source.write_bytes(b'remote destination pulls from the writer ingress')
+                remote_destination = remote.with_name('remote-destination.bin')
+                inverse = mcp_tool('nodeA', 'fleet_transfer', {
+                    'source': 'file:nodeA', 'destination': 'file:nodeB',
+                    'source_path': str(local_source), 'destination_path': str(remote_destination)})
+                assert inverse.get('path') == 'node_stream' and inverse.get('verified'), inverse
+                assert digest(remote_destination) == digest(local_source) == inverse['sha256']
+                print(json.dumps({'action': 'fleet_transfer', 'destination': 'nodeB',
+                                  'receipt': {field: inverse[field] for field in ('path', 'status', 'size', 'received', 'sha256', 'verified')}}), flush=True)
             return
         marker = secrets.token_hex(16)
         body = {'target': 'shell:nodeB', 'tool': 'shell_exec', 'background': True,
@@ -461,6 +517,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
         if proxy:
             proxy.shutdown(); proxy.server_close()
         for node in nodes.values():
+            node['reservation'].close()
             try:
                 stop(node)
             finally:

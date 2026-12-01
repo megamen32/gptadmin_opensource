@@ -1,0 +1,10 @@
+{
+  "action": "upsert",
+  "config": {
+    "ref": "GitHub",
+    "name": "GitHub",
+    "transport": "stdio",
+    "command": "/home/admin/bin/gptadmin-github-child",
+    "enabled": true
+  }
+}

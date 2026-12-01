@@ -26,16 +26,19 @@ type fleetTransferRequest struct {
 	Destination     string `json:"destination"`
 	SourcePath      string `json:"source_path"`
 	DestinationPath string `json:"destination_path"`
+	ResumeID        string `json:"resume_id"`
+	ApprovalID      string `json:"approval_id"`
 }
 
 func fleetTransferToolDefinition() map[string]any {
 	return map[string]any{
 		"name":        fleetTransferToolName,
 		"title":       "Fleet transfer",
-		"description": "Copy a bounded file between enrolled GPTAdmin file targets. The caller needs file_transfer read on the source path and write on the new destination path. The hub_relay receipt reports the applicable size limit, byte count and verified SHA-256.",
+		"description": "Copy a file between enrolled GPTAdmin file targets. Both stream-capable nodes use node_stream. The caller needs file_transfer read on the source path and write on the new destination path. Repeat an interrupted call with its resume_id. Receipts report received bytes and verified SHA-256. Older peers use bounded hub_relay.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"resume_id":        map[string]any{"type": "string"},
 				"source":           map[string]any{"type": "string", "pattern": "^file:[^/\\\\:]+$"},
 				"destination":      map[string]any{"type": "string", "pattern": "^file:[^/\\\\:]+$"},
 				"source_path":      map[string]any{"type": "string", "minLength": 1},
@@ -53,9 +56,11 @@ func fleetTransferToolDefinition() map[string]any {
 				"destination":      map[string]any{"type": "string"},
 				"source_path":      map[string]any{"type": "string"},
 				"destination_path": map[string]any{"type": "string"},
-				"size":             map[string]any{"type": "integer", "minimum": 0, "maximum": transferFileLimit},
+				"size":             map[string]any{"type": "integer", "minimum": 0},
 				"sha256":           map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
 				"verified":         map[string]any{"type": "boolean"},
+				"received":         map[string]any{"type": "integer", "minimum": 0},
+				"resume_id":        map[string]any{"type": "string"},
 				"path":             map[string]any{"type": "string", "description": "Transfer path used by this receipt."},
 				"max_size":         map[string]any{"type": "integer", "minimum": 0},
 			},
@@ -206,6 +211,9 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 	if s.fleetTransferAllowlistErr != nil {
 		return map[string]any{"status": "failed", "error": "fleet transfer allowlist is invalid"}, http.StatusServiceUnavailable
 	}
+	if firstString(args, "action") != "" {
+		return s.fleetStreamControl(r, args)
+	}
 	var req fleetTransferRequest
 	raw, err := json.Marshal(args)
 	decoder := json.NewDecoder(bytes.NewReader(raw))
@@ -242,6 +250,17 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 	}
 	if !s.fleetTransferPairAllowed(source, destination) {
 		return map[string]any{"status": "failed", "error": "fleet transfer pair is not allowlisted", "source": source, "destination": destination, "next_action": "Remove this pair from GPTADMIN_FLEET_TRANSFER_DENYLIST. If GPTADMIN_FLEET_TRANSFER_ALLOWLIST is configured, add this source/destination pair or unset the legacy allowlist."}, http.StatusForbidden
+	}
+	sourceVersion, sourceErr := s.fleetStreamVersion(r, source)
+	destinationVersion, destinationErr := s.fleetStreamVersion(r, destination)
+	if sourceErr != nil || destinationErr != nil {
+		return fileShareFailure("could not verify both fleet stream capabilities", http.StatusServiceUnavailable)
+	}
+	if sourceVersion > 0 && destinationVersion > 0 {
+		return s.copyFleetStream(r, req)
+	}
+	if req.ResumeID != "" {
+		return fileShareFailure("resumable fleet copy requires stream-capable nodes on both ends", http.StatusBadRequest)
 	}
 	chunkLimit := int64(transferChunkLimit)
 	fileLimit := int64(transferFileLimit)

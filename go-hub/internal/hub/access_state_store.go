@@ -284,7 +284,7 @@ func (s *Server) refreshAccessState() error {
 		return err
 	}
 	if path := s.accessProfilesStatePath(); path != "" {
-		profiles, err := readAccessProfilesState(path)
+		profiles, err := s.readControlProfiles(path)
 		if err != nil {
 			return err
 		}

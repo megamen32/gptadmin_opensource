@@ -398,7 +398,7 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 	if ref != "" && out["operation_id"] == ref {
 		delete(out, "operation_id")
 	}
-	if name == "schema" && firstString(args, "target") == "hub" && fullDetailRequested(args["detail"]) && !selected {
+	if name == "schema" && firstString(args, "target") == "hub" && fullDetailRequested(args["detail"]) {
 		out["instructions"] = s.startupInstructionsTextForRequest(r)
 	}
 	if !s.cfg.InstructionContextRequired {
@@ -448,7 +448,7 @@ func instructionAwareFacadeTools(tools []map[string]any) []map[string]any {
 		name := firstString(tool, "name")
 		// Header/_meta also work. This convenience field belongs only to our
 		// facades, not to any upstream child's strict argument schema.
-		if name != "discover" && name != "schema" && name != "execute" && name != "fleetExec" && name != "fleet_transfer" && name != fileShareToolName && name != exposeToolName && name != "ro" {
+		if name != "discover" && name != "schema" && name != "execute" && name != "fleetExec" && name != "fleet_transfer" && name != fileShareToolName && name != "ro" {
 			continue
 		}
 		properties := mapValue(mapValue(tool["inputSchema"])["properties"])

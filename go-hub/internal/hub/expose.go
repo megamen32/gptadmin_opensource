@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -130,6 +131,24 @@ func (st *exposeStore) replicatedRead() (exposeState, bool) {
 
 func (st *exposeStore) read() (exposeState, error) {
 	state, err := st.readLocalOrReplica()
+	if err == nil && st.srv != nil && st.srv.ordered != nil {
+		o := st.srv.ordered
+		if err = overlayOrdered(o, "expose_route", state.Grants); err != nil {
+			return state, err
+		}
+		rec, ok, e := o.Get(context.Background(), "expose_meta", "settings")
+		if e != nil {
+			return state, e
+		}
+		if ok {
+			var meta exposeState
+			if e = json.Unmarshal(rec.Value, &meta); e != nil {
+				return state, e
+			}
+			state.Key = meta.Key
+			state.BaseDomain = meta.BaseDomain
+		}
+	}
 	if err == nil && state.BaseDomain != "" {
 		exposeBaseFromState.Store(state.BaseDomain)
 	}
@@ -185,6 +204,31 @@ func (st *exposeStore) update(fn func(*exposeState) error) error {
 	state, err := st.read()
 	if err != nil {
 		return err
+	}
+	if st.srv != nil && st.srv.ordered != nil {
+		o := st.srv.ordered
+		if err := o.writable(); err != nil {
+			return err
+		}
+		old := maps.Clone(state.Grants)
+		previousDomain := state.BaseDomain
+		if err := fn(&state); err != nil {
+			return err
+		}
+		_, exists, err := o.Get(context.Background(), "expose_meta", "settings")
+		if err != nil {
+			return err
+		}
+		if !exists || previousDomain != state.BaseDomain {
+			meta, err := json.Marshal(exposeState{Key: state.Key, BaseDomain: state.BaseDomain})
+			if err != nil {
+				return err
+			}
+			if _, err = o.Put(context.Background(), "expose_meta", "settings", meta, 0); err != nil {
+				return err
+			}
+		}
+		return writeOrderedChanges(o, "expose_route", old, state.Grants)
 	}
 	if err := fn(&state); err != nil {
 		return err

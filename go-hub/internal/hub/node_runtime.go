@@ -31,6 +31,9 @@ func (s *Server) RegisterLocalExecutor(name string, identity map[string]string, 
 		}
 	}
 	meta := map[string]any{"approved": true, "local_executor": true}
+	if s.fileShareExecutor != nil {
+		meta["file_stream_version"] = 1
+	}
 	for key, value := range identity {
 		meta[key] = value
 	}

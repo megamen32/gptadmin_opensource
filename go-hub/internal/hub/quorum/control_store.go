@@ -1,0 +1,381 @@
+package quorum
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+)
+
+// HLC is a Hybrid Logical Clock timestamp. Physical is Unix milliseconds and
+// Logical orders events observed in the same millisecond.
+type HLC struct {
+	Physical int64  `json:"physical"`
+	Logical  uint32 `json:"logical"`
+}
+
+func (h HLC) Compare(other HLC) int {
+	if h.Physical < other.Physical {
+		return -1
+	}
+	if h.Physical > other.Physical {
+		return 1
+	}
+	if h.Logical < other.Logical {
+		return -1
+	}
+	if h.Logical > other.Logical {
+		return 1
+	}
+	return 0
+}
+
+type ControlRecord struct {
+	Namespace string          `json:"namespace"`
+	Key       string          `json:"key"`
+	HLC       HLC             `json:"hlc"`
+	NodeID    string          `json:"node_id"`
+	Value     json.RawMessage `json:"value,omitempty"`
+	Deleted   bool            `json:"deleted,omitempty"`
+	ExpiresAt int64           `json:"expires_at,omitempty"`
+}
+
+func (r ControlRecord) identity() string { return r.Namespace + "\x00" + r.Key }
+
+// ControlStore is the small control-plane contract shared by Raft and ordered
+// mode. Task payloads and executor output deliberately do not use this store.
+type ControlStore interface {
+	ApplyBatch(context.Context, []Mutation) error
+	UpdateOperation(context.Context, string, string, Operation) (OperationDecision, error)
+	LocalOperation(string) (Operation, bool)
+}
+
+type Digest struct {
+	NodeID    string `json:"node_id"`
+	Namespace string `json:"namespace"`
+	Key       string `json:"key"`
+	HLC       HLC    `json:"hlc"`
+}
+
+type orderedImage struct {
+	Clock   HLC                      `json:"clock"`
+	Records map[string]ControlRecord `json:"records"`
+}
+
+// OrderedLwwStore is a local durable replica. Writes never wait for peers.
+// Merge uses HLC and NodeID as a deterministic tie breaker, so partitions
+// converge after any later anti-entropy exchange.
+type OrderedLwwStore struct {
+	mu      sync.Mutex
+	path    string
+	nodeID  string
+	clock   HLC
+	records map[string]ControlRecord
+	now     func() time.Time
+}
+
+func OpenOrderedLwwStore(path, nodeID string) (*OrderedLwwStore, error) {
+	if path == "" || nodeID == "" {
+		return nil, errors.New("ordered store path and node id are required")
+	}
+	s := &OrderedLwwStore{path: path, nodeID: nodeID, records: map[string]ControlRecord{}, now: time.Now}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var image orderedImage
+	if err := json.Unmarshal(data, &image); err != nil {
+		return nil, fmt.Errorf("ordered store: decode: %w", err)
+	}
+	s.clock, s.records = image.Clock, image.Records
+	if s.records == nil {
+		s.records = map[string]ControlRecord{}
+	}
+	return s, nil
+}
+
+func (s *OrderedLwwStore) tick(observed HLC) HLC {
+	now := s.now().UnixMilli()
+	physical := now
+	if s.clock.Physical > physical {
+		physical = s.clock.Physical
+	}
+	logical := uint32(0)
+	if physical == s.clock.Physical {
+		logical = s.clock.Logical + 1
+	}
+	if observed.Physical > physical {
+		physical, logical = observed.Physical, observed.Logical+1
+	} else if observed.Physical == physical && observed.Logical >= logical {
+		logical = observed.Logical + 1
+	}
+	s.clock = HLC{Physical: physical, Logical: logical}
+	return s.clock
+}
+
+func newer(a, b ControlRecord) bool {
+	c := a.HLC.Compare(b.HLC)
+	return c > 0 || c == 0 && a.NodeID > b.NodeID
+}
+
+func (s *OrderedLwwStore) persistLocked() error {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(orderedImage{Clock: s.clock, Records: s.records})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".ordered-store-")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err = tmp.Chmod(0600); err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmpName, s.path)
+}
+
+func (s *OrderedLwwStore) Get(_ context.Context, namespace, key string) (ControlRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.records[namespace+"\x00"+key]
+	if ok && r.ExpiresAt != 0 && r.ExpiresAt <= s.now().UnixMilli() {
+		// Retain the winning timestamp so a delayed older value cannot resurrect.
+		return ControlRecord{}, false, nil
+	}
+	return r, ok && !r.Deleted, nil
+}
+
+func (s *OrderedLwwStore) Put(_ context.Context, namespace, key string, value []byte, ttl time.Duration) (ControlRecord, error) {
+	if namespace == "" || key == "" || len(value) == 0 || !json.Valid(value) {
+		return ControlRecord{}, errors.New("ordered store: invalid record")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := ControlRecord{Namespace: namespace, Key: key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Value: append([]byte(nil), value...)}
+	if ttl > 0 {
+		r.ExpiresAt = s.now().Add(ttl).UnixMilli()
+	}
+	return r, s.installLocked([]ControlRecord{r})
+}
+
+// Seed imports a local snapshot without overwriting an existing ordered
+// record. It is safe to repeat on every restart and lets a node with no local
+// snapshot start empty and learn the state through anti-entropy.
+func (s *OrderedLwwStore) Seed(_ context.Context, namespace, key string, value []byte, ttl time.Duration) error {
+	if namespace == "" || key == "" || len(value) == 0 || !json.Valid(value) {
+		return errors.New("ordered store: invalid seed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.records[namespace+"\x00"+key]; ok {
+		return nil
+	}
+	record := ControlRecord{Namespace: namespace, Key: key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Value: append([]byte(nil), value...)}
+	if ttl > 0 {
+		record.ExpiresAt = s.now().Add(ttl).UnixMilli()
+	}
+	return s.installLocked([]ControlRecord{record})
+}
+
+func (s *OrderedLwwStore) Delete(_ context.Context, namespace, key string) (ControlRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := ControlRecord{Namespace: namespace, Key: key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Deleted: true}
+	return r, s.installLocked([]ControlRecord{r})
+}
+
+func (s *OrderedLwwStore) Digests(_ context.Context) ([]Digest, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Digest, 0, len(s.records))
+	for _, r := range s.records {
+		out = append(out, Digest{r.NodeID, r.Namespace, r.Key, r.HLC})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out, nil
+}
+
+func (s *OrderedLwwStore) Pull(_ context.Context, digests []Digest) ([]ControlRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ControlRecord, 0, len(digests))
+	for _, d := range digests {
+		if r, ok := s.records[d.Namespace+"\x00"+d.Key]; ok && (r.HLC.Compare(d.HLC) > 0 || r.HLC == d.HLC && r.NodeID > d.NodeID) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (s *OrderedLwwStore) Merge(_ context.Context, records []ControlRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	winners := make([]ControlRecord, 0, len(records))
+	for _, r := range records {
+		if r.Namespace == "" || r.Key == "" || r.NodeID == "" || (!r.Deleted && !json.Valid(r.Value)) {
+			return errors.New("invalid ordered record")
+		}
+		if old, ok := s.records[r.identity()]; !ok || newer(r, old) {
+			s.tick(r.HLC)
+			winners = append(winners, r)
+		}
+	}
+	if len(winners) == 0 {
+		return nil
+	}
+	return s.installLocked(winners)
+}
+
+// AntiEntropy exchanges only digests first, then pulls records newer than the
+// local copy in both directions. A peer may be unreachable without blocking
+// local writes or reads.
+func AntiEntropy(ctx context.Context, local, peer *OrderedLwwStore) error {
+	ld, err := local.Digests(ctx)
+	if err != nil {
+		return err
+	}
+	pd, err := peer.Digests(ctx)
+	if err != nil {
+		return err
+	}
+	requestPeer := MissingDigests(ld, pd)
+	requestLocal := MissingDigests(pd, ld)
+	fromPeer, err := peer.Pull(ctx, requestPeer)
+	if err != nil {
+		return err
+	}
+	fromLocal, err := local.Pull(ctx, requestLocal)
+	if err != nil {
+		return err
+	}
+	if err = local.Merge(ctx, fromPeer); err != nil {
+		return err
+	}
+	return peer.Merge(ctx, fromLocal)
+}
+
+func MissingDigests(have, advertised []Digest) []Digest {
+	known := make(map[string]Digest, len(have))
+	for _, d := range have {
+		known[d.Namespace+"\x00"+d.Key] = d
+	}
+	request := make([]Digest, 0, len(advertised))
+	for _, d := range advertised {
+		if old, ok := known[d.Namespace+"\x00"+d.Key]; !ok {
+			// A zero timestamp asks the peer for a key absent locally.
+			request = append(request, Digest{Namespace: d.Namespace, Key: d.Key})
+		} else if d.HLC.Compare(old.HLC) > 0 || d.HLC == old.HLC && d.NodeID > old.NodeID {
+			request = append(request, old)
+		}
+	}
+	return request
+}
+
+var _ ControlStore = (*Node)(nil)
+var _ ControlStore = (*OrderedLwwStore)(nil)
+
+func (s *OrderedLwwStore) LocalOperation(key string) (Operation, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.localOperation(key)
+}
+func (s *OrderedLwwStore) localOperation(key string) (Operation, bool) {
+	r, ok := s.records["idempotency\x00"+key]
+	var op Operation
+	if !ok || r.Deleted || r.ExpiresAt <= s.now().UnixMilli() {
+		return op, false
+	}
+	err := json.Unmarshal(r.Value, &op)
+	return op, err == nil
+}
+
+func (s *OrderedLwwStore) UpdateOperation(_ context.Context, action, key string, op Operation) (OperationDecision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cmd := operationCommand{Action: action, Key: key, Operation: op, Now: s.now().Unix()}
+	if !cmd.valid() || op.Owner != s.nodeID {
+		return OperationDecision{}, ErrOperationOwner
+	}
+	fsm := stateMachine{operations: map[string]Operation{}}
+	if old, ok := s.localOperation(key); ok {
+		fsm.operations[key] = old
+	}
+	result := fsm.applyOperation(cmd)
+	if result.err != nil || (action == "claim" && !result.operation.Created) {
+		return result.operation, result.err
+	}
+	rec := ControlRecord{Namespace: "idempotency", Key: key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Deleted: action == "release", ExpiresAt: s.now().Add(OperationRetention).UnixMilli()}
+	if !rec.Deleted {
+		rec.Value, _ = json.Marshal(result.operation.Operation)
+	}
+	return result.operation, s.installLocked([]ControlRecord{rec})
+}
+
+func (s *OrderedLwwStore) Records(domain string) []ControlRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var result []ControlRecord
+	for _, r := range s.records {
+		if r.Namespace == domain {
+			r.Value = append(json.RawMessage(nil), r.Value...)
+			result = append(result, r)
+		}
+	}
+	return result
+}
+
+func (s *OrderedLwwStore) ApplyBatch(ctx context.Context, mutations []Mutation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	records := make([]ControlRecord, 0, len(mutations))
+	for _, m := range mutations {
+		records = append(records, ControlRecord{Namespace: m.Namespace, Key: m.Key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Value: m.Record.Value, Deleted: m.Record.Deleted})
+	}
+	return s.installLocked(records)
+}
+
+func (s *OrderedLwwStore) installLocked(records []ControlRecord) error {
+	before := make(map[string]ControlRecord, len(s.records))
+	for key, record := range s.records {
+		before[key] = record
+	}
+	for _, r := range records {
+		if old, ok := s.records[r.identity()]; !ok || newer(r, old) {
+			s.records[r.identity()] = r
+		}
+	}
+	if err := s.persistLocked(); err != nil {
+		s.records = before
+		return err
+	}
+	return nil
+}

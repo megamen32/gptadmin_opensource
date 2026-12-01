@@ -24,6 +24,7 @@ type streamUpload struct {
 	overwrite              bool
 	maxSize, total, offset int64
 	published              bool
+	digest                 string
 }
 
 func newStreamUpload(policy *fsacl.Policy, path string, maxSize int64, overwrite bool) (*streamUpload, error) {
@@ -128,5 +129,6 @@ func (u *streamUpload) receive(ctx context.Context, offset, length, total int64,
 		return "", err
 	}
 	u.published = true
+	u.digest = sum
 	return sum, nil
 }

@@ -262,6 +262,11 @@ func loadNodeMembershipView(path string) *nodeMembershipView {
 }
 
 func (s *Server) persistMembershipStateLocked(state *nodeMembershipState) error {
+	if s.ordered != nil {
+		if err := s.recordOrderedMembers(state); err != nil {
+			return err
+		}
+	}
 	if err := s.commitQuorumAuthorityState("membership", "writer", membershipQuorumAuthorityState(state)); err != nil {
 		return fmt.Errorf("commit quorum membership state: %w", err)
 	}
@@ -623,7 +628,17 @@ func staticNodePeersSummary(peers map[string]nodePeerRoute) map[string]nodePeerR
 
 func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	switch strings.TrimPrefix(r.URL.Path, "/admin/api/nodes") {
+	action := strings.TrimPrefix(r.URL.Path, "/admin/api/nodes")
+	if s.ordered != nil && r.Method == http.MethodPost {
+		switch action {
+		case "/join", "/grant", "/disable", "/enable", "/heartbeat":
+			if err := s.ordered.writable(); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
+				return
+			}
+		}
+	}
+	switch action {
 	case "", "/":
 		s.requireCtl(s.nodeMembershipList)(w, r)
 	case "/grant":

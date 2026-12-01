@@ -56,14 +56,17 @@ const configuredMCPBearerTokenKind = "configured_opaque_migration"
 var legacyCtlTokenDeadline = time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC)
 
 type Config struct {
-	Addr             string
-	ConfigDir        string
-	QuorumConfigFile string
-	PublicDir        string
-	ArtifactDir      string
-	CtlToken         string
-	RelayAgentToken  string
-	ShellToken       string
+	Addr                   string
+	ConfigDir              string
+	MeshMode               string
+	OrderedConfigFile      string
+	QuorumConfigFile       string
+	LegacyQuorumConfigFile string
+	PublicDir              string
+	ArtifactDir            string
+	CtlToken               string
+	RelayAgentToken        string
+	ShellToken             string
 	// StandaloneAutoTrust marks a single-computer install (installer-set
 	// GPTADMIN_STANDALONE=1): the agent installed alongside this Hub shares
 	// the Hub's own shell credential, so it is trusted without a pending
@@ -192,6 +195,8 @@ func FromEnv() Config {
 	cfg := Config{
 		Addr:                       host + ":" + port,
 		ConfigDir:                  cfgDir,
+		MeshMode:                   env("GPTADMIN_MESH_MODE", "ordered"),
+		OrderedConfigFile:          env("GPTADMIN_ORDERED_CONFIG_FILE", filepath.Join(cfgDir, "ordered.json")),
 		QuorumConfigFile:           env("GPTADMIN_QUORUM_CONFIG_FILE", ""),
 		PublicDir:                  env("GPTADMIN_PUBLIC_DIR", filepath.Join(root, "public")),
 		ArtifactDir:                env("GPTADMIN_ARTIFACT_DIR", filepath.Join(root, "build")),
@@ -656,6 +661,7 @@ type Server struct {
 	fleetTransferAllowlistErr     error
 	meshCore                      *meshroute.Verifier
 	meshCoreErr                   error
+	ordered                       *orderedControl
 	quorumNode                    *quorum.Node
 	quorumPrivateTLS              *quorumPrivateTLS
 	quorumPeers                   []quorum.Peer
@@ -762,6 +768,10 @@ type Server struct {
 }
 
 func New(cfg Config) *Server {
+	if cfg.MeshMode == "ordered" {
+		cfg.LegacyQuorumConfigFile = cfg.QuorumConfigFile
+		cfg.QuorumConfigFile = ""
+	}
 	if cfg.AuthSnapshotReserveBytes == 0 {
 		cfg.AuthSnapshotReserveBytes = authSnapshotDefaultReserve
 	}
@@ -1310,6 +1320,11 @@ func (s *Server) saveRegistryStateLocked() error {
 		if err := mergeRegistryAgentsFromDisk(path, &state); err != nil {
 			return err
 		}
+		if s.ordered != nil {
+			if err := s.saveOrderedEnrollments(path, state); err != nil {
+				return err
+			}
+		}
 		quorumState := state
 		quorumState.LocalExecutorTokens = nil
 		key := "current"
@@ -1744,6 +1759,9 @@ func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error 
 	if err := s.InitializeAuthContinuity(); err != nil {
 		return err
 	}
+	if err := s.startOrdered(ctx); err != nil {
+		return err
+	}
 	if err := s.openQuorum(); err != nil {
 		return err
 	}
@@ -1829,6 +1847,9 @@ func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error 
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
+	if s.ordered != nil {
+		mux.HandleFunc(orderedSyncPath, s.orderedSync)
+	}
 	mux.HandleFunc("/admin/api/auth-snapshot/", s.authSnapshotHTTP)
 	mux.HandleFunc("/admin/api/nodes", s.nodeMembershipHTTP)
 	mux.HandleFunc("/admin/api/nodes/", s.nodeMembershipHTTP)
@@ -3837,6 +3858,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	delete(meta, "server_name")
 	delete(meta, shellTokenHashMetaKey)
 	delete(meta, "self_enrolled")
+	delete(meta, "file_stream_version")
 	mode := firstString(beat, "mode")
 	transport := mode
 	if transport == "" {
@@ -3854,6 +3876,11 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "local executor identity mismatch"})
 		return
+	}
+	// Only the embedded Hub can serve the streaming route. Preserve its
+	// capability when the authenticated executor replaces the registry row.
+	if localToken != "" && s.fileShareExecutor != nil {
+		meta["file_stream_version"] = 1
 	}
 	approved := s.shellIdentityApprovedLocked(agentID, identity)
 	if known := s.agents[agentID]; known != nil && firstString(known.Meta, shellTokenHashMetaKey) != "" {
@@ -6723,7 +6750,7 @@ func (s *Server) shellQueueAgentState(target string) *Agent {
 
 func hubTools() []map[string]any {
 	tools := []map[string]any{
-		{"name": "discover", "description": "Find hosts/children by name/ref; client adds setup. Query password/secret/API key for human input. Install/topology/auth: control:hub control_catalog(section=deployment).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
+		{"name": "discover", "description": "List registered targets; query and status filter the compact list. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
 		searchToolDefinition(),
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
 		{"name": "demo", "description": "Run a safe read-only connection check; optional probe, iteration and locale metadata are ignored", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"probe": map[string]any{"type": "string"}, "iteration": map[string]any{"type": "integer"}, "locale": map[string]any{"type": "string"}}, "additionalProperties": false}},
@@ -8050,15 +8077,6 @@ func (s *Server) adminSessionValid(r *http.Request) bool {
 	if s.cfg.AdminPassword == "" {
 		return true
 	}
-	return s.authenticatedAdminCookie(r)
-}
-
-// authenticatedAdminCookie requires proof of a browser login even on installations
-// where the admin UI itself may be opened without a configured password.
-func (s *Server) authenticatedAdminCookie(r *http.Request) bool {
-	if s.cfg.AdminPassword == "" {
-		return false
-	}
 	for _, cookie := range r.Cookies() {
 		if cookie.Name != adminSessionCookieName || cookie.Value == "" {
 			continue
@@ -8077,6 +8095,30 @@ func (s *Server) authenticatedAdminCookie(r *http.Request) bool {
 		}
 		want := s.adminSessionMAC(parts[0])
 		if hmac.Equal(mac, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) authenticatedAdminCookie(r *http.Request) bool {
+	if s.cfg.AdminPassword == "" {
+		return false
+	}
+	for _, cookie := range r.Cookies() {
+		if cookie.Name != adminSessionCookieName || cookie.Value == "" {
+			continue
+		}
+		parts := strings.Split(cookie.Value, ".")
+		if len(parts) != 2 {
+			continue
+		}
+		exp, err := strconv.ParseInt(parts[0], 10, 64)
+		if err != nil || exp < time.Now().Unix() {
+			continue
+		}
+		mac, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err == nil && hmac.Equal(mac, s.adminSessionMAC(parts[0])) {
 			return true
 		}
 	}
@@ -9939,12 +9981,9 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 			if isLogicalBrowserAgent(agent) {
 				return nil, map[string]any{"code": -32000, "message": "Browser owner Node is unavailable"}
 			}
-			childArgs := childConnectionArguments(r, agent, map[string]any{"ref": ref, "name": name, "arguments": args})
-			policy, err := filesystemACLForRequest(r, parent, "mcp_call", childArgs)
-			if err != nil {
-				return nil, map[string]any{"code": -32003, "message": err.Error()}
-			}
-			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childArgs, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, policy)
+			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childConnectionArguments(r, agent, map[string]any{
+				"ref": ref, "name": name, "arguments": args,
+			}), false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
 		}
 		if firstString(raw, "status") == "failed" || truthy(raw["background"]) {
 			return unwrapMCPUpstream(raw)
@@ -10265,7 +10304,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		} else if err := s.authorizePublicFacade(r, name, args); err != nil {
 			s.recordActivationTelemetry("failure")
 			s.auditToolDecision(r, "hub", name, args, "deny", err.Error(), nil, http.StatusForbidden)
-			rpcErr = map[string]any{"code": -32003, "message": err.Error(), "data": map[string]any{"next_step": secretCredentialHint}}
+			rpcErr = map[string]any{"code": -32003, "message": err.Error()}
 		} else {
 			r = requestWithInstructionContext(r, args)
 			if failure := s.requireFacadeInstructionContext(r, name, args); failure != nil {
@@ -11170,11 +11209,11 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true), "mesh": s.meshSummaryLocked()}
-		if name == "discover" && exposeDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, exposeToolName) {
-			result["expose"] = map[string]any{"tool": exposeToolName, "schema": "schema({target:'hub',tool:'expose_service'})", "catalog": "control:hub control_catalog({section:'deployment'}) -> intents.expose"}
-		}
 		if name == "discover" && fileShareDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, fileShareToolName) {
 			result["files"] = map[string]any{"tool": fileShareToolName, "schema": "schema({target:'hub',tool:'file_share'})", "catalog": "control:hub control_catalog({section:'deployment'}) → intents.files"}
+		}
+		if name == "discover" && exposeDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, exposeToolName) {
+			result["expose"] = map[string]any{"tool": exposeToolName, "schema": "schema({target:'hub',tool:'expose_service'})", "catalog": "control:hub control_catalog({section:'deployment'}) -> intents.expose"}
 		}
 		return result
 	}
@@ -11462,7 +11501,7 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "discover",
 			"title":           "Discover",
-			"description":     "Find hosts/children by name/ref; client adds setup. Query password/secret/API key for human input. Install/topology/auth: control:hub control_catalog(section=deployment).",
+			"description":     "Find hosts and children by name/ref. A matching child includes health and connector URL/auth when available. Set client for setup instructions. For installation, topology or authorization help read control catalog section deployment (control:hub, control_catalog).",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"detail": toolOutputDetailSchema(), "query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "client": connectorClientSchema()}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"servers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}}, "required": []string{"servers"}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},

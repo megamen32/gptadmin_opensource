@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
@@ -197,4 +199,33 @@ func (s *Server) CloseFileStream(id string) {
 	if upload != nil {
 		upload.close()
 	}
+}
+
+// PullFileStream runs the read from the destination executor. The callback
+// opens exactly the requested source range on an authorized stream.
+func (s *Server) PullFileStream(ctx context.Context, spec FileStreamSpec, open func(context.Context, int64, int64) (io.ReadCloser, error)) (int64, string, error) {
+	upload, err := s.getFileStreamUpload(spec)
+	if err != nil {
+		return 0, "", err
+	}
+	upload.mu.Lock()
+	offset, digest := upload.offset, upload.digest
+	upload.mu.Unlock()
+	if digest != "" {
+		return offset, digest, nil
+	}
+	length := spec.Size - offset
+	body := io.NopCloser(strings.NewReader(""))
+	if length > 0 {
+		body, err = open(ctx, offset, length)
+		if err != nil {
+			return offset, "", err
+		}
+	}
+	defer body.Close()
+	digest, err = upload.receive(ctx, offset, length, spec.Size, body)
+	upload.mu.Lock()
+	offset = upload.offset
+	upload.mu.Unlock()
+	return offset, digest, err
 }

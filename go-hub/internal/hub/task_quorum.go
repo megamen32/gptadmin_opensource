@@ -64,7 +64,7 @@ func (s *Server) commitTaskQuorumChanges(t *taskTransaction) error {
 	s.taskQuorumPending[digest] = 0
 	s.taskQuorumMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	err = s.quorumNode.ApplyBatch(ctx, mutations)
+	err = s.controlStore().ApplyBatch(ctx, mutations)
 	cancel()
 	if err != nil {
 		s.taskQuorumMu.Lock()

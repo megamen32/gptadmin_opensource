@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ type fileShareExecutor interface {
 	FileStreamDigest(shell.FileStreamSpec) (string, error)
 	ServeFileStream(http.ResponseWriter, *http.Request, shell.FileStreamSpec)
 	CloseFileStream(string)
+	PullFileStream(context.Context, shell.FileStreamSpec, func(context.Context, int64, int64) (io.ReadCloser, error)) (int64, string, error)
 }
 
 func (s *Server) SetLocalFileShareExecutor(executor fileShareExecutor) {
@@ -64,15 +66,27 @@ type fileShareRequest struct {
 
 func (g fileShareGrant) spec() shell.FileStreamSpec {
 	return shell.FileStreamSpec{ID: g.ID, Path: g.Path, Roots: g.Roots, Size: g.Size, Mtime: g.Mtime, MaxSize: g.MaxSize,
-		Expires: time.Unix(g.Expires, 0), Upload: g.Upload, Overwrite: g.Overwrite}
+		Expires: time.Unix(g.Expires, 0), Upload: g.Upload, Overwrite: g.Overwrite, SHA256: g.Digest}
 }
 
 func fileShareFailure(detail string, status int) (map[string]any, int) {
 	return map[string]any{"status": "failed", "error": detail}, status
 }
 
+func (s *Server) fileShareOwner(r *http.Request) string {
+	owner := s.actorForRequest(r)
+	if caller := taskCallerFromRequest(r); caller != nil {
+		owner = sha256Hex([]byte(caller.ClientID + "\x00" + caller.TokenID + "\x00" + caller.Subject + "\x00" + caller.ProfileID))
+	}
+	return owner
+}
+
 func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[string]any, int) {
-	if r == nil || !profileAllowsTool(r, fileShareToolName) {
+	return s.fileShareForTool(r, args, fileShareToolName)
+}
+
+func (s *Server) fileShareForTool(r *http.Request, args map[string]any, tool string) (map[string]any, int) {
+	if r == nil || !profileAllowsTool(r, tool) {
 		return fileShareFailure("file_share requires an authorized caller", http.StatusForbidden)
 	}
 	raw, err := json.Marshal(args)
@@ -80,10 +94,7 @@ func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[
 	if err != nil || json.Unmarshal(raw, &req) != nil {
 		return fileShareFailure("invalid file_share arguments", http.StatusBadRequest)
 	}
-	owner := s.actorForRequest(r)
-	if caller := taskCallerFromRequest(r); caller != nil {
-		owner = sha256Hex([]byte(caller.ClientID + "\x00" + caller.TokenID + "\x00" + caller.Subject + "\x00" + caller.ProfileID))
-	}
+	owner := s.fileShareOwner(r)
 	now := s.now()
 	switch req.Action {
 	case "list":
@@ -163,6 +174,13 @@ func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[
 	local := s.localExecutors[shellTarget] != nil
 	s.mu.Unlock()
 	grant := fileShareGrant{Owner: owner, Target: target, Path: req.Path, Name: req.Name, MaxSize: -1, Expires: now.Add(time.Duration(req.TTL) * time.Second).Unix(), Upload: upload, Overwrite: req.Overwrite, SingleUse: req.SingleUse}
+	if tool == fleetTransferToolName {
+		bearer := r.Header.Get("Authorization")
+		if bearer == "" || upload || req.Action != "download_url" {
+			return fileShareFailure("fleet source requires an authenticated download", http.StatusForbidden)
+		}
+		grant.Credential = sha256Hex([]byte(bearer))
+	}
 	if req.MaxSize != nil {
 		grant.MaxSize = *req.MaxSize
 	}
@@ -190,7 +208,11 @@ func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[
 			digest = value
 		}
 	} else {
-		receipt, status := s.forwardFileShare(r, shellTarget, args)
+		peerArgs := args
+		if tool == fleetTransferToolName {
+			peerArgs = map[string]any{"action": "prepare_stream", "share": args}
+		}
+		receipt, status := s.forwardFilePeerCall(r, shellTarget, tool, peerArgs)
 		if status != http.StatusOK {
 			return receipt, status
 		}
@@ -202,6 +224,9 @@ func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[
 		grant.Size = int64FromAnyValue(receipt["size"])
 		digest = receipt["sha256"]
 	}
+	if tool == fleetTransferToolName {
+		grant.Digest, _ = digest.(string)
+	}
 	grant, token, err := s.fileShares.issue(grant, now)
 	if err != nil {
 		return fileShareFailure("file share storage unavailable", http.StatusServiceUnavailable)
@@ -210,11 +235,11 @@ func (s *Server) fileShareForRequest(r *http.Request, args map[string]any) (map[
 	return map[string]any{"id": grant.ID, "url": link, "expires_at": time.Unix(grant.Expires, 0).UTC(), "size": grant.Size, "sha256": digest, "next_step": fileShareNextStep(grant, link)}, http.StatusOK
 }
 
-func (s *Server) forwardFileShare(r *http.Request, target string, args map[string]any) (map[string]any, int) {
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": fileShareToolName, "arguments": args}})
+func (s *Server) forwardFilePeerCall(r *http.Request, target, tool string, args map[string]any) (map[string]any, int) {
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
 	request := r.Clone(r.Context())
 	request.Header.Set("Mcp-Method", "tools/call")
-	request.Header.Set("Mcp-Name", fileShareToolName)
+	request.Header.Set("Mcp-Name", tool)
 	peer := httptest.NewRecorder()
 	if !s.forwardNodePeerRequest(peer, request, target, body, "/mcp") {
 		return fileShareFailure("file stream executor unavailable", http.StatusServiceUnavailable)
@@ -229,7 +254,7 @@ func (s *Server) forwardFileShare(r *http.Request, target string, args map[strin
 		return fileShareFailure("peer returned an invalid file share receipt", http.StatusBadGateway)
 	}
 	receipt := envelope.Result.Content
-	if firstString(receipt, "url") == "" || envelope.Result.IsError {
+	if receipt == nil || envelope.Result.IsError || firstString(receipt, "status") == "failed" {
 		if receipt == nil {
 			return fileShareFailure("peer refused file share", http.StatusBadGateway)
 		}
@@ -250,6 +275,10 @@ func (s *Server) httpFileShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		http.Error(w, "file share storage unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if grant.CopySource != "" || grant.Credential != "" && subtle.ConstantTimeCompare([]byte(grant.Credential), []byte(sha256Hex([]byte(r.Header.Get("Authorization"))))) != 1 {
+		http.Error(w, "file share unavailable", http.StatusGone)
 		return
 	}
 	if r.Method != http.MethodHead && (grant.Upload && r.Method != http.MethodPut || !grant.Upload && r.Method != http.MethodGet) {
@@ -337,44 +366,7 @@ func (w *fileShareResponse) completeDownload(size int64) bool {
 }
 
 func (s *Server) proxyFileShare(w http.ResponseWriter, r *http.Request, g fileShareGrant) {
-	target := "shell:" + strings.TrimPrefix(g.Target, "file:")
-	s.mu.Lock()
-	route, ok := s.nodePeerRouteLocked(target)
-	client := s.nodePeerClient
-	if ok && route.ConnectTo != "" {
-		client = s.nodePeerPinnedClients[route]
-		if client == nil {
-			client = newPinnedNodePeerClient(s.cfg.DefaultTimeout+10*time.Second, route)
-			s.nodePeerPinnedClients[route] = client
-		}
-	}
-	s.mu.Unlock()
-	owner := s.nodeConns.get(target)
-	if owner == nil && (!ok || route.OutboundWS) {
-		http.Error(w, "file stream route unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	origin := route.URL
-	if owner != nil {
-		origin = "http://file-stream.internal"
-	}
-	request, err := http.NewRequestWithContext(r.Context(), r.Method, origin+fileSharePath+url.PathEscape(g.Upstream), r.Body)
-	if err != nil {
-		http.Error(w, "invalid peer request", http.StatusBadGateway)
-		return
-	}
-	request.ContentLength = r.ContentLength
-	for _, name := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Content-Range"} {
-		if value := r.Header.Get(name); value != "" {
-			request.Header.Set(name, value)
-		}
-	}
-	streamClient := *client
-	streamClient.Timeout = 0
-	if owner != nil {
-		streamClient.Transport = s.fileShareTransport(request, owner)
-	}
-	response, err := streamClient.Do(request)
+	response, err := s.openPeerFileShare(r, g)
 	if err != nil {
 		http.Error(w, "file stream peer unavailable", http.StatusBadGateway)
 		return
@@ -389,6 +381,48 @@ func (s *Server) proxyFileShare(w http.ResponseWriter, r *http.Request, g fileSh
 	if _, err := io.Copy(w, response.Body); err != nil && r.Context().Err() == nil {
 		panic(http.ErrAbortHandler)
 	}
+}
+
+func (s *Server) openPeerFileShare(r *http.Request, g fileShareGrant) (*http.Response, error) {
+	target := "shell:" + strings.TrimPrefix(g.Target, "file:")
+	s.mu.Lock()
+	route, ok := s.nodePeerRouteLocked(target)
+	client := s.nodePeerClient
+	if ok && route.ConnectTo != "" {
+		client = s.nodePeerPinnedClients[route]
+		if client == nil {
+			client = newPinnedNodePeerClient(s.cfg.DefaultTimeout+10*time.Second, route)
+			s.nodePeerPinnedClients[route] = client
+		}
+	}
+	s.mu.Unlock()
+	owner := s.nodeConns.get(target)
+	if owner == nil && (!ok || route.OutboundWS) {
+		return nil, errors.New("file stream route unavailable")
+	}
+	origin := route.URL
+	if owner != nil {
+		origin = "http://file-stream.internal"
+	}
+	request, err := http.NewRequestWithContext(r.Context(), r.Method, origin+fileSharePath+url.PathEscape(g.Upstream), r.Body)
+	if err != nil {
+		return nil, err
+	}
+	request.ContentLength = r.ContentLength
+	if g.Credential != "" {
+		request.Header.Set("Authorization", r.Header.Get("Authorization"))
+	}
+	for _, name := range []string{"Range", "If-Range", "If-None-Match", "If-Modified-Since", "Content-Range"} {
+		if value := r.Header.Get(name); value != "" {
+			request.Header.Set(name, value)
+		}
+	}
+	streamClient := *client
+	streamClient.Timeout = 0
+	if owner != nil {
+		streamClient.Transport = s.fileShareTransport(request, owner)
+	}
+	return streamClient.Do(request)
 }
 
 func fileShareDiscoveryQuery(query string) bool {

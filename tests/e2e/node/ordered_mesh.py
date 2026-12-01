@@ -1,0 +1,144 @@
+"""Three real GPTAdmin Nodes and three signed-roster mesh-node processes.
+Run in a fresh network namespace: sudo unshare -n python3 ordered_mesh.py NODE MESH_BIN_DIR
+"""
+from contextlib import ExitStack, contextmanager
+import ctypes
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess as sp
+import sys
+from tempfile import TemporaryDirectory
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+
+def run(*args, **kw):
+    return sp.run(args, check=True, capture_output=True, **kw).stdout
+
+
+def wait(label, predicate):
+    end = time.monotonic() + 45
+    while time.monotonic() < end:
+        try:
+            if predicate():
+                return
+        except (FileNotFoundError, URLError):
+            pass
+        time.sleep(.25)
+    raise AssertionError(label)
+
+
+def stop(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=8)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def main(root, stack, binary, mesh):
+    assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
+    run("ip", "link", "set", "lo", "up")
+    run("ip","link","add","lan","type","bridge")
+    run("ip","link","set","lan","up")
+    namespaces = []
+    for i in range(3):
+        keeper = sp.Popen(["unshare","-n","sleep","infinity"])
+        stack.callback(stop, keeper)
+        path = f"/proc/{keeper.pid}/ns/net"
+        wait("private node namespace",lambda:os.stat(path).st_ino!=os.stat("/proc/self/ns/net").st_ino)
+        ns = ["nsenter","-t",str(keeper.pid),"-n"]
+        host = f"lan{i}"
+        run("ip","link","add",host,"type","veth","peer","name","peer")
+        run("ip","link","set","peer","netns",str(keeper.pid))
+        run("ip","link","set",host,"master","lan")
+        run("ip","link","set",host,"up")
+        run(*ns,"ip","link","set","lo","up")
+        run(*ns,"ip","addr","add",f"192.0.2.{i+2}/24","dev","peer")
+        run(*ns,"ip","link","set","peer","up")
+        namespaces.append((ns,path))
+    @contextmanager
+    def in_node(i):
+        setns = ctypes.CDLL(None,use_errno=True).setns
+        with open("/proc/self/ns/net","rb",buffering=0) as original, open(namespaces[i][1],"rb",buffering=0) as target:
+            if setns(target.fileno(),0)!=0: raise OSError(ctypes.get_errno(),"enter node netns")
+            try: yield
+            finally:
+                if setns(original.fileno(),0)!=0: raise OSError(ctypes.get_errno(),"leave node netns")
+    common = dict(PATH=os.environ["PATH"], NO_PROXY="*", GOMAXPROCS="1")
+    token = secrets.token_hex(24)
+    ca = root / "ca"
+    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=T11","-keyout",str(ca)+".key","-out",str(ca))
+    signer = mesh / "mesh-roster"
+    def keygen(path):
+        run(signer,"keygen","--key",path)
+        return Path(str(path)+".pub").read_text().strip()
+    domain = keygen(root/"domain.key")
+    nodes = []
+    peers = []
+    for i, name in enumerate("abc"):
+        d = root/name
+        d.mkdir(mode=0o700)
+        node_id = keygen(d/"node.key")
+        addr = f"192.0.2.{i+2}"
+        nodes.append(dict(name=name,node_id=node_id,priority=i,roles=["candidate"],addrs_hint=[f"{addr}:{4100+i}"]))
+        peers.append(dict(id=node_id,server_name=f"{name}.test",internal_hub_url=f"https://{addr}:{4200+i}"))
+        run("openssl","req","-newkey","rsa:2048","-nodes","-subj",f"/CN={name}.test","-keyout",d/"tls.key","-out",d/"req")
+        (d/"ext").write_text(f"subjectAltName=DNS:{name}.test\nextendedKeyUsage=serverAuth,clientAuth\n")
+        run("openssl","x509","-req","-in",d/"req","-CA",ca,"-CAkey",str(ca)+".key","-CAcreateserial","-days","1","-extfile",d/"ext","-out",d/"tls.crt")
+    (root/"draft").write_text(json.dumps(dict(domain_id="t11",version=1,issued_at_hlc=dict(physical_ms=1,logical=0),nodes=nodes,relays=[])))
+    (root/"signed").write_bytes(run(signer,"sign",root/"draft","--key",root/"domain.key"))
+    def launch(args,d,env):
+        log=stack.enter_context((d/"dev.log").open("ab"))
+        p=sp.Popen(namespaces[i][0]+args,cwd=d,env=env,stdout=log,stderr=log)
+        stack.callback(stop,p)
+    for i, node in enumerate(nodes):
+        name=node["name"]
+        d=root/name
+        env=dict(common, HOME=str(d))
+        cfg=dict(key_path=str(d/"node.key"),domain_pubkey=domain,roster_file=str(root/"signed"),roster_cache=str(d/"cache"),status_file=str(d/"status"),use_n0_public_relays=False,bind_addr=node["addrs_hint"][0])
+        (d/"mesh.json").write_text(json.dumps(cfg))
+        launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
+        cfg=dict(node_id=node["node_id"],peers=peers,status_file=str(d/"status"),tls_key_file=str(d/"tls.key"),tls_cert_file=str(d/"tls.crt"),tls_ca_file=str(ca))
+        (d/"ordered.json").write_text(json.dumps(cfg))
+        env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN=f"http://127.0.0.1:{4300+i}",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        launch([binary],d,env)
+    def owner(i):
+        return json.loads((root/nodes[i]["name"]/"status").read_text())["roles"]["coordinator"]["owner_node_id"]
+    def call(i, args):
+        req=Request(f"http://127.0.0.1:{4300+i}/mcp-relay/call",json.dumps(dict(target="hub",tool="expose_service",arguments=args)).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+        try:
+            with in_node(i), urlopen(req,timeout=5) as resp:
+                data=json.load(resp)
+        except HTTPError as e:
+            raise AssertionError((i,args["action"],e.code,e.read()[:300])) from e
+        assert data["status"] == "completed", (args["action"],data.get("error"))
+        return data["response"]
+    def ids(i):
+        return [x["id"] for x in call(i,dict(action="list"))["exposures"]]
+    wait("initial signed-roster owner",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(3)))
+    wait("three local reads",lambda:all(ids(i)==[] for i in range(3)))
+    route=call(0,dict(action="create",target="a",port=8100))["id"]
+    wait("seed route on every replica",lambda:all(route in ids(i) for i in range(3)))
+    print("A created route; A/B/C list it",flush=True)
+    run("ip","link","set","lan0","down")
+    wait("B becomes owner",lambda:owner(1)==nodes[1]["node_id"] and owner(2)==nodes[1]["node_id"])
+    assert route in ids(1)
+    call(1,dict(action="revoke",id=route))
+    wait("partition mutation replicated inside B/C",lambda:route not in ids(1) and route not in ids(2))
+    assert route in ids(0)
+    print("A isolated: A lists original; B read then revoked; B/C list no route",flush=True)
+    run("ip","link","set","lan0","up")
+    wait("A/B/C converge",lambda:all(route not in ids(i) for i in range(3)))
+    wait("owner returns after hysteresis",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(3)))
+    print("Healed: all replicas report revoked; A owns coordinator again",flush=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
+        main(Path(tmp),resources,Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve())

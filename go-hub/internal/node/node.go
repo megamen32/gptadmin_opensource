@@ -81,12 +81,12 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	if activated {
 		listener = router.EnableNodeHandoff(listener)
 	}
+	router.SetLocalFileShareExecutor(executor)
 	if err := router.RegisterLocalExecutor(name, identity, executorConfig.Token); err != nil {
 		return err
 	}
 	// Drain readiness reads the executor's callbacks and outbox depth.
 	router.SetNodeRuntimeCounters(executor)
-	router.SetLocalFileShareExecutor(executor)
 	executor.SetLocalCatalogSink(func(children []map[string]any) {
 		router.UpdateLocalChildCatalog(name, children)
 	})

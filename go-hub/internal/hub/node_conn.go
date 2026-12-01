@@ -189,7 +189,7 @@ func (s *Server) nodeConnectHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	member := s.nodeMemberAuth(r)
 	if member == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required", "next_step": secretCredentialHint})
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
 		return
 	}
 	if member.State == nodeStateDisabled {
@@ -446,7 +446,7 @@ func (s *Server) nodeConnDialLoop() {
 		backoff = nodeConnDialBackoffMin
 		log.Printf("node connection established writer=%s", writer)
 		s.nodeConnServeLoop(ctx, ws, func(ctx context.Context, ticket string) {
-			s.attachNodeStream(ctx, writer, key, client, ticket)
+			s.attachFileShareStream(ctx, writer, key, client, ticket)
 		})
 		cancel()
 		ws.CloseNow()
@@ -483,7 +483,7 @@ func newNodeConnDialClient(connectTo string) *http.Client {
 func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn, attach ...func(context.Context, string)) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	streams := make(chan struct{}, 64)
+	streams := make(chan struct{}, 8)
 	var writeMu sync.Mutex
 	write := func(frame nodeConnFrame) error {
 		data, err := json.Marshal(frame)
@@ -513,13 +513,9 @@ func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn, atta
 			if err := write(nodeConnFrame{Op: "pong"}); err != nil {
 				return
 			}
-		case "file_stream", exposeStreamOpPrefix:
+		case "file_stream":
 			if len(attach) == 0 || frame.ID == "" {
 				continue
-			}
-			if frame.Op == exposeStreamOpPrefix {
-				// expose streams carry the service address after "@".
-				frame.ID += "@" + frame.Endpoint
 			}
 			select {
 			case streams <- struct{}{}:

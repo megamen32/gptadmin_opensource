@@ -303,7 +303,7 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 	}
 	defer tx.Rollback()
 	store := &taskTransaction{tx: tx, quorumEnabled: control || (s.cfg.QuorumConfigFile != "" && !s.quorumControlOnly())}
-	if !control && s.quorumControlOnly() && s.quorumNode != nil {
+	if !control && (s.ordered != nil || (s.quorumControlOnly() && s.quorumNode != nil)) {
 		store.ownerControl = s
 	}
 	if control {

@@ -17,3 +17,37 @@ python3 tests/e2e/node/peer_run.py .tmp/e2e-bin/gptadmin-node --protocol mcp --f
 ```
 
 Rollback by restoring the previous Node binary and ingress routing. The previous binary does not serve these bearer URLs. Existing MCP `file_transfer` remains available for bounded private transfers.
+
+## Copy between nodes
+
+Call the Hub tool with both file targets and their absolute paths.
+
+```javascript
+fleet_transfer({
+  source: "file:node-100",
+  source_path: "/srv/files/report.bin",
+  destination: "file:node-44",
+  destination_path: "/srv/files/report.bin"
+})
+```
+
+Both targets must allow the caller's corresponding `file_transfer` action.
+When both advertise `file_stream_version: 1`, the destination pulls from the
+source using an authenticated HTTP Range request. The source lease binds the
+original caller credential, and the destination publishes only after SHA-256
+verification. For a remote destination, its configured public Hub origin or
+enrolled writer origin must reach the coordinator's HTTPS ingress.
+
+After `status: interrupted`, repeat the same call with the returned
+`resume_id`. The destination resumes from its staged `received` byte count.
+The copy leases last 15 minutes. Transfer interruption is resumable while
+the destination process retains its staging file. A successful receipt reports
+`path: node_stream`, `status: completed`, and `verified: true`.
+
+When either peer lacks stream support, compatible legacy file transfers use
+`path: hub_relay` and include the applicable size limit. A stream failure
+returns an error or resume receipt along the streaming path.
+
+Add `--share-copy` to the local acceptance command to include a copy that
+disconnects the source stream near its midpoint and verifies the resumed
+destination.

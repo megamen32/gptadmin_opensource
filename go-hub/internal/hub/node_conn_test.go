@@ -446,3 +446,30 @@ func TestNodeConnStreamsFileShareOverOutboundConnection(t *testing.T) {
 		t.Fatalf("outbound range response status=%d body=%q err=%v", response.StatusCode, data, err)
 	}
 }
+
+func TestNodeConnFileStreamCapabilitySurvivesHeartbeat(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), ShellToken: "fixture-enrolled-executor"})
+	defer s.Close()
+	executor := shell.New(shell.Config{SpillDir: t.TempDir()})
+	defer executor.Close()
+	s.SetLocalFileShareExecutor(executor)
+	token := strings.Repeat("x", 32)
+	identity := map[string]string{"server_id": "embedded-id", "public_key": "embedded-key", "fingerprint": "embedded-fingerprint"}
+	if err := s.RegisterLocalExecutor("embedded", identity, token); err != nil {
+		t.Fatal(err)
+	}
+	if version := intFromAny(s.agents["shell:embedded"].Meta["file_stream_version"]); version != 1 {
+		t.Fatalf("registration advertised stream version %d", version)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/heartbeat", strings.NewReader(`{
+		"name":"embedded","server_id":"embedded-id","public_key":"embedded-key",
+		"fingerprint":"embedded-fingerprint","file_transfer_version":3
+	}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.heartbeat(w, req)
+	meta := s.agents["shell:embedded"].Meta
+	if w.Code != http.StatusOK || intFromAny(meta["file_stream_version"]) != 1 || intFromAny(meta["file_transfer_version"]) != 3 {
+		t.Fatalf("heartbeat status=%d stream_version=%v transfer_version=%v", w.Code, meta["file_stream_version"], meta["file_transfer_version"])
+	}
+}

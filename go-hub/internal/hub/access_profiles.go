@@ -246,7 +246,7 @@ func cloneAccessProfiles(profiles map[string]AccessProfile) map[string]AccessPro
 }
 
 func (s *Server) loadAccessProfilesState() error {
-	profiles, err := readAccessProfilesState(s.accessProfilesStatePath())
+	profiles, err := s.readControlProfiles(s.accessProfilesStatePath())
 	if err != nil {
 		return err
 	}
@@ -332,7 +332,7 @@ func (s *Server) accessProfilesSnapshot() (map[string]AccessProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	profiles, readErr := readAccessProfilesState(path)
+	profiles, readErr := s.readControlProfiles(path)
 	releaseErr := ReleaseUpdateLock(lock)
 	if readErr != nil {
 		return nil, readErr
@@ -372,14 +372,24 @@ func (s *Server) updateAccessProfiles(mutator func(map[string]AccessProfile) err
 	if err != nil {
 		return nil, err
 	}
-	profiles, err := readAccessProfilesState(path)
+	profiles, err := s.readControlProfiles(path)
 	if err != nil {
 		_ = ReleaseUpdateLock(lock)
 		return nil, err
 	}
+	var before map[string]AccessProfile
+	if s.ordered != nil {
+		before = cloneAccessProfiles(profiles)
+	}
 	if err := mutator(profiles); err != nil {
 		_ = ReleaseUpdateLock(lock)
 		return nil, err
+	}
+	if s.ordered != nil {
+		if err := writeOrderedChanges(s.ordered, "policy", before, profiles); err != nil {
+			_ = ReleaseUpdateLock(lock)
+			return nil, err
+		}
 	}
 	// Serialize the complete authority image with token/client writes. Quorum
 	// must commit this profile change before the local file is acknowledged.
@@ -911,4 +921,12 @@ func (s *Server) accessProfileBinding(claims map[string]any) (AccessProfile, str
 	}
 	profile, bound := s.accessProfiles[profileID]
 	return profile, profileID, bound
+}
+
+func (s *Server) readControlProfiles(path string) (map[string]AccessProfile, error) {
+	profiles, err := readAccessProfilesState(path)
+	if err == nil && s.ordered != nil {
+		err = overlayOrdered(s.ordered, "policy", profiles)
+	}
+	return profiles, err
 }

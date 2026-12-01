@@ -18,6 +18,8 @@ var errFileShareGone = errors.New("file share missing, expired or revoked")
 type fileShareGrant struct {
 	ID, Owner, Target, Path, Name string
 	Upstream                      string
+	Credential, Digest, SourceURL string
+	CopySource, CopySourcePath    string
 	Roots                         *[]string
 	Size, Mtime, Expires, MaxSize int64
 	Upload, Overwrite, SingleUse  bool
@@ -152,7 +154,7 @@ func (s *fileShareStore) list(owner string, now time.Time) ([]map[string]any, er
 		return nil, err
 	}
 	for _, grant := range state.Grants {
-		if grant.Owner == owner && grant.Expires > now.Unix() {
+		if grant.Owner == owner && grant.Expires > now.Unix() && grant.Credential == "" {
 			result = append(result, map[string]any{"id": grant.ID, "target": grant.Target, "path": grant.Path,
 				"name": grant.Name, "upload": grant.Upload, "size": grant.Size, "expires_at": time.Unix(grant.Expires, 0).UTC()})
 		}

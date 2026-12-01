@@ -214,6 +214,11 @@ func (s *Server) initializeAuthContinuityLocked() error {
 }
 
 func (s *Server) authWriteErrorLocked() error {
+	if s.ordered != nil {
+		if err := s.ordered.writable(); err != nil {
+			return err
+		}
+	}
 	if !s.authContinuityEnabled() {
 		return nil
 	}
