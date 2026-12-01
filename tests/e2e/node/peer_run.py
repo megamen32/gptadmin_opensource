@@ -255,6 +255,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             # The original caller must receive the current instructions from
             # each independently authorizing endpoint before it can write.
             initialize(name)
+            request(name, '/mcp-relay/servers')
         if protocol == 'mcp':
             tools = request('nodeA', '/mcp', {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'})['result']['tools']
             job_schema = next(tool['inputSchema'] for tool in tools if tool['name'] == 'job')

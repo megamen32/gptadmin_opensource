@@ -270,7 +270,7 @@ def main(services):
         crt, key = cert(f"node{i}.test", ca_key, ca)
         env = dict(PATH=os.environ["PATH"], HOME=str(directory), GPTADMIN_HOME=str(directory))
         env.update(GPTADMIN_CONFIG_DIR=str(directory), GPTADMIN_ROOT=str(directory), GPTADMIN_ENV_FILE=str(directory / "missing.env"),
-            GPTADMIN_HUB_HOST="127.0.0.1", GPTADMIN_HUB_PORT=str(port()), CTL_TOKEN=secrets.token_urlsafe(32),
+            GPTADMIN_HUB_HOST="127.0.0.1", GPTADMIN_HUB_PORT=str(port()), GPTADMIN_MESH_MODE="raft", CTL_TOKEN=secrets.token_urlsafe(32),
             SHELL_TOKEN=shell_token, OAUTH_CLIENT_SECRET=signer, ADMIN_PASSWORD=password,
             MCP_RELAY_AGENT_TOKEN=secrets.token_urlsafe(32), PUBLIC_ORIGIN=issuer, MCP_RESOURCE=resource,
             GPTADMIN_OAUTH_ALLOWED_REDIRECTS=json.dumps(["https://legacy.example/oauth/callback"]),
