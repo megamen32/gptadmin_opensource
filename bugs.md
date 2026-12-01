@@ -136,3 +136,23 @@
 Запуск `python3 tests/e2e/node/peer_run.py .tmp/e2e-bin/gptadmin-node --protocol rest` остановился на первом вызове `POST /mcp-relay/call` на узле A с HTTP 428. До проверки квитанции shell-задачи сценарий не дошёл. Ожидалось, что сценарий пройдёт допуск и проверит маршрутизацию к узлу B.
 
 Место проверки — `call()` в `tests/e2e/node/peer_run.py`. Он не обрабатывает ответ `instructions_required` с контекстом для повторной отправки. В `origin/main` этот вызов и проверка в `requireInstructionContext()` устроены так же. Дефект обнаружен на локальном стенде потокового копирования. Базовый бинарник в этом отдельном сценарии не перепроверялся.
+
+### 2026-12-01 — нода Intel объявляет 14 ключей executor_meta, пиры держат белый список из 13
+
+На Intel Mac нода `/Users/nikitarozanov/Library/Application Support/GPTAdmin/Node` (сборка 1184, `f789bb509f496818c44b5f46c11079089c75d7ce`) в журнале `logs/node.log` периодически получает от пиров отказ на свой membership-heartbeat:
+
+`2026/12/01 19:22:26 membership heartbeat failed writer=https://s88-node.t.became.bezrabotnyi.com err=status 400: {"detail":"executor meta key limit exceeded"}`
+
+На 01.12 таких отказов 8, первый — 19:22:26; параллельно 5 неудачных `control snapshot pull failed writer=https://s88-node...` (context deadline exceeded). Итог — ридер не обновляет membership у этого писателя и не вытягивает у него control-snapshot; поколение снимка ридера стоит (`config/auth-continuity/state.json`: `generation=2567`), тогда как `auth_generation` хаба на `https://mcp.bezrabotnyi.com` уже 2569.
+
+Место проверки — `go-hub/internal/hub/node_membership.go`, `validateNodeExecutorMeta()`. Объявление `executor_meta` в heartbeat сверяется с белым списком `nodeExecutorMetaKeys` (`nodeExecutorMetaIntKeys` + `nodeExecutorMetaStringKeys`) в два шага: сначала количество ключей (`executor meta key limit exceeded`), затем допустимость каждого ключа (`executor meta key not allowed: <key>`).
+
+Проверено измерением на трёх пирах и на хабе node-100 (`/admin/api/nodes/heartbeat` от имени ридера): пир принимает ровно 13 ключей и отвергает 14-й (`executor meta key limit exceeded`), а ключ `file_stream_version` отвергает как неизвестный (`executor meta key not allowed: file_stream_version`) — то есть у пиров белый список из 13 ключей. У ридера список из 14: в `nodeExecutorMetaIntKeys` его добавил коммит `3ed4d6a5` («expose_service: HTTPS URL for a service on any fleet host (#136)», 30.11), и `file_stream_version` в объявление попадает из `server.go` (`meta["file_stream_version"] = 1`, когда у агента есть file-share executor).
+
+Ключевое наблюдение: `/version` у пиров и у ридера заявляет один и тот же `build_version=1184` и один `git_commit=f789bb509f496818c44b5f46c11079089c75d7ce`, но ведут себя по-разному — у пиров бинарник помечен `mod github.com/megamen32/gptadmin/go-hub (devel)`, то есть собран из рабочей копии, а не из этого коммита. Совпадение `build_version`/`git_commit` в `/version` не доказывает одинаковое содержимое белого списка; проверять надо поведением.
+
+Гипотеза (не доказана): разошлись не бинарники, а деревья сборки — пиры собраны до коммита `3ed4d6a5`, а ридер после. Проверить сравнением содержимого `node_membership.go` в деревьях, из которых собраны артефакты пиров (сборка с `(devel)` в build-info не оставляет метки ревизии).
+
+Следствие для владельца протокола: список ключей — константа каждой сборки, и добавление ключа в одну ноду без синхронной пересборки остальных ломает heartbeat между ними. Пока гейт открыт (явный пин `GPTADMIN_AUTH_SOURCE_ID` = `state.writer_id` = `node-identity.writer_id` = живой `leader_id` = `bd0bf8c4-f7fe-4d1b-a82c-aa0862e11bd8`), публичная площадка отвечает 307/200/401 и внешний монитор здоров (129/129 прогонов за 01.12, неуспешных нет с 27.11), но ридер теряет связь с авторитетом — при следующей смене лидера это возвращает прежний 503.
+
+Варианты исправления (выбор за владельцем GPTAdmin, молча не применялись): пересобрать и развернуть пиров из дерева с тем же списком ключей, что у ридера; не объявлять `file_stream_version`, пока пиры его не принимают; принимать на приёмной стороне неизвестные ключи вместо 400. Сопутствующее наблюдение: диагностический POST `/admin/api/nodes/heartbeat` пиру пишет в membership-состояние пира, поэтому после такой пробы запись о ридере нужно дождаться настоящего heartbeat-а ноды.
