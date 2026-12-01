@@ -374,6 +374,12 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 				return exactDiscoveryMatch(mapValue(filtered[i]), q) && !exactDiscoveryMatch(mapValue(filtered[j]), q)
 			})
 			value["servers"] = filtered
+			switch strings.TrimSpace(q) {
+			case "password", "secret", "api key", "token":
+				if st == "" && authorizeToolCall(r, "hub", "secret_request") == nil {
+					value["suggested_tool"] = map[string]any{"target": "hub", "name": "secret_request", "call": secretRequestExample}
+				}
+			}
 			delete(value, "mesh")
 			raw = value
 		}
@@ -691,6 +697,9 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 	out := map[string]any{"servers": servers}
 	if files := raw["files"]; files != nil {
 		out["files"] = files
+	}
+	if suggestion := raw["suggested_tool"]; suggestion != nil {
+		out["suggested_tool"] = suggestion
 	}
 	if len(notListed) > 0 {
 		out["not_listed"] = notListed

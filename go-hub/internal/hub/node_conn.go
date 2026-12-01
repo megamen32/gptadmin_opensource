@@ -513,18 +513,22 @@ func (s *Server) nodeConnServeLoop(ctx context.Context, ws *websocket.Conn, atta
 			if err := write(nodeConnFrame{Op: "pong"}); err != nil {
 				return
 			}
-		case "file_stream":
+		case "file_stream", exposeStreamOpPrefix:
 			if len(attach) == 0 || frame.ID == "" {
 				continue
 			}
 			select {
 			case streams <- struct{}{}:
+				ticket := frame.ID
+				if frame.Op == exposeStreamOpPrefix {
+					ticket += "@" + frame.Endpoint
+				}
 				wg.Add(1)
 				go func(ticket string) {
 					defer wg.Done()
 					defer func() { <-streams }()
 					attach[0](ctx, ticket)
-				}(frame.ID)
+				}(ticket)
 			default:
 			}
 		case "call":
