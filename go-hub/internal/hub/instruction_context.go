@@ -398,7 +398,7 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 	if ref != "" && out["operation_id"] == ref {
 		delete(out, "operation_id")
 	}
-	if name == "schema" && firstString(args, "target") == "hub" && fullDetailRequested(args["detail"]) {
+	if name == "schema" && firstString(args, "target") == "hub" && fullDetailRequested(args["detail"]) && !selected {
 		out["instructions"] = s.startupInstructionsTextForRequest(r)
 	}
 	if !s.cfg.InstructionContextRequired {
