@@ -156,3 +156,17 @@
 Следствие для владельца протокола: список ключей — константа каждой сборки, и добавление ключа в одну ноду без синхронной пересборки остальных ломает heartbeat между ними. Пока гейт открыт (явный пин `GPTADMIN_AUTH_SOURCE_ID` = `state.writer_id` = `node-identity.writer_id` = живой `leader_id` = `bd0bf8c4-f7fe-4d1b-a82c-aa0862e11bd8`), публичная площадка отвечает 307/200/401 и внешний монитор здоров (129/129 прогонов за 01.12, неуспешных нет с 27.11), но ридер теряет связь с авторитетом — при следующей смене лидера это возвращает прежний 503.
 
 Варианты исправления (выбор за владельцем GPTAdmin, молча не применялись): пересобрать и развернуть пиров из дерева с тем же списком ключей, что у ридера; не объявлять `file_stream_version`, пока пиры его не принимают; принимать на приёмной стороне неизвестные ключи вместо 400. Сопутствующее наблюдение: диагностический POST `/admin/api/nodes/heartbeat` пиру пишет в membership-состояние пира, поэтому после такой пробы запись о ридере нужно дождаться настоящего heartbeat-а ноды.
+
+### 2026-12-01 — публичный CI красный после PR #144 (ordered mesh по умолчанию): три Go-теста и failover-джобы
+
+После слияния PR #144 «T11b: default ordered mesh and seed legacy control state» (коммит `2d1cba44`, слит 01.12 20:51 UTC) публичный CI зеркала `megamen32/gptadmin_opensource` на `main` падает. Проверено локально на приватном дереве: `cd go-hub && go test ./internal/hub/ -run 'TestExposeReachesServiceOnRemoteNodeIncludingWebSocket|TestMCPToolsExposeCompactCanonicalNames|TestSecretDiscoveryContract'` даёт:
+
+- `TestMCPToolsExposeCompactCanonicalNames` — описание инструмента `discover` стало 264 байта при лимите 180 (`server_test.go:423`); текст изменён в `server.go` в PR #144.
+- `TestSecretDiscoveryContract` — `discover("password" | "secret" | "api key")` больше не содержит примера вызова `secret_request` (`secret_discovery_test.go:38`).
+- `TestExposeReachesServiceOnRemoteNodeIncludingWebSocket` — `Get "http://127.0.0.1:30979/page": context deadline exceeded` (`expose_node_test.go:78`).
+
+Точечный бисект по `origin/main`: на `cbf4b041` (PR #142) и `d425b462` (PR #143) эти тесты проходят, на `2d1cba44` (PR #144) — падают. На ветке-источнике `origin/gptadmin-ordered-t11b` (tip `d097cb54`) они тоже падают, то есть исправление в полёте не доведено. В CI дополнительно красные джобы `Real failover (quorum-fencing | quorum-outages | quorum-storage | quorum-dispatch-capacity | member-outage)`, `Public Python and CLI regressions (shard 1)`, `Exact Node package (linux/amd64)` и `Go source regressions` (шарды 0 и 3).
+
+Отдельно: джоб `Publish verified Node and full release` запускается по `workflow_run` от `Public Product CI` с условием `requested` — то есть публикация релиза стартует одновременно с CI, а не после его зелёного результата. Поэтому красный CI не остановил выпуск релиза для коммита `0cc36ac2` (публичный), хотя тесты в нём падают. Проверять публикуемые версии нужно по результату тестов, а не по факту завершения workflow.
+
+Место проверки — `go-hub/internal/hub/server.go` (описания инструментов и тексты `discover`), `go-hub/internal/hub/expose_node_test.go`, `go-hub/internal/hub/secret_discovery_test.go`, `go-hub/internal/hub/server_test.go`. Принадлежность владельцу PR #144; правка здесь не выполнялась.
