@@ -316,11 +316,14 @@ func (s *Server) authSnapshotGate(next http.Handler) http.Handler {
 		if !initialized || state.Pending || state.Generation == 0 {
 			err = errors.New("auth snapshot is not ready")
 		} else {
-			if s.effectiveAuthMode() == "reader" && state.WriterID != s.cfg.AuthSourceID {
+			// A former writer that fell back to reader (lost quorum, or ordered
+			// mode disabled the legacy voters) keeps serving its own last
+			// committed snapshot; mutations stay refused by authWriteErrorLocked.
+			if s.effectiveAuthMode() == "reader" && state.WriterID != s.cfg.AuthSourceID && state.WriterID != s.authLocalID {
 				err = errors.New("auth source differs from enrolled writer")
 			} else {
 				bundle, err = s.readAuthSlot(state)
-				if err == nil && s.effectiveAuthMode() == "reader" && authSnapshotDigest(bundle) != state.Digest {
+				if err == nil && s.effectiveAuthMode() == "reader" && (state.ReadOnly || state.WriterID != s.authLocalID) && authSnapshotDigest(bundle) != state.Digest {
 					err = errors.New("auth generation was modified outside snapshot apply")
 				}
 			}
