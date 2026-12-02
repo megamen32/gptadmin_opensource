@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
+	meshcore "github.com/megamen32/mesh-core/bindings/go"
 )
 
 const orderedSyncPath = "/internal/ordered/sync"
@@ -20,6 +22,7 @@ const orderedSyncPath = "/internal/ordered/sync"
 type orderedControl struct {
 	*quorum.OrderedLwwStore
 	id, statusFile string
+	mesh           *meshcore.Client
 }
 
 type meshRoleView struct {
@@ -33,6 +36,14 @@ type meshRoleView struct {
 // roster. The mesh process owns the ping interval, miss count and return delay.
 func (o *orderedControl) view() meshRoleView {
 	var view meshRoleView
+	if o.mesh != nil {
+		status, err := o.mesh.Status(context.Background())
+		if err == nil && status != nil {
+			_ = json.Unmarshal(status["owners"], &view.Roles)
+			_ = json.Unmarshal(status["alive_table"], &view.Candidates)
+		}
+		return view
+	}
 	if raw, err := os.ReadFile(o.statusFile); err == nil {
 		_ = json.Unmarshal(raw, &view)
 	}
@@ -93,7 +104,11 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.ordered = &orderedControl{store, cfg.NodeID, cfg.StatusFile}
+	var meshClient *meshcore.Client
+	if cfg.MeshSocket != "" {
+		meshClient, _ = meshcore.New(cfg.MeshSocket)
+	}
+	s.ordered = &orderedControl{OrderedLwwStore: store, id: cfg.NodeID, statusFile: cfg.StatusFile, mesh: meshClient}
 	s.quorumPrivateTLS = transport
 	if err := s.seedOrderedFromLocal(); err != nil {
 		return err
@@ -109,6 +124,23 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	}
 	if err := s.applyOrderedMembers(); err != nil {
 		return err
+	}
+	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
+	if s.ordered.mesh != nil {
+		go func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.taskRuntimeStop:
+					return
+				case <-ticker.C:
+					_ = s.pullOrderedMesh(ctx)
+				}
+			}
+		}()
 	}
 	for id, peer := range transportPeers(transport) {
 		if id == cfg.NodeID {
@@ -253,6 +285,9 @@ func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pullOrdered(ctx context.Context, client *http.Client, endpoint string) error {
+	if s.ordered.mesh != nil {
+		return s.pullOrderedMesh(ctx)
+	}
 	digests, err := s.ordered.Digests(ctx)
 	if err != nil {
 		return err
@@ -284,6 +319,93 @@ func (s *Server) pullOrdered(ctx context.Context, client *http.Client, endpoint 
 		return err
 	}
 	return s.projectOrdered(reply.Records)
+}
+
+func (s *Server) pullOrderedMesh(ctx context.Context) error {
+	have, err := s.ordered.Digests(ctx)
+	if err != nil {
+		return err
+	}
+	peers, err := s.ordered.mesh.Peers(ctx)
+	if err != nil || peers == nil {
+		return err
+	}
+	var ids []string
+	if raw := peers["peers"]; raw != nil {
+		_ = json.Unmarshal(raw, &ids)
+	}
+	for _, peer := range ids {
+		body, err := json.Marshal(have)
+		if err != nil {
+			return err
+		}
+		reply, err := s.ordered.mesh.Send(ctx, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: fmt.Sprintf("sync-%s-%d", s.ordered.id, time.Now().UnixNano()), Body: json.RawMessage(body)})
+		if err != nil {
+			continue
+		}
+		var exchange orderedExchange
+		if json.Unmarshal(reply, &exchange) != nil || len(exchange.Records) == 0 {
+			continue
+		}
+		if err := s.ordered.Merge(ctx, exchange.Records); err != nil {
+			return err
+		}
+		_ = s.projectOrdered(exchange.Records)
+	}
+	return nil
+}
+
+func (s *Server) serveOrderedMesh(ctx context.Context, socket string) {
+	if socket == "" {
+		return
+	}
+	_ = os.Remove(socket)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return
+	}
+	_ = os.Chmod(socket, 0600)
+	go func() {
+		<-ctx.Done()
+		_ = listener.Close()
+		_ = os.Remove(socket)
+	}()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go s.handleOrderedMesh(conn)
+		}
+	}()
+}
+
+func (s *Server) handleOrderedMesh(conn net.Conn) {
+	defer conn.Close()
+	raw, err := io.ReadAll(io.LimitReader(conn, 16<<20))
+	if err != nil {
+		return
+	}
+	var request struct {
+		Peer string          `json:"peer"`
+		Body json.RawMessage `json:"body"`
+	}
+	if json.Unmarshal(raw, &request) != nil {
+		return
+	}
+	var have []quorum.Digest
+	if json.Unmarshal(request.Body, &have) != nil {
+		return
+	}
+	advertised, _ := s.ordered.Digests(context.Background())
+	records, _ := s.ordered.Pull(context.Background(), quorum.MissingDigests(have, advertised))
+	_, _ = conn.Write(orderedJSON(orderedExchange{Records: records}))
+}
+
+func orderedJSON(value any) []byte {
+	raw, _ := json.Marshal(value)
+	return raw
 }
 func (s *Server) projectOrdered(records []quorum.ControlRecord) error {
 	var registry, membership bool

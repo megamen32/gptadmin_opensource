@@ -18,7 +18,7 @@ COMMON_FILES = {*EXECUTABLES, 'cli.py', 'public/secret-input/index.html',
                 'scripts/gptadmin_node_autoupdate.py'}
 LINUX_FILES = COMMON_FILES | {'bin/shellmcp', 'systemd/gptadmin-proxy-route-relay02.service',
                               'scripts/gptadmin_dns_sweb.py'}
-ORDERED_FILES = {'bin/mesh-node', 'bin/mesh-roster'}
+ORDERED_FILES = {'bin/meshd', 'bin/mesh-node', 'bin/mesh-roster'}
 DARWIN_FILES = COMMON_FILES | {'scripts/gptadmin_node_macos_manage.py',
                               'scripts/gptadmin_node_macos_autoupdate.py'}
 FILES = LINUX_FILES

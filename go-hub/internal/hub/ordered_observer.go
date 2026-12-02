@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
@@ -17,6 +18,8 @@ type orderedConfig struct {
 	quorum.Config
 	StatusFile     string `json:"status_file"`
 	ObserverConfig string `json:"observer_config,omitempty"`
+	MeshSocket     string `json:"mesh_socket,omitempty"`
+	ServiceSocket  string `json:"service_socket,omitempty"`
 }
 
 func saveMeshConfig(path string, value any) error {
@@ -30,6 +33,9 @@ func saveMeshConfig(path string, value any) error {
 // Resolve siblings of the running node, including installations reached by symlink.
 func meshExecutable(name string) (string, error) {
 	envName := "GPTADMIN_MESH_ROSTER_BIN"
+	if name == "meshd" {
+		envName = "GPTADMIN_MESHD_BIN"
+	}
 	if name == "mesh-node" {
 		envName = "GPTADMIN_MESH_NODE_BIN"
 	}
@@ -50,7 +56,7 @@ func (s *Server) bootstrapOrdered(ctx context.Context) (orderedConfig, error) {
 	if err != nil {
 		return cfg, err
 	}
-	if _, err = meshExecutable("mesh-node"); err != nil {
+	if _, err = meshExecutable("meshd"); err != nil {
 		return cfg, err
 	}
 	dir := filepath.Join(s.cfg.ConfigDir, "ordered-mesh")
@@ -101,8 +107,11 @@ func (s *Server) bootstrapOrdered(ctx context.Context) (orderedConfig, error) {
 	}
 	cfg.NodeID = id
 	cfg.StatusFile = filepath.Join(dir, "owner-status.json")
-	cfg.ObserverConfig = filepath.Join(dir, "observer.json")
-	if err = saveMeshConfig(cfg.ObserverConfig, map[string]any{"key_path": nodeKey, "domain_pubkey": strings.TrimSpace(string(pin)), "roster_file": filepath.Join(dir, "roster.json"), "roster_cache": filepath.Join(dir, "cache.json"), "status_file": cfg.StatusFile, "use_n0_public_relays": false}); err != nil {
+	cfg.ObserverConfig = filepath.Join(dir, "meshd.toml")
+	cfg.MeshSocket = filepath.Join(dir, "core.sock")
+	cfg.ServiceSocket = filepath.Join(dir, "control.sock")
+	meshConfig := fmt.Sprintf("socket_path = %q\nroster_file = %q\ndomain_pubkey = %q\nroster_cache = %q\nkey_path = %q\nuse_n0_public_relays = true\nload_interval_secs = 2\n\n[services]\ngptadmin-control = %q\n", cfg.MeshSocket, filepath.Join(dir, "roster.json"), strings.TrimSpace(string(pin)), filepath.Join(dir, "cache.json"), nodeKey, cfg.ServiceSocket)
+	if err = os.WriteFile(cfg.ObserverConfig, []byte(meshConfig), 0600); err != nil {
 		return orderedConfig{}, err
 	}
 	if err = saveMeshConfig(s.cfg.OrderedConfigFile, cfg); err != nil {
@@ -129,22 +138,14 @@ func (s *Server) orderedInvitation(ctx context.Context, nodeID, name string) (st
 	if cfg.ObserverConfig == "" {
 		return "", nil
 	}
-	var observer struct {
-		RosterFile string `json:"roster_file"`
-	}
-	if raw, err := os.ReadFile(cfg.ObserverConfig); err == nil {
-		_ = json.Unmarshal(raw, &observer)
-	}
-	if observer.RosterFile == "" {
-		observer.RosterFile = filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
-	}
+	observerRoster := filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
 	var signed struct {
 		Roster struct {
 			DomainID string           `json:"domain_id"`
 			Nodes    []map[string]any `json:"nodes"`
 		} `json:"roster"`
 	}
-	if raw, err := os.ReadFile(observer.RosterFile); err == nil {
+	if raw, err := os.ReadFile(observerRoster); err == nil {
 		if json.Unmarshal(raw, &signed) != nil {
 			return "", nil
 		}
@@ -158,7 +159,7 @@ func (s *Server) orderedInvitation(ctx context.Context, nodeID, name string) (st
 		}
 	}
 	signed.Roster.Nodes = append(signed.Roster.Nodes, map[string]any{"name": name, "node_id": nodeID})
-	dir := filepath.Dir(observer.RosterFile)
+	dir := filepath.Dir(observerRoster)
 	members := filepath.Join(dir, "members.json")
 	if err := saveMeshConfig(members, signed.Roster.Nodes); err != nil {
 		return "", err
@@ -186,8 +187,38 @@ func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	go func() {
 		defer cancel()
 		for ctx.Err() == nil {
-			if bin, err := meshExecutable("mesh-node"); err == nil {
-				_ = exec.CommandContext(ctx, bin, "--config", cfg.ObserverConfig).Run()
+			name := "mesh-node"
+			if cfg.MeshSocket != "" {
+				name = "meshd"
+			}
+			if bin, err := meshExecutable(name); err == nil {
+				runCtx, stop := context.WithCancel(ctx)
+				cmd := exec.CommandContext(runCtx, bin, "--config", cfg.ObserverConfig)
+				cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+				cmd.WaitDelay = 2 * time.Second
+				roster := filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
+				baseline, _ := os.Stat(roster)
+				if cmd.Start() == nil {
+					done := make(chan error, 1)
+					go func() { done <- cmd.Wait() }()
+					poll := time.NewTicker(time.Second)
+				watch:
+					for {
+						select {
+						case <-done:
+							break watch
+						case <-poll.C:
+							current, err := os.Stat(roster)
+							if err == nil && baseline != nil && !os.SameFile(baseline, current) {
+								stop()
+								<-done
+								break watch
+							}
+						}
+					}
+					poll.Stop()
+				}
+				stop()
 			}
 			select {
 			case <-ctx.Done():

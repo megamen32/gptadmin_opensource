@@ -45,7 +45,7 @@ SHELLMCP_PACKAGE_FILE = 'bin/shellmcp'
 BRIDGE_PACKAGE_FILE = 'bin/gptadmin-mcp-bridge'
 PROXY_ROUTE_PACKAGE_FILE = 'systemd/gptadmin-proxy-route-relay02.service'
 REQUIRED_PACKAGE_FILES = ('bin/gptadmin-node', SHELLMCP_PACKAGE_FILE, BRIDGE_PACKAGE_FILE)
-ORDERED_PACKAGE_FILES = frozenset(('bin/mesh-node', 'bin/mesh-roster'))
+ORDERED_PACKAGE_FILES = frozenset(('bin/meshd', 'bin/mesh-node', 'bin/mesh-roster'))
 FIXED_PACKAGE_FILES = frozenset((*REQUIRED_PACKAGE_FILES, 'cli.py',
     'scripts/gptadmin_node_manage.py', 'scripts/gptadmin_node_probe.py',
     'scripts/gptadmin_dns_sweb.py', 'scripts/gptadmin_node_autoupdate.py',
@@ -540,7 +540,7 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     if any(not isinstance(name, str) for name in names):
         raise PreflightError('manifest package path is not a string')
     route_names = names & PROXY_ROUTE_PACKAGE_VARIANTS.keys()
-    if names & ORDERED_PACKAGE_FILES and not ORDERED_PACKAGE_FILES <= names:
+    if names & ORDERED_PACKAGE_FILES and not {'bin/mesh-node', 'bin/mesh-roster'} <= names:
         raise PreflightError('ordered package requires both mesh-node and mesh-roster')
     ui_names = names - FIXED_PACKAGE_FILES - route_names - ORDERED_PACKAGE_FILES
     if (len(route_names) != 1 or not FIXED_PACKAGE_FILES <= names or ADMIN_UI_INDEX not in ui_names

@@ -193,7 +193,7 @@ def ordered_tools(stage: Path) -> dict[str, Path]:
             raise RuntimeError('ordered tools release archive checksum mismatch')
     files = {}
     with tarfile.open(archive, 'r:gz') as package:
-        for name in ('mesh-node', 'mesh-roster'):
+        for name in ('meshd', 'mesh-node', 'mesh-roster'):
             member = package.getmember(name)
             if not member.isfile():
                 raise RuntimeError(f'{name} must be a regular file')

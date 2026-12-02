@@ -11,7 +11,7 @@ require (
 	github.com/hashicorp/raft v1.8.0
 	github.com/hashicorp/raft-boltdb/v2 v2.4.2
 	github.com/megamen32/gptadmin/go-shellmcp v0.0.0
-	github.com/megamen32/mesh-core/bindings/go v0.0.0-20261012024130-daa657b5a5aa
+	github.com/megamen32/mesh-core/bindings/go v0.0.0-20261202055148-036c9d22fbff
 	github.com/tetratelabs/wazero v1.9.0
 	golang.org/x/sys v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
