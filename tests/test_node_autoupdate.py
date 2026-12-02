@@ -50,6 +50,7 @@ def build_fixture_package(root, commit, version):
              'public/admin/index.html': ui / 'index.html', 'public/admin/assets/a.js': ui / 'assets/a.js'}), \
          patch.object(node_builder, 'probe_node_binary', return_value={
              'git_commit': commit, 'build_version': str(version), 'handoff_capable': True}), \
+         patch.object(node_builder, 'ordered_tools', return_value={}), \
          patch.object(node_builder.subprocess, 'run', side_effect=fake_go_build) as go_build:
         archive = node_builder.build('amd64', root / '.tmp/packages', commit, version, False)
     return Path(archive['path']), go_build.call_args_list
