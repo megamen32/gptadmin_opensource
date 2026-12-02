@@ -2852,6 +2852,15 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         requested_legacy_origins = validate_legacy_public_origins(requested_legacy_origins)
         if not getattr(args, 'require_drain', False):
             raise UsageError('--legacy-public-origins updates require --require-drain')
+    requested_ordered_invitation = getattr(args, 'ordered_invitation', None)
+    ordered_invitation = None
+    if requested_ordered_invitation is not None:
+        source = Path(requested_ordered_invitation)
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 256 * 1024:
+            raise PreflightError('ordered invitation is missing, unsafe or too large')
+        ordered_invitation = source.read_text(encoding='utf-8').strip()
+        if not ordered_invitation:
+            raise PreflightError('ordered invitation is empty')
     token = read_admin_token(layout, name, env)
     origin = origin_from_env(env)
     current = current_target(layout)
@@ -2893,7 +2902,10 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
 
     unit = layout.unit_instance(name)
     env_path = layout.env_file(name)
-    previous_env_text = env_path.read_text() if requested_node_url is not None or requested_legacy_origins is not None else None
+    previous_env_text = env_path.read_text() if any(value is not None for value in (
+        requested_node_url, requested_legacy_origins, requested_ordered_invitation)) else None
+    invitation_path = layout.config(name) / 'ordered-invitation.json'
+    previous_invitation = invitation_path.read_bytes() if invitation_path.is_file() else None
     drain_receipt: dict = {}
     # The compatibility correction is limited to the exact installed unified
     # node revision pinned by the existing compare-and-swap contract.
@@ -2909,12 +2921,16 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         require_current_revision(layout, expected_revision)
         final = next_version_dir(versions_root, new_commit)
         os.rename(staging, final)
-        if requested_node_url is not None or requested_legacy_origins is not None:
+        if any(value is not None for value in (
+                requested_node_url, requested_legacy_origins, requested_ordered_invitation)):
             updated_env = dict(env)
             if requested_node_url is not None:
                 updated_env['GPTADMIN_NODE_PUBLIC_URL'] = requested_node_url
             if requested_legacy_origins is not None:
                 updated_env['GPTADMIN_LEGACY_PUBLIC_ORIGINS'] = requested_legacy_origins
+            if ordered_invitation is not None:
+                atomic_write(invitation_path, ordered_invitation + '\n', 0o600)
+                updated_env['GPTADMIN_ORDERED_INVITATION'] = str(invitation_path)
             write_env_file(env_path, updated_env)
             env_updated = True
         switch_current(layout, final, expected_revision=expected_revision)
@@ -2932,6 +2948,11 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
             if current_target(layout) == current:
                 if env_updated and previous_env_text is not None:
                     atomic_write(env_path, previous_env_text, 0o600)
+                if ordered_invitation is not None:
+                    if previous_invitation is None:
+                        invitation_path.unlink(missing_ok=True)
+                    else:
+                        atomic_write(invitation_path, previous_invitation, 0o600)
                 if drain_active:
                     drain_cancel(origin, token)
             raise RuntimeFailure(f'update aborted before current switch: {error}') from None
@@ -2943,6 +2964,11 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 restore_admin_ui(ui_receipt, new_commit)
             if env_updated and previous_env_text is not None:
                 atomic_write(env_path, previous_env_text, 0o600)
+            if ordered_invitation is not None:
+                if previous_invitation is None:
+                    invitation_path.unlink(missing_ok=True)
+                else:
+                    atomic_write(invitation_path, previous_invitation, 0o600)
             switch_current(layout, current, expected_revision=new_commit)
             systemctl(runner, 'restart', unit)
             wait_managed_healthy(origin, previous_manifest.get('git_commit') or '', runner, unit, current)
@@ -3422,6 +3448,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help='change this node public HTTPS URL during the drained update')
     update.add_argument('--legacy-public-origins', default=None, metavar='HTTPS-URLS',
                         help='comma-separated explicit legacy issuer/resource origins; empty clears the list')
+    update.add_argument('--ordered-invitation', default=None, metavar='FILE',
+                        help='install a signed ordered-roster invitation before restarting this node')
     update.add_argument('--operation-deadline-secs', type=float, default=None,
                         help='catchable update deadline (1..180s), plus 80s rollback reserve')
     update.set_defaults(func=cmd_update)
