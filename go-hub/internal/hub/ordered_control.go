@@ -61,21 +61,26 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		return nil
 	}
 	raw, err := os.ReadFile(s.cfg.OrderedConfigFile)
-	var cfg struct {
-		quorum.Config
-		StatusFile string `json:"status_file"`
-	}
+	var cfg orderedConfig
 	configured := err == nil
 	if configured {
 		if err = json.Unmarshal(raw, &cfg); err != nil {
 			return err
 		}
 	}
+	if !configured && os.IsNotExist(err) {
+		if provisioned, bootstrapErr := s.bootstrapOrdered(ctx); bootstrapErr == nil {
+			cfg = provisioned
+		}
+	}
+	if cfg.ObserverConfig != "" {
+		s.superviseOrdered(ctx, cfg)
+	}
 	if cfg.NodeID == "" {
 		cfg.NodeID = s.orderedNodeID()
 	}
 	var transport *quorumPrivateTLS
-	if configured {
+	if configured && (len(cfg.Peers) > 0 || cfg.ObserverConfig == "") {
 		transport, err = prepareQuorumPrivateTLS(cfg.Config)
 		if err != nil {
 			return err

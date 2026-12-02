@@ -806,14 +806,15 @@ type nodeJoinBuild struct {
 }
 
 type nodeJoinRequest struct {
-	NodeID       string        `json:"node_id"`
-	NodeKey      string        `json:"node_key"`
-	Name         string        `json:"name"`
-	Endpoints    []string      `json:"endpoints"`
-	ConnectTo    string        `json:"connect_to"`
-	Capabilities []string      `json:"capabilities"`
-	Build        nodeJoinBuild `json:"build"`
-	LocalID      string        `json:"local_id"`
+	NodeID        string        `json:"node_id"`
+	NodeKey       string        `json:"node_key"`
+	Name          string        `json:"name"`
+	Endpoints     []string      `json:"endpoints"`
+	ConnectTo     string        `json:"connect_to"`
+	Capabilities  []string      `json:"capabilities"`
+	Build         nodeJoinBuild `json:"build"`
+	LocalID       string        `json:"local_id"`
+	OrderedNodeID string        `json:"ordered_node_id,omitempty"`
 }
 
 func (s *Server) writerRedirect(w http.ResponseWriter, r *http.Request) bool {
@@ -967,10 +968,10 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.rebuildMembershipRoutes()
-	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision)
+	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision, request.OrderedNodeID)
 }
 
-func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember, writerID, writerURL string, revision uint64) {
+func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember, writerID, writerURL string, revision uint64, orderedNodeID string) {
 	s.membershipMu.Lock()
 	var pool *frpSpaceWebPool
 	if s.membership != nil && s.membership.FRPSpaceWebPool != nil {
@@ -982,6 +983,9 @@ func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember
 		"state": member.State, "generation": member.Generation, "membership_revision": revision,
 		"writer_id": s.memberControlSourceID(writerID), "writer_url": writerURL,
 		"auth_generation": s.writerAuthGeneration()}
+	if invitation, err := s.orderedInvitation(context.Background(), orderedNodeID, member.Name); err == nil && invitation != "" {
+		response["ordered_invitation"] = invitation
+	}
 	if pool != nil {
 		response["frp_spaceweb_pool"] = pool
 	}

@@ -11,6 +11,7 @@ import platform as platform_module
 import pwd
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import tarfile
@@ -178,6 +179,32 @@ def probe_node_binary(binary: Path, *, commit: str, version: int) -> dict:
                     process.wait(timeout=2)
 
 
+def ordered_tools(stage: Path) -> dict[str, Path]:
+    """Copy the observer executables from the verified native release archive."""
+    archive = os.environ.get('GPTADMIN_ORDERED_TOOLS_ARCHIVE')
+    if not archive:
+        archive = stage / 'ordered-tools.tar.gz'
+        url = ('https://github.com/megamen32/mesh-core/releases/download/'
+               'v0.1.0-036c9d22fbff/mesh-core-meshd-linux-x86_64.tar.gz')
+        with urllib.request.urlopen(url, timeout=120) as source, archive.open('xb') as output:
+            shutil.copyfileobj(source, output)
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if digest != '12ea7cdaa2aa095e6019e70d28c659a8fe9045ea0a19d5e8d9a23dcc943ab8b5':
+            raise RuntimeError('ordered tools release archive checksum mismatch')
+    files = {}
+    with tarfile.open(archive, 'r:gz') as package:
+        for name in ('mesh-node', 'mesh-roster'):
+            member = package.getmember(name)
+            if not member.isfile():
+                raise RuntimeError(f'{name} must be a regular file')
+            target = stage / 'bin' / name
+            with package.extractfile(member) as source, target.open('xb') as output:
+                shutil.copyfileobj(source, output)
+            target.chmod(0o755)
+            files['bin/' + name] = target
+    return files
+
+
 def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platform: str = 'linux') -> dict:
     temp_root = ROOT / '.tmp' / 'node-build'
     temp_root.mkdir(parents=True, exist_ok=True)
@@ -210,6 +237,8 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
         if platform == 'linux' and arch == native_arch():
             probe_node_binary(binary, commit=commit, version=version)
         files = {'bin/gptadmin-node': binary, BRIDGE_PACKAGE_FILE: bridge_binary}
+        if platform == 'linux' and arch == 'amd64':
+            files.update(ordered_tools(stage))
         if platform == 'linux':
             subprocess.run(['go', 'build', '-buildvcs=false', '-trimpath', '-ldflags', flags,
                             '-o', str(shellmcp_binary), SHELLMCP_MAIN],
@@ -252,7 +281,7 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
                 info = tar.gettarinfo(str(path), arcname=name)
                 info.uid = info.gid = 0
                 info.uname = info.gname = ''
-                info.mode = 0o755 if name in ('bin/gptadmin-node', 'bin/shellmcp', BRIDGE_PACKAGE_FILE) else 0o644
+                info.mode = 0o755 if name.startswith('bin/') else 0o644
                 with path.open('rb') as stream:
                     tar.addfile(info, stream)
         # Output is constrained to the project .tmp tree, on the same filesystem

@@ -42,7 +42,7 @@ func (s *Server) finishFRPRelayJoin(w http.ResponseWriter, r *http.Request, gran
 		writeJSON(w, code, map[string]any{"detail": err.Error()})
 		return
 	}
-	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision)
+	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision, "")
 }
 
 func (s *Server) enrollFRPRelayLocked(r *http.Request, grant *nodeJoinGrant, member, previous *nodeMember, now time.Time) (*nodeMember, frpDNSPublisher, int, error) {

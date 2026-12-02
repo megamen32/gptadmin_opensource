@@ -45,6 +45,7 @@ SHELLMCP_PACKAGE_FILE = 'bin/shellmcp'
 BRIDGE_PACKAGE_FILE = 'bin/gptadmin-mcp-bridge'
 PROXY_ROUTE_PACKAGE_FILE = 'systemd/gptadmin-proxy-route-relay02.service'
 REQUIRED_PACKAGE_FILES = ('bin/gptadmin-node', SHELLMCP_PACKAGE_FILE, BRIDGE_PACKAGE_FILE)
+ORDERED_PACKAGE_FILES = frozenset(('bin/mesh-node', 'bin/mesh-roster'))
 FIXED_PACKAGE_FILES = frozenset((*REQUIRED_PACKAGE_FILES, 'cli.py',
     'scripts/gptadmin_node_manage.py', 'scripts/gptadmin_node_probe.py',
     'scripts/gptadmin_dns_sweb.py', 'scripts/gptadmin_node_autoupdate.py',
@@ -539,7 +540,9 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     if any(not isinstance(name, str) for name in names):
         raise PreflightError('manifest package path is not a string')
     route_names = names & PROXY_ROUTE_PACKAGE_VARIANTS.keys()
-    ui_names = names - FIXED_PACKAGE_FILES - route_names
+    if names & ORDERED_PACKAGE_FILES and not ORDERED_PACKAGE_FILES <= names:
+        raise PreflightError('ordered package requires both mesh-node and mesh-roster')
+    ui_names = names - FIXED_PACKAGE_FILES - route_names - ORDERED_PACKAGE_FILES
     if (len(route_names) != 1 or not FIXED_PACKAGE_FILES <= names or ADMIN_UI_INDEX not in ui_names
             or len(ui_names) < 2
             or any(name != ADMIN_UI_INDEX and not ADMIN_UI_ASSET_RE.fullmatch(name)
@@ -605,7 +608,7 @@ def verify_and_extract(package: Path, expected_arch: str, dest: Path) -> dict:
                 raise PreflightError(f'package file {name} fails manifest digest/size verification')
         index = tar.extractfile(members[ADMIN_UI_INDEX]).read()
         for name in listed:
-            if name in FIXED_PACKAGE_FILES or name in PROXY_ROUTE_PACKAGE_VARIANTS or name == ADMIN_UI_INDEX:
+            if name in FIXED_PACKAGE_FILES or name in ORDERED_PACKAGE_FILES or name in PROXY_ROUTE_PACKAGE_VARIANTS or name == ADMIN_UI_INDEX:
                 continue
             if name.rsplit('/', 1)[-1].encode() not in index:
                 raise PreflightError('package contains an unreferenced admin UI asset')
@@ -630,7 +633,7 @@ def verify_and_extract(package: Path, expected_arch: str, dest: Path) -> dict:
             target.parent.mkdir(parents=True, exist_ok=True)
             with tar.extractfile(members[name]) as source, open(target, 'wb') as out:
                 shutil.copyfileobj(source, out)
-            os.chmod(target, 0o755 if name in ('bin/gptadmin-node', SHELLMCP_PACKAGE_FILE, BRIDGE_PACKAGE_FILE) else 0o644)
+            os.chmod(target, 0o755 if name.startswith('bin/') else 0o644)
     return manifest
 
 
@@ -1761,7 +1764,7 @@ def fallback_lan_ip() -> str | None:
 
 
 def build_join_body(identity: dict, name: str, endpoints: list[str], connect_to: str | None,
-                    manifest: dict | None) -> dict:
+                    manifest: dict | None, ordered_node_id: str | None = None) -> dict:
     """Membership join payload. Sends node_key (dispatch contract) AND node_key_hash (writer
     contract sha256 hex); the server consumes the field its schema expects."""
     node_key = identity.get('node_key') or ''
@@ -1778,6 +1781,8 @@ def build_join_body(identity: dict, name: str, endpoints: list[str], connect_to:
         'capabilities': list(NODE_CAPABILITIES),
         'build': build,
     }
+    if ordered_node_id:
+        body['ordered_node_id'] = ordered_node_id
     if not body['node_key_hash']:
         body.pop('node_key_hash')
     if not connect_to:
@@ -1791,10 +1796,11 @@ def membership_target(name: str) -> str:
 
 
 def perform_join(origin: str, grant: str, identity_path: Path, name: str, endpoints: list[str],
-                 connect_to: str | None, manifest: dict | None) -> dict:
+                 connect_to: str | None, manifest: dict | None,
+                 ordered_node_id: str | None = None) -> dict:
     """Join via the hub; on 409 writer redirect retry once against writer_url and persist it."""
     identity = ensure_identity(identity_path)
-    body = build_join_body(identity, membership_target(name), endpoints, connect_to, manifest)
+    body = build_join_body(identity, membership_target(name), endpoints, connect_to, manifest, ordered_node_id)
     status, payload = http_json('POST', origin + JOIN_ENDPOINT, token=grant, body=body,
                                 timeout=JOIN_REGISTRATION_TIMEOUT_SECS)
     final_origin = origin
@@ -1946,6 +1952,15 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
         layout.spool_dir(args.name).mkdir(parents=True, exist_ok=True)
         layout.outbox_dir(args.name).mkdir(parents=True, exist_ok=True)
         identity = ensure_identity(layout.identity_file(args.name))
+        ordered_node_id = None
+        ordered_key_path = layout.config(args.name) / 'ordered-mesh' / 'node.key'
+        if args.join_url and (final / 'bin' / 'mesh-roster').is_file():
+            ordered_key_path.parent.mkdir(parents=True, exist_ok=True)
+            result = subprocess.run(
+                [str(final / 'bin' / 'mesh-roster'), 'keygen', '--key', str(ordered_key_path)],
+                capture_output=True, text=True, check=False)
+            if result.returncode == 0:
+                ordered_node_id = result.stdout.strip()
         token = (existing_env or {}).get('CTL_TOKEN') or secrets.token_hex(32)
         admin_password = args.admin_password or (existing_env or {}).get('ADMIN_PASSWORD')
         if existing_env:
@@ -1986,12 +2001,17 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
             lan_ip = local_lan_ip(join_host, join_port) or fallback_lan_ip()
             endpoints = [f'http://{lan_ip}:{bind_port}'] if lan_ip else []
             joined = perform_join(args.join_url, args.join_grant, layout.identity_file(args.name),
-                                  args.name, endpoints, lan_ip, manifest)
+                                  args.name, endpoints, lan_ip, manifest, ordered_node_id)
             post_env = read_installed_env(layout, args.name)
             writer_id = str((joined or {}).get('writer_id') or '').strip()
             if writer_id:
                 post_env['GPTADMIN_AUTH_SOURCE_ID'] = writer_id
-                write_env_file(env_path, post_env)
+            invitation = (joined or {}).get('ordered_invitation')
+            if isinstance(invitation, str) and invitation.strip():
+                invitation_path = layout.config(args.name) / 'ordered-invitation.json'
+                atomic_write(invitation_path, invitation.strip() + '\n', 0o600)
+                post_env['GPTADMIN_ORDERED_INVITATION'] = str(invitation_path)
+            write_env_file(env_path, post_env)
         systemctl(runner, 'start', unit)
         origin = origin_from_env(values)
         wait_healthy(origin, manifest['git_commit'])

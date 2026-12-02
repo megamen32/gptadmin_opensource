@@ -26,3 +26,16 @@ Owner-local Raft also carries instruction sets, security settings, WebAuthn cred
 Run `sudo unshare -n python3 tests/e2e/node/ordered_mesh.py /absolute/path/to/gptadmin-node /absolute/path/to/mesh-core/target/debug` on Linux with iproute2, util-linux, OpenSSL, mesh-node and mesh-roster available. The scenario uses private test credentials, a temporary bridge and a separate network namespace per node. It lists a route on all three nodes, disconnects A's bridge port, reads and revokes the route on B, checks both partitions, restores the port and checks all three nodes again.
 
 T13 covers migration of existing authority data, the full authorization and enrollment lifecycle under partitions, operational rollback, long-running retention and load, and the decision about retiring Raft.
+
+
+## First-run observer provisioning
+
+The node package may carry `mesh-node` and `mesh-roster` beside
+`gptadmin-node`. When ordered mode starts without `ordered.json`, it creates
+`ordered-mesh/node.key`, a domain signing key, a signed single-node roster,
+the pinned `domain.key.pub`, `observer.json`, and `ordered.json`, then
+supervises `mesh-node` until the Hub stops. `GPTADMIN_ORDERED_INVITATION`
+points to an invitation produced by `mesh-roster publish` on an existing
+domain. `GPTADMIN_ORDERED_PEERS_JSON` supplies the private Hub peer entries
+needed for digest exchange. If the tools or invitation cannot be read, the
+Hub continues with its local ordered store and serves requests.
