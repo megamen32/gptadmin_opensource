@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"testing"
@@ -92,5 +93,23 @@ func TestInstructionReceiptDisabledKeepsPerCallReceipts(t *testing.T) {
 	s.protocolResourceRead(r, startupInstructionsResourceURI)
 	if s.hasInstructionReceipt(r) {
 		t.Fatal("receipts must be off when the setting is off")
+	}
+}
+
+func TestInstructionReceiptSurvivesTokenRefreshAndRestart(t *testing.T) {
+	s, r, _ := instructionFixture(t)
+	s.cfg.InstructionSessionReceipts = true
+	claims := map[string]any{"sub": "stable-client"}
+	r = r.WithContext(context.WithValue(r.Context(), authClaimsContextKey{}, claims))
+	s.protocolResourceRead(r, startupInstructionsResourceURI)
+	refreshed := r.Clone(r.Context())
+	refreshed.Header.Set("Authorization", "Bearer refreshed-token")
+	if !s.hasInstructionReceipt(refreshed) {
+		t.Fatal("receipt did not follow stable authenticated principal")
+	}
+	restarted := New(s.cfg)
+	restarted.cfg.InstructionSessionReceipts = true
+	if !restarted.hasInstructionReceipt(refreshed) {
+		t.Fatal("receipt was lost after hub restart")
 	}
 }

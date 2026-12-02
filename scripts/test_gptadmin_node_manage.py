@@ -682,6 +682,34 @@ class TestDrainAndHealthHttp(BaseTempCase):
                         with self.assertRaises(mgr.RuntimeFailure):
                             mgr.wait_healthy(origin, commit, timeout=.02, verify_voter=lambda _: verified)
 
+    def test_ordered_health_body_is_exact(self):
+        self.assertTrue(mgr.is_ordered_health({'ok': True}))
+        for body in ({'ok': True, 'quorum_mode': 'owner_local'}, {'ok': True, 'node_id': 'x'}, {'ok': False},
+                     {'ok': 'yes'}, {}, None):
+            with self.subTest(body=body):
+                self.assertFalse(mgr.is_ordered_health(body))
+
+    def test_ordered_health_requires_the_expected_service_executable(self):
+        """An ordered-mesh node publishes no identity, so the executable proves it."""
+        origin, commit = 'http://127.0.0.1:9001', 'a' * 40
+        health, version = {'ok': True}, {'git_commit': commit}
+        seen = []
+        for verified, accepted in ((True, True), (False, False)):
+            def response(_method, url, **_):
+                return (200, health) if url.endswith('/healthz') else (200, version)
+
+            def voter(body):
+                seen.append(body)
+                return verified
+
+            with patch.object(mgr, 'http_json', side_effect=response):
+                if accepted:
+                    self.assertEqual(mgr.wait_healthy(origin, commit, timeout=.02, verify_voter=voter), version)
+                else:
+                    with self.assertRaises(mgr.RuntimeFailure):
+                        mgr.wait_healthy(origin, commit, timeout=.02, verify_voter=voter)
+        self.assertEqual(seen, [health, health])
+
     def test_wait_healthy_requires_commit_match(self):
         commit = 'cafe1234abcd'
 

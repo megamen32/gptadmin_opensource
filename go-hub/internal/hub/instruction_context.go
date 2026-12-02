@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -132,7 +134,7 @@ func instructionBinding(r *http.Request) []byte {
 		return nil
 	}
 	profile, _ := AccessProfileFromRequest(r)
-	data, _ := json.Marshal([]any{r.Header.Get("Authorization"), secretOwnerFingerprint(r), profile})
+	data, _ := json.Marshal([]any{secretOwnerFingerprint(r), profile})
 	digest := sha256.Sum256(data)
 	return digest[:]
 }
@@ -200,8 +202,45 @@ const instructionReceiptTTL = 2 * time.Hour
 const instructionReceiptLimit = 4096
 
 type instructionReceipt struct {
-	digest  [32]byte
-	expires time.Time
+	DigestHex string    `json:"digest"`
+	Expires   time.Time `json:"expires"`
+}
+
+func (s *Server) instructionReceiptPath() string {
+	if s.cfg.ConfigDir == "" {
+		return ""
+	}
+	return filepath.Join(s.cfg.ConfigDir, "instruction_receipts.json")
+}
+
+func (s *Server) loadInstructionReceiptsLocked() {
+	path := s.instructionReceiptPath()
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var receipts map[string]instructionReceipt
+	if json.Unmarshal(raw, &receipts) == nil && receipts != nil {
+		s.instructionReceipts = receipts
+	}
+}
+
+func (s *Server) persistInstructionReceiptsLocked() {
+	path := s.instructionReceiptPath()
+	if path == "" {
+		return
+	}
+	raw, err := json.Marshal(s.instructionReceipts)
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if os.WriteFile(tmp, raw, 0600) == nil {
+		_ = os.Rename(tmp, path)
+	}
 }
 
 func instructionSetDigest(set InstructionSet) [32]byte {
@@ -233,9 +272,10 @@ func (s *Server) rememberInstructionReceipt(r *http.Request, set InstructionSet)
 	if s.instructionReceipts == nil {
 		s.instructionReceipts = map[string]instructionReceipt{}
 	}
+	s.loadInstructionReceiptsLocked()
 	if len(s.instructionReceipts) >= instructionReceiptLimit {
 		for k, v := range s.instructionReceipts {
-			if !v.expires.After(now) {
+			if !v.Expires.After(now) {
 				delete(s.instructionReceipts, k)
 			}
 		}
@@ -243,7 +283,9 @@ func (s *Server) rememberInstructionReceipt(r *http.Request, set InstructionSet)
 			s.instructionReceipts = map[string]instructionReceipt{}
 		}
 	}
-	s.instructionReceipts[key] = instructionReceipt{digest: instructionSetDigest(set), expires: now.Add(instructionReceiptTTL)}
+	digest := instructionSetDigest(set)
+	s.instructionReceipts[key] = instructionReceipt{DigestHex: hex.EncodeToString(digest[:]), Expires: now.Add(instructionReceiptTTL)}
+	s.persistInstructionReceiptsLocked()
 }
 
 func (s *Server) hasInstructionReceipt(r *http.Request) bool {
@@ -262,16 +304,21 @@ func (s *Server) hasInstructionReceipt(r *http.Request) bool {
 	now := time.Now()
 	s.instructionReceiptMu.Lock()
 	defer s.instructionReceiptMu.Unlock()
+	if s.instructionReceipts == nil {
+		s.instructionReceipts = map[string]instructionReceipt{}
+	}
+	s.loadInstructionReceiptsLocked()
 	item, ok := s.instructionReceipts[key]
 	if !ok {
 		return false
 	}
-	if !item.expires.After(now) || item.digest != digest {
+	if !item.Expires.After(now) || item.DigestHex != hex.EncodeToString(digest[:]) {
 		delete(s.instructionReceipts, key)
 		return false
 	}
-	item.expires = now.Add(instructionReceiptTTL)
+	item.Expires = now.Add(instructionReceiptTTL)
 	s.instructionReceipts[key] = item
+	s.persistInstructionReceiptsLocked()
 	return true
 }
 func (s *Server) validInstructionContext(r *http.Request) bool {

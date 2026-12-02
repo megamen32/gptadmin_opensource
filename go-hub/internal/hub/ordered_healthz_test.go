@@ -1,0 +1,60 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// Ingress gateways and the native update admission identify a node through
+// /healthz. In ordered mode the node has no Raft voter; it must still publish
+// its mesh mode, node and writer identity (and the enrolled cluster) instead
+// of a bare {"ok":true}.
+func TestOrderedHealthzPublishesIdentity(t *testing.T) {
+	cfg := FromEnv()
+	cfg.MeshMode = "ordered"
+	cfg.ConfigDir = t.TempDir()
+	cfg.OrderedConfigFile = filepath.Join(cfg.ConfigDir, "missing-ordered.json")
+	cfg.QuorumConfigFile = filepath.Join(cfg.ConfigDir, "legacy-raft.json")
+	if err := os.WriteFile(cfg.QuorumConfigFile, []byte(`{"cluster_id":"control-test","node_id":"node-100"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AuthMode = "writer"
+	s := New(cfg)
+	if err := s.startOrdered(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.healthz(w, httptest.NewRequest("GET", "/healthz", nil))
+	if w.Code != 200 {
+		t.Fatalf("status %d", w.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["ok"] != true || body["mesh_mode"] != "ordered" || body["role"] != "writer" ||
+		body["cluster_id"] != "control-test" || body["node_id"] == "" || body["node_id"] == nil ||
+		body["writer_id"] != body["node_id"] {
+		t.Fatalf("ordered healthz identity missing: %s", w.Body.String())
+	}
+	if _, legacy := body["quorum_mode"]; legacy {
+		t.Fatalf("ordered healthz must not claim a Raft quorum: %s", w.Body.String())
+	}
+
+	cfg.AuthMode = "reader"
+	r := New(cfg)
+	if err := r.startOrdered(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r.healthz(w, httptest.NewRequest("GET", "/healthz", nil))
+	body = nil
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if body["role"] != "reader" || body["mesh_mode"] != "ordered" {
+		t.Fatalf("ordered reader healthz: %s", w.Body.String())
+	}
+}

@@ -2232,6 +2232,23 @@ func (s *Server) livez(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if s.ordered != nil {
+		nodeID := s.orderedNodeID()
+		writerID := s.ordered.view().Roles["coordinator"].Owner
+		role := "reader"
+		if s.effectiveAuthMode() == "writer" && s.ordered.writable() == nil {
+			role = "writer"
+			writerID = nodeID
+		}
+		var legacy struct {
+			ClusterID string `json:"cluster_id"`
+		}
+		if raw, err := os.ReadFile(s.cfg.LegacyQuorumConfigFile); err == nil {
+			_ = json.Unmarshal(raw, &legacy)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID})
+		return
+	}
 	if s.quorumNode != nil {
 		status := s.quorumNode.Status()
 		if err := s.quorumNode.VerifyLeader(r.Context()); err != nil {

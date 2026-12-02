@@ -1540,6 +1540,17 @@ def read_admin_token(layout: Layout, name: str, env: dict) -> str:
     return token
 
 
+def is_ordered_health(health) -> bool:
+    """True for the ordered-mesh /healthz body, which publishes no voter identity.
+
+    An ordered-mesh node has no Raft voter, so it answers {"ok":true} alone.
+    The shape is exact: an owner_local body also carries "ok":true, but beside
+    its identity fields.
+    """
+    return (isinstance(health, dict) and health.get('ok') is True and
+            (set(health) == {'ok'} or health.get('mesh_mode') == 'ordered'))
+
+
 def wait_healthy(origin: str, expected_commit: str, timeout: float = HEALTH_TIMEOUT_SECS,
                  *, verify_voter=None) -> dict:
     """Wait for the expected version and the appropriate local readiness."""
@@ -1561,11 +1572,14 @@ def wait_healthy(origin: str, expected_commit: str, timeout: float = HEALTH_TIME
                 if 200 <= vstatus < 300 and isinstance(version, dict):
                     health_mode = health.get('quorum_mode') if isinstance(health, dict) else None
                     version_mode = version.get('quorum_mode')
+                    # An ordered-mesh node publishes no mode and no identity, so
+                    # its own health body is what says which contract applies.
+                    ordered = is_ordered_health(health)
                     # An empty expectation accepts any healthy build (unknown old manifest).
                     if expected_commit and version.get('git_commit') != expected_commit:
                         detail = f'/version git_commit={version.get("git_commit")!r}, expected {expected_commit!r}'
-                    elif verify_voter is not None and (follower_ready or health_mode or version_mode) and (
-                        not health_mode or health_mode != version_mode or not verify_voter(health)
+                    elif verify_voter is not None and (follower_ready or health_mode or version_mode or ordered) and (
+                        (not health_mode and not ordered) or health_mode != version_mode or not verify_voter(health)
                     ):
                         detail = 'quorum identity or service executable did not match the local node'
                     else:
@@ -1591,6 +1605,10 @@ def wait_managed_healthy(origin: str, expected_commit: str, runner, unit: str, s
         if (not identity['active'] or not identity['pid']
                 or identity['executable'] != os.path.realpath(slot / 'bin' / 'gptadmin-node')):
             return False
+        if is_ordered_health(health):
+            # An ordered-mesh node publishes no voter identity, so the running
+            # executable of the expected slot is the identity to prove.
+            return service_identity(runner, unit) == identity
         proc = Path('/proc') / str(identity['pid'])
         try:
             env = dict(item.split(b'=', 1) for item in (proc / 'environ').read_bytes().split(b'\0') if b'=' in item)

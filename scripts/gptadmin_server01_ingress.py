@@ -43,6 +43,13 @@ TLS_TARGETS = {"haos": ("192.0.2.5", 8443), "server100": (SERVER100, 443)}
 CA = "/etc/ssl/certs/ca-certificates.crt"
 PREFIX = "gptadmin_wan_"
 DISCOVERY = "/.well-known/oauth-authorization-server"
+# An ordered-mesh node publishes no voter identity: /healthz is exactly
+# {"ok":true}. The gate must accept that body beside the owner_local identity
+# so one configuration serves a fleet in either mesh mode. The ordered shape is
+# exact on purpose: an owner_local body also carries "ok":true, but beside its
+# identity fields, so only the owner_local branch can match it.
+ORDERED_HEALTH = (r'(?:^\s*\{\s*"ok"\s*:\s*true\s*\}\s*$|'
+                  r'(?=.*"ok"\s*:\s*true)(?=.*"mesh_mode"\s*:\s*"ordered")[^\r\n]*)')
 
 
 class GatewayError(ValueError):
@@ -106,6 +113,17 @@ def health_pattern(enrolled: Enrollment, route: str, follower: bool) -> str:
     return r"^\s*\{" + "".join(field(k, v) for k, v in fields.items()) + r"[^{}]*\}\s*$"
 
 
+def health_expect(enrolled: Enrollment, route: str, follower: bool) -> str:
+    """The gate's /healthz shape: the enrolled owner_local identity or the ordered body.
+
+    HAProxy ANDs every http-check expect rule of one check, so the two
+    acceptable shapes must be one alternation. The owner_local branch keeps its
+    voter identity; the ordered branch is the ordered-mesh body, which
+    publishes no identity at all.
+    """
+    return "(?:" + health_pattern(enrolled, route, follower) + "|" + ORDERED_HEALTH + ")"
+
+
 def checked_backend(label: str, host: str, route: str, follower: bool, enrolled: Enrollment, ca: str) -> str:
     address, port = TLS_TARGETS[route]
     def probe(path):
@@ -117,7 +135,7 @@ def checked_backend(label: str, host: str, route: str, follower: bool, enrolled:
     # mTLS hop on a follower. Local /healthz alone cannot prove that hop.
     # HAProxy 3.0 starts checked servers UP. The per-worker latch is unset
     # until both HTTP checks complete; thereafter nbsrv tracks failures.
-    identity = health_pattern(enrolled, route, follower)
+    identity = health_expect(enrolled, route, follower)
     issuer = rf'[{{,]\s*"issuer"\s*:\s*"{re.escape(ISSUER)}"\s*[,}}]'
     return f"""
 backend {label}
@@ -206,8 +224,9 @@ def verify(enrolled, routes, bearer, ca=CA):
             status, health = pinned_read(host, route, context, "/healthz")
             follower = status == 503 and route == "server100"
             if (status != (503 if follower else 200)
-                    or not re.fullmatch(health_pattern(enrolled, route, follower), health.decode())):
-                raise GatewayError(f"{route} {host} lacks the enrolled ready quorum identity")
+                    or not re.fullmatch(health_expect(enrolled, route, follower), health.decode())):
+                raise GatewayError(f"{route} {host} lacks the enrolled ready quorum identity "
+                                   "or the ordered health body")
             status, meta = pinned_read(host, route, context, DISCOVERY)
             metadata = json.loads(meta)
             if status != 200 or not isinstance(metadata, dict) or metadata.get("issuer") != ISSUER:

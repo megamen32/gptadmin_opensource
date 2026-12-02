@@ -100,15 +100,52 @@ def test_only_enrolled_owner_local_health_in_any_field_order(route, follower, no
     assert not re.fullmatch(pattern, json.dumps({"nested": health}))
 
 
+def test_gate_accepts_the_ordered_body_and_keeps_the_owner_local_identity():
+    """One gate serves a fleet in either mesh mode."""
+    leader = gateway.health_pattern(MEMBERS, "server100", False)
+    combined = gateway.health_expect(MEMBERS, "server100", False)
+    for body in ('{"ok":true}', '{"ok":true}\n', '{"ok" : true }'):
+        assert re.fullmatch(combined, body)
+    health = dict(cluster_id=MEMBERS.cluster, role="leader", leader_id=MEMBERS.local, node_id=MEMBERS.local,
+                  voter_count=3, replica_ready=True, ok=True, hub_ready=True, quorum_mode="owner_local")
+    assert re.fullmatch(combined, json.dumps(health))
+    assert re.fullmatch(leader, json.dumps(health))
+    for body in ('{"ok":true,"node_id":"x"}', '{"ok":false}', '{"ok":true,"quorum_mode":"owner_local"}',
+                 '{"ok":true,"role":"leader"}', '{}'):
+        assert not re.fullmatch(combined, body)
+
+
+def test_rendered_gate_carries_both_health_shapes():
+    candidate = gateway.render(gateway_base(), MEMBERS)
+    assert candidate.count(gateway.ORDERED_HEALTH) == 9
+    assert candidate.count("http-check expect rstring '(?:") == 9
+
+
 def test_verify_aborts_before_sending_bearer_to_unready_origin(monkeypatch):
     seen = []
     def read(host, route, context, path, bearer=None):
         seen.append((path, bearer is not None))
-        return 200, b'{"ok":true}'
+        return 200, b'{"ok":true,"role":"leader"}'
     monkeypatch.setattr(gateway, "pinned_read", read)
     with pytest.raises(ValueError, match="quorum identity"):
         gateway.verify(MEMBERS, ["server100"], "local-test")
     assert seen == [("/healthz", False)]
+
+
+def test_verify_accepts_the_ordered_health_body(monkeypatch):
+    seen = []
+    def read(host, route, context, path, bearer=None):
+        seen.append((path, bearer is not None))
+        if path == "/healthz":
+            return 200, b'{"ok":true}\n'
+        if path == gateway.DISCOVERY:
+            return 200, json.dumps({"issuer": gateway.ISSUER}).encode()
+        return 200, json.dumps({"jsonrpc": "2.0", "id": 1,
+                                "result": {"tools": [{"name": "search"}]}}).encode()
+    monkeypatch.setattr(gateway, "pinned_read", read)
+    gateway.verify(MEMBERS, ["server100"], "local-test")
+    assert seen[:3] == [("/healthz", False), (gateway.DISCOVERY, False), ("/mcp", True)]
+    assert len(seen) == 3 * len(gateway.HUB_NAMES)
 
 
 def test_tcp_gateway_health_and_single_post(tmp_path):
@@ -225,3 +262,7 @@ def test_tcp_gateway_health_and_single_post(tmp_path):
         backup.discovery_status = 503
         wait(lambda: reach(names[0]) is None)
         assert reach("other.test") == "haos"
+        # The ordered-mesh body publishes no identity at all. The gate must
+        # still accept it and route to that backend.
+        primary.discovery_status = 200
+        wait(lambda: reach(names[0]) == "haos")
