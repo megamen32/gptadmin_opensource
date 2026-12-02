@@ -18,6 +18,7 @@ COMMON_FILES = {*EXECUTABLES, 'cli.py', 'public/secret-input/index.html',
                 'scripts/gptadmin_node_autoupdate.py'}
 LINUX_FILES = COMMON_FILES | {'bin/shellmcp', 'systemd/gptadmin-proxy-route-relay02.service',
                               'scripts/gptadmin_dns_sweb.py'}
+ORDERED_FILES = {'bin/mesh-node', 'bin/mesh-roster'}
 DARWIN_FILES = COMMON_FILES | {'scripts/gptadmin_node_macos_manage.py',
                               'scripts/gptadmin_node_macos_autoupdate.py'}
 FILES = LINUX_FILES
@@ -39,7 +40,8 @@ def digest(path):
 
 def is_package_file(name, platform):
     files = LINUX_FILES if platform == 'linux' else DARWIN_FILES
-    return name in files or (platform == 'linux' and (name == UI_INDEX or bool(UI_ASSET_RE.fullmatch(name))))
+    return (name in files or (platform == 'linux' and name in ORDERED_FILES)
+            or (platform == 'linux' and (name == UI_INDEX or bool(UI_ASSET_RE.fullmatch(name)))))
 
 
 def verify_package(path, arch, source, platform='linux'):
@@ -83,7 +85,8 @@ def verify_package(path, arch, source, platform='linux'):
                         index_bytes = b''.join(index)
         listed_members = set(members) - {'manifest.json'}
         required = LINUX_FILES if platform == 'linux' else DARWIN_FILES
-        ui_members = listed_members - required
+        ordered_members = listed_members & ORDERED_FILES if platform == 'linux' else set()
+        ui_members = listed_members - required - ordered_members
         if (not required <= listed_members or (platform == 'linux' and (UI_INDEX not in ui_members
                 or len(ui_members) < 2
                 or any(not UI_ASSET_RE.fullmatch(name) for name in ui_members - {UI_INDEX})))
