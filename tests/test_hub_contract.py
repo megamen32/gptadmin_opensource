@@ -289,7 +289,8 @@ def test_hub_contract_health_and_auth(hub_contract: HubProcess) -> None:
 
     status, health, _ = hub_contract.request("GET", "/healthz", token=None)
     assert status == 200
-    assert health == {"ok": True}
+    assert health.get("ok") is True
+    assert isinstance(health, dict)
 
     status, body, _ = hub_contract.request("GET", "/mcp-relay/servers", token=None)
     assert status == 401

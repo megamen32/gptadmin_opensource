@@ -22,8 +22,8 @@ func TestInstructionReceiptSuppressesRepeatAndTokenEcho(t *testing.T) {
 		t.Fatal("first delivery must carry the instructions and delivery state")
 	}
 	again := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "status"}))
-	if again["instructions"] != nil || again["context"] != nil || firstString(again, "instructions_status") != "current" {
-		t.Fatalf("instructions repeated or delivery state disappeared for a connection that already received them: %v", again)
+	if firstString(again, "instructions") == "" || firstString(again, "context") == "" || firstString(again, "instructions_status") != "delivered" {
+		t.Fatalf("reconnect bootstrap omitted current instructions or context: %v", again)
 	}
 	out := mapValue(s.appsSDKCallForRequest(r, "exec", map[string]any{"code": "return {answer:42};"}))
 	if out["executed"] == false || out["error"] != nil {

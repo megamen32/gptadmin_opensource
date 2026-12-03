@@ -170,3 +170,37 @@
 Отдельно о гейте публикации: джоб `Publish verified Node and full release` триггерится по `workflow_run` от `Public Product CI` с условием `requested` (первая попытка), то есть стартует одновременно с CI, а не после его зелёного результата. Но публикация всё равно требует успеха: `tools/wait_ci_release.py` вызывает `validate_run`, которая отклоняет CI-прогон, завершившийся с conclusion != success, и ждёт артефакты ровно этой попытки. Для двух моих коммитов публикации не было вовсе: они меняли только `bugs.md`, а scope релиза — `VERSION|cli.py|go-hub/*|go-shellmcp/*|scripts/gptadmin_node_*.py|...` (`source_changed=false`), поэтому джоб корректно ничего не выпустил; последний публичный Node-релиз остался `node-v1184-f789bb509f49` от 30.11. То есть красный CI не привёл к выпуску плохой версии, но и «успешный» workflow сам по себе не означает, что релиз опубликован, — сверять нужно состав опубликованных тегов и версий.
 
 Место проверки — `go-hub/internal/hub/server.go` (описания инструментов и тексты `discover`), `go-hub/internal/hub/expose_node_test.go`, `go-hub/internal/hub/secret_discovery_test.go`, `go-hub/internal/hub/server_test.go`. Принадлежность владельцу PR #144; правка здесь не выполнялась.
+
+### 2026-12-03 — цикл перезапусков писателя на 100 и 6–21% 5xx на публичном входе
+
+С 00:00 3 декабря доля ответов 5xx на публичном входе выросла с фоновых 0.2–0.6% (27.11–02.12, `/var/log/nginx/access.log.1`) до 7.8% (00:00), 7.6% (01:00), 6.3% (02:00), 14.9% (03:00) и 20.8% (04:00) — по `/var/log/nginx/access.log`. nginx записал за день 6279 сообщений `no live upstreams` для апстрима `gptadmin_hub_active`, в котором только `127.0.0.1:9001` и отключённый запасной `127.0.0.1:19001` (у standby и failover-контроллера гейт `ConditionPathExists=!/etc/gptadmin/nodes/primary.env`, поэтому резерв не поднимается).
+
+В 03:50:43–04:06:30 `gptadmin-hub.service` ушёл в цикл: `Main process exited, code=exited, status=1/FAILURE` каждые 1–4 секунды, счётчик systemd дошёл до 40. Последняя запись лога node перед каждым выходом — `auth_audit ... path=/admin/api/node/drain` (ctl_token), следом `context deadline exceeded`, то есть выход следом за невыполненным drain. Позже выходы повторялись в 04:10:41 и 04:17:15; сейчас писатель жив (сборка 1193, коммит `d844ee8d`).
+
+Пакетное обновление при этом отказывает штатно: `gptadmin-node-autoupdate.service` каждые ~10 минут завершается кодом 1 с `GPTAdmin quorum admission refused: voter readback unavailable: 100`, затем `ordered writer is not shared by all nodes` и `admission channel closed or invalid`. Гейт — `private/ops/native-quorum-update/gptadmin_node_quorum_admission.py`, он читает голосующих по SSH. Ростер ordered-mesh на сотке (`/etc/gptadmin/ordered-mesh/roster.json`) содержит только саму сотку, а в реестре членов (`/admin/api/nodes`) у всех, кроме `shell:haos` и `shell:admin-node-100`, `last_seen` нулевой.
+
+Состояние нод: сотка — 1193 (`d844ee8d`), 88 — 1193 (`d844ee8d`), 44 — 1190. Установленная на сотке сборка 1193 не входит в `origin/main` (там 1191) и лежит на цепочке поверх head открытого PR #166 (`9e2b6f5`).
+
+Отдельная расхождённость по 88: нода жива и публикуется на `203.0.113.10:9088`, а nginx в `svc_gptadmin_node_api` и `svc_gptadmin_quorum_88` (`/etc/nginx/conf.d/portable-ingress-upstreams.conf`) указывает на `203.0.113.10:9001`, где никто не слушает — `bezhook-s88-unified.service` на 9001 отключён. Поэтому 88 не виден как сосед.
+
+`hindsight.bezrabotnyi.com` и `agentmemory.bezrabotnyi.com` — это vhost'ы на 88 (`38888` и `33113`), а не локальные службы сотки. `agentmemory` на 33113 отвечает 200; `hindsight` на 38888 не слушается и был отключён на 88 намеренно 02.12 20:11 (в `/home/admin/.hindsight/` лежит `disable-backup-20261202-201135`), то есть его 502 — следствие того решения, а не следствие цикла перезапусков.
+
+Отдельно про диск: `/` был заполнен на 99% (20 GB свободно), а нода держала превышение бюджета ShellMCP на 1.65 GB (`protected_bytes=2173658571` при `limit_bytes=524288000`, см. `go-shellmcp/internal/storagebudget/budget.go`). Освобождено 9 GB: 104 осиротевших `.staging-*` в `/opt/gptadmin-node/versions` (3.6 GB), 165 старых версий ноды с сохранением `current` и 20 свежих (5.8 GB), 13 отключённых snap-ревизий. После уборки писатель и `/healthz` проверены.
+
+Место проверки — `private/ops/native-quorum-update/gptadmin_node_quorum_admission.py` (отказ по quorum admission и SSH-читание голосующих), `go-hub/internal/hub/ordered_control.go` и `ordered_observer.go` (состав и роли ordered-mesh), `/etc/gptadmin/ordered-mesh/roster.json` (ростер состоит только из сотки), `/etc/nginx/conf.d/portable-ingress-upstreams.conf` (устаревший порт 9001 у 88), `go-shellmcp/internal/storagebudget/budget.go` (учёт бюджета хранилища). Воспроизведение: `journalctl -u gptadmin-hub.service --since '2026-12-03 03:50'`, `journalctl --namespace=application --since '2026-12-03 03:50'`, `journalctl -u gptadmin-node-autoupdate.service --since '-1h'` и сравнение доли 5xx по часам в `/var/log/nginx/access.log` с `access.log.1`. Правка не выполнялась: механика ordered mesh и сборка 1193 находятся в работе по PR #166 и её продолжению, а состав кластера и порт 88 — решение владельца.
+
+### 2026-12-03 — читатели ordered mesh следуют за несуществующим writer'ом, гейт обновления отказывает
+
+Гейт `private/ops/native-quorum-update/gptadmin_node_quorum_admission.py` требует, чтобы ровно одна нода имела `role=writer`, у неё `writer_id` совпадал с `node_id`, и **все** ноды называли одного и того же writer'а. Проба трёх голосующих (теми же SSH-маршрутами и тем же `PROBE`, что и у гейта) даёт расхождение:
+
+| нода | сборка | mesh_mode | role | node_id | writer_id |
+| --- | --- | --- | --- | --- | --- |
+| 44 | 1190 (`53793c69`) | ordered | reader | `764231b2…` | `d5afca66b9…` |
+| 88 | 1193 (`d844ee8d`) | ordered | reader | `250208ba…` | `d5afca66b9…` |
+| 100 | 1193 (`d844ee8d`) | ordered | writer | `bd0bf8c4…` | `bd0bf8c4…` (себя) |
+
+Идентификатор `d5afca66b9860781bf232f02be47de9cb073156523ba1d76463a0d8987dfd920` не найден ни в `/etc/gptadmin/`, ни в `/var/lib/gptadmin-node/`, ни в реестре членов `/admin/api/nodes` на сотке — оба читателя следуют за writer'ом, которого нет. HAOS (`203.0.113.10:9001`) на сборке 1184 вообще не сообщает ordered-полей. Из-за расхождения гейт отвечает `GPTAdmin quorum admission refused: ordered writer is not shared by all nodes` и `admission channel closed or invalid`, `gptadmin-node-autoupdate.service` остаётся в failed; drain на сотке не завершается (`context deadline exceeded`), писатель выходит с кодом 1, и публичный вход отдаёт 5xx. Подробная хронология и привязка к 5xx — в записи от 03.12 выше.
+
+44 отстаёт на одну сборку: он на `53793c69` («Report local identity as ordered writer»), 88 и 100 — на `d844ee8d` (после «Keep ordered readers out of membership writer loop»), то есть читатели несут прежний writer id.
+
+Место проверки — `go-hub/internal/hub/ordered_control.go`, `ordered_observer.go`, `auth_snapshot.go` (доставка writer id читателям) и `go-hub/internal/hub/node_membership.go` (приём writer identity). Воспроизведение: прогнать `PROBE` из `gptadmin_node_quorum_admission.py` на 44, 88 и 100 и сравнить поля `role`, `node_id`, `writer_id` в `/healthz`. Правка не выполнялась: распространение writer id в читателей — работа по PR #166 и его продолжению, а выбор между сменой writer'а и сменой идентичности читателей — решение владельца.

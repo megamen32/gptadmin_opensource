@@ -478,11 +478,20 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 		}
 	}
 	if s.hasInstructionReceipt(r) && out["instructions_status"] == nil {
-		// A delivery receipt belongs to the current authenticated principal
-		// and effective document digest. Tell the model that the same profile
-		// instructions remain current without repeatedly sending their text.
-		out["instructions_status"] = "current"
+		// A receipt authorizes execution after delivery. Bootstrap responses
+		// still carry the current instructions and a fresh context so a
+		// reconnecting client can re-establish its delivery state explicitly.
+		if token == "" {
+			token, err = s.issueInstructionContext(r, set)
+			if err != nil {
+				return s.instructionFailure(r)
+			}
+		}
+		out["context"] = token
+		out["instructions"] = set.Content
+		out["instructions_status"] = "delivered"
 		out["instruction_version"] = set.Version
+		out["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
 	}
 	if selected {
 		s.bindInstructionContext(ref, token)
