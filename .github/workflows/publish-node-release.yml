@@ -176,7 +176,9 @@ jobs:
         if [[ -n "$previous" ]]; then
           [[ "$previous" =~ ^node-v[1-9][0-9]*-([0-9a-f]{12})$ ]]
           commit="$(git rev-parse "refs/tags/$previous^{commit}")"
-          [[ "$commit" == "${BASH_REMATCH[1]}"* ]]
+          # The release tag suffix identifies the source release, while the
+          # public tag resolves to the sanitized mirror commit. They are
+          # different identities and must not be compared as prefixes.
           prior="$RUNNER_TEMP/gptadmin-previous-macos-installer.py"
           git show "$commit:scripts/gptadmin_node_macos_manage.py" > "$prior"
           args+=(--previous-installer "$prior")
