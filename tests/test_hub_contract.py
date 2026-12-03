@@ -461,8 +461,8 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
         3,
     )
     discovery = _structured_content(list_servers)
-    assert "instructions" not in discovery
-    assert "context" not in discovery
+    assert isinstance(discovery.get("instructions"), str) and discovery["instructions"].strip()
+    assert isinstance(discovery.get("context"), str) and discovery["context"]
     servers = discovery.get("servers")
     assert isinstance(servers, list)
     assert any(server.get("server_id") == "hub" for server in servers if isinstance(server, dict))
@@ -497,7 +497,8 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
     assert isinstance(definitions[0]["inputSchema"], dict)
     assert selected.get("call_ref")
     assert "operation_id" not in selected
-    assert "instructions" not in selected
+    assert isinstance(selected.get("instructions"), str) and selected["instructions"].strip()
+    assert isinstance(selected.get("context"), str) and selected["context"]
 
     rejected = hub_contract.rpc(
         "/mcp",
