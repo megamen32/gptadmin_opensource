@@ -573,7 +573,9 @@ func TestOAuthAndMCPJSONRPC(t *testing.T) {
 		t.Fatalf("no code in redirect %s", loc)
 	}
 
-	tokenForm := "grant_type=authorization_code&code=" + code + "&client_id=c1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector%2Foauth%2Fcb&resource=https%3A%2F%2Fhub.example&code_verifier=verifier"
+	// ChatGPT may use a fresh HTTPS callback path when reconnecting. The
+	// authorization code must remain usable across that callback handoff.
+	tokenForm := "grant_type=authorization_code&code=" + code + "&client_id=c1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector%2Foauth%2Fcb-reconnect&resource=https%3A%2F%2Fhub.example&code_verifier=verifier"
 	req = httptest.NewRequest(http.MethodPost, "/token", bytes.NewBufferString(tokenForm))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w = httptest.NewRecorder()
