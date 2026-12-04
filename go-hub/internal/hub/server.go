@@ -2235,6 +2235,12 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	if s.ordered != nil {
 		nodeID := s.orderedNodeID()
 		writerID := s.ordered.view().Roles["coordinator"].Owner
+		if writerID == "" && s.cfg.AuthSourceID != "" {
+			// An enrolled reader may start before mesh-node has published its
+			// local owner view. The authenticated control source is still the
+			// authoritative writer identity for health and ingress routing.
+			writerID = s.cfg.AuthSourceID
+		}
 		role := "reader"
 		if s.effectiveAuthMode() == "writer" && s.ordered.writable() == nil {
 			role = "writer"
