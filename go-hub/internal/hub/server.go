@@ -8633,16 +8633,17 @@ func (s *Server) oauthProtectedResource(w http.ResponseWriter, r *http.Request) 
 	if origin := s.oauthMetadataOrigin(r); origin != s.origin(r) {
 		resource = origin
 	}
+	authorizationServer := s.oauthMetadataOrigin(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource":               resource,
-		"authorization_servers":  []string{s.origin(r)},
+		"authorization_servers":  []string{authorizationServer},
 		"scopes_supported":       []string{"gptadmin.read", "gptadmin.inspect", "gptadmin.exec", "gptadmin.settings.read", "gptadmin.settings.write", "gptadmin.registry.read", "gptadmin.registry.manage", "gptadmin.update", "offline_access"},
-		"resource_documentation": s.origin(r) + "/",
+		"resource_documentation": authorizationServer + "/",
 	})
 }
 
 func (s *Server) oauthAuthorizationServer(w http.ResponseWriter, r *http.Request) {
-	origin := s.origin(r)
+	origin := s.oauthMetadataOrigin(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                origin,
 		"authorization_endpoint":                origin + "/oauth/authorize",
