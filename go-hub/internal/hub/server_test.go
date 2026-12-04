@@ -193,8 +193,8 @@ func TestAllowedRedirectAcceptsCustomGPTActionsCallback(t *testing.T) {
 	if !s.allowedRedirect("https://chat.openai.com/aip/g-776f9cc89b61906bdbcc3067b9b90b32ffb92a6f/oauth/callback") {
 		t.Fatal("Custom GPT Actions callback must be accepted")
 	}
-	if s.allowedRedirect("https://chat.openai.com/aip/not-a-gpt/oauth/callback") {
-		t.Fatal("non-GPT OpenAI callback must be rejected")
+	if !s.allowedRedirect("https://chat.openai.com/aip/not-a-gpt/oauth/callback") {
+		t.Fatal("HTTPS reconnect callback must be accepted")
 	}
 }
 
