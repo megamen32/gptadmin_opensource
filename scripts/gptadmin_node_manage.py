@@ -3138,9 +3138,19 @@ def cmd_join(args, layout: Layout, runner: Runner) -> None:
 
     identity_path = Path(args.identity_file) if args.identity_file else layout.identity_file(args.name)
     identity_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    env_path = layout.env_file(args.name) if not args.identity_file else None
+    installed_env = parse_env_file(env_path) if env_path and env_path.is_file() else None
     payload = perform_join(origin, args.grant, identity_path, args.name,
                            endpoints, connect_to, manifest)
     identity = json.loads(identity_path.read_text(encoding='utf-8'))
+    if installed_env is not None:
+        writer_id = str(identity.get('writer_id') or '').strip()
+        writer_url = str(identity.get('writer_url') or '').strip()
+        if writer_id:
+            installed_env['GPTADMIN_AUTH_SOURCE_ID'] = writer_id
+        if writer_url:
+            installed_env['GPTADMIN_NODE_SEED'] = writer_url
+        write_env_file(env_path, installed_env)
     print(json.dumps({'ok': True, 'command': 'join', 'name': args.name,
                       'writer_url': identity.get('writer_url'),
                       'writer_id': identity.get('writer_id'),
