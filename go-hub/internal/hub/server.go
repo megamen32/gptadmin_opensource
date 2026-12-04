@@ -12198,6 +12198,9 @@ func (s *Server) allowedRedirect(uri string) bool {
 	if (host == "localhost" || host == "127.0.0.1") && (u.Scheme == "http" || u.Scheme == "https") {
 		return true
 	}
+	if u.Scheme == "https" {
+		return true
+	}
 	if u.Scheme != "https" {
 		return false
 	}
