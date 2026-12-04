@@ -93,6 +93,12 @@ func TestRegisteredHTTPSOAuthRedirectDoesNotNeedGlobalAllowlist(t *testing.T) {
 	}
 }
 
+func TestOAuthTokenAcceptsHTTPSCallbackVariant(t *testing.T) {
+	if !oauthRedirectMatches("https://chatgpt.com/connector/oauth/first", "https://chatgpt.com/connector/oauth/second") {
+		t.Fatal("HTTPS callback variant rejected")
+	}
+}
+
 func TestExplicitOAuthRedirectsFromEnvironment(t *testing.T) {
 	t.Setenv("GPTADMIN_OAUTH_ALLOWED_REDIRECTS", `["https://legacy.example/cb"]`)
 	cfg := FromEnv()

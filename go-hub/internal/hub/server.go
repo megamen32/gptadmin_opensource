@@ -8901,6 +8901,9 @@ func oauthRedirectMatches(issued, requested string) bool {
 	if err != nil {
 		return false
 	}
+	if isHTTPSOAuthRedirect(issued) && isHTTPSOAuthRedirect(requested) {
+		return true
+	}
 	return left.Scheme == "http" && right.Scheme == "http" &&
 		left.Hostname() == "127.0.0.1" && right.Hostname() == "127.0.0.1" &&
 		left.EscapedPath() == right.EscapedPath() && left.RawQuery == right.RawQuery &&
