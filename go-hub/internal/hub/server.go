@@ -8488,10 +8488,25 @@ func (s *Server) origin(r *http.Request) string {
 }
 
 func (s *Server) resource(r *http.Request) string {
+	if s.cfg.MCPResource != "" && !isLoopbackPublicURL(s.cfg.MCPResource) {
+		return s.cfg.MCPResource
+	}
+	if s.cfg.NodePublicURL != "" {
+		return s.cfg.NodePublicURL
+	}
 	if s.cfg.MCPResource != "" {
 		return s.cfg.MCPResource
 	}
 	return s.origin(r)
+}
+
+func isLoopbackPublicURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 // OAuth discovery must describe the address the client connected to. Reflect

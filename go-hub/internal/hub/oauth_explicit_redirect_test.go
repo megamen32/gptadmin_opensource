@@ -67,3 +67,27 @@ func TestExplicitOAuthRedirectsFromEnvironment(t *testing.T) {
 		t.Fatal("exact callback was not loaded from the protected environment")
 	}
 }
+
+func TestOAuthAuthorizeUsesNodePublicResourceWhenListenerOriginIsLoopback(t *testing.T) {
+	s := New(Config{
+		PublicOrigin:  "http://127.0.0.1:19001",
+		MCPResource:   "http://127.0.0.1:19001",
+		NodePublicURL: "https://mcp.bezrabotnyi.com",
+		DefaultTimeout: time.Second,
+		PollMaxTimeout: time.Second,
+	})
+	q := url.Values{
+		"response_type":         {"code"},
+		"client_id":              {"gptadmin-c361957b4b45fb29303c17e8328e60d4"},
+		"redirect_uri":           {"https://chatgpt.com/connector/oauth/XXtUNkchcwxx"},
+		"resource":               {"https://mcp.bezrabotnyi.com"},
+		"code_challenge":         {"challenge"},
+		"code_challenge_method":  {"S256"},
+	}
+	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authorize status %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+}
