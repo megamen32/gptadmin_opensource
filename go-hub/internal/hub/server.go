@@ -8633,7 +8633,9 @@ func (s *Server) oauthProtectedResource(w http.ResponseWriter, r *http.Request) 
 	if origin := s.oauthMetadataOrigin(r); origin != s.origin(r) {
 		resource = origin
 	}
-	authorizationServer := s.oauthMetadataOrigin(r)
+	// Legacy resource aliases may describe the resource the caller reached,
+	// while OAuth endpoints remain on the canonical public origin.
+	authorizationServer := s.origin(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource":               resource,
 		"authorization_servers":  []string{authorizationServer},
