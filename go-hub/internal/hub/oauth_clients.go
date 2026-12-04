@@ -100,22 +100,27 @@ func oauthRedirectURIsFromRequest(raw any) ([]string, error) {
 }
 
 func (s *Server) oauthClientAllowsRedirect(clientID, redirectURI string) bool {
+	allowed, registered := s.oauthClientRedirectPolicy(clientID, redirectURI)
+	return !registered || allowed
+}
+
+func (s *Server) oauthClientRedirectPolicy(clientID, redirectURI string) (bool, bool) {
 	s.mu.Lock()
 	if err := s.refreshOAuthClientsStateLocked(); err != nil {
 		s.mu.Unlock()
-		return false
+		return false, true
 	}
 	metadata, registered := s.oauthClients[clientID]
 	s.mu.Unlock()
 	if !registered {
-		return true
+		return false, false
 	}
 	for _, allowed := range metadata.RedirectURIs {
 		if allowed == redirectURI {
-			return true
+			return true, true
 		}
 	}
-	return false
+	return false, true
 }
 
 func (s *Server) oauthClientProfileID(clientID string) string {

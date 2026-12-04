@@ -8723,12 +8723,14 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	if resource == "" {
 		resource = s.resource(r)
 	}
-	if !s.allowedRedirect(redirectURI) || !s.allowedResource(resource, r) {
+	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(q.Get("client_id"), redirectURI)
+	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
+	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
-	if !s.oauthClientAllowsRedirect(q.Get("client_id"), redirectURI) {
+	if registeredClient && !registeredRedirect {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
@@ -8771,12 +8773,14 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	if resource == "" {
 		resource = s.resource(r)
 	}
-	if !s.allowedRedirect(redirectURI) || !s.allowedResource(resource, r) {
+	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(r.Form.Get("client_id"), redirectURI)
+	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
+	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
-	if !s.oauthClientAllowsRedirect(r.Form.Get("client_id"), redirectURI) {
+	if registeredClient && !registeredRedirect {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
@@ -12234,6 +12238,11 @@ func isCodexMCPCallback(uri string) bool {
 		}
 	}
 	return true
+}
+
+func isHTTPSOAuthRedirect(uri string) bool {
+	u, err := url.Parse(uri)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == ""
 }
 
 func (s *Server) sameOriginOAuthCallback(uri *url.URL) bool {

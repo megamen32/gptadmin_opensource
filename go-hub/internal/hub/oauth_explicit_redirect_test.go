@@ -63,6 +63,31 @@ func TestExplicitOAuthRedirectKeepsClientBinding(t *testing.T) {
 	}
 }
 
+func TestRegisteredHTTPSOAuthRedirectDoesNotNeedGlobalAllowlist(t *testing.T) {
+	callback := "https://new-client.example/codex/callback"
+	s := New(Config{PublicOrigin: "https://hub.example", MCPResource: "https://hub.example", DefaultTimeout: time.Second, PollMaxTimeout: time.Second})
+	register := httptest.NewRequest(http.MethodPost, "/register", bytes.NewBufferString(`{"redirect_uris":["https://new-client.example/codex/callback"]}`))
+	register.Header.Set("Content-Type", "application/json")
+	registered := httptest.NewRecorder()
+	s.Handler().ServeHTTP(registered, register)
+	if registered.Code != http.StatusCreated {
+		t.Fatalf("registration: %d", registered.Code)
+	}
+	var client struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(registered.Body.Bytes(), &client); err != nil || client.ClientID == "" {
+		t.Fatal("registration did not produce client id")
+	}
+	q := url.Values{"response_type": {"code"}, "client_id": {client.ClientID}, "redirect_uri": {callback}, "resource": {"https://hub.example"}, "code_challenge": {"challenge"}, "code_challenge_method": {"S256"}}
+	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authorize status %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+}
+
 func TestExplicitOAuthRedirectsFromEnvironment(t *testing.T) {
 	t.Setenv("GPTADMIN_OAUTH_ALLOWED_REDIRECTS", `["https://legacy.example/cb"]`)
 	cfg := FromEnv()
@@ -73,19 +98,19 @@ func TestExplicitOAuthRedirectsFromEnvironment(t *testing.T) {
 
 func TestOAuthAuthorizeUsesNodePublicResourceWhenListenerOriginIsLoopback(t *testing.T) {
 	s := New(Config{
-		PublicOrigin:  "http://127.0.0.1:19001",
-		MCPResource:   "http://127.0.0.1:19001",
-		NodePublicURL: "https://mcp.bezrabotnyi.com",
+		PublicOrigin:   "http://127.0.0.1:19001",
+		MCPResource:    "http://127.0.0.1:19001",
+		NodePublicURL:  "https://mcp.bezrabotnyi.com",
 		DefaultTimeout: time.Second,
 		PollMaxTimeout: time.Second,
 	})
 	q := url.Values{
 		"response_type":         {"code"},
-		"client_id":              {"gptadmin-c361957b4b45fb29303c17e8328e60d4"},
-		"redirect_uri":           {"https://chatgpt.com/connector/oauth/XXtUNkchcwxx"},
-		"resource":               {"https://mcp.bezrabotnyi.com"},
-		"code_challenge":         {"challenge"},
-		"code_challenge_method":  {"S256"},
+		"client_id":             {"gptadmin-c361957b4b45fb29303c17e8328e60d4"},
+		"redirect_uri":          {"https://chatgpt.com/connector/oauth/XXtUNkchcwxx"},
+		"resource":              {"https://mcp.bezrabotnyi.com"},
+		"code_challenge":        {"challenge"},
+		"code_challenge_method": {"S256"},
 	}
 	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
 	rec := httptest.NewRecorder()
