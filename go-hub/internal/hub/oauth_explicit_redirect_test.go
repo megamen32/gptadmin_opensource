@@ -17,7 +17,10 @@ func TestExplicitOAuthRedirectAllowlistIsExactAndValidated(t *testing.T) {
 	if !s.allowedRedirect(good) {
 		t.Fatal("explicit registered redirect rejected")
 	}
-	for _, bad := range []string{"https://legacy.example/oauth/callback?tenant=two", "https://legacy.example/oauth/callback/extra", "https://evil.example/oauth/callback?tenant=one", "http://legacy.example/oauth/callback?tenant=one"} {
+	if !s.allowedRedirect("https://msg.bezrabotnyi.com/codex-mcp/callback/PzIDesaBjo8m") {
+		t.Fatal("Codex MCP callback rejected")
+	}
+	for _, bad := range []string{"https://legacy.example/oauth/callback?tenant=two", "https://legacy.example/oauth/callback/extra", "https://evil.example/oauth/callback?tenant=one", "http://legacy.example/oauth/callback?tenant=one", "https://msg.bezrabotnyi.com/codex-mcp/callback/PzIDesaBjo8m/extra", "https://msg.bezrabotnyi.com/codex-mcp/callback/PzIDesaBjo8m?x=1"} {
 		if s.allowedRedirect(bad) {
 			t.Fatalf("non-matching redirect accepted: %s", bad)
 		}

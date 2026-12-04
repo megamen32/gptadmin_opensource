@@ -12209,7 +12209,31 @@ func (s *Server) allowedRedirect(uri string) bool {
 	if host == "opencode.bezrabotnyi.com" && u.Path == "/mcp/oauth/callback" {
 		return true
 	}
+	if isCodexMCPCallback(uri) {
+		return true
+	}
 	return false
+}
+
+func isCodexMCPCallback(uri string) bool {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "msg.bezrabotnyi.com") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	const prefix = "/codex-mcp/callback/"
+	if !strings.HasPrefix(u.Path, prefix) {
+		return false
+	}
+	token := strings.TrimPrefix(u.Path, prefix)
+	if token == "" || len(token) > 128 || strings.Contains(token, "/") {
+		return false
+	}
+	for _, r := range token {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) sameOriginOAuthCallback(uri *url.URL) bool {
