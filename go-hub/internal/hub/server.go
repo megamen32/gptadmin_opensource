@@ -8529,7 +8529,11 @@ func (s *Server) oauthMetadataOrigin(r *http.Request) string {
 			}
 		}
 	}
-	return s.origin(r)
+	origin := s.origin(r)
+	if isLoopbackPublicURL(origin) && s.cfg.NodePublicURL != "" {
+		return s.cfg.NodePublicURL
+	}
+	return origin
 }
 
 func (s *Server) oauthResourceMetadataURL(r *http.Request) string {

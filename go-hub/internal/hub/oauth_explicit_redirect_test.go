@@ -91,3 +91,20 @@ func TestOAuthAuthorizeUsesNodePublicResourceWhenListenerOriginIsLoopback(t *tes
 		t.Fatalf("authorize status %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 }
+
+func TestOAuthDiscoveryUsesNodePublicOriginWhenListenerOriginIsLoopback(t *testing.T) {
+	s := New(Config{PublicOrigin: "http://127.0.0.1:19001", NodePublicURL: "https://mcp.bezrabotnyi.com"})
+	req := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discovery status %d", rec.Code)
+	}
+	var metadata map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if metadata["issuer"] != "https://mcp.bezrabotnyi.com" {
+		t.Fatalf("issuer = %v", metadata["issuer"])
+	}
+}
