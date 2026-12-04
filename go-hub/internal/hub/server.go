@@ -8584,6 +8584,12 @@ func (s *Server) acceptedPublicURLs(primary string) []string {
 	return normalizePublicURLList(values)
 }
 
+func (s *Server) acceptedOAuthResourceURLs(r *http.Request) []string {
+	values := []string{s.resource(r), s.cfg.MCPResource, s.cfg.PublicOrigin, s.cfg.NodePublicURL}
+	values = append(values, s.cfg.LegacyPublicOrigins...)
+	return normalizePublicURLList(values)
+}
+
 func (s *Server) migrationEquivalentResource(left, right string) bool {
 	l := normalizePublicURL(left)
 	r := normalizePublicURL(right)
@@ -11874,7 +11880,7 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		issuer = strings.TrimSpace(fmt.Sprint(rawIssuer))
 	}
 	acceptedIssuers := s.acceptedPublicURLs(expectedIssuer)
-	acceptedResources := s.acceptedPublicURLs(expected)
+	acceptedResources := s.acceptedOAuthResourceURLs(r)
 	if profile.RequireIssuer && (issuer == "" || !publicURLMatchesAny(issuer, acceptedIssuers)) {
 		return nil, errors.New("token issuer does not match this Hub")
 	}
@@ -12273,8 +12279,7 @@ func (s *Server) allowedResource(resource string, r *http.Request) bool {
 	if s.cfg.OAuthPermissiveResources && !s.effectiveBearerSecurityProfile().EnforceResourceAllowlist {
 		return true
 	}
-	want := strings.TrimRight(s.resource(r), "/")
-	return publicURLMatchesAny(resource, s.acceptedPublicURLs(want))
+	return publicURLMatchesAny(resource, s.acceptedOAuthResourceURLs(r))
 }
 
 func pkceOK(verifier, challenge string) bool {

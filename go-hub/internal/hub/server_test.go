@@ -198,6 +198,17 @@ func TestAllowedRedirectAcceptsCustomGPTActionsCallback(t *testing.T) {
 	}
 }
 
+func TestOAuthResourceAcceptsConfiguredIngressAlias(t *testing.T) {
+	s := New(Config{PublicOrigin: "https://localhost:53025", MCPResource: "https://localhost:53025/mcp", NodePublicURL: "https://node0.test:43117"})
+	r := httptest.NewRequest(http.MethodPost, "https://127.0.0.1:51329/oauth/authorize", nil)
+	if !s.allowedResource("https://localhost:53025/mcp", r) || !s.allowedResource("https://node0.test:43117", r) {
+		t.Fatal("configured OAuth resource aliases were rejected")
+	}
+	if s.allowedResource("https://attacker.example/mcp", r) {
+		t.Fatal("unconfigured OAuth resource was accepted")
+	}
+}
+
 func TestDetailedDiscoveryRedactsSensitiveAgentMetadata(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", DefaultTimeout: 1, PollMaxTimeout: 1})
 	s.mu.Lock()
