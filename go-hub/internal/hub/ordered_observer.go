@@ -18,6 +18,7 @@ type orderedConfig struct {
 	quorum.Config
 	StatusFile     string `json:"status_file"`
 	ObserverConfig string `json:"observer_config,omitempty"`
+	NodeConfig     string `json:"node_config,omitempty"`
 	MeshSocket     string `json:"mesh_socket,omitempty"`
 	ServiceSocket  string `json:"service_socket,omitempty"`
 }
@@ -28,6 +29,18 @@ func saveMeshConfig(path string, value any) error {
 		return err
 	}
 	return writeSecretFileAtomic(path, data)
+}
+
+func saveMeshNodeConfig(path, keyPath, domainPubkey, rosterFile, rosterCache, statusFile string) error {
+	return saveMeshConfig(path, map[string]any{
+		"key_path":             keyPath,
+		"domain_pubkey":        domainPubkey,
+		"roster_file":          rosterFile,
+		"roster_cache":         rosterCache,
+		"status_file":          statusFile,
+		"use_n0_public_relays": true,
+		"bind_addr":            "0.0.0.0:0",
+	})
 }
 
 // Resolve siblings of the running node, including installations reached by symlink.
@@ -108,10 +121,14 @@ func (s *Server) bootstrapOrdered(ctx context.Context) (orderedConfig, error) {
 	cfg.NodeID = id
 	cfg.StatusFile = filepath.Join(dir, "owner-status.json")
 	cfg.ObserverConfig = filepath.Join(dir, "meshd.toml")
+	cfg.NodeConfig = filepath.Join(dir, "mesh-node.json")
 	cfg.MeshSocket = filepath.Join(dir, "core.sock")
 	cfg.ServiceSocket = filepath.Join(dir, "control.sock")
-	meshConfig := fmt.Sprintf("socket_path = %q\nroster_file = %q\ndomain_pubkey = %q\nroster_cache = %q\nkey_path = %q\nuse_n0_public_relays = true\nload_interval_secs = 2\n\n[services]\ngptadmin-control = %q\n", cfg.MeshSocket, filepath.Join(dir, "roster.json"), strings.TrimSpace(string(pin)), filepath.Join(dir, "cache.json"), nodeKey, cfg.ServiceSocket)
+	meshConfig := fmt.Sprintf("socket_path = %q\nroster_file = %q\ndomain_pubkey = %q\nroster_cache = %q\nkey_path = %q\nstatus_file = %q\nuse_n0_public_relays = true\nload_interval_secs = 2\n\n[services]\ngptadmin-control = %q\n", cfg.MeshSocket, filepath.Join(dir, "roster.json"), strings.TrimSpace(string(pin)), filepath.Join(dir, "cache.json"), nodeKey, cfg.StatusFile, cfg.ServiceSocket)
 	if err = os.WriteFile(cfg.ObserverConfig, []byte(meshConfig), 0600); err != nil {
+		return orderedConfig{}, err
+	}
+	if err = saveMeshNodeConfig(cfg.NodeConfig, nodeKey, strings.TrimSpace(string(pin)), filepath.Join(dir, "roster.json"), filepath.Join(dir, "cache.json"), cfg.StatusFile); err != nil {
 		return orderedConfig{}, err
 	}
 	if err = saveMeshConfig(s.cfg.OrderedConfigFile, cfg); err != nil {
@@ -187,38 +204,75 @@ func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	go func() {
 		defer cancel()
 		for ctx.Err() == nil {
-			name := "mesh-node"
+			processes := []string{"mesh-node"}
 			if cfg.MeshSocket != "" {
-				name = "meshd"
+				processes = append([]string{"meshd"}, processes...)
 			}
-			if bin, err := meshExecutable(name); err == nil {
-				runCtx, stop := context.WithCancel(ctx)
-				cmd := exec.CommandContext(runCtx, bin, "--config", cfg.ObserverConfig)
-				cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			runCtx, stop := context.WithCancel(ctx)
+			type runningProcess struct {
+				cmd  *exec.Cmd
+				done chan error
+			}
+			running := make([]runningProcess, 0, len(processes))
+			for _, name := range processes {
+				bin, err := meshExecutable(name)
+				if err != nil {
+					continue
+				}
+				config := cfg.ObserverConfig
+				if name == "mesh-node" && cfg.NodeConfig != "" {
+					config = cfg.NodeConfig
+				}
+				cmd := exec.CommandContext(runCtx, bin, "--config", config)
+				cmd.Cancel = func() error {
+					if cmd.Process == nil {
+						return nil
+					}
+					return cmd.Process.Signal(syscall.SIGTERM)
+				}
 				cmd.WaitDelay = 2 * time.Second
+				if err := cmd.Start(); err != nil {
+					continue
+				}
+				done := make(chan error, 1)
+				running = append(running, runningProcess{cmd: cmd, done: done})
+				go func() { done <- cmd.Wait() }()
+			}
+			if len(running) > 0 {
 				roster := filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
 				baseline, _ := os.Stat(roster)
-				if cmd.Start() == nil {
-					done := make(chan error, 1)
-					go func() { done <- cmd.Wait() }()
-					poll := time.NewTicker(time.Second)
-				watch:
-					for {
-						select {
-						case <-done:
-							break watch
-						case <-poll.C:
-							current, err := os.Stat(roster)
-							if err == nil && baseline != nil && !os.SameFile(baseline, current) {
-								stop()
-								<-done
-								break watch
+				poll := time.NewTicker(time.Second)
+				stopped := false
+				for !stopped {
+					select {
+					case <-ctx.Done():
+						stopped = true
+					case <-poll.C:
+						current, err := os.Stat(roster)
+						if err == nil && baseline != nil && !os.SameFile(baseline, current) {
+							stopped = true
+						}
+					default:
+						for _, process := range running {
+							select {
+							case <-process.done:
+								stopped = true
+							default:
 							}
 						}
+						if !stopped {
+							time.Sleep(100 * time.Millisecond)
+						}
 					}
-					poll.Stop()
 				}
-				stop()
+				poll.Stop()
+			}
+			stop()
+			for _, process := range running {
+				select {
+				case <-process.done:
+				case <-time.After(2 * time.Second):
+				}
 			}
 			select {
 			case <-ctx.Done():

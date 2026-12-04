@@ -84,6 +84,15 @@ func (s *Server) startOrdered(ctx context.Context) error {
 			cfg = provisioned
 		}
 	}
+	if cfg.NodeConfig == "" && cfg.ObserverConfig != "" {
+		dir := filepath.Dir(cfg.ObserverConfig)
+		cfg.NodeConfig = filepath.Join(dir, "mesh-node.json")
+		pubkey, readErr := os.ReadFile(filepath.Join(dir, "domain.key.pub"))
+		if readErr == nil {
+			_ = saveMeshNodeConfig(cfg.NodeConfig, filepath.Join(dir, "node.key"), string(pubkey), filepath.Join(dir, "roster.json"), filepath.Join(dir, "cache.json"), cfg.StatusFile)
+			_ = saveMeshConfig(s.cfg.OrderedConfigFile, cfg)
+		}
+	}
 	if cfg.ObserverConfig != "" {
 		s.superviseOrdered(ctx, cfg)
 	}
@@ -138,6 +147,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 					return
 				case <-ticker.C:
 					_ = s.pullOrderedMesh(ctx)
+					_ = s.reconcileOrderedAuthority()
 				}
 			}
 		}()
