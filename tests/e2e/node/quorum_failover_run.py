@@ -236,9 +236,13 @@ def oauth_client(callback, resource, name, *, bind_profile=False):
         assert status == 200, f"bind second OAuth client HTTP {status}"
     verifier = secrets.token_urlsafe(48)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-    status, _, headers = request(0, "/oauth/authorize", form={"client_id": basic[0], "redirect_uri": callback,
-        "resource": resource, "scope": "gptadmin.read gptadmin.exec offline_access", "password": password,
-        "code_challenge": challenge, "code_challenge_method": "S256"})
+    for attempt in range(5):
+        status, _, headers = request(0, "/oauth/authorize", form={"client_id": basic[0], "redirect_uri": callback,
+            "resource": resource, "scope": "gptadmin.read gptadmin.exec offline_access", "password": password,
+            "code_challenge": challenge, "code_challenge_method": "S256"})
+        if status == 302:
+            break
+        time.sleep(0.2 * (attempt + 1))
     assert status == 302, f"authorize HTTP {status}"
     code = urllib.parse.parse_qs(urllib.parse.urlparse(headers["Location"]).query)["code"][0]
     status, oauth, _ = request(0, "/oauth/token", form={"grant_type": "authorization_code", "code": code,
