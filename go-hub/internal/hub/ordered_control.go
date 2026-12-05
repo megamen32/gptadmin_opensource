@@ -19,10 +19,23 @@ import (
 
 const orderedSyncPath = "/internal/ordered/sync"
 
+const (
+	// The observer republishes its leader view every round: one probe interval
+	// plus a probe budget of at most twelve seconds. A status file older than
+	// this is a leftover of an observer that no longer runs.
+	orderedStatusFreshness = 60 * time.Second
+	// An unchanged view is republished on this interval so the file's
+	// modification time keeps proving that the observer is alive.
+	orderedStatusRefresh = 15 * time.Second
+)
+
 type orderedControl struct {
 	*quorum.OrderedLwwStore
 	id, statusFile string
 	mesh           *meshcore.Client
+	// observer names the supervised process that publishes the view:
+	// "meshd", "mesh-node", or empty when none could be started.
+	observer string
 }
 
 type meshRoleView struct {
@@ -32,22 +45,28 @@ type meshRoleView struct {
 	Candidates map[string]json.RawMessage `json:"alive_table"`
 }
 
-// mesh-node publishes this atomic view after verifying the operator's signed
+// The observer publishes this atomic view after verifying the operator's signed
 // roster. The mesh process owns the ping interval, miss count and return delay.
+// Without a reachable daemon the last fresh view applies; a stale file has no
+// authority, because the node that recorded it no longer observes the mesh.
 func (o *orderedControl) view() meshRoleView {
 	var view meshRoleView
 	if o.mesh != nil {
-		status, err := o.mesh.Status(context.Background())
-		if err == nil && status != nil {
+		if status, err := o.mesh.Status(context.Background()); err == nil && status != nil {
 			_ = json.Unmarshal(status["owners"], &view.Roles)
 			_ = json.Unmarshal(status["alive_table"], &view.Candidates)
+			return view
 		}
-		return view
 	}
-	if raw, err := os.ReadFile(o.statusFile); err == nil {
+	if raw, err := os.ReadFile(o.statusFile); err == nil && o.statusFresh() {
 		_ = json.Unmarshal(raw, &view)
 	}
 	return view
+}
+
+func (o *orderedControl) statusFresh() bool {
+	info, err := os.Stat(o.statusFile)
+	return err == nil && time.Since(info.ModTime()) <= orderedStatusFreshness
 }
 
 func (o *orderedControl) writable() error {
@@ -55,6 +74,121 @@ func (o *orderedControl) writable() error {
 		return fmt.Errorf("ordered writer is %s", id)
 	}
 	return nil
+}
+
+// health reports the decision inputs behind the write gate so ingress and
+// update admission can tell a fenced reader from a node without an observer.
+func (o *orderedControl) health() map[string]any {
+	view := o.view()
+	_, member := view.Candidates[o.id]
+	observer := o.observer
+	if observer == "" {
+		observer = "none"
+	}
+	detail := map[string]any{
+		"observer":      observer,
+		"coordinator":   view.Roles["coordinator"].Owner,
+		"roster_member": member,
+		"status_fresh":  false,
+	}
+	if err := o.writable(); err != nil {
+		detail["writable"] = false
+		detail["write_error"] = err.Error()
+	} else {
+		detail["writable"] = true
+	}
+	if info, err := os.Stat(o.statusFile); err == nil {
+		detail["status_age_seconds"] = int64(time.Since(info.ModTime()).Seconds())
+		detail["status_fresh"] = o.statusFresh()
+	}
+	return detail
+}
+
+// orderedStatusFile projects the daemon status onto the document mesh-node
+// writes beside the node key.
+func orderedStatusFile(status map[string]json.RawMessage) ([]byte, error) {
+	file := make(map[string]json.RawMessage, 5)
+	for _, key := range []string{"epoch", "since_ms", "owner_node_id", "alive_table"} {
+		if value, ok := status[key]; ok {
+			file[key] = value
+		}
+	}
+	if owners, ok := status["owners"]; ok {
+		file["roles"] = owners
+	}
+	if _, ok := file["owner_node_id"]; !ok {
+		var roles struct {
+			Coordinator struct {
+				Owner string `json:"owner_node_id"`
+			} `json:"coordinator"`
+		}
+		if json.Unmarshal(file["roles"], &roles) == nil && roles.Coordinator.Owner != "" {
+			file["owner_node_id"], _ = json.Marshal(roles.Coordinator.Owner)
+		}
+	}
+	return json.Marshal(file)
+}
+
+// mirrorOrderedStatus keeps the status-file contract while the daemon is the
+// only observer: the hub republishes the view it applies. It polls the daemon
+// on interval and rewrites an unchanged view once refresh has elapsed. An
+// unreachable daemon leaves the last document in place.
+func (s *Server) mirrorOrderedStatus(ctx context.Context, interval, refresh time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var published []byte
+	var publishedAt time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.taskRuntimeStop:
+			return
+		case <-ticker.C:
+		}
+		status, err := s.ordered.mesh.Status(ctx)
+		if err != nil || status == nil {
+			continue
+		}
+		raw, err := orderedStatusFile(status)
+		if err != nil {
+			continue
+		}
+		if bytes.Equal(raw, published) && time.Since(publishedAt) < refresh {
+			continue
+		}
+		if err := writeOrderedStatus(s.ordered.statusFile, raw); err != nil {
+			continue
+		}
+		published, publishedAt = raw, time.Now()
+	}
+}
+
+// writeOrderedStatus replaces the status file atomically, as the observer does.
+func writeOrderedStatus(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".owner-status-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 func (s *Server) orderedNodeID() string {
@@ -114,10 +248,14 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		return err
 	}
 	var meshClient *meshcore.Client
+	observer := ""
+	if cfg.ObserverConfig != "" {
+		observer = orderedProcesses(cfg)[0]
+	}
 	if cfg.MeshSocket != "" {
 		meshClient, _ = meshcore.New(cfg.MeshSocket)
 	}
-	s.ordered = &orderedControl{OrderedLwwStore: store, id: cfg.NodeID, statusFile: cfg.StatusFile, mesh: meshClient}
+	s.ordered = &orderedControl{OrderedLwwStore: store, id: cfg.NodeID, statusFile: cfg.StatusFile, mesh: meshClient, observer: observer}
 	s.quorumPrivateTLS = transport
 	if err := s.seedOrderedFromLocal(); err != nil {
 		return err
@@ -136,6 +274,9 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	}
 	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
 	if s.ordered.mesh != nil {
+		if cfg.StatusFile != "" {
+			go s.mirrorOrderedStatus(ctx, time.Second, orderedStatusRefresh)
+		}
 		go func() {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()

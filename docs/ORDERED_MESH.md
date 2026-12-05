@@ -39,3 +39,25 @@ points to an invitation produced by `mesh-roster publish` on an existing
 domain. `GPTADMIN_ORDERED_PEERS_JSON` supplies the private Hub peer entries
 needed for digest exchange. If the tools or invitation cannot be read, the
 Hub continues with its local ordered store and serves requests.
+
+### One observer per node
+
+One iroh endpoint owns `node.key`. When `ordered.json` names a `mesh_socket`,
+the Hub supervises `meshd` alone: the daemon runs the succession rounds and
+serves its view over the socket, and the Hub republishes that view into
+`status_file` for file consumers. Only a node without the daemon runs
+`mesh-node`. Starting both with one key leaves them competing for the relay
+binding, and one of the two views sees every peer dead.
+
+A status file older than one minute is a leftover, not an observation: the
+node no longer runs an observer, so the recorded coordinator does not fence
+its writes. `/healthz` reports the inputs under `ordered`: `observer`,
+`coordinator`, `roster_member`, `status_fresh` and `writable`. `node_id` and
+`writer_id` are mesh NodeIds, so the coordinator's own id equals the writer id
+every other node reports.
+
+Every member must hold the same signed roster, and the roster must list each
+node's mesh NodeId. Distribution is manual: publish on the domain key holder
+and copy the signed file to each node's `roster_file`; a strictly greater
+version replaces the cached one. A node missing from the roster never becomes
+the coordinator and keeps refusing control writes.

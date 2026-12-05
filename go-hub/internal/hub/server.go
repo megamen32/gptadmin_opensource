@@ -2233,7 +2233,13 @@ func (s *Server) livez(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	if s.ordered != nil {
-		nodeID := s.orderedNodeID()
+		// The ordered identity is the mesh NodeId on every node: the
+		// coordinator's own id and the writer id the other nodes report are
+		// one value, so ingress and update admission compare one space.
+		nodeID := s.ordered.id
+		if nodeID == "" {
+			nodeID = s.orderedNodeID()
+		}
 		writerID := s.ordered.view().Roles["coordinator"].Owner
 		if writerID == "" && s.cfg.AuthSourceID != "" {
 			// An enrolled reader may start before mesh-node has published its
@@ -2242,7 +2248,9 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 			writerID = s.cfg.AuthSourceID
 		}
 		role := "reader"
-		if s.effectiveAuthMode() == "writer" && s.ordered.writable() == nil {
+		// A legacy-auth node has no auth continuity to promote: it writes
+		// locally whenever the mesh does not fence it.
+		if s.ordered.writable() == nil && (s.effectiveAuthMode() == "writer" || !s.authContinuityEnabled()) {
 			role = "writer"
 			writerID = nodeID
 		}
@@ -2252,7 +2260,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if raw, err := os.ReadFile(s.cfg.LegacyQuorumConfigFile); err == nil {
 			_ = json.Unmarshal(raw, &legacy)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()})
 		return
 	}
 	if s.quorumNode != nil {

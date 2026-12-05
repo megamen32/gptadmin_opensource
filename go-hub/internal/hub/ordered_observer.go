@@ -192,6 +192,19 @@ func (s *Server) orderedInvitation(ctx context.Context, nodeID, name string) (st
 	return strings.TrimSpace(string(out)), nil
 }
 
+// orderedProcesses names the observers to supervise. One iroh endpoint owns
+// the node key: with a mesh socket the daemon runs the succession rounds and
+// serves the view over its socket, so a second endpoint started with the same
+// key would only compete for the relay binding and leave one view deaf.
+func orderedProcesses(cfg orderedConfig) []string {
+	if cfg.MeshSocket != "" {
+		if _, err := meshExecutable("meshd"); err == nil {
+			return []string{"meshd"}
+		}
+	}
+	return []string{"mesh-node"}
+}
+
 func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
@@ -204,10 +217,7 @@ func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	go func() {
 		defer cancel()
 		for ctx.Err() == nil {
-			processes := []string{"mesh-node"}
-			if cfg.MeshSocket != "" {
-				processes = append([]string{"meshd"}, processes...)
-			}
+			processes := orderedProcesses(cfg)
 			runCtx, stop := context.WithCancel(ctx)
 			type runningProcess struct {
 				cmd  *exec.Cmd
