@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -152,6 +151,11 @@ func TestOrderedObserverRemovesOnlyStaleDaemonSocket(t *testing.T) {
 // socket file survives the kill, and a daemon that refuses an existing path
 // would otherwise exit at once on every restart.
 func TestOrderedSupervisorRestartsDaemonAfterForcedKill(t *testing.T) {
+	// The stand-in daemon is a shell script; os.Process.Kill is the portable
+	// way to hit the real one with SIGKILL.
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("a POSIX shell is needed to stand in for the daemon")
+	}
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is needed to stand in for the daemon")
 	}
@@ -177,7 +181,11 @@ func TestOrderedSupervisorRestartsDaemonAfterForcedKill(t *testing.T) {
 
 	first := waitOrderedDaemonPid(t, pidFile, 0)
 	waitOrderedDaemonSocket(t, socket)
-	if err := syscall.Kill(first, syscall.SIGKILL); err != nil {
+	daemonProcess, err := os.FindProcess(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = daemonProcess.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	for {
