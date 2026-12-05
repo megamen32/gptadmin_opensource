@@ -61,3 +61,11 @@ node's mesh NodeId. Distribution is manual: publish on the domain key holder
 and copy the signed file to each node's `roster_file`; a strictly greater
 version replaces the cached one. A node missing from the roster never becomes
 the coordinator and keeps refusing control writes.
+
+### Replicated profiles and local instruction sets
+
+The `policy` records reach every node, but each node provisions its own named
+instruction sets. A profile bound to a set this node does not have stays
+loaded with its restrictions; only its instruction context fails closed, and
+`/healthz` names the profile under `access_profiles_dangling`. Provision the
+missing set on that node to clear the entry.

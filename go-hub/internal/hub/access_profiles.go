@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -245,19 +246,33 @@ func cloneAccessProfiles(profiles map[string]AccessProfile) map[string]AccessPro
 	return cloned
 }
 
+// missingInstructionProfilesLocked lists the loaded profiles whose instruction
+// set is not provisioned on this node. A policy record replicates to every
+// node while its instruction set is local, so such a profile keeps its
+// restrictions and withholds only its instruction context.
+func (s *Server) missingInstructionProfilesLocked() []string {
+	var missing []string
+	for id, profile := range s.accessProfiles {
+		if !s.instructionSetExists(profile.InstructionSetID) {
+			missing = append(missing, id)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
 func (s *Server) loadAccessProfilesState() error {
 	profiles, err := s.readControlProfiles(s.accessProfilesStatePath())
 	if err != nil {
 		return err
 	}
-	for id, profile := range profiles {
-		if !s.instructionSetExists(profile.InstructionSetID) {
-			return fmt.Errorf("access profile %q references missing instruction set %q", id, profile.InstructionSetID)
-		}
-	}
 	s.mu.Lock()
 	s.accessProfiles = profiles
+	s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
 	s.mu.Unlock()
+	for _, id := range s.danglingAccessProfiles {
+		log.Printf("access profile %q references an instruction set missing on this node; requests bound to it fail closed", id)
+	}
 	return nil
 }
 
@@ -342,6 +357,7 @@ func (s *Server) accessProfilesSnapshot() (map[string]AccessProfile, error) {
 	}
 	s.mu.Lock()
 	s.accessProfiles = profiles
+	s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
 	s.mu.Unlock()
 	return cloneAccessProfiles(profiles), nil
 }

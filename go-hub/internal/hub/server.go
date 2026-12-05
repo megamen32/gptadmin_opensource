@@ -717,6 +717,7 @@ type Server struct {
 	managedMCP                    map[string]managedMCPToken
 	oauthClients                  map[string]oauthClientMetadata
 	accessProfiles                map[string]AccessProfile
+	danglingAccessProfiles        []string
 	approvals                     map[string]*approvalRequest
 	autonomous                    map[string]*autonomousBudget
 	security                      securitySettings
@@ -2260,7 +2261,13 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if raw, err := os.ReadFile(s.cfg.LegacyQuorumConfigFile); err == nil {
 			_ = json.Unmarshal(raw, &legacy)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()})
+		response := map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()}
+		s.mu.Lock()
+		if dangling := s.danglingAccessProfiles; len(dangling) > 0 {
+			response["access_profiles_dangling"] = dangling
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, response)
 		return
 	}
 	if s.quorumNode != nil {
