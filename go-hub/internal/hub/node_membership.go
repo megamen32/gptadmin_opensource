@@ -1435,7 +1435,7 @@ func (s *Server) membershipWriterLoop() {
 }
 
 func (s *Server) membershipWriterTick() {
-	if s.quorumNode != nil && s.effectiveAuthMode() != "writer" {
+	if s.effectiveAuthMode() != "writer" {
 		return
 	}
 	now := s.now()

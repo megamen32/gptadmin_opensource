@@ -10041,7 +10041,7 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 			}
 			if result, ok := raw["result"]; ok {
 				if payload := mapValue(result); len(sliceValue(payload["content"])) > 0 {
-					return payload, nil
+					return normalizeMCPUpstreamResult(payload), nil
 				}
 				wrapped := mcpToolResult(result)
 				if truthy(mapValue(result)["isError"]) {
@@ -10173,9 +10173,27 @@ func unwrapMCPUpstream(resp map[string]any) (any, any) {
 		return nil, map[string]any{"code": -32001, "message": "upstream MCP call is still running", "data": resp}
 	}
 	if v, ok := resp["response"]; ok {
-		return v, nil
+		return normalizeMCPUpstreamResult(v), nil
 	}
-	return resp, nil
+	return normalizeMCPUpstreamResult(resp), nil
+}
+
+// Modern MCP clients require resultType on every successful tools/call
+// result. Older child servers may return the otherwise valid content and
+// structuredContent fields without that extension. GPTAdmin owns this relay
+// boundary, so complete the envelope here instead of forcing every child
+// server to know the Hub's wire contract.
+func normalizeMCPUpstreamResult(result any) any {
+	m, ok := result.(map[string]any)
+	if !ok {
+		return result
+	}
+	if _, exists := m["resultType"]; exists {
+		return result
+	}
+	out := cloneMap(m)
+	out["resultType"] = "complete"
+	return out
 }
 
 func isMCP20260728Request(r *http.Request, body map[string]any) bool {

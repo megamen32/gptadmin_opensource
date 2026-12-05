@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -46,5 +47,24 @@ func TestOrderedModeStartsWithoutOptionalMeshConfig(t *testing.T) {
 	}
 	if s.ordered == nil || s.quorumPrivateTLS != nil {
 		t.Fatalf("standalone ordered startup did not stay local: ordered=%v tls=%v", s.ordered != nil, s.quorumPrivateTLS != nil)
+	}
+}
+
+func TestOrderedModeTreatsEmptyMeshConfigAsStandalone(t *testing.T) {
+	root := t.TempDir()
+	orderedConfig := filepath.Join(root, "ordered.json")
+	if err := os.WriteFile(orderedConfig, []byte(`{"node_id":"local","peers":null,"status_file":""}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := FromEnv()
+	cfg.MeshMode = "ordered"
+	cfg.ConfigDir = root
+	cfg.OrderedConfigFile = orderedConfig
+	s := New(cfg)
+	if err := s.startOrdered(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s.ordered == nil || s.quorumPrivateTLS != nil {
+		t.Fatalf("empty ordered config did not stay standalone: ordered=%v tls=%v", s.ordered != nil, s.quorumPrivateTLS != nil)
 	}
 }

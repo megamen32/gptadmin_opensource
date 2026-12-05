@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `scripts/grepmesh_api_mcp.py`: call a GrepMesh MCP endpoint directly (`search`,
+  `search_text`, `search_status`, `find_paths`, `read_text`) over the 2026-07-28 or the
+  legacy initialize handshake; the endpoint and token come from `GREPMESH_MCP_URL` and
+  `GREPMESH_MCP_TOKEN`.
 - Optional active MCP schema resources: a compact index, per-server full definitions
   and an explicitly selected full snapshot, with stable identities, current ACLs,
   bounded discovery/cache and explicit partial, stale or unavailable status.
@@ -16,6 +20,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public facade search, schema and discover responses now carry target_title next to opaque short target ids, so external bootstrap clients can pick a host without probe calls.
 
 ### Fixed
+- Child MCP results relayed to a Hub client carry `resultType: "complete"` when the child
+  server omits it, for direct child results and for results returned through the relay;
+  modern clients require it on every successful `tools/call`.
+- A remote child MCP server pinned to protocol 2026-07-28 is called statelessly: every
+  request carries the protocol version, client capabilities and client info in `_meta`
+  together with `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers instead of a
+  session `initialize`.
+- Ordered mesh: the daemon socket file left behind by a forcibly stopped observer is
+  removed before the daemon is restarted. The daemon refuses an existing path, so such
+  a node came back without an observer, still reported one, and followed an empty view
+  once the status file had aged out.
+- Ordered mesh readers no longer run the membership writer tick (writer lease renewal
+  and member lease expiry) when there is no quorum node.
+- A configured ordered file without peers starts standalone exactly like a missing one
+  instead of refusing to start.
+- Saving content identical to an existing durable source returns the existing handle
+  without allocating new database pages.
+- The reader repair route follows the address behind its HTTPS origin only while
+  `/healthz` names itself the writer; a healthy reader or an unreachable origin keeps the
+  recorded route.
+- The OpenWrt ingress operator check accepts the ordered-mesh health body with the
+  trailing newline the Hub writes.
 - Ordered mesh keeps one observer per node: with a mesh socket the Hub supervises only `meshd`
   and republishes its view into the status file, so the daemon and the file can no longer
   disagree about the coordinator. A status file that no observer refreshes no longer fences

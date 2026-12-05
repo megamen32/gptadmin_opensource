@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -205,6 +206,27 @@ func orderedProcesses(cfg orderedConfig) []string {
 	return []string{"mesh-node"}
 }
 
+// removeStaleObserverSocket deletes the daemon socket left behind by a
+// killed observer. The daemon refuses to start on an existing path ("socket
+// already exists"), so after a forced stop the node would come back without
+// an observer and, once the last status file ages out, follow an empty view.
+// A socket that still answers belongs to a running daemon and is kept.
+func removeStaleObserverSocket(path string) {
+	if path == "" {
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return
+	}
+	conn, err := net.DialTimeout("unix", path, 250*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return
+	}
+	_ = os.Remove(path)
+}
+
 func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
@@ -217,6 +239,7 @@ func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 	go func() {
 		defer cancel()
 		for ctx.Err() == nil {
+			removeStaleObserverSocket(cfg.MeshSocket)
 			processes := orderedProcesses(cfg)
 			runCtx, stop := context.WithCancel(ctx)
 			type runningProcess struct {

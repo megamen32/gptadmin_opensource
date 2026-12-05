@@ -115,6 +115,21 @@ def test_gate_accepts_the_ordered_body_and_keeps_the_owner_local_identity():
         assert not re.fullmatch(combined, body)
 
 
+def test_gate_accepts_the_current_ordered_mesh_body():
+    """The ordered-mesh build publishes its identity beside "ok":true."""
+    combined = gateway.health_expect(MEMBERS, "server100", False)
+    ordered = dict(cluster_id=MEMBERS.cluster, mesh_mode="ordered", node_id=MEMBERS.local,
+                   ok=True, role="writer", writer_id=MEMBERS.local)
+    # The hub writes the body with a trailing newline.
+    for body in (json.dumps(ordered, separators=(",", ":")) + "\n",
+                 json.dumps(ordered, separators=(",", ":")),
+                 json.dumps(ordered) + "\n"):
+        assert re.fullmatch(combined, body)
+    for body in (json.dumps({**ordered, "ok": False}) + "\n",
+                 json.dumps({**ordered, "mesh_mode": "replicated"}) + "\n"):
+        assert not re.fullmatch(combined, body)
+
+
 def test_rendered_gate_carries_both_health_shapes():
     candidate = gateway.render(gateway_base(), MEMBERS)
     assert candidate.count(gateway.ORDERED_HEALTH) == 9
@@ -146,6 +161,23 @@ def test_verify_accepts_the_ordered_health_body(monkeypatch):
     gateway.verify(MEMBERS, ["server100"], "local-test")
     assert seen[:3] == [("/healthz", False), (gateway.DISCOVERY, False), ("/mcp", True)]
     assert len(seen) == 3 * len(gateway.HUB_NAMES)
+
+
+def test_verify_accepts_the_current_ordered_mesh_body(monkeypatch):
+    """The operator check must accept the body the live build publishes."""
+    ordered = json.dumps(dict(cluster_id=MEMBERS.cluster, mesh_mode="ordered", node_id=MEMBERS.local,
+                              ok=True, role="writer", writer_id=MEMBERS.local),
+                         separators=(",", ":")).encode() + b"\n"
+
+    def read(host, route, context, path, bearer=None):
+        if path == "/healthz":
+            return 200, ordered
+        if path == gateway.DISCOVERY:
+            return 200, json.dumps({"issuer": gateway.ISSUER}).encode()
+        return 200, json.dumps({"jsonrpc": "2.0", "id": 1,
+                                "result": {"tools": [{"name": "search"}]}}).encode()
+    monkeypatch.setattr(gateway, "pinned_read", read)
+    gateway.verify(MEMBERS, ["server100"], "local-test")
 
 
 def test_tcp_gateway_health_and_single_post(tmp_path):

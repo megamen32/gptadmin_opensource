@@ -234,7 +234,9 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		cfg.NodeID = s.orderedNodeID()
 	}
 	var transport *quorumPrivateTLS
-	if configured && (len(cfg.Peers) > 0 || cfg.ObserverConfig == "") {
+	// A configured file without peers starts standalone, exactly like a
+	// missing one; the private peer transport only exists with peers.
+	if configured && len(cfg.Peers) > 0 {
 		transport, err = prepareQuorumPrivateTLS(cfg.Config)
 		if err != nil {
 			return err

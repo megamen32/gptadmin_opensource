@@ -140,7 +140,7 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 			switch agent.Transport {
 			case "streamable-http":
 				streamable := &streamableSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
-				streamable.protocolVersion.Store(protocolVersion)
+				streamable.protocolVersion.Store(remoteProtocolVersion(agent))
 				session = streamable
 			case "sse":
 				session = &legacySSESession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
@@ -221,6 +221,10 @@ func (s *streamableSession) ensureInitialized(ctx context.Context) (streamableRe
 		return s.requestStateLocked(), errors.New("mcp remote session is closed")
 	}
 	if !s.initialized.Load() {
+		if s.agent.ProtocolVersion == modernProtocolVersion {
+			s.initialized.Store(true)
+			return s.requestStateLocked(), nil
+		}
 		if err := s.initialize(ctx); err != nil {
 			return s.requestStateLocked(), err
 		}
@@ -245,7 +249,11 @@ func (s *streamableSession) beginReinitialize(state streamableRequestState) {
 func (s *streamableSession) initialize(ctx context.Context) error {
 	s.reset()
 	id := s.nextID.Add(1)
-	result, sessionID, err := s.rpc(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: "initialize", Params: initializeParams()}, s.requestStateLocked())
+	params := initializeParams()
+	if s.agent.ProtocolVersion == modernProtocolVersion {
+		params["protocolVersion"] = modernProtocolVersion
+	}
+	result, sessionID, err := s.rpc(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: "initialize", Params: params}, s.requestStateLocked())
 	if err != nil {
 		return err
 	}
@@ -261,6 +269,7 @@ func (s *streamableSession) initialize(ctx context.Context) error {
 }
 
 func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state streamableRequestState) (map[string]any, string, error) {
+	payload.Params = remoteRequestParams(payload.Method, payload.Params, s.agent)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, state.sessionID, err
@@ -272,6 +281,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	if err := setRemoteHeadersForRequest(ctx, req, s.agent, state.protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
 		return nil, state.sessionID, err
 	}
+	setModernRemoteHeaders(req, payload.Method, payload.Params, s.agent)
 	if state.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", state.sessionID)
 	}
@@ -306,7 +316,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 func (s *streamableSession) reset() {
 	s.generation++
 	s.sessionID.Store("")
-	s.protocolVersion.Store(protocolVersion)
+	s.protocolVersion.Store(remoteProtocolVersion(s.agent))
 	s.initialized.Store(false)
 }
 
@@ -504,6 +514,52 @@ func (s *legacySSESession) close() error {
 
 func initializeParams() map[string]any {
 	return map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}}
+}
+
+func remoteProtocolVersion(agent supervisor.Agent) string {
+	if agent.ProtocolVersion == modernProtocolVersion {
+		return modernProtocolVersion
+	}
+	return protocolVersion
+}
+
+func modernRequestMetadata() map[string]any {
+	return map[string]any{
+		"io.modelcontextprotocol/protocolVersion":    modernProtocolVersion,
+		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "shellmcp-go", "version": "1"},
+	}
+}
+
+func remoteRequestParams(method string, params any, agent supervisor.Agent) any {
+	if agent.ProtocolVersion != modernProtocolVersion {
+		return params
+	}
+	result := map[string]any{}
+	if input, ok := params.(map[string]any); ok && input != nil {
+		for key, value := range input {
+			result[key] = value
+		}
+	}
+	result["_meta"] = modernRequestMetadata()
+	return result
+}
+
+func setModernRemoteHeaders(req *http.Request, method string, params any, agent supervisor.Agent) {
+	if agent.ProtocolVersion != modernProtocolVersion {
+		return
+	}
+	req.Header.Set("MCP-Protocol-Version", modernProtocolVersion)
+	req.Header.Set("Mcp-Method", method)
+	name := method
+	if method == "tools/call" {
+		if input, ok := params.(map[string]any); ok {
+			if tool, ok := input["name"].(string); ok && strings.TrimSpace(tool) != "" {
+				name = tool
+			}
+		}
+	}
+	req.Header.Set("Mcp-Name", name)
 }
 
 func setRemoteHeaders(req *http.Request, agent supervisor.Agent, version string) {

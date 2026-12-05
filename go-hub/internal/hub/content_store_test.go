@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,75 @@ func TestContentStoreIndexSearchIsolationAndDelete(t *testing.T) {
 	}
 	if _, err = s.Source("alice", meta.ID); err == nil {
 		t.Fatal("deleted source still visible")
+	}
+}
+
+func TestContentStoreIdenticalSaveIsIdempotent(t *testing.T) {
+	s, err := OpenContentStore(":memory:", ContentLimits{MaxSourceBytes: 1 << 20, MaxTotalBytes: 2 << 20, MaxSources: 4, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first, err := s.SaveFormatted("p", "result", "origin", "text", "same body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pagesBefore int
+	if err := s.db.QueryRow("PRAGMA page_count").Scan(&pagesBefore); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.SaveFormatted("p", "result", "origin", "text", "same body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("identical save created a new source: first=%q second=%q", first.ID, second.ID)
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT count(*) FROM content_sources WHERE principal=?", "p").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("identical save changed source count: %d", count)
+	}
+	var pagesAfter int
+	if err := s.db.QueryRow("PRAGMA page_count").Scan(&pagesAfter); err != nil {
+		t.Fatal(err)
+	}
+	if pagesAfter != pagesBefore {
+		t.Fatalf("identical save allocated database pages: before=%d after=%d", pagesBefore, pagesAfter)
+	}
+}
+
+func TestContentStoreIdenticalAutomaticSaveHasNoSideEffects(t *testing.T) {
+	s, err := OpenContentStore(":memory:", ContentLimits{MaxSourceBytes: 1 << 20, MaxTotalBytes: 2 << 20, MaxSources: 4, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.ownerID = func() string { return "owner" }
+	if _, err = s.db.Exec("ALTER TABLE content_sources ADD COLUMN standby_generation TEXT NOT NULL DEFAULT ''"); err != nil {
+		t.Fatal(err)
+	}
+	copies := 0
+	s.standby = &contentCopyHooks{generation: "gen", owner: "owner", put: func(context.Context, contentCopy) error {
+		copies++
+		return nil
+	}}
+	first, err := s.SaveFormatted("p", codeModeResultSourceName, contentFreeTextOrigin, "text", "same body")
+	if err != nil || first.Durability != "confirmed" {
+		t.Fatalf("first automatic save: %#v %v", first, err)
+	}
+	copies = 0
+	second, err := s.SaveFormatted("p", codeModeResultSourceName, contentFreeTextOrigin, "text", "same body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("identical automatic save created a new source: first=%q second=%q", first.ID, second.ID)
+	}
+	if copies != 0 {
+		t.Fatalf("identical automatic save contacted the standby %d time(s)", copies)
 	}
 }
 

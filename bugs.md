@@ -171,6 +171,14 @@
 
 Место проверки — `go-hub/internal/hub/server.go` (описания инструментов и тексты `discover`), `go-hub/internal/hub/expose_node_test.go`, `go-hub/internal/hub/secret_discovery_test.go`, `go-hub/internal/hub/server_test.go`. Принадлежность владельцу PR #144; правка здесь не выполнялась.
 
+### 2026-12-02 22:50 — WAN-шлюз на роутере закрыл `mcp.` после перехода узла в ordered-режим (1188)
+
+- **Симптом:** снаружи (и с самого node-100 через публичный IP) TLS к `mcp.bezrabotnyi.com` обрывается сразу после ClientHello (`unexpected eof`, 0 байт прочитано). То же для `gptadminmcp.` и `your-subdomain.t.gptadmin.`. Изнутри LAN узел и nginx отвечают нормально. Последний публичный запрос дошёл 02.12 в 20:07; узел перезапущен на 1188 в 20:49 (autoupdate, drop-in `zzzzzz-node-autoupdate.conf` от 20:17).
+- **Причина (проверено по коду и конфигу):** роутер (`/etc/haproxy-became.cfg`, frontend `public_https_sni`, 443 → 203.0.113.10:19443) пускает эти SNI только на цели с прошедшей проверкой: `/healthz` должен содержать `quorum_mode:"owner_local"` и `cluster_id:"control-20261120t124505z-d115dc"`; иначе — backend `gptadmin_wan_closed` без серверов. С commit `d097cb54` (01.12, «make mesh mode default») `GPTADMIN_MESH_MODE` по умолчанию `ordered`, а `New()` в ordered-режиме очищает `QuorumConfigFile` (`server.go`, `if cfg.MeshMode == "ordered"`): кворум не открывается, `/healthz` отдаёт `{"ok":true}` без полей кворума, `/version` — без `quorum_mode`. Обе цели (server100 и haos) не проходят проверку → шлюз закрыт. Тот же конфликт ломает `gptadmin-node-autoupdate` («quorum admission refused: 'cluster_id'»).
+- **Воспроизведение:** `curl -sS -m 8 https://mcp.bezrabotnyi.com/healthz` снаружи; для сравнения `curl --connect-to mcp.bezrabotnyi.com:443:203.0.113.10:443 https://mcp.bezrabotnyi.com/healthz` → `{"ok":true}` 200.
+- **Что сделано (временное, обратимое):** в `/etc/hosts` на node-100 `mcp.` и `gptadminmcp.` закреплены за `203.0.113.10` (как уже сделано для `your-subdomain…`), клиенты на этом хосте работают. Снаружи имена остаются закрыты. Режим узла и проверку на роутере не менял.
+- **Нужно решение владельца:** (А) узел держит ordered → шлюз должен получать подтверждение для ordered-режима (сейчас его нет на проводе; правка `healthz`/`version` + `scripts/gptadmin_server01_ingress.py` + выкладка на роутер); (Б) узел возвращается на прежний режим (`GPTADMIN_MESH_MODE` ≠ ordered) → проверка снова проходит, но это откат активного перехода на ordered, со всеми записями, сделанными в ordered-хранилище с 20:49.
+
 ### 2026-12-03 — цикл перезапусков писателя на 100 и 6–21% 5xx на публичном входе
 
 С 00:00 3 декабря доля ответов 5xx на публичном входе выросла с фоновых 0.2–0.6% (27.11–02.12, `/var/log/nginx/access.log.1`) до 7.8% (00:00), 7.6% (01:00), 6.3% (02:00), 14.9% (03:00) и 20.8% (04:00) — по `/var/log/nginx/access.log`. nginx записал за день 6279 сообщений `no live upstreams` для апстрима `gptadmin_hub_active`, в котором только `127.0.0.1:9001` и отключённый запасной `127.0.0.1:19001` (у standby и failover-контроллера гейт `ConditionPathExists=!/etc/gptadmin/nodes/primary.env`, поэтому резерв не поднимается).
@@ -204,3 +212,36 @@
 44 отстаёт на одну сборку: он на `53793c69` («Report local identity as ordered writer»), 88 и 100 — на `d844ee8d` (после «Keep ordered readers out of membership writer loop»), то есть читатели несут прежний writer id.
 
 Место проверки — `go-hub/internal/hub/ordered_control.go`, `ordered_observer.go`, `auth_snapshot.go` (доставка writer id читателям) и `go-hub/internal/hub/node_membership.go` (приём writer identity). Воспроизведение: прогнать `PROBE` из `gptadmin_node_quorum_admission.py` на 44, 88 и 100 и сравнить поля `role`, `node_id`, `writer_id` в `/healthz`. Правка не выполнялась: распространение writer id в читателей — работа по PR #166 и его продолжению, а выбор между сменой writer'а и сменой идентичности читателей — решение владельца.
+
+### 2026-12-03 13:15 — проверка стабильности: hub перезапущен без лидера, всё отдаёт 503 `quorum_leader_unavailable`
+
+Только диагностика (чтение журналов, конфигов и HTTP-проб). Сервисы, конфигурацию и кворум не менял.
+
+- **Симптом (главное):** с 13:00:13 MSK `/healthz` отдаёт 503 `{"ok":false,"quorum_mode":"owner_local","role":"follower","leader_id":"","hub_ready":false,"voter_count":3}`; все MCP- и admin-запросы — 503 `quorum_leader_unavailable` («this GPTAdmin node has no quorum-confirmed Hub leadership»). Проверено через штатное подключение ZCode (`discover` → ошибка) и напрямую на `127.0.0.1:9001` и на публичном имени. Собственный исполнитель узла пишет `queue poll failed … quorum_leader_unavailable` каждые 5 с.
+- **Контекст:** тот же бинарник 1193 / `d844ee8d` с 10:56:24 до 13:00:04 работал как `mesh_mode:"ordered"`, `role:"writer"` — ноль 503 на `/mcp` и `/healthz` за 10:00–13:00. В 13:00:04 старый процесс завершился по `context deadline exceeded`, в 13:00:05 стартовал новый (`NRestarts=0`, то есть явный перезапуск с root). Стартовые записи обоих запусков совпадают дословно; причина смены роли в журнале не видна — `/etc/gptadmin/gptadmin.env` доступен только root. Из трёх вокеров node-44 не резолвится с node-100, на node-88 есть только исполнитель (`gptadmin-node@admin-node-88`), поэтому выборы лидера недостижимы. С 13:00 в журнале 4× `POST /admin/api/node/drain` по ctl-токену — на узле идёт обслуживание (инициировано не этой сессией).
+- **Воспроизведение:** `curl -sS -m 6 http://127.0.0.1:9001/healthz`; `journalctl --namespace application -u gptadmin-hub.service --since "13:00" | grep -c quorum_leader_unavailable`.
+- **Место:** `go-hub/internal/hub/quorum_runtime.go:534` (`withQuorumAdmission`), `go-hub/internal/hub/quorum_mode.go:20`.
+
+**node-88: «executor WebSocket is reconnecting»**
+
+- **Симптом** (12:25–12:40, пока hub был writer): `tools/call exec` на `shell:admin-node-88` → 503 `executor WebSocket is reconnecting` (4 из 4 попыток), при этом `discover` показывает узел online, а `search` перечисляет всех детей node-88 в `missing` (AgentBrowser, RustDesk88, VibeServer88Local, airlock…).
+- **Контекст:** узел на node-88 — сборка `acc711b8` («prefer explicit private writer route», 08:05), не предок hub-сборки `d844ee8d` (04:29). `gptadmin-node-autoupdate` на 88 в failed («quorum admission refused: quorum enrollment mismatch», «admission channel closed or invalid»). Остался failed unit `gptadmin-node@roomhaker-node-88.service` (опечатка в имени инстанса). С 13:00 журнал узла: `membership heartbeat failed … quorum_leader_unavailable` ×21 за 15 мин.
+- **Место:** `go-hub/internal/hub/node_bearer_admission.go:381` (`502 auth_writer_transport`).
+
+**Журнал hub: шторм и потеря ретроспективы**
+
+- `storage mandatory data retained: protected_bytes=2529209654 … limit_bytes=524288000 over_budget_bytes=2004921654` — около 450 строк в минуту в ordered-режиме; лимит 500 МиБ превышен примерно в 5 раз (`go-shellmcp/internal/server/server.go:485`). После перезапуска 13:00 строка не наблюдается.
+- `child_schema_failure … stage=remote_owner reason_code=auth_writer_transport upstream_status=502` — 178 за 15 мин; `… stage=local_reader reason_code=unknown upstream_status=0` — 140 за 15 мин (`go-hub/internal/hub/child_schema_direct.go:52`). Имена детей в строке нет, только `correlation_id`.
+- Итого около 2 млн строк в сутки; журнал namespace `application` доступен только с 10:00 — разбор инцидентов старше примерно трёх часов невозможен (например, 401 на `server/discover` от ZCode в 03:17).
+
+**FRP relay02 — бесконечный рестарт**
+
+- `run_frpc_all.sh`: `frpc service for config file [/etc/gptadmin/frpc-relay02.toml] stopped` каждые ~2,5 с, стабильно ~240 на 10 минут за всё видимое окно журнала (10:00–13:13), каждый раз новый PID. Unit `gptadmin-tunnel-frpc.service` при этом `active running` с `NRestarts=0` и перезапускается вотчдогом ежеминутно (13:09:15, 13:10:15).
+
+**MCP 2026-07-28 в ZCode**
+
+- ZCode 0.16.9: сервер `gptadmin` в `~/.zcode/cli/config.json` закреплён как `"protocolVersion": "legacy"` (допустимы `legacy|auto|2026-07-28`); pin уже есть в бэкапе конфига от 21.10, 03.10 поля не было.
+- Hub 1193 на точном современном формате клиента ZCode (envelope `_meta` + заголовки `mcp-protocol-version` / `mcp-method`) отвечает корректно: `server/discover` → `supportedVersions:["2026-07-28"]`, `tools/list` → 7 инструментов с `outputSchema`, `tools/call` → `resultType:"complete"` + `structuredContent` (проверено 12:57, пока hub был writer).
+- В журнале ZCode (`~/.zcode/cli/log/zcode-2026-12-03.jsonl`) последние попытки современного подключения к gptadmin — 03:17 MSK: `Version negotiation probe failed: fetch failed` и `Version negotiation failed: the server requires authorization (HTTP 401)`. В современном режиме 401, 5xx и сетевая ошибка на пробе фатальны, отката на legacy нет. Причину того 401 по журналу hub установить нельзя (см. выше про ретроспективу); сам JWT действителен до 2031 года.
+- **Расхождения:** `tasks/list` и `ping` → `-32601 method not found` при заявленном расширении `io.modelcontextprotocol/tasks`; запрос с envelope, но без заголовка `MCP-Protocol-Version` → 400 `-32020` (`go-hub/internal/hub/server.go:10160`). Реальный клиент ZCode в режимах `auto` / `2026-07-28` не проверен — hub ушёл в 503 в 13:00.
+- Codex (`codex-cli 0.170.0`) содержит поддержку `2026-07-28` (`server/discover`, `Mcp-Method`) и ходит через `https://mcp.bezrabotnyi.com/mcp` с `gptk_`-токеном — то есть работает с hub в другой эре, чем ZCode (127.0.0.1:9001, legacy). Пока hub был writer, обе дорожки отвечали 200; при 503 от hub MCP-сервер gptadmin в Codex падает на старте. Прогон реального Codex не делался.

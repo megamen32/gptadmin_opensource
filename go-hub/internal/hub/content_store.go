@@ -245,6 +245,14 @@ func (s *ContentStore) storeFormatted(principal, name, origin, format, text stri
 	if len(chunks) == 0 {
 		chunks = append(chunks, chunk{1, 1, 1, ""})
 	}
+	// An identical source keeps its handle and nothing is written. The lookup
+	// stays outside the write transaction: the store allows one connection,
+	// and prepareRetirements opens a transaction of its own.
+	if existing, found, err := findIdenticalContent(s.db, principal, name, origin, format, int64(len(b)), len(chunks), eager, complete, text); err != nil {
+		return out, err
+	} else if found {
+		return existing, nil
+	}
 	var planned []string
 	automatic := !eager && name == codeModeResultSourceName
 	if automatic {
@@ -313,6 +321,62 @@ func (s *ContentStore) storeFormatted(principal, name, origin, format, text stri
 		}
 	}
 	return ContentSource{Durability: durability, Indexed: eager, ID: id, Name: name, Origin: origin, Format: format, Bytes: int64(len(b)), Chunks: len(chunks), CreatedAt: now, ExpiresAt: expires, Complete: complete}, nil
+}
+
+// contentQuerier is the read side shared by the store and its transactions.
+type contentQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func findIdenticalContent(db contentQuerier, principal, name, origin, format string, bytes int64, chunkCount int, indexed, complete bool, text string) (ContentSource, bool, error) {
+	rows, err := db.Query(`SELECT id,created,expires FROM content_sources WHERE principal=? AND name=? AND origin=? AND format=? AND bytes=? AND chunks=? AND indexed=? AND complete=? ORDER BY created DESC`, principal, name, origin, format, bytes, chunkCount, indexed, complete)
+	if err != nil {
+		return ContentSource{}, false, err
+	}
+	type candidate struct {
+		id               string
+		created, expires int64
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var id string
+		var created, expires int64
+		if err := rows.Scan(&id, &created, &expires); err != nil {
+			rows.Close()
+			return ContentSource{}, false, err
+		}
+		candidates = append(candidates, candidate{id: id, created: created, expires: expires})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return ContentSource{}, false, err
+	}
+	rows.Close()
+	for _, candidate := range candidates {
+		id := candidate.id
+		chunkRows, err := db.Query(`SELECT body FROM content_chunks WHERE source_id=? AND principal=? ORDER BY chunk_id`, id, principal)
+		if err != nil {
+			return ContentSource{}, false, err
+		}
+		var got strings.Builder
+		for chunkRows.Next() {
+			var body string
+			if err := chunkRows.Scan(&body); err != nil {
+				chunkRows.Close()
+				return ContentSource{}, false, err
+			}
+			got.WriteString(body)
+		}
+		rowErr := chunkRows.Err()
+		chunkRows.Close()
+		if rowErr != nil {
+			return ContentSource{}, false, rowErr
+		}
+		if got.String() == text {
+			return ContentSource{ID: id, Name: name, Origin: origin, Format: format, Bytes: bytes, Chunks: chunkCount, CreatedAt: time.Unix(candidate.created, 0), ExpiresAt: time.Unix(candidate.expires, 0), Indexed: indexed, Complete: complete}, true, nil
+		}
+	}
+	return ContentSource{}, false, nil
 }
 
 func (s *ContentStore) reclaimCandidates(tx *sql.Tx, principal string, incoming int64, automatic bool) ([]string, error) {

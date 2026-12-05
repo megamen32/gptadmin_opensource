@@ -14,7 +14,7 @@ import (
 
 // The policy namespace replicates to every node, while its instruction sets
 // are provisioned locally. A node that lacks the set must still boot (the
-// 2026-12-05 server-100 crash loop): the profile keeps its restrictions and
+// 2026-12-05 node-100 crash loop): the profile keeps its restrictions and
 // withholds only its instruction context.
 func TestOrderedBootSurvivesReplicatedProfileWithMissingInstructionSet(t *testing.T) {
 	cfg := FromEnv()

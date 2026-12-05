@@ -49,7 +49,7 @@ DISCOVERY = "/.well-known/oauth-authorization-server"
 # exact on purpose: an owner_local body also carries "ok":true, but beside its
 # identity fields, so only the owner_local branch can match it.
 ORDERED_HEALTH = (r'(?:^\s*\{\s*"ok"\s*:\s*true\s*\}\s*$|'
-                  r'(?=.*"ok"\s*:\s*true)(?=.*"mesh_mode"\s*:\s*"ordered")[^\r\n]*)')
+                  r'(?=.*"ok"\s*:\s*true)(?=.*"mesh_mode"\s*:\s*"ordered")[^\r\n]*\s*$)')
 
 
 class GatewayError(ValueError):

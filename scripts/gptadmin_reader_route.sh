@@ -5,9 +5,12 @@ set -eu
 
 origin=${GPTADMIN_WRITER_ORIGIN:?configure the writer HTTPS origin}
 reader_env=${GPTADMIN_READER_ENV_FILE:-/etc/gptadmin/nodes/primary.env}
+health_body=$(mktemp)
+trap 'rm -f "$health_body"' EXIT HUP INT TERM
 if response=$(curl --disable --ipv4 --noproxy '*' --proto '=https' --silent --show-error \
-    --max-time 5 --output /dev/null --write-out '%{http_code} %{remote_ip}' "${origin%/}/healthz") &&
-    [ "${response%% *}" = 200 ]; then
+    --max-time 5 --output "$health_body" --write-out '%{http_code} %{remote_ip}' "${origin%/}/healthz") &&
+    [ "${response%% *}" = 200 ] &&
+    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("role", ""))' "$health_body" 2>/dev/null)" = writer ]; then
     GPTADMIN_AUTOHEAL_WRITER_IP=${response#* }
 else
     # The installed manager writes this setting as a quoted IPv4 literal.

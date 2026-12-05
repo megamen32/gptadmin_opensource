@@ -7,9 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,6 +110,130 @@ func TestOrderedObserverSelectionKeepsOneEndpoint(t *testing.T) {
 	if got := orderedProcesses(orderedConfig{}); len(got) != 1 || got[0] != "mesh-node" {
 		t.Fatalf("file-only installations must keep the file observer: %v", got)
 	}
+}
+
+// A killed daemon leaves its socket file behind and a fresh daemon refuses
+// that path. Only the socket of a daemon that no longer answers is removed.
+func TestOrderedObserverRemovesOnlyStaleDaemonSocket(t *testing.T) {
+	dir := shortSocketDir(t)
+	stale := filepath.Join(dir, "core.sock")
+	listener, err := net.Listen("unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = listener.Close()
+	live := filepath.Join(dir, "live.sock")
+	serving, err := net.Listen("unix", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serving.Close()
+	if second, err := net.Listen("unix", stale); err == nil {
+		_ = second.Close()
+		t.Fatal("test setup: the stale socket path unexpectedly accepts a listener")
+	}
+
+	removeStaleObserverSocket(stale)
+	removeStaleObserverSocket(live)
+	removeStaleObserverSocket(filepath.Join(dir, "missing.sock"))
+
+	if _, err = os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale daemon socket was kept: %v", err)
+	}
+	if conn, err := net.Dial("unix", live); err != nil {
+		t.Fatalf("live daemon socket was removed or no longer answers: %v", err)
+	} else {
+		_ = conn.Close()
+	}
+}
+
+// The supervisor must bring the daemon back after it was killed hard: its
+// socket file survives the kill, and a daemon that refuses an existing path
+// would otherwise exit at once on every restart.
+func TestOrderedSupervisorRestartsDaemonAfterForcedKill(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed to stand in for the daemon")
+	}
+	dir := shortSocketDir(t)
+	socket := filepath.Join(dir, "core.sock")
+	pidFile := filepath.Join(dir, "daemon.pid")
+	daemon := filepath.Join(dir, "meshd")
+	script := "#!/bin/sh\n" +
+		"# Like the real daemon: refuse an existing socket path, then own it until killed.\n" +
+		"[ -e \"$FAKE_DAEMON_SOCKET\" ] && exit 1\n" +
+		"echo $$ > \"$FAKE_DAEMON_PID\"\n" +
+		"exec python3 -c 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(1)\nwhile True: time.sleep(1)' \"$FAKE_DAEMON_SOCKET\"\n"
+	if err := os.WriteFile(daemon, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GPTADMIN_MESHD_BIN", daemon)
+	t.Setenv("FAKE_DAEMON_SOCKET", socket)
+	t.Setenv("FAKE_DAEMON_PID", pidFile)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := &Server{}
+	s.superviseOrdered(ctx, orderedConfig{MeshSocket: socket, ObserverConfig: filepath.Join(dir, "meshd.toml")})
+
+	first := waitOrderedDaemonPid(t, pidFile, 0)
+	waitOrderedDaemonSocket(t, socket)
+	if err := syscall.Kill(first, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(socket); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	second := waitOrderedDaemonPid(t, pidFile, first)
+	if second == first {
+		t.Fatalf("daemon pid %d was not replaced after the kill", first)
+	}
+	waitOrderedDaemonSocket(t, socket)
+}
+
+// shortSocketDir keeps socket paths inside the limit every platform has
+// for UNIX domain sockets; t.TempDir() is too long on macOS.
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func waitOrderedDaemonPid(t *testing.T, pidFile string, previous int) int {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(pidFile)
+		if err == nil {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err == nil && pid > 0 && pid != previous {
+				return pid
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("daemon pid file %s did not name a new daemon", pidFile)
+	return 0
+}
+
+func waitOrderedDaemonSocket(t *testing.T, socket string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("daemon socket %s did not answer", socket)
 }
 
 func fakeMeshDaemon(t *testing.T, status map[string]json.RawMessage) (socket string, stop func()) {

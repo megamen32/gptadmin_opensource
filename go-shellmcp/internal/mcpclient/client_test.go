@@ -50,6 +50,58 @@ func TestHTTPListAndCall(t *testing.T) {
 	}
 }
 
+func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Header.Get("MCP-Protocol-Version"); got != modernProtocolVersion {
+			t.Errorf("protocol header=%q", got)
+		}
+		if got := r.Header.Get("Mcp-Method"); got != req.Method {
+			t.Errorf("method header=%q want %q", got, req.Method)
+		}
+		wantName := req.Method
+		if req.Method == "tools/call" {
+			wantName, _ = req.Params.(map[string]any)["name"].(string)
+		}
+		if got := r.Header.Get("Mcp-Name"); got != wantName {
+			t.Errorf("name header=%q want %q", got, wantName)
+		}
+		params, _ := req.Params.(map[string]any)
+		meta, _ := params["_meta"].(map[string]any)
+		if meta["io.modelcontextprotocol/protocolVersion"] != modernProtocolVersion {
+			t.Errorf("metadata protocol=%v", meta["io.modelcontextprotocol/protocolVersion"])
+		}
+		if _, ok := meta["io.modelcontextprotocol/clientCapabilities"]; !ok {
+			t.Errorf("metadata lacks client capabilities: %#v", meta)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "echo", "inputSchema": map[string]any{"type": "object"}}}}})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "modern-ok"}}}})
+		default:
+			t.Fatalf("unexpected method %q", req.Method)
+		}
+	}))
+	defer srv.Close()
+
+	agent := supervisor.Agent{Ref: "modern-remote", Transport: "streamable-http", URL: srv.URL, ProtocolVersion: modernProtocolVersion, Enabled: true}
+	c := New()
+	defer c.CloseAll()
+	tools, err := c.ListTools(context.Background(), agent)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("tools=%#v err=%v", tools, err)
+	}
+	result, err := c.CallTool(context.Background(), agent, "echo", nil)
+	if err != nil || !strings.Contains(fmt.Sprint(result["content"]), "modern-ok") {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
 func TestStreamableHTTPReadsUntilMatchingResponseID(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req rpcRequest

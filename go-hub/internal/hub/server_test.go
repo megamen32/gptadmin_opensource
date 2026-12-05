@@ -40,6 +40,24 @@ func TestListServersUsesHubKind(t *testing.T) {
 	}
 }
 
+func TestUnwrapMCPUpstreamAddsModernCompletionType(t *testing.T) {
+	result, err := unwrapMCPUpstream(map[string]any{
+		"response": map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": "ok"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.(map[string]any)
+	if got["resultType"] != "complete" {
+		t.Fatalf("resultType=%v, want complete", got["resultType"])
+	}
+	if got["content"] == nil {
+		t.Fatalf("content was dropped: %#v", got)
+	}
+}
+
 func TestDiscoveryPublishesShellMCPChildAsDirectServer(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", PublicOrigin: "https://hub.example", DefaultTimeout: time.Second, PollMaxTimeout: time.Second})
 	s.mu.Lock()
