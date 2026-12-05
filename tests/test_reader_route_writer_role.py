@@ -61,6 +61,28 @@ def test_reader_route_uses_origin_address_when_origin_reports_writer(tmp_path: P
     assert result.stdout == "192.0.2.30"
 
 
+def test_reader_route_uses_origin_address_for_raft_leader(tmp_path: Path) -> None:
+    result = run_route(tmp_path, health_body='{"ok":true,"hub_ready":true,"role":"leader"}', remote_ip="192.0.2.40")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "192.0.2.40"
+
+
+def test_reader_route_uses_origin_address_for_standalone_hub(tmp_path: Path) -> None:
+    # A Hub without a mesh publishes no role and writes locally.
+    result = run_route(tmp_path, health_body='{"ok":true}', remote_ip="192.0.2.50")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "192.0.2.50"
+
+
+def test_reader_route_keeps_saved_route_for_raft_follower(tmp_path: Path) -> None:
+    result = run_route(tmp_path, health_body='{"ok":false,"role":"follower"}', health_status="503", remote_ip="192.0.2.60")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "192.0.2.20"
+
+
 def test_reader_route_keeps_saved_route_when_origin_is_unreachable(tmp_path: Path) -> None:
     result = run_route(tmp_path, health_body="", health_status="000", remote_ip="0.0.0.0")
 

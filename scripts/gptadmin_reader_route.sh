@@ -1,6 +1,8 @@
 #!/bin/sh
 # Supply the existing reader repair service with the address reached through its
-# public HTTPS origin. Preserve the recorded route if a probe cannot complete.
+# public HTTPS origin. Follow the origin only while it is the writer: an ordered
+# reader and a Raft follower answer /healthz too and refuse writes. Preserve the
+# recorded route in every other case.
 set -eu
 
 origin=${GPTADMIN_WRITER_ORIGIN:?configure the writer HTTPS origin}
@@ -10,7 +12,8 @@ trap 'rm -f "$health_body"' EXIT HUP INT TERM
 if response=$(curl --disable --ipv4 --noproxy '*' --proto '=https' --silent --show-error \
     --max-time 5 --output "$health_body" --write-out '%{http_code} %{remote_ip}' "${origin%/}/healthz") &&
     [ "${response%% *}" = 200 ] &&
-    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("role", ""))' "$health_body" 2>/dev/null)" = writer ]; then
+    role=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("role", ""))' "$health_body" 2>/dev/null) &&
+    { [ "$role" = writer ] || [ "$role" = leader ] || [ -z "$role" ]; }; then
     GPTADMIN_AUTOHEAL_WRITER_IP=${response#* }
 else
     # The installed manager writes this setting as a quoted IPv4 literal.
