@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public facade search, schema and discover responses now carry target_title next to opaque short target ids, so external bootstrap clients can pick a host without probe calls.
 
 ### Fixed
+- Ordered mesh keeps one observer per node: with a mesh socket the Hub supervises only `meshd`
+  and republishes its view into the status file, so the daemon and the file can no longer
+  disagree about the coordinator. A status file that no observer refreshes no longer fences
+  writes, an unreachable daemon falls back to the last fresh view, and `/healthz` reports
+  mesh NodeIds with `ordered` diagnostics (`observer`, `coordinator`, `roster_member`,
+  `status_fresh`, `writable`).
 - Secret redaction also covers stdout_base64 before shell results are returned or persisted.
 - Server inventory resources and direct resource routes enforce current target and
   personal-connection access instead of exposing the global inventory.
