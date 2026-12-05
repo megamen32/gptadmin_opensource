@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, an unreachable daemon falls back to the last fresh view, and `/healthz` reports
   mesh NodeIds with `ordered` diagnostics (`observer`, `coordinator`, `roster_member`,
   `status_fresh`, `writable`).
+- Ordered mesh: an access profile replicated without its instruction set no longer stops the
+  node at boot. The profile keeps its restrictions, requests bound to it fail closed on the
+  instruction context, and `/healthz` lists it under `access_profiles_dangling`.
 - Secret redaction also covers stdout_base64 before shell results are returned or persisted.
 - Server inventory resources and direct resource routes enforce current target and
   personal-connection access instead of exposing the global inventory.
