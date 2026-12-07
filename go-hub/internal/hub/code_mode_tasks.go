@@ -143,7 +143,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 			return nil, b.fail("invalid_arguments", "task wait timeout_ms must be >= 0", nil)
 		}
 		// Larger waits are clamped to what is left of this run (below),
-		// not refused: exec allows 60 s, so wait(id,{timeout_ms:60000}) works.
+		// not refused: the wait is bounded by the explicit exec run budget.
 	}
 	budget := time.Duration(millis) * time.Millisecond
 	if cap := remaining - 100*time.Millisecond; budget > cap {

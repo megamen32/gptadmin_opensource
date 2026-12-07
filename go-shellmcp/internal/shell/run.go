@@ -351,8 +351,8 @@ func commandMentionsSudo(cmd string) bool {
 }
 
 const MaxArgvCount = 256
-const MaxArgvBytes = 64 << 10
-const MaxStdinBytes = 256 << 10
+const MaxArgvBytes = 1 << 20
+const MaxStdinBytes = 1 << 20
 
 // ValidateCommandSpec rejects ambiguous and malformed input before a process
 // or background job is created. An argv request is executed directly, without

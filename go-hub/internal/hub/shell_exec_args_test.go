@@ -32,7 +32,7 @@ func TestValidateShellExecArgumentsRejectsBadRequestsWithoutQueueing(t *testing.
 		"program":   {"argv": []any{""}},
 		"nul":       {"argv": []any{"printf", "bad\x00arg"}},
 		"too_many":  {"argv": many},
-		"too_large": {"argv": []any{"printf", strings.Repeat("A", 65537)}},
+		"too_large": {"argv": []any{"printf", strings.Repeat("A", 1<<20+1)}},
 	} {
 		if err := validateShellExecArguments(args); err == nil {
 			t.Errorf("%s invalid arguments accepted: %#v", label, args)

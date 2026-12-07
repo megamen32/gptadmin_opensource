@@ -18,7 +18,7 @@ import (
 
 const (
 	defaultMaxBytes = 64 * 1024
-	maximumMaxBytes = 1024 * 1024
+	maximumMaxBytes = 64 * 1024 * 1024
 	maximumEntries  = 500
 )
 
@@ -43,14 +43,15 @@ type Entry struct {
 
 // Result contains only typed inspection data and redacted text.
 type Result struct {
-	Action    string  `json:"action"`
-	Path      string  `json:"path"`
-	Content   string  `json:"content,omitempty"`
-	Entries   []Entry `json:"entries,omitempty"`
-	Truncated bool    `json:"truncated,omitempty"`
-	Offset    int64   `json:"offset,omitempty"`
-	BytesRead int64   `json:"bytes_read,omitempty"`
-	Size      int64   `json:"size,omitempty"`
+	Action     string  `json:"action"`
+	Path       string  `json:"path"`
+	Content    string  `json:"content,omitempty"`
+	Entries    []Entry `json:"entries,omitempty"`
+	Truncated  bool    `json:"truncated,omitempty"`
+	Offset     int64   `json:"offset,omitempty"`
+	BytesRead  int64   `json:"bytes_read,omitempty"`
+	Size       int64   `json:"size,omitempty"`
+	NextAction string  `json:"next_action,omitempty"`
 }
 
 // Run executes a supported inspection operation. Unsupported operations fail
@@ -113,7 +114,11 @@ func readFile(req Request) (Result, error) {
 	if truncated {
 		content = content[:limit]
 	}
-	return Result{Action: req.Action, Path: redact.Secrets(filepath.Clean(req.Path)), Content: redact.Secrets(string(content)), Truncated: truncated, Offset: req.Offset, BytesRead: int64(len(content)), Size: info.Size()}, nil
+	result := Result{Action: req.Action, Path: redact.Secrets(filepath.Clean(req.Path)), Content: redact.Secrets(string(content)), Truncated: truncated, Offset: req.Offset, BytesRead: int64(len(content)), Size: info.Size()}
+	if truncated {
+		result.NextAction = "Increase max_bytes up to 67108864 or use the file download link for the complete file."
+	}
+	return result, nil
 }
 
 func listDirectory(req Request) (Result, error) {
@@ -156,7 +161,11 @@ func listDirectory(req Request) (Result, error) {
 		}
 		entries = append(entries, Entry{Name: redact.Secrets(item.Name()), Type: kind, Size: info.Size(), Mode: info.Mode().String(), ModTime: info.ModTime()})
 	}
-	return Result{Action: req.Action, Path: redact.Secrets(filepath.Clean(req.Path)), Entries: entries, Truncated: truncated}, nil
+	result := Result{Action: req.Action, Path: redact.Secrets(filepath.Clean(req.Path)), Entries: entries, Truncated: truncated}
+	if truncated {
+		result.NextAction = "Use a narrower directory path or the file download link for a specific file."
+	}
+	return result, nil
 }
 
 func openReadPath(req Request) (*os.Root, string, error) {

@@ -1154,6 +1154,28 @@ def socket_unit_ready(runner) -> bool:
     return listening.returncode == 0 and '127.0.0.1:9001' in listening.stdout
 
 
+def socket_unit_name(name: str) -> str:
+    return PRIMARY_SOCKET_UNIT if name == 'primary' else f'gptadmin-node@{name}.socket'
+
+
+def socket_unit_path(name: str) -> Path:
+    # A concrete per-instance socket file: each instance owns its own address.
+    return SOCKET_UNIT_PATH if name == 'primary' else Path('/etc/systemd/system') / socket_unit_name(name)
+
+
+def socket_bind(env: dict) -> str:
+    return f"{env.get('GPTADMIN_HUB_HOST', '127.0.0.1')}:{env.get('GPTADMIN_HUB_PORT', '9001')}"
+
+
+def socket_unit_ready_for(runner, name: str, env: dict) -> bool:
+    unit = socket_unit_name(name)
+    active = runner.run(['systemctl', 'is-active', unit], timeout=5)
+    if active.returncode != 0 or active.stdout.strip() != 'active':
+        return False
+    listening = runner.run(['systemctl', 'show', unit, '-p', 'Listen', '--value'], timeout=5)
+    return listening.returncode == 0 and socket_bind(env) in listening.stdout
+
+
 def socket_activation_enabled(runner, origin: str | None = None,
                               token: str | None = None) -> bool:
     if not socket_unit_ready(runner) or not origin or not token:
@@ -1237,6 +1259,27 @@ def verify_inherited_socket(runner, origin: str, token: str,
     return {'pid': pid, 'socket_unit': PRIMARY_SOCKET_UNIT,
             'executable': identity.get('executable'),
             'git_commit': version.get('git_commit'), 'handoff': handoff}
+
+
+def verify_inherited_socket_for(runner, name: str, env: dict, origin: str, token: str,
+                                expected_commit: str | None = None,
+                                expected_dir: Path | None = None) -> dict:
+    unit = f'gptadmin-node@{name}.service'
+    identity = service_identity(runner, unit)
+    if not identity.get('active') or not identity['pid']:
+        raise PreflightError(f'{name} writer has no active MainPID')
+    if not socket_unit_ready_for(runner, name, env):
+        raise PreflightError(f'{name} socket unit is not active and listening')
+    if expected_dir is not None and identity.get('executable') != os.path.realpath(expected_dir / 'bin' / 'gptadmin-node'):
+        raise PreflightError(f'{name} writer executable does not match current slot')
+    status, handoff = http_json('GET', origin + HANDOFF_ENDPOINT, token=token, timeout=HTTP_CALL_TIMEOUT_SECS)
+    if status != 200 or not isinstance(handoff, dict) or handoff.get('socket_inherited') is not True:
+        raise PreflightError(f'{name} writer did not confirm inherited socket capability')
+    status, version = http_json('GET', origin + '/version', timeout=HTTP_CALL_TIMEOUT_SECS)
+    if status != 200 or not isinstance(version, dict) or (expected_commit and version.get('git_commit') != expected_commit):
+        raise PreflightError(f'{name} writer version verification failed')
+    return {'pid': identity['pid'], 'socket_unit': socket_unit_name(name),
+            'executable': identity.get('executable'), 'git_commit': version.get('git_commit'), 'handoff': handoff}
 
 
 def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
@@ -1330,6 +1373,78 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                error=str(error), rollback_error=str(rollback_error))
             raise RuntimeFailure(f'primary release and rollback failed: {rollback_error}') from None
         raise RuntimeFailure(f'primary release rolled back: {error}') from None
+
+
+def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path,
+                             manifest: dict, env: dict, token: str,
+                             expected_revision: str | None = None) -> dict:
+    """Release any named node through its systemd-owned listening socket."""
+    if name == 'primary':
+        return update_primary_socket_controller(layout, runner, staging=staging,
+                                                manifest=manifest, env=env, token=token,
+                                                expected_revision=expected_revision)
+    origin = origin_from_env(env)
+    if not socket_unit_ready_for(runner, name, env):
+        raise PreflightError(f'{name} is not running through its canonical socket')
+    reconcile_stale_artifacts(layout, runner, env, token)
+    recovered = reconcile_release(layout, runner, env, token)
+    if recovered.get('action') == 'manual-required':
+        raise RuntimeFailure('previous release requires manual recovery')
+    require_current_revision(layout, expected_revision)
+    current = current_target(layout)
+    if current is None:
+        raise PreflightError(f'{name} release requires a current version')
+    previous_manifest = _manifest_for_dir(current)
+    previous_commit = str(previous_manifest.get('git_commit', ''))
+    target_commit = str(manifest.get('git_commit', ''))
+    final = next_version_dir(layout.versions_root(), target_commit)
+    os.rename(staging, final)
+    write_release_receipt(layout, {'phase': 'staged', 'instance': name,
+                                   'previous_dir': current.name, 'previous_commit': previous_commit,
+                                   'target_dir': final.name, 'target_commit': target_commit})
+    switched = False
+    operation_id = f'node-release:{name}:{target_commit}'
+    unit = layout.unit_instance(name)
+    try:
+        transition_release(layout, 'canary', previous_dir=current.name, previous_commit=previous_commit,
+                           target_dir=final.name, target_commit=target_commit)
+        canary = canary_candidate(final, target_commit, env)
+        handoff = writer_handoff(origin, token, operation_id=operation_id, wait_seconds=30, lease_seconds=120)
+        transition_release(layout, 'handoff', previous_dir=current.name, previous_commit=previous_commit,
+                           target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
+        atomic_link(layout.previous_link(), current, versions_root=layout.versions_root())
+        transition_release(layout, 'switching', previous_dir=current.name, previous_commit=previous_commit,
+                           target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
+        switch_current(layout, final, expected_revision=previous_commit)
+        switched = True
+        transition_release(layout, 'starting', previous_dir=current.name, previous_commit=previous_commit,
+                           target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
+        systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
+        systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
+        version = wait_healthy(origin, target_commit)
+        inherited = verify_inherited_socket_for(runner, name, env, origin, token, target_commit, final)
+        transition_release(layout, 'committed', previous_dir=current.name, previous_commit=previous_commit,
+                           target_dir=final.name, target_commit=target_commit, canary=canary, handoff=handoff,
+                           runtime={'version': version, 'inherited': inherited})
+        return {'ok': True, 'mode': 'socket', 'name': name, 'version_dir': final.name,
+                'previous_dir': current.name, 'git_commit': target_commit}
+    except (OSError, RuntimeFailure, PreflightError, urllib.error.URLError) as error:
+        try:
+            if switched or current_target(layout) != current:
+                active = current_target(layout)
+                switch_current(layout, current, expected_revision=_manifest_for_dir(active).get('git_commit') if active else None)
+            systemctl(runner, 'stop', unit, check=False, timeout=SOCKET_STOP_TIMEOUT_SECS)
+            systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
+            wait_healthy(origin, previous_commit)
+            verify_inherited_socket_for(runner, name, env, origin, token, previous_commit, current)
+            atomic_link(layout.previous_link(), current, versions_root=layout.versions_root())
+            transition_release(layout, 'rolled-back', previous_dir=current.name, previous_commit=previous_commit,
+                               target_dir=final.name, target_commit=target_commit, error=str(error))
+        except (OSError, RuntimeFailure, PreflightError, urllib.error.URLError) as rollback_error:
+            transition_release(layout, 'manual-required', previous_dir=current.name, previous_commit=previous_commit,
+                               target_dir=final.name, target_commit=target_commit, error=str(error), rollback_error=str(rollback_error))
+            raise RuntimeFailure(f'release and rollback failed: {rollback_error}') from None
+        raise RuntimeFailure(f'release rolled back: {error}') from None
 
 def select_rollback_dir(versions_root: Path, current: Path | None, explicit: str | None) -> Path:
     """--to picks a named version dir; otherwise the most recently used other version."""
@@ -2058,7 +2173,8 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
 
 
 def cmd_status(args, layout: Layout, runner: Runner) -> None:
-    name = resolve_instance_name(args.name, layout)
+    requested_name = getattr(args, 'name', None)
+    name = resolve_instance_name(requested_name, layout) if requested_name else 'primary'
     unit = layout.unit_instance(name)
     versions = sorted(entry.name for entry in layout.versions_root().iterdir()
                       if entry.is_dir() and not entry.name.startswith('.')) \
@@ -2833,7 +2949,7 @@ def rename_exchange(left: Path, right: Path) -> None:
 
 def cmd_ui_publish(args, layout: Layout, runner: Runner) -> None:
     require_root()
-    name = resolve_instance_name(args.name, layout)
+    name = resolve_instance_name(getattr(args, 'name', None), layout)
     if name != 'primary':
         raise UsageError('admin UI publication is supported only for the primary node')
     current = current_target(layout)
@@ -2905,10 +3021,11 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     refresh_installed_helpers(staging)
 
     # Canonical socket-primary releases never enter the ordinary drain path.
-    if name == 'primary' and SOCKET_UNIT_PATH.is_file() and socket_activation_enabled(runner, origin, token):
-        result = update_primary_socket_controller(layout, runner, staging=staging,
-                                                   manifest=manifest, env=env, token=token,
-                                                   expected_revision=expected_revision)
+    if socket_unit_path(name).is_file() and (socket_activation_enabled(runner, origin, token) if name == 'primary'
+                                             else socket_unit_ready_for(runner, name, env)):
+        result = update_socket_controller(layout, runner, name=name, staging=staging,
+                                           manifest=manifest, env=env, token=token,
+                                           expected_revision=expected_revision)
         print(json.dumps(result, sort_keys=True))
         return
 
@@ -3310,6 +3427,32 @@ def install_primary_socket_activation(runner) -> None:
     systemctl(runner, 'daemon-reload')
 
 
+def install_node_socket_activation(runner, name: str, env: dict) -> None:
+    """Install a templated instance socket without stopping its service."""
+    unit = socket_unit_name(name)
+    socket_path = socket_unit_path(name)
+    text = (f'[Unit]\nDescription=GPTAdmin Node {name} listener\n\n[Socket]\n'
+            f'Service=gptadmin-node@{name}.service\n'
+            f'ListenStream={socket_bind(env)}\nBacklog=4096\nNoDelay=true\n\n'
+            '[Install]\nWantedBy=sockets.target\n')
+    if socket_path.exists() and socket_path.read_text() != text:
+        raise PreflightError(f'{unit} exists with different contents')
+    atomic_write(socket_path, text, 0o644)
+    dropin_dir = Path('/etc/systemd/system') / f'gptadmin-node@{name}.service.d'
+    dropin = dropin_dir / 'zzzzzz-node-socket.conf'
+    dropin_text = (f'[Unit]\nRequires={unit}\nAfter={unit}\n\n'
+                   '[Service]\nKillMode=mixed\nTimeoutStopSec=75\nEnvironment=GPTADMIN_SHUTDOWN_GRACE_SECS=70\n')
+    dropin_dir.mkdir(parents=True, exist_ok=True)
+    if dropin.exists() and dropin.read_text() != dropin_text:
+        raise PreflightError('node socket drop-in drift')
+    atomic_write(dropin, dropin_text, 0o644)
+    systemctl(runner, 'daemon-reload')
+
+
+def layout_unit_instance(name: str) -> str:
+    return 'gptadmin-hub.service' if name == 'primary' else f'gptadmin-node@{name}.service'
+
+
 def read_primary_effective_env() -> dict:
     env = parse_env_file(PRIMARY_BASE_ENV_FILE) if PRIMARY_BASE_ENV_FILE.is_file() else {}
     env.update(parse_env_file(PRIMARY_ENV_FILE))
@@ -3403,13 +3546,15 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
                       'minimum_build_version': config['minimum_build_version']}, sort_keys=True))
 
 
-def cmd_socket_prepare(_args, layout: Layout, runner) -> None:
-    """Install the canonical socket/drop-in without starting or stopping it."""
+def cmd_socket_prepare(args, layout: Layout, runner) -> None:
+    """Install the instance socket while leaving the running process untouched."""
     require_root()
-    env = read_installed_env(layout, 'primary')
+    requested_name = getattr(args, 'name', None)
+    name = resolve_instance_name(requested_name, layout) if requested_name else 'primary'
+    env = read_installed_env(layout, name)
     token = env.get('CTL_TOKEN', '').strip()
     if not token:
-        raise PreflightError('primary CTL_TOKEN is required for socket migration')
+        raise PreflightError(f'{name} CTL_TOKEN is required for socket migration')
     origin = origin_from_env(env)
     status, payload = http_json('GET', origin + HANDOFF_ENDPOINT, token=token,
                                 timeout=HTTP_CALL_TIMEOUT_SECS)
@@ -3420,9 +3565,12 @@ def cmd_socket_prepare(_args, layout: Layout, runner) -> None:
     else:
         capable = False
     if not capable:
-        raise PreflightError('running primary binary does not expose socket handoff capability')
-    install_primary_socket_activation(runner)
-    print(json.dumps({'prepared': True, 'socket': PRIMARY_SOCKET_UNIT,
+        raise PreflightError(f'running {name} binary does not expose socket handoff capability')
+    if name == 'primary':
+        install_primary_socket_activation(runner)
+    else:
+        install_node_socket_activation(runner, name, env)
+    print(json.dumps({'prepared': True, 'name': name, 'socket': socket_unit_name(name),
                       'started': False, 'origin': origin}, sort_keys=True))
 
 
@@ -3460,7 +3608,8 @@ def build_parser() -> argparse.ArgumentParser:
     ui_publish.add_argument('--name', default='primary', metavar='NAME')
     ui_publish.set_defaults(func=cmd_ui_publish)
 
-    socket_prepare = sub.add_parser('socket-prepare', help='install canonical primary socket artifacts without switching traffic')
+    socket_prepare = sub.add_parser('socket-prepare', help='install canonical socket artifacts without switching traffic')
+    socket_prepare.add_argument('--name', default=None, metavar='NAME')
     socket_prepare.set_defaults(func=cmd_socket_prepare)
 
     update = sub.add_parser('update', help='drain, switch to a new package, verify; auto-rollback on failure')

@@ -6,9 +6,15 @@ import (
 	"strings"
 )
 
-const legacyTransferFileLimit = 16 << 20
+// Legacy executors still use the pre-v3 in-memory transfer protocol. Preserve
+// its former 256 MiB compatibility ceiling; v3 is disk-backed and unlimited by
+// file size.
+const legacyTransferFileLimit = 256 << 20
 const legacyTransferChunkLimit = 32 << 10
-const transferFileLimit = 256 << 20
+
+// A v3 executor uses disk-backed transfers and has no Hub-side file-size cap.
+// The zero value means unlimited in the schema helper and fleet relay.
+const transferFileLimit int64 = 0
 const transferChunkLimit = 1 << 20
 
 func fileTransferToolDefinition() map[string]any {
@@ -83,14 +89,22 @@ func fileTransferToolDefinitionV3() map[string]any {
 
 func fileTransferToolDefinitionForLimits(fileLimit, chunkLimit int64, extended bool) map[string]any {
 	actions := []string{"upload_begin", "upload_chunk", "upload_status", "upload_commit", "upload_abort", "download_begin", "download_chunk", "download_abort"}
-	description := fmt.Sprintf("Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. %d MiB per file, four transfers per node, %d KiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). Download begin snapshots and hashes the file. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release memory. Binary data is base64; do not print it into chat.", fileLimit/(1<<20), chunkLimit/(1<<10))
+	description := "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space, four transfers per node, " + fmt.Sprintf("%d KiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). Download begin snapshots and hashes the file. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.", chunkLimit/(1<<10))
+	if fileLimit > 0 {
+		description = fmt.Sprintf("Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. %d MiB per file, four transfers per node, %d KiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). Download begin snapshots and hashes the file. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.", fileLimit/(1<<20), chunkLimit/(1<<10))
+	}
+	sizeSchema := map[string]any{"type": "integer", "minimum": 0}
+	offsetSchema := map[string]any{"type": "integer", "minimum": 0}
+	if fileLimit > 0 {
+		sizeSchema["maximum"], offsetSchema["maximum"] = fileLimit, fileLimit
+	}
 	properties := map[string]any{
 		"action":      map[string]any{"type": "string", "enum": actions},
 		"path":        map[string]any{"type": "string"},
 		"transfer_id": map[string]any{"type": "string"},
-		"size":        map[string]any{"type": "integer", "minimum": 0, "maximum": fileLimit},
+		"size":        sizeSchema,
 		"sha256":      map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
-		"offset":      map[string]any{"type": "integer", "minimum": 0, "maximum": fileLimit},
+		"offset":      offsetSchema,
 		"data_base64": map[string]any{"type": "string", "maxLength": base64.StdEncoding.EncodedLen(int(chunkLimit))},
 		"max_bytes":   map[string]any{"type": "integer", "minimum": 1, "maximum": chunkLimit},
 	}

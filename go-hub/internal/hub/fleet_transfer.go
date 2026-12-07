@@ -278,7 +278,9 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 		"destination_path": req.DestinationPath,
 		"verified":         false,
 		"path":             "hub_relay",
-		"max_size":         fileLimit,
+	}
+	if fileLimit > 0 {
+		receipt["max_size"] = fileLimit
 	}
 	phase := "source_begin"
 	sourceBegin, status, err := s.fleetTransferFileCall(r, source, map[string]any{"action": "download_begin", "path": req.SourcePath})
@@ -301,7 +303,7 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 	defer cleanup()
 	size, sizeOK := int64FromAny(sourceBegin["size"])
 	digest := firstString(sourceBegin, "sha256")
-	if sourceID == "" || !sizeOK || size < 0 || size > fileLimit || !validFleetTransferDigest(digest) {
+	if sourceID == "" || !sizeOK || size < 0 || (fileLimit > 0 && size > fileLimit) || !validFleetTransferDigest(digest) {
 		receipt["phase"] = phase
 		receipt["error"] = "source download receipt is invalid"
 		return receipt, http.StatusBadGateway

@@ -25,7 +25,7 @@ const (
 	mcpSchemaMaxFetches      = 64
 	mcpSchemaConcurrency     = 4
 	mcpSchemaMaxCacheEntries = 128
-	mcpSchemaMaxCacheBytes   = 8 << 20
+	mcpSchemaMaxCacheBytes   = 64 << 20
 	mcpSchemaMaxSchemaBytes  = 512 << 10
 	mcpSchemaMaxTools        = 4096
 	mcpSchemaMaxReadBytes    = 2 << 20

@@ -439,9 +439,9 @@ func (s *Server) cloudOSShellRead(w http.ResponseWriter, r *http.Request) {
                         return
                 }
         }
-        // 16 MiB transfer ceiling; refuse anything the editor cannot handle.
-        if len(assembled) > 8<<20 {
-                writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "file exceeds the 8 MiB editor limit"})
+        // Keep the editor resource guard generous for large source files.
+        if len(assembled) > 64<<20 {
+                writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "file exceeds the 64 MiB editor limit"})
                 return
         }
         writeJSON(w, http.StatusOK, map[string]any{"path": path, "size": len(assembled), "sha256": sha256Hex, "content_base64": base64.StdEncoding.EncodeToString(assembled)})
@@ -472,8 +472,8 @@ func (s *Server) cloudOSShellWrite(w http.ResponseWriter, r *http.Request) {
                 writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "content_base64 is not valid base64"})
                 return
         }
-        if len(content) > 8<<20 {
-                writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "file exceeds the 8 MiB editor limit"})
+        if len(content) > 64<<20 {
+                writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "file exceeds the 64 MiB editor limit"})
                 return
         }
         sum := sha256.Sum256(content)
@@ -609,9 +609,13 @@ func (s *Server) cloudOSBrowserScreenshot(w http.ResponseWriter, r *http.Request
         }
         image := cloudOSExtractImage(resp)
         if image == "" {
-                // result likely exceeded the inline budget and was stored; surface a
-                // clear message instead of an empty frame.
-                writeJSON(w, http.StatusGone, map[string]any{"detail": "screenshot too large for inline delivery; lower the quality"})
+                // The result likely exceeded the inline budget and was stored.
+                // Preserve the successful operation and expose its retrieval receipt.
+                writeJSON(w, http.StatusOK, map[string]any{
+                        "truncated": true,
+                        "result": resp,
+                        "next_action": "Read the saved screenshot result with its expand or download handle.",
+                })
                 return
         }
         titleResp, _ := s.executeMCPTool(r, firstString(req, "connector"), "agent_browser_get_title", map[string]any{}, false, 10*time.Second, "")

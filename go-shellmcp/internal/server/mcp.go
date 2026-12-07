@@ -299,7 +299,7 @@ func (s *Server) mcpTools() []map[string]any {
 				"properties": map[string]any{
 					"action":    map[string]any{"type": "string", "enum": []string{"read_file", "list_directory"}},
 					"path":      map[string]any{"type": "string"},
-					"max_bytes": map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "maximum": 1048576},
+					"max_bytes": map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "maximum": 67108864},
 					"offset":    map[string]any{"type": []string{"integer", "null"}, "minimum": 0},
 				},
 				"required": []string{"action", "path"}, "additionalProperties": false,
@@ -320,7 +320,7 @@ func (s *Server) mcpTools() []map[string]any {
 					"replace_all": map[string]any{"type": "boolean", "default": false},
 					"start_line":  map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "description": "view: first line, default 1"},
 					"end_line":    map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "description": "view: inclusive last line, default start+199"},
-					"max_bytes":   map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "maximum": 262144, "description": "view response byte cap, default 65536"},
+					"max_bytes":   map[string]any{"type": []string{"integer", "null"}, "minimum": 1, "maximum": 67108864, "description": "view response byte cap, default 65536"},
 					"raw":         map[string]any{"type": "boolean", "default": false, "description": "view: return exact selected text, original newlines, byte counts and line IDs instead of annotated display"},
 					"operations": map[string]any{
 						"type": []string{"array", "null"}, "maxItems": 50,
@@ -347,7 +347,7 @@ func (s *Server) mcpTools() []map[string]any {
 				"properties": map[string]any{
 					"cmd":         map[string]any{"type": "string", "description": "Legacy command parsed by the host shell; do not use for literal argv."},
 					"argv":        map[string]any{"type": "array", "minItems": 1, "maxItems": shell.MaxArgvCount, "items": map[string]any{"type": "string"}, "description": "Direct executable and argument array. Quotes, dollar signs, backticks and newlines are literal. Not supported by SSH or Shizuku backends."},
-					"stdin":       map[string]any{"type": "string", "description": "Optional UTF-8 source/data passed directly to process stdin (max 262144 bytes). Example: argv=[python3,-] or [docker,exec,-i,container,ruby,-] with stdin=script. Avoid nested shell quoting, python -c, heredocs and base64 for source code."},
+					"stdin":       map[string]any{"type": "string", "description": "Optional UTF-8 source/data passed directly to process stdin (max 1048576 bytes). Example: argv=[python3,-] or [docker,exec,-i,container,ruby,-] with stdin=script. Avoid nested shell quoting, python -c, heredocs and base64 for source code."},
 					"cwd":         map[string]any{"type": []string{"string", "null"}},
 					"timeout":     map[string]any{"type": []string{"integer", "null"}, "description": "Command timeout in seconds; pass 15 for a 15-second timeout. Omit or use null for the executor default."},
 					"env":         map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
@@ -755,7 +755,7 @@ func (s *Server) mcpShellExec(ctx context.Context, args map[string]any) (map[str
 	if raw, exists := args["stdin"]; exists {
 		source, ok := raw.(string)
 		if !ok || len(source) > shell.MaxStdinBytes || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
-			return nil, errors.New("shell_exec stdin must be valid UTF-8 without NUL, up to 262144 bytes")
+			return nil, fmt.Errorf("shell_exec stdin must be valid UTF-8 without NUL, up to %d bytes", shell.MaxStdinBytes)
 		}
 	}
 	var req shell.Request

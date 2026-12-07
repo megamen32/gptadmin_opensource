@@ -13,8 +13,8 @@ import (
 func validateShellExecArguments(args map[string]any) error {
 	if raw, present := args["stdin"]; present {
 		source, ok := raw.(string)
-		if !ok || len(source) > 256<<10 || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
-			return errors.New("shell_exec stdin must be valid UTF-8 without NUL, up to 262144 bytes")
+		if !ok || len(source) > 1<<20 || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
+			return errors.New("shell_exec stdin must be valid UTF-8 without NUL, up to 1048576 bytes")
 		}
 	}
 	raw, hasArgv := args["argv"]
@@ -51,8 +51,8 @@ func validateShellExecArguments(args map[string]any) error {
 				return errors.New("shell_exec argv[0] must identify an executable")
 			}
 			bytes += len(item)
-			if bytes > 65536 {
-				return errors.New("shell_exec argv exceeds 65536 bytes")
+			if bytes > 1<<20 {
+				return errors.New("shell_exec argv exceeds 1048576 bytes")
 			}
 		}
 		return nil

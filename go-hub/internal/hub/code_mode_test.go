@@ -389,14 +389,14 @@ func TestCodeModeRejectsRunawayRecursion(t *testing.T) {
 	}
 }
 
-// Every input budget is clamped, so a script cannot ask for an unbounded run.
+// Resource budgets remain bounded, while explicit timeout and raised ceilings
+// accept the values needed for ordinary long AI work.
 func TestCodeModeLimitsAreClamped(t *testing.T) {
 	if _, err := resolveCodeModeLimits(map[string]any{"timeout_ms": 5000}); err != nil {
 		t.Fatalf("a valid timeout was rejected: %v", err)
 	}
 	for _, args := range []map[string]any{
 		{"timeout_ms": 1},
-		{"timeout_ms": 999999},
 		{"max_calls": 0},
 		{"max_calls": codeModeMaxCallsCeiling + 1},
 		{"max_output_bytes": 10},
@@ -405,6 +405,10 @@ func TestCodeModeLimitsAreClamped(t *testing.T) {
 		if _, err := resolveCodeModeLimits(args); err == nil {
 			t.Fatalf("out-of-range limit accepted: %v", args)
 		}
+	}
+	long, err := resolveCodeModeLimits(map[string]any{"timeout_ms": 999999, "max_calls": codeModeMaxCallsCeiling, "max_output_bytes": codeModeMaxOutBytes})
+	if err != nil || !long.timeoutExplicit || long.timeout != 999999*time.Millisecond || long.maxCalls != codeModeMaxCallsCeiling || long.maxOut != codeModeMaxOutBytes {
+		t.Fatalf("raised explicit limits were rejected: %+v err=%v", long, err)
 	}
 	limits, err := resolveCodeModeLimits(nil)
 	if err != nil || limits.timeout != codeModeDefaultTimeout || limits.maxCalls != codeModeDefaultMaxCalls || limits.maxOut != codeModeDefaultOutBytes {
@@ -433,25 +437,16 @@ func TestCodeModeEnforcesCallBudget(t *testing.T) {
 	}
 }
 
-// A returned value larger than the output cap is a failure, not a truncated
-// success.
-// An oversized result that still fits the storage limit is stored in full and
-// described by a small descriptor, so the run does not lose what the script
-// produced. See TestOversizedExecResultIsSavedUnindexedAndIndexedOnFirstSearch.
-//
-// A result that cannot be stored is still rejected, and the rejection says
-// which operations already executed.
-func TestCodeModeRejectsOversizedOutput(t *testing.T) {
+// A returned value larger than the inline cap is stored and described by a
+// small descriptor, so the run does not lose what the script produced.
+func TestCodeModeStoresOversizedOutput(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	response, status := codeModeRun(t, s, r, map[string]any{
 		"code": "return 'x'.repeat(3000000);", "max_output_bytes": 1024,
 	})
-	if status == http.StatusOK {
-		t.Fatalf("an unstorable oversized output reported success: %v", response)
-	}
-	if code := firstString(mapValue(response["error"]), "code"); code != "content_storage_limit" {
-		t.Fatalf("oversized output failure code = %q: %v", code, response)
+	if status != http.StatusOK || firstString(response, "status") != "completed" || !truthy(mapValue(response["result"])["saved"]) {
+		t.Fatalf("oversized output was not stored: %d %v", status, response)
 	}
 }
 

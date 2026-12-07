@@ -172,6 +172,10 @@ The installer auto-detects the mode: no `sudo` → user-mode (home dir, user
 service); `sudo` → system-mode. No domain needed — auto-tunnel via FRP or
 Cloudflare gives a public URL.
 
+## macOS local approval
+
+[GPTAdmin Approval](extras/os/macos/approval/README.md) is an optional Rust menu-bar companion for displaying the exact arguments of a privileged operation and asking the active console user for Touch ID. Build and install it on macOS with `cd extras/os/macos/approval && ./install.sh`. It does not change sudo policy, install a root daemon, or automatically intercept Node/ShellMCP commands.
+
 ## Project layout
 
 ```
@@ -181,6 +185,7 @@ gptadmin_security.py    # auth, OAuth, token validation
 cli.py                  # `gptadmin` CLI (setup, tunnel, status, logs)
 telegram_logs_bot.py    # optional Telegram alerts
 go-shellmcp/            # primary shell agent (Go) — runs on target machines
+extras/os/macos/approval/        # optional local Touch ID approval companion (Rust + AppKit)
 public/                 # OpenAPI schema, install scripts, mcp-bridge.user.js
 deploy/                 # install scripts, systemd, nginx configs
 tests/                  # test_hub.py, test_rootd.py

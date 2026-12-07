@@ -1,0 +1,9 @@
+[package]
+name = "gptadmin-approve"
+version = "0.1.1"
+edition = "2021"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

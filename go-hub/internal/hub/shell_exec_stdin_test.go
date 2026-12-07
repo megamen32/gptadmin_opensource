@@ -19,7 +19,7 @@ func TestHubShellExecValidatesStructuredStdin(t *testing.T) {
 		{"argv": []any{"cat"}, "stdin": 12},
 		{"argv": []any{"cat"}, "stdin": nil},
 		{"argv": []any{"cat"}, "stdin": "nul" + string(rune(0))},
-		{"argv": []any{"cat"}, "stdin": strings.Repeat("x", 262145)},
+		{"argv": []any{"cat"}, "stdin": strings.Repeat("x", 1<<20+1)},
 		{"argv": []any{"cat"}, "stdin": string([]byte{0xff})},
 	}
 	for _, args := range invalid {

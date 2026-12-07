@@ -150,15 +150,27 @@ func (s *Server) triggerGitHubSelfRepair(desired int, repo string) {
 		s.selfRepairState.Store("updating")
 		launch, err := currentUpdateLaunch()
 		if err != nil {
-			if runtime.GOOS == "android" {
-				s.selfRepairState.Store("failed")
-			}
+			s.selfRepairState.Store("failed")
 			log.Printf("self-repair: executable: %v", err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), update.SelfRepairTimeout())
 		defer cancel()
-		result, err := update.ApplyGitHubRelease(ctx, update.GitHubReleaseConfig{Repo: repo, DesiredBuild: desired, CurrentBuild: parseBuildVersion(BuildVersion), CurrentExe: launch.binary})
+		cfg := update.GitHubReleaseConfig{Repo: repo, DesiredBuild: desired, CurrentBuild: parseBuildVersion(BuildVersion), CurrentExe: launch.binary}
+		var resume func()
+		defer func() {
+			if resume != nil {
+				resume()
+			}
+		}()
+		if shouldReexecAfterSelfRepair(runtime.GOOS) {
+			cfg.BeforeReplace = func(ctx context.Context) error {
+				var err error
+				resume, err = s.drainForSelfRepair(ctx)
+				return err
+			}
+		}
+		result, err := update.ApplyGitHubRelease(ctx, cfg)
 		if err != nil {
 			s.selfRepairState.Store("failed")
 			log.Printf("self-repair: GitHub v%d failed: %v", desired, err)
@@ -182,10 +194,18 @@ func (s *Server) triggerGitHubSelfRepair(desired int, repo string) {
 		s.selfRepairState.Store("applied")
 		log.Printf("self-repair: applied GitHub release v%d asset=%s sha256=%s", desired, result.Asset, result.ArchiveSHA)
 		time.Sleep(250 * time.Millisecond)
-		if runtime.GOOS == "android" {
-			// Termux:Boot and nohup can launch the agent without a supervisor.
+		if shouldReexecAfterSelfRepair(runtime.GOOS) {
+			// HAOS runs the agent as its add-on's main process. Replacing it
+			// in place keeps the container alive without a Supervisor restart.
+			// Android's existing unsupervised launch path also needs re-exec.
 			if err := syscall.Exec(launch.program, launch.argv, os.Environ()); err != nil {
-				log.Printf("self-repair: exec updated Android binary: %v", err)
+				s.selfRepairState.Store("failed")
+				log.Printf("self-repair: exec updated binary: %v", err)
+				if runtime.GOOS == "linux" {
+					// Keep the old process available if exec fails. The normal
+					// retry policy can attempt repair again after backoff.
+					return
+				}
 			}
 		}
 		os.Exit(0)
@@ -195,4 +215,51 @@ func (s *Server) triggerGitHubSelfRepair(desired int, repo string) {
 func selfRepairDisabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("SHELLMCP_SELF_REPAIR_DISABLE")))
 	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+// shouldReexecAfterSelfRepair keeps the default supervisor-owned Linux
+// restart contract and enables in-place restart only for explicit deployments.
+func shouldReexecAfterSelfRepair(goos string) bool {
+	if goos == "android" {
+		return true
+	}
+	if goos != "linux" {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("SHELLMCP_SELF_REPAIR_REEXEC")))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+// drainForSelfRepair fences admission before replacing an executable. A
+// leased poll remains counted until its callback is registered and finished.
+// If the deadline expires or exec returns, restore admission; never abandon
+// an active callback (including its timeout and cancellation handler).
+func (s *Server) drainForSelfRepair(ctx context.Context) (func(), error) {
+	s.callbackMu.Lock()
+	if s.callbackClosed || s.queueDraining {
+		s.callbackMu.Unlock()
+		return nil, errors.New("executor already draining or stopping")
+	}
+	s.queueDraining = true
+	s.queueDrainPending = false
+	s.callbackMu.Unlock()
+
+	resume := func() { s.SetQueueDraining(false) }
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			resume()
+			return nil, err
+		}
+		if s.ActiveCallbacks() == 0 {
+			return resume, nil
+		}
+		select {
+		case <-ctx.Done():
+			resume()
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

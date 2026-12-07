@@ -565,50 +565,41 @@ func TestOversizedResultDescriptorNamesTheReadAndSearchCalls(t *testing.T) {
 	}
 }
 
-// A result that cannot be stored fails honestly and reports the operations
-// that already executed. The script is not run again.
-func TestUnstorableResultFailsHonestly(t *testing.T) {
+// A multi-megabyte result fits the raised content-store resource envelope and
+// is returned through a durable descriptor.
+func TestLargeResultUsesRaisedStorageEnvelope(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	got, status := codeModeRun(t, s, r, map[string]any{
 		"code": "await mcp.call('hub','demo',{}); return 'y'.repeat(3000000);", "max_output_bytes": 4096,
 	})
-	if status == http.StatusOK || firstString(got, "status") == "completed" {
-		t.Fatalf("an unstorable result reported success: %d %#v", status, got)
-	}
-	failure := mapValue(got["error"])
-	if code := firstString(failure, "code"); code != "content_storage_limit" {
-		t.Fatalf("unexpected failure code %q: %#v", code, failure)
-	}
-	if intFromAny(failure["calls_completed"]) != 1 {
-		t.Fatalf("the failure did not report the executed operations: %#v", failure)
-	}
-	if len(mapValue(failure["receipt"])) == 0 {
-		t.Fatalf("the failure did not keep the receipt of the executed call: %#v", failure)
+	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(mapValue(got["result"])["saved"]) {
+		t.Fatalf("large result was not stored: %d %#v", status, got)
 	}
 }
 
-// A read-only run never stores an oversized result: it must not write into
-// the user's sources.
-func TestReadOnlyRunDoesNotStoreAnOversizedResult(t *testing.T) {
+// A read-only run truncates an oversized result without writing into the
+// user's sources.
+// Owner decision 07.12: a read-only run keeps the full oversized result in
+// the hub's content store (a cache, not a user file) and returns a ranked
+// preview with its handle, like exec.
+func TestReadOnlyRunStoresAnOversizedResultBehindAHandle(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	got, status := s.callCodeModeToolMode(r, map[string]any{
 		"code": "return 'z'.repeat(200000);", "max_output_bytes": 1024,
 	}, true)
-	if status == http.StatusOK || firstString(got, "status") == "completed" {
-		t.Fatalf("a read-only run stored an oversized result: %d %#v", status, got)
+	result := mapValue(got["result"])
+	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(result["truncated"]) || firstString(result, "source") == "" {
+		t.Fatalf("a read-only run did not return a stored, truncated result: %d %#v", status, got)
 	}
 	store, err := s.contentStoreForExec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, err := store.Sources(operationPrincipal(r))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sources) != 0 {
-		t.Fatalf("a read-only run wrote into the stored sources: %#v", sources)
+	meta, err := store.Source(operationPrincipal(r), firstString(result, "source"))
+	if err != nil || meta.Bytes < 200000 {
+		t.Fatalf("full value not kept: %#v %v", meta, err)
 	}
 }
 
@@ -675,17 +666,16 @@ func TestStoredHandleOutlivesTheRun(t *testing.T) {
 	}
 }
 
-// Plain multi-megabyte output must reach the storage limit without spending
-// the execution budget encoding every byte as hex. Keep the completed receipt.
-func TestUnstorableResultFastPathBudget(t *testing.T) {
+// Plain multi-megabyte output stays within the raised storage envelope without
+// spending the execution budget encoding every byte as hex.
+func TestLargeResultFastPathBudget(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	got, status := codeModeRun(t, s, r, map[string]any{
 		"code":             "await mcp.call('hub','demo',{}); return 'y'.repeat(3000000);",
 		"max_output_bytes": 4096, "timeout_ms": 5000,
 	})
-	failure := mapValue(got["error"])
-	if status == http.StatusOK || firstString(failure, "code") != "content_storage_limit" || intFromAny(failure["calls_completed"]) != 1 || len(mapValue(failure["receipt"])) == 0 {
-		t.Fatalf("large plain output did not reach storage admission within budget: %d %#v", status, failure)
+	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(mapValue(got["result"])["saved"]) {
+		t.Fatalf("large plain output did not reach storage admission within budget: %d %#v", status, got)
 	}
 }

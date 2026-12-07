@@ -18,7 +18,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
 )
 
-const maxEditableFileBytes = 8 << 20
+const maxEditableFileBytes = 64 << 20
 
 type fileEditorArgs struct {
 	Action     string              `json:"action"`
@@ -145,8 +145,8 @@ func (s *Server) fileEditorViewModeAt(path string, startLine, endLine, maxBytes 
 	if maxBytes <= 0 {
 		maxBytes = 64 << 10
 	}
-	if maxBytes > 256<<10 {
-		maxBytes = 256 << 10
+	if maxBytes > maxEditableFileBytes {
+		maxBytes = maxEditableFileBytes
 	}
 	if len(lines) == 0 {
 		if rawView {
@@ -194,12 +194,20 @@ func (s *Server) fileEditorViewModeAt(path string, startLine, endLine, maxBytes 
 			}
 		}
 		partial := truncated || startLine > 1
-		return mcpText(selected, map[string]any{"ok": true, "action": "view", "path": path, "text": selected, "text_exact": true, "source_sha256": sourceHash, "bytes": len(selected), "file_bytes": len(raw), "line_count": len(lines), "line_ids": ids, "start_line": startLine, "end_line": last, "truncated": partial}), nil
+		result := map[string]any{"ok": true, "action": "view", "path": path, "text": selected, "text_exact": true, "source_sha256": sourceHash, "bytes": len(selected), "file_bytes": len(raw), "line_count": len(lines), "line_ids": ids, "start_line": startLine, "end_line": last, "truncated": partial}
+		if partial {
+			result["next_action"] = "Increase max_bytes up to 67108864 or use the file download link for the complete file."
+		}
+		return mcpText(selected, result), nil
 	}
-	return mcpText(view, map[string]any{
+	result := map[string]any{
 		"ok": true, "action": "view", "path": path, "line_count": len(lines),
 		"start_line": startLine, "end_line": last, "view": view, "truncated": truncated,
-	}), nil
+	}
+	if truncated {
+		result["next_action"] = "Increase max_bytes up to 67108864 or use the file download link for the complete file."
+	}
+	return mcpText(view, result), nil
 }
 
 func (s *Server) fileEditorCreate(path, content string) (map[string]any, error) {

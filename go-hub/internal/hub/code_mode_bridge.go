@@ -62,19 +62,19 @@ const shellCommand = (target, command, options={}) => {
       const arg=argv[i];
       if (typeof arg!=='string' || arg.indexOf('\0')!==-1 || (i===0 && !arg.trim())) throw new TypeError('shell argv contains an invalid argument');
       bytes+=encodeURIComponent(arg).replace(/%[0-9a-f]{2}/gi,'_').length;
-      if(bytes>65536) throw new TypeError('shell argv exceeds 65536 bytes');
+      if(bytes>1048576) throw new TypeError('shell argv exceeds 1048576 bytes');
     }
     args={argv:argv.slice()};
   } else {
     const cmd=typeof command === 'string' ? command : opts.cmd;
-    if (typeof cmd !== 'string' || !cmd.trim() || cmd.length > 65536 || cmd.indexOf('\0') !== -1) throw new TypeError('shell requires a nonempty command of at most 65536 characters without NUL');
+    if (typeof cmd !== 'string' || !cmd.trim() || cmd.length > 1048576 || cmd.indexOf('\0') !== -1) throw new TypeError('shell requires a nonempty command of at most 1048576 characters without NUL');
     args={cmd};
   }
   if (opts.cwd !== undefined && typeof opts.cwd !== 'string') throw new TypeError('shell cwd must be a string');
-  if (opts.timeout !== undefined && (!Number.isInteger(opts.timeout) || opts.timeout < 1 || opts.timeout > 3600)) throw new TypeError('shell timeout must be 1..3600 seconds');
+  if (opts.timeout !== undefined && (!Number.isSafeInteger(opts.timeout) || opts.timeout < 1)) throw new TypeError('shell timeout must be a positive integer number of seconds');
   if (opts.full !== undefined && typeof opts.full !== 'boolean') throw new TypeError('shell full must be a boolean');
   if (opts.stdin !== undefined) {
-    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1 || opts.stdin.length > 262144) throw new TypeError('shell stdin must be UTF-8 text without NUL and at most 262144 bytes');
+    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1 || opts.stdin.length > 1048576) throw new TypeError('shell stdin must be UTF-8 text without NUL and at most 1048576 bytes');
     args.stdin=opts.stdin;
   }
   if (opts.cwd !== undefined) args.cwd=opts.cwd;
@@ -171,6 +171,7 @@ globalThis.mcp = Object.freeze({
     ls: (target,path,max_bytes=65536) => __fileMCP('ls',target,path,{max_bytes}),
     read: (target,path,opts={}) => __fileMCP('read',target,path,opts),
     readMany: async (target,paths,opts={}) => { const out=[]; for(const path of paths) out.push(await __fileMCP('read',target,path,opts)); return out; },
+    download: async (target,path) => { const r=await __fileMCP('download',target,path,{}); return {url:r.url,size:r.size,sha256:r.sha256,curl:r.curl||r.next_step}; },
     create: (target,path,text) => __fileMCP('create',target,path,{text}),
     replace: (target,path,old_text,new_text,opts={}) => __fileMCP('replace',target,path,{old_text,new_text,...opts}),
     batchEdit: (target,path,operations,opts={}) => __fileMCP('batchEdit',target,path,{operations,...opts}),
@@ -695,6 +696,9 @@ func (b *codeModeBridge) file(this *qjs.This) (*qjs.Value, error) {
 				args[k] = v
 			}
 		}
+	case "download":
+		tool = "file_share"
+		args["target"], args["action"], args["hash"] = target, "download_url", true
 	case "replace":
 		tool = "file_editor"
 		args["action"] = "str_replace"
@@ -727,7 +731,11 @@ func (b *codeModeBridge) file(this *qjs.This) (*qjs.Value, error) {
 	default:
 		return nil, b.fail("invalid_arguments", "unknown file helper", nil)
 	}
-	call := map[string]any{"target": target, "tool": tool, "args": args}
+	callTarget := target
+	if kind == "download" {
+		callTarget = "hub"
+	}
+	call := map[string]any{"target": callTarget, "tool": tool, "args": args}
 	if indexResult {
 		call["__indexResult"] = true
 		call["__indexText"] = "file-text"
@@ -783,9 +791,6 @@ func (b *codeModeBridge) remaining() (time.Duration, *codeModeError) {
 	left := time.Until(b.deadline)
 	if left <= 0 {
 		return 0, codeModeFailure("timeout", fmt.Sprintf("code_mode exhausted its %s budget", b.limits.timeout))
-	}
-	if defaultTimeout := b.server.cfg.DefaultTimeout; defaultTimeout > 0 && left > defaultTimeout {
-		left = defaultTimeout
 	}
 	return left, nil
 }
@@ -1226,27 +1231,29 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		}
 	}
 
-	callCtx, cancel := context.WithTimeout(b.ctx, remaining)
-	defer cancel()
-	callRequest := b.request.WithContext(callCtx)
-
 	shellHelper := truthy(args["__shell"]) && strings.HasPrefix(target, "shell:") && tool == "shell_exec"
+	callWait := remaining
+	if !b.limits.timeoutExplicit {
+		callWait = min(callWait, codeModeDefaultCallWait)
+	}
 	if shellHelper {
 		// Leave time for QuickJS to return the durable handle before its deadline.
-		remaining = min(remaining, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
+		callWait = min(callWait, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
 	}
-	response, status := b.dispatchMode(callRequest, target, tool, resolvedArgs, contract, remaining, firstString(args, "idempotency_key"), asTask)
+	callCtx, cancel := context.WithTimeout(b.ctx, callWait)
+	defer cancel()
+	callRequest := b.request.WithContext(callCtx)
+	response, status := b.dispatchMode(callRequest, target, tool, resolvedArgs, contract, callWait, firstString(args, "idempotency_key"), asTask)
 	if asTask && status >= 200 && status < 300 {
 		if result, ok, taskErr := b.createdTask(callRequest, response, target, tool); ok || taskErr != nil {
 			return result, taskErr
 		}
 	}
 	payload := codeModeCallPayload(response, status, target, tool)
-	if shellHelper && status >= 200 && status < 300 && payload["status"] == "nonterminal" &&
-		(response["status"] == "running" || response["status"] == "queued") && firstString(payload, "job_id") != "" {
+	if codeModeCallHasRunningHandle(response, payload, status) {
 		b.recordOrigin(target, tool)
 		b.recordToolCall(target, tool, "running")
-		return shellWaitReceipt(response), nil
+		return codeModeRunningReceipt(response, target, tool), nil
 	}
 	b.recordToolCall(target, tool, firstString(payload, "status"))
 	if payload["ok"] != true {
@@ -1370,6 +1377,16 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		return meta, nil
 	}
 	return usable, nil
+}
+
+func codeModeCallHasRunningHandle(response, payload map[string]any, status int) bool {
+	if firstString(payload, "job_id", "task_id") == "" {
+		return false
+	}
+	if status >= 200 && status < 300 && (response["status"] == "running" || response["status"] == "queued") {
+		return true
+	}
+	return firstString(payload, "status") == "nonterminal"
 }
 
 func codeModeUsableValue(response map[string]any) any {
@@ -1741,6 +1758,12 @@ func codeModeCallTerminal(response, inner map[string]any, status int) (string, s
 	if failed, detail := codeModeNestedTransportFailure(inner); failed {
 		return "failed", detail
 	}
+	if failure := mapValue(response["error"]); firstString(failure, "code") == "nonterminal" && firstString(response, "job_id", "task_id") != "" {
+		return "nonterminal", firstString(failure, "message", "detail", "error")
+	}
+	if firstString(response, "code") == "nonterminal" && firstString(response, "job_id", "task_id") != "" {
+		return "nonterminal", firstString(response, "message", "detail", "error")
+	}
 	switch firstString(response, "status") {
 	case "approval_required":
 		return "approval_required", "this call needs an administrator approval before it can run"
@@ -1852,7 +1875,7 @@ func codeModeObjectArg(this *qjs.This, index int) map[string]any {
 // codeModeMaxIntermediateJSON bounds a single value crossing into the sandbox,
 // so a huge upstream response cannot be parsed inside WASM before the script's
 // own output cap ever applies.
-const codeModeMaxIntermediateJSON = 8 << 20
+const codeModeMaxIntermediateJSON = 64 << 20
 
 // codeModeJSON converts plain Go data into a sandbox value. Only JSON types
 // ever cross the boundary; no host object is exposed. A payload that cannot be

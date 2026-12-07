@@ -35,11 +35,11 @@ func (l ContentLimits) normalized() ContentLimits {
 	if l.TTL <= 0 {
 		l.TTL = 24 * time.Hour
 	}
-	if l.MaxSourceBytes > 8<<20 {
-		l.MaxSourceBytes = 8 << 20
+	if l.MaxSourceBytes > 64<<20 {
+		l.MaxSourceBytes = 64 << 20
 	}
-	if l.MaxTotalBytes > 128<<20 {
-		l.MaxTotalBytes = 128 << 20
+	if l.MaxTotalBytes > 256<<20 {
+		l.MaxTotalBytes = 256 << 20
 	}
 	if l.MaxSources > 1000 {
 		l.MaxSources = 1000
@@ -394,7 +394,7 @@ func (s *ContentStore) reclaimCandidates(tx *sql.Tx, principal string, incoming 
 	}
 	needsSpace := func() bool {
 		return total+incoming > s.limits.MaxTotalBytes || count >= s.limits.MaxSources ||
-			globalBytes+incoming > 128<<20 || globalCount >= 1000
+			globalBytes+incoming > 256<<20 || globalCount >= 1000
 	}
 	var reclaim []string
 	if automatic && needsSpace() {
@@ -433,7 +433,7 @@ func (s *ContentStore) reclaimCandidates(tx *sql.Tx, principal string, incoming 
 	if count >= s.limits.MaxSources {
 		return nil, errors.New("principal content source limit reached")
 	}
-	if globalBytes+incoming > 128<<20 || globalCount >= 1000 {
+	if globalBytes+incoming > 256<<20 || globalCount >= 1000 {
 		return nil, errors.New("global content storage limit reached")
 	}
 	return reclaim, nil

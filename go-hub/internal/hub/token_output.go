@@ -456,12 +456,20 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 		return payload
 	}
 	if preview {
-		out = map[string]any{"preview": utf8Prefix(encoded, compactResultBytes), "truncated": true, "bytes": len(encoded)}
+		budget := previewLimit
+		query := firstString(args, "query", "context")
+		budgeted, err := s.aiOutputBudget(r, out, budget, query, name+"-result")
+		if err != nil {
+			return payload
+		}
+		kept := mapValue(budgeted)
+		// The receipt fields stay visible next to the ranked preview.
 		for _, key := range []string{"status", "job_id", "owner_target", "resources", "error", "isError", "approval_id", "approval_required"} {
 			if v, exists := payload[key]; exists {
-				out[key] = v
+				kept[key] = v
 			}
 		}
+		out = kept
 	} else {
 		out = cloneMap(out)
 	}

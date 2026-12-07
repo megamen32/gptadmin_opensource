@@ -18,7 +18,7 @@ func codeModeInputSchema() map[string]any {
 				"type":        "string",
 				"minLength":   1,
 				"maxLength":   codeModeMaxCodeBytes,
-				"description": "JavaScript: search({query,limit}).items; mcp.inspect(target,tool) for one exact inputSchema; await tools[target].tool(args) or call(target,tool,args). Arguments are validated before dispatch. Batch calls and return only needed fields. mcp.shell('shell:<host>',argv,{stdin:text}) avoids shell quoting; mcp.files provides bounded file operations. mcp.text.hex(s)/hexify(v) return [0-9a-f] hex so CSI-like byte runs in shell output or file text survive client-side output filters byte-exact; decode locally. Long work: await mcp.tasks.start(target,tool,args), then get/wait/cancel/update the returned taskId; never resubmit to poll. mcp.schema remains compatible. All calls retain caller permissions. No direct filesystem, environment, processes, network or timers.",
+				"description": "JavaScript: search({query,limit}).items; mcp.inspect(target,tool) for one exact inputSchema; await tools[target].tool(args) or call(target,tool,args). Arguments are validated before dispatch. Batch calls and return only needed fields. mcp.shell('shell:<host>',argv,{stdin:text}) avoids shell quoting; mcp.files.download(target,path) returns {url,size,sha256,curl} for large files. mcp.text.hex(s)/hexify(v) return [0-9a-f] hex so CSI-like byte runs in shell output or file text survive client-side output filters byte-exact; decode locally. Calls that outlive the short synchronous wait return status running with a handle and next_action. Use mcp.tasks.wait or mcp.job to read it, never resubmit. mcp.schema remains compatible. All calls retain caller permissions. No direct filesystem, environment, processes, network or timers.",
 			},
 			"call": map[string]any{
 				"type":        "object",
@@ -38,7 +38,7 @@ func codeModeInputSchema() map[string]any {
 			"timeout_ms": map[string]any{
 				"type": "integer", "minimum": 100,
 				"default":     int(codeModeDefaultTimeout / 1e6),
-				"description": "Wall-clock budget for the whole run, capped at 60000 ms.",
+				"description": "Wall-clock budget for the whole run. Calls that outlive the short default wait return a handle. Explicit values are honored without an artificial ceiling.",
 			},
 			"max_calls": map[string]any{
 				"type": "integer", "minimum": 1, "maximum": codeModeMaxCallsCeiling,
@@ -62,7 +62,7 @@ func codeModeOutputSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"status":     map[string]any{"type": "string", "enum": []string{"completed", "failed"}},
+			"status":     map[string]any{"type": "string", "enum": []string{"completed", "running", "failed"}},
 			"result":     map[string]any{"description": "Exactly the value the script returned."},
 			"logs":       map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{}}, "description": "Structured console.log arguments, included in the combined output budget."},
 			"calls":      map[string]any{"type": "integer", "minimum": 0},
@@ -131,11 +131,6 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	if _, present := args["include_partial_results"]; present && !hasPartial {
 		return codeModeFailed("invalid_arguments", "include_partial_results must be a boolean", 0), http.StatusBadRequest
 	}
-	clamped := intFromAny(args["timeout_ms"]) > int(codeModeMaxTimeout/1e6)
-	if clamped {
-		args = cloneMap(args)
-		args["timeout_ms"] = int(codeModeMaxTimeout / 1e6)
-	}
 	limits, err := resolveCodeModeLimits(args)
 	if err != nil {
 		return codeModeFailed("invalid_arguments", err.Error(), 0), http.StatusBadRequest
@@ -151,9 +146,6 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	run, runErr := s.runCodeMode(r.Context(), r, code, limits)
 	if runErr != nil {
 		failure := codeModeFailedWith(runErr.code, runErr.Error(), runErr.call, runErr.receipt)
-		if clamped {
-			failure["note"] = shellExecTimeoutNote
-		}
 		if includePartial && len(runErr.completed) > 0 {
 			failure["error"].(map[string]any)["completed"] = runErr.completed
 		}
@@ -165,9 +157,6 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	// A successful Code Mode run should read like a tool result, not an
 	// execution diagnostic dump. Keep full diagnostics via verbose:true.
 	out := map[string]any{"status": "completed", "result": run.result, "calls": run.calls}
-	if clamped {
-		out["note"] = shellExecTimeoutNote
-	}
 	if len(run.toolCalls) > 0 {
 		out["tool_calls"] = run.toolCalls
 	}

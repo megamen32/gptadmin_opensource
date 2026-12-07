@@ -96,10 +96,10 @@ func TestFileTransferV3PublishesArchiveBoundary(t *testing.T) {
 	}
 	legacySize := mapValue(mapValue(legacy["inputSchema"])["properties"])["size"]
 	currentSize := mapValue(mapValue(current["inputSchema"])["properties"])["size"]
-	if int64FromAnyValue(mapValue(legacySize)["maximum"]) != legacyTransferFileLimit {
-		t.Fatalf("legacy size limit=%v want %d", legacySize, legacyTransferFileLimit)
+	if int64FromAnyValue(mapValue(legacySize)["maximum"]) != 256<<20 {
+		t.Fatalf("legacy size limit=%v want 256 MiB compatibility ceiling", legacySize)
 	}
-	if int64FromAnyValue(mapValue(currentSize)["maximum"]) != transferFileLimit {
-		t.Fatalf("v3 size limit=%v want %d", currentSize, transferFileLimit)
+	if _, limited := mapValue(currentSize)["maximum"]; limited {
+		t.Fatalf("v3 size schema retained an artificial maximum: %v", currentSize)
 	}
 }

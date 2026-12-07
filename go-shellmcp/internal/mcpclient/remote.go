@@ -599,7 +599,7 @@ func setRemoteHeadersForRequest(ctx context.Context, req *http.Request, agent su
 
 func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, error) {
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		if err != nil {
 			return rpcResponse{}, err
 		}
@@ -612,7 +612,7 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 		}
 		return decoded, nil
 	}
-	scanner := newSSEScanner(io.LimitReader(resp.Body, 8<<20))
+	scanner := newSSEScanner(io.LimitReader(resp.Body, 64<<20))
 	for {
 		data, err := readSSEData(scanner)
 		if err != nil {
@@ -630,7 +630,7 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 
 func newSSEScanner(reader io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), 8<<20)
+	scanner.Buffer(make([]byte, 4096), 64<<20)
 	return scanner
 }
 

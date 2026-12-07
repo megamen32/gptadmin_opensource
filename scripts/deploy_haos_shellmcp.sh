@@ -35,7 +35,11 @@ HAOS_SSH_USER="${HAOS_SSH_USER:-root}"
 HAOS_SSH_KEY="${HAOS_SSH_KEY:-/home/admin/.ssh/id_rsa}"
 HAOS_ADDON_DIR="${HAOS_ADDON_DIR:-/addons/gptadmin_shellmcp}"
 HUB_PUBLIC_KEY_FILE="${HUB_PUBLIC_KEY_FILE:-/etc/gptadmin/hub_ed25519.pub}"
-BUILD_VERSION="${BUILD_VERSION:-108}"
+BUILD_VERSION="${BUILD_VERSION:-$(tr -d '[:space:]' < "$ROOT/VERSION")}"
+if [[ ! "$BUILD_VERSION" =~ ^[1-9][0-9]*$ ]]; then
+  echo "invalid ShellMCP build version" >&2
+  exit 2
+fi
 GIT_COMMIT="${GIT_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD)}"
 
 rm -rf "$OUT_DIR"
@@ -56,7 +60,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 "$GO_BIN" build \
   -o "$OUT_DIR/shellmcp-go" ./cmd/shellmcp-go
 chmod 0755 "$OUT_DIR/shellmcp-go"
 
-python3 - "$SRC/config.yaml.template" "$OUT_DIR/config.yaml" "$OUT_DIR/options.json" "$ENV_FILE" "$HAOS_HOST" <<'PY'
+python3 - "$SRC/config.yaml.template" "$OUT_DIR/config.yaml" "$OUT_DIR/options.json" "$ENV_FILE" "$HAOS_HOST" "$BUILD_VERSION" <<'PY'
 import json
 import shlex
 import subprocess
@@ -68,6 +72,7 @@ out = Path(sys.argv[2])
 options_out = Path(sys.argv[3])
 env_path = Path(sys.argv[4])
 haos_host = sys.argv[5]
+build_version = sys.argv[6]
 vals = {}
 if env_path.exists():
     try:
@@ -92,6 +97,7 @@ def get(key, default=''):
 hub = get('HAOS_HUB_URL') or 'https://became.bezrabotnyi.com'
 shell_url = f'http://{haos_host}:25900'
 repl = {
+    '__BUILD_VERSION__': build_version,
     '__HUB_URL__': hub,
     '__SHELL_URL__': shell_url,
     '__SHELLMCP_TOKEN__': get('SHELLMCP_TOKEN') or get('SHELL_TOKEN'),

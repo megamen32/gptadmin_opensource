@@ -33,9 +33,9 @@ type codeModeConfirmedReader func(r *http.Request, uri, owner string) map[string
 const (
 	// codeModeConfirmedChunkBytes bounds one confirmed chunk read.
 	codeModeConfirmedChunkBytes = 1 << 20
-	// codeModeConfirmedMaxBytes bounds the complete output that may be read
-	// back for one operation.
-	codeModeConfirmedMaxBytes = 8 << 20
+	// codeModeConfirmedMaxBytes bounds one confirmed read to a generous
+	// resource envelope. Larger output remains available from its resource URI.
+	codeModeConfirmedMaxBytes = 64 << 20
 )
 
 // codeModeConfirmedSource is the confirmed full output of one executed

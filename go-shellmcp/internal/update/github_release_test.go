@@ -104,7 +104,21 @@ func TestApplyGitHubReleaseFromFixture(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := ApplyGitHubRelease(context.Background(), GitHubReleaseConfig{DesiredBuild: 9, CurrentBuild: 8, CurrentExe: exe, ReleaseBaseURL: srv.URL})
+	// A writable install must not depend on a usable shared temporary
+	// directory (for example when a VPS cleanup job removes download files).
+	t.Setenv("TMPDIR", filepath.Join(filepath.Dir(exe), "unavailable-tmp"))
+	// A refused drain must leave the live executable untouched and discard
+	// staged artifacts so that the next repair attempt can safely retry.
+	cfg := GitHubReleaseConfig{DesiredBuild: 9, CurrentBuild: 8, CurrentExe: exe, ReleaseBaseURL: srv.URL}
+	cfg.BeforeReplace = func(context.Context) error { return fmt.Errorf("executor still busy") }
+	if res, err := ApplyGitHubRelease(context.Background(), cfg); err == nil || res.Updated {
+		t.Fatalf("replacement was not refused: %+v, %v", res, err)
+	}
+	if got, err := os.ReadFile(exe); err != nil || string(got) != "old" {
+		t.Fatalf("live binary changed before drain: %q, %v", got, err)
+	}
+	cfg.BeforeReplace = func(context.Context) error { return nil }
+	res, err := ApplyGitHubRelease(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,6 +128,13 @@ func TestApplyGitHubReleaseFromFixture(t *testing.T) {
 	got, _ := os.ReadFile(exe)
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("got=%q", got)
+	}
+	entries, err := os.ReadDir(filepath.Dir(exe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(exe) {
+		t.Fatalf("repair workspace leaked: %v", entries)
 	}
 }
 

@@ -13,14 +13,14 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
 )
 
-func TestStreamFileRangeBeyondTransferLimit(t *testing.T) {
+func TestStreamFileRangeBeyondFormerTransferLimit(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "source")
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.WriteAt([]byte("tail"), transferFileLimit); err != nil {
+	if _, err := file.WriteAt([]byte("tail"), (256<<20)+4); err != nil {
 		t.Fatal(err)
 	}
 	if err := file.Close(); err != nil {

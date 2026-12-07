@@ -12,7 +12,7 @@ import (
 const (
 	toolsListMaxPages = 64
 	toolsListMaxTools = 4096
-	toolsListMaxBytes = 8 << 20
+	toolsListMaxBytes = 64 << 20
 	toolsListTimeout  = 30 * time.Second
 )
 

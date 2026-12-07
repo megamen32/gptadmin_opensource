@@ -21,10 +21,10 @@ const (
 	// an allocation budget for these paths, not a process RSS or cgroup limit.
 	// Eight default runtimes reserve 384 MiB; leave room for search catalogs
 	// and operations so restoring concurrency does not merely move the refusal.
-	hubManagedMemoryBudget      int64 = 512 << 20
+	hubManagedMemoryBudget      int64 = 4 << 30
 	codeModeRuntimeOverhead     int64 = 16 << 20
 	toolSearchCacheEntries            = 4
-	toolSearchIndexBudget       int64 = 8 << 20
+	toolSearchIndexBudget       int64 = 64 << 20
 	toolSearchCatalogInputLimit int64 = 1 << 20
 	toolSearchCatalogRowLimit         = 2048
 	toolSearchOperationBudget   int64 = 4 << 20

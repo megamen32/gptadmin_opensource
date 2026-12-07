@@ -120,7 +120,7 @@ func TestFileTransferRejectsInvalidInputAndOverwrite(t *testing.T) {
 		{"action": "upload_chunk", "path": path, "transfer_id": id, "data_base64": "AA==\n"},
 		{"action": "upload_chunk", "path": path, "transfer_id": id, "data_base64": "AA==", "sha256": strings.Repeat("0", 64)},
 		{"action": "upload_chunk", "path": path, "transfer_id": id, "data_base64": base64.StdEncoding.EncodeToString(make([]byte, transferChunkLimit+1))},
-		{"action": "upload_begin", "path": path, "size": transferFileLimit + 1, "sha256": transferDigest(nil)},
+		{"action": "upload_begin", "path": path, "size": -1, "sha256": transferDigest(nil)},
 		{"action": "download_chunk", "path": path, "transfer_id": id},
 		{"action": "upload_status", "path": filepath.Join(dir, "other"), "transfer_id": id},
 	} {

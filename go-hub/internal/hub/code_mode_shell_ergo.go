@@ -8,18 +8,31 @@ import (
 )
 
 const shellHelperDescription = "Use mcp.sh(host,script,opts) or mcp.sh(host)`script ${value}` for bash -s via stdin, placing substitutions in unquoted shell word positions; opts: cwd, timeout (seconds; or timeout_s / timeout_ms), run_as_user. Use mcp.raw(x) to insert trusted Bash syntax verbatim."
-const shellExecTimeoutNote = "timeout_ms was clamped to 60000 ms."
 
 func shellWaitReceipt(response map[string]any) map[string]any {
+	return codeModeRunningReceipt(response, "shell:host", "shell_exec")
+}
+
+func codeModeRunningReceipt(response map[string]any, target, tool string) map[string]any {
 	id := firstString(response, "job_id", "task_id")
-	args := map[string]any{"taskId": id}
-	for _, key := range []string{"owner_id", "owner_target", "owner_endpoint"} {
-		if v := firstString(response, key); v != "" {
-			args[key] = v
-		}
+	if id == "" {
+		return map[string]any{"status": "running", "next_action": "Read the returned job or task handle."}
 	}
+	if strings.HasPrefix(target, "shell:") || strings.HasPrefix(target, "mcp:") {
+		args := map[string]any{"taskId": id}
+		for _, key := range []string{"owner_id", "owner_target", "owner_endpoint"} {
+			if v := firstString(response, key); v != "" {
+				args[key] = v
+			}
+		}
+		encoded, _ := json.Marshal(args)
+		next := "await mcp.tasks.wait(" + string(encoded) + ")"
+		return map[string]any{"status": "running", "job_id": id, "task_id": id, "wait": map[string]any{"call": "mcp.tasks.wait", "args": args}, "next_action": next, "next_step": next}
+	}
+	args := map[string]any{"id": id}
 	encoded, _ := json.Marshal(args)
-	return map[string]any{"status": "running", "job_id": id, "wait": map[string]any{"call": "mcp.tasks.wait", "args": args}, "next_step": "await mcp.tasks.wait(" + string(encoded) + ")"}
+	next := "await mcp.job(" + string(encoded) + ")"
+	return map[string]any{"status": "running", "job_id": id, "job": map[string]any{"call": "mcp.job", "args": args}, "next_action": next, "next_step": next}
 }
 
 func (b *codeModeBridge) shellFailureDetail(target string, status int, detail string) string {

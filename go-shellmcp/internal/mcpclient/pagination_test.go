@@ -110,7 +110,7 @@ func TestListToolsPaginationPreservesSchemasAndOpaqueCursors(t *testing.T) {
 
 func TestListToolsPaginationRejectsIncompleteEnumeration(t *testing.T) {
 	// These are the advertised finite enumeration budgets, not transport limits.
-	const pagesLimit, toolsLimit, bytesLimit = 64, 4096, 8 << 20
+	const pagesLimit, toolsLimit, bytesLimit = 64, 4096, 64 << 20
 	for _, mode := range []string{"legacy", "scoped"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, test := range []struct {

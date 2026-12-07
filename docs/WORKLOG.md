@@ -20,6 +20,18 @@ plan is [`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
 6. Update the status in `PROJECT_PLAN.md` only when the milestone exit gate has
    evidence. Do not mark a stage complete from an implementation claim.
 
+## 2026-12-07 - GPTAdmin AI-facing artificial limits - completed
+
+- Milestone: `S0.4`
+- Owner: `Codex`
+- Scope: `go-hub/internal/hub` Code Mode and `go-shellmcp` transfer, editor and shell-output paths in worktree `codex/no-artificial-limits`.
+- Baseline / red evidence: direct nested `mcp.call` of `shell_exec sleep 20` returned HTTP 409 with `status: failed` and `code: nonterminal`; the focused evidence is preserved in `trash/logs/no-limits-resume-20261207.txt`.
+- Change: Long calls now return handles in the focused path. The transfer implementation uses disk-backed snapshots, and the AI-facing size ceilings are raised with truncation hints for context-bound results.
+- Verification: `SHELLMCP_DEFAULT_USER=admin nice -n 15 go test ./...` passed across all ShellMCP packages. The focused transfer suite passed with 12 tests and one environment-gated privileged-filesystem skip. The relevant Hub selection `go test ./internal/hub/ -run 'TestCodeMode|TestFileTransfer|TestFleetTransfer|TestContent|Test.*Output' -count=1` passed in 100.924s. The focused Code Mode acceptance passed the `mcp.sh sleep 20` handle/readback, direct nested-call, raised-limit, admission, output, shell ergonomics and file-schema checks.
+- Resume evidence: the baseline direct nested call was red with HTTP 409, `status: failed`, `code: nonterminal`. The corrected path is green. The evidence checkpoint remains in `trash/logs/no-limits-resume-20261207.txt`, and `git diff --check` is clean.
+- Delivery: Commits `d3fe0779`, `fabf5755`, `97b206ac`, `59a1ed60`, `237c3c16`, `101e38f3`, `955b2b05`, `9dbd04ae` and `20436b7a` are pushed to PR `#181`, assigned to `megamen32`; no merge or deployment. Concurrent branch work was preserved.
+- Next: Claude may review, merge and deploy PR `#181` under the owner's separate release decision.
+
 ## Entry template
 
 ```md

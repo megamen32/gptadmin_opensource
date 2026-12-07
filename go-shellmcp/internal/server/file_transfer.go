@@ -21,11 +21,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
 )
 
-// Large-file transfer remains bounded, while allowing the signed desktop
-// archives used by the fleet to move through the authenticated Hub.
-const transferFileLimit = 256 << 20
 const transferChunkLimit = 1 << 20
-const transferFileLimitLabel = "256 MiB"
 const transferChunkLimitLabel = "1 MiB"
 const transferSlots = 4
 const transferListLimit = 1000
@@ -36,7 +32,8 @@ type binaryTransfer struct {
 	expected                       string
 	replace                        bool
 	size, received                 int64
-	data                           []byte
+	dataFile                       *os.File
+	dataPath                       string
 	parent                         *os.Root
 	parentInfo                     os.FileInfo
 	name                           string
@@ -105,7 +102,18 @@ func (t *binaryTransfer) close() {
 		t.parent.Close()
 		t.parent = nil
 	}
-	t.data = nil
+	t.closeData()
+}
+
+func (t *binaryTransfer) closeData() {
+	if t.dataFile != nil {
+		_ = t.dataFile.Close()
+		t.dataFile = nil
+	}
+	if t.dataPath != "" {
+		_ = os.Remove(t.dataPath)
+		t.dataPath = ""
+	}
 }
 func (s *Server) closeBinaryTransfers() {
 	s.transfers.Lock()
@@ -155,7 +163,7 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		return nil, err
 	}
 	defer root.Close()
-	if req.Offset < 0 || req.Offset > transferFileLimit {
+	if req.Offset < 0 {
 		return nil, errors.New("offset must not be negative")
 	}
 	s.transfers.Lock()
@@ -170,8 +178,8 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if len(s.transfers.items) >= transferSlots {
 			return nil, errors.New("file transfer capacity reached; abort unused transfers or wait for expiry")
 		}
-		if req.Size < 0 || req.Size > transferFileLimit {
-			return nil, fmt.Errorf("file size exceeds %s limit", transferFileLimitLabel)
+		if req.Size < 0 {
+			return nil, errors.New("file size must not be negative")
 		}
 		t := &binaryTransfer{path: req.Path, owner: owner, direction: "upload", size: req.Size, digest: req.SHA256}
 		if read {
@@ -180,8 +188,8 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 			if e != nil {
 				return nil, e
 			}
-			if !before.Mode().IsRegular() || before.Size() > transferFileLimit {
-				return nil, fmt.Errorf("download requires a regular file of at most %s", transferFileLimitLabel)
+			if !before.Mode().IsRegular() {
+				return nil, errors.New("download requires a regular file")
 			}
 			f, e := transferOpenRead(root, rel)
 			if e != nil {
@@ -192,19 +200,47 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 				f.Close()
 				return nil, errors.New("source changed while opening")
 			}
-			data, e := io.ReadAll(io.LimitReader(f, transferFileLimit+1))
+			snapshot, e := os.CreateTemp("", ".gptadmin-transfer-")
+			snapshotPath := ""
+			if snapshot != nil {
+				snapshotPath = snapshot.Name()
+			}
+			if e == nil {
+				_, e = io.Copy(snapshot, f)
+			}
 			after, se := f.Stat()
 			f.Close()
 			if e != nil {
+				if snapshot != nil {
+					_ = snapshot.Close()
+					_ = os.Remove(snapshotPath)
+				}
 				return nil, e
 			}
-			if se != nil || len(data) > transferFileLimit || int64(len(data)) != info.Size() || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+			if se != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+				_ = snapshot.Close()
+				_ = os.Remove(snapshotPath)
 				return nil, errors.New("source changed during snapshot")
 			}
-			t.data = data
-			t.size = int64(len(data))
+			if e = snapshot.Sync(); e != nil {
+				_ = snapshot.Close()
+				_ = os.Remove(snapshotPath)
+				return nil, e
+			}
+			if _, e = snapshot.Seek(0, io.SeekStart); e != nil {
+				_ = snapshot.Close()
+				_ = os.Remove(snapshotPath)
+				return nil, e
+			}
+			t.dataFile, t.dataPath = snapshot, snapshotPath
+			t.size = info.Size()
 			t.received = t.size
-			t.digest = transferDigest(data)
+			t.digest, e = hashTransferFile(snapshot, t.size)
+			if e != nil {
+				t.closeData()
+				return nil, e
+			}
+			_, _ = snapshot.Seek(0, io.SeekStart)
 		} else {
 			digest, e := hex.DecodeString(req.SHA256)
 			if e != nil || len(digest) != sha256.Size || req.SHA256 != strings.ToLower(req.SHA256) {
@@ -240,7 +276,13 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 			t.parent = parent
 			t.parentInfo = pi
 			t.name = filepath.Base(rel)
-			t.data = make([]byte, 0, int(req.Size))
+			t.dataFile, e = os.CreateTemp("", ".gptadmin-transfer-")
+			if e != nil {
+				_ = t.parent.Close()
+				t.parent = nil
+				return nil, e
+			}
+			t.dataPath = t.dataFile.Name()
 		}
 		var random [24]byte
 		if _, e := rand.Read(random[:]); e != nil {
@@ -294,11 +336,19 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 			return nil, errors.New("chunk exceeds declared file size")
 		}
 		if req.Offset < t.received {
-			if end > t.received || !bytes.Equal(t.data[int(req.Offset):int(end)], data) {
+			if end > t.received {
+				return nil, errors.New("retry does not match accepted bytes")
+			}
+			previous := make([]byte, len(data))
+			n, readErr := t.dataFile.ReadAt(previous, req.Offset)
+			if (readErr != nil && readErr != io.EOF) || n != len(data) || !bytes.Equal(previous, data) {
 				return nil, errors.New("retry does not match accepted bytes")
 			}
 		} else if req.Offset == t.received {
-			t.data = append(t.data, data...)
+			n, writeErr := t.dataFile.WriteAt(data, req.Offset)
+			if writeErr != nil || n != len(data) {
+				return nil, errors.New("could not stage upload chunk")
+			}
 			t.received = end
 		} else {
 			return nil, errors.New("out-of-order chunk; resume from received offset")
@@ -308,7 +358,11 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if t.completed {
 			break
 		}
-		if t.received != t.size || transferDigest(t.data) != t.digest {
+		if t.received != t.size {
+			return nil, errors.New("upload size or SHA-256 mismatch")
+		}
+		digest, e := hashTransferFile(t.dataFile, t.size)
+		if e != nil || digest != t.digest {
 			return nil, errors.New("upload size or SHA-256 mismatch")
 		}
 		current, e := root.Stat(filepath.Dir(rel))
@@ -328,7 +382,7 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 			return nil, e
 		}
 		t.completed = true
-		t.data = nil
+		t.closeData()
 		t.parent.Close()
 		t.parent = nil
 		receipt = s.transferReceipt(req.ID, t)
@@ -347,7 +401,12 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if end > t.size {
 			end = t.size
 		}
-		data := t.data[int(req.Offset):int(end)]
+		data := make([]byte, int(end-req.Offset))
+		n, readErr := t.dataFile.ReadAt(data, req.Offset)
+		if (readErr != nil && readErr != io.EOF) || int64(n) != end-req.Offset {
+			return nil, errors.New("snapshot read failed")
+		}
+		data = data[:n]
 		receipt["offset"] = req.Offset
 		receipt["next_offset"] = end
 		receipt["eof"] = end == t.size
@@ -372,7 +431,9 @@ func transferCommit(t *binaryTransfer) error {
 	defer t.parent.Remove(temp)
 	before, err := f.Stat()
 	if err == nil {
-		_, err = f.Write(t.data)
+		if _, err = t.dataFile.Seek(0, io.SeekStart); err == nil {
+			_, err = io.Copy(f, t.dataFile)
+		}
 	}
 	if err == nil {
 		// Match file_editor: a privileged Node must leave the new private file
@@ -416,8 +477,8 @@ func transferDestinationDigest(root *os.Root, rel string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if !before.Mode().IsRegular() || before.Size() > transferFileLimit {
-		return "", fmt.Errorf("upload_replace requires a regular destination of at most %s", transferFileLimitLabel)
+	if !before.Mode().IsRegular() {
+		return "", errors.New("upload_replace requires a regular destination")
 	}
 	f, e := transferOpenRead(root, rel)
 	if e != nil {
@@ -428,16 +489,29 @@ func transferDestinationDigest(root *os.Root, rel string) (string, error) {
 		f.Close()
 		return "", errors.New("destination changed while opening")
 	}
-	data, e := io.ReadAll(io.LimitReader(f, transferFileLimit+1))
+	digest := sha256.New()
+	_, e = io.Copy(digest, f)
 	after, se := f.Stat()
 	f.Close()
 	if e != nil {
 		return "", e
 	}
-	if se != nil || len(data) > transferFileLimit || int64(len(data)) != info.Size() || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+	if se != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return "", errors.New("destination changed while reading")
 	}
-	return transferDigest(data), nil
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func hashTransferFile(file *os.File, size int64) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	digest := sha256.New()
+	read, err := io.CopyN(digest, file, size)
+	if err != nil || read != size {
+		return "", errors.New("transfer snapshot size mismatch")
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // Stateless metadata reads share the transfer policy without consuming a
@@ -462,9 +536,6 @@ func (s *Server) transferStat(policy *fsacl.Policy, req transferArgs) (map[strin
 		"is_regular": info.Mode().IsRegular(), "mode": info.Mode().String(),
 		"size": info.Size(), "mtime": info.ModTime().UTC().Format(time.RFC3339Nano)}
 	if req.Hash && info.Mode().IsRegular() {
-		if info.Size() > transferFileLimit {
-			return nil, fmt.Errorf("stat hash requires a regular file of at most %s", transferFileLimitLabel)
-		}
 		digest, err := transferDestinationDigest(root, rel)
 		if err != nil {
 			return nil, err
@@ -550,17 +621,17 @@ func (s *Server) transferList(policy *fsacl.Policy, req transferArgs) (map[strin
 }
 
 func fileTransferToolDefinition() map[string]any {
-	return map[string]any{"name": "file_transfer", "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. 256 MiB per file, four transfers per node, 1 MiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release memory. Binary data is base64; do not print it into chat.",
+	return map[string]any{"name": "file_transfer", "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space, four transfers per node, 1 MiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"action":          map[string]any{"type": "string", "enum": []string{"upload_begin", "upload_replace", "upload_chunk", "upload_status", "upload_commit", "upload_abort", "download_begin", "download_chunk", "download_abort", "stat", "list"}},
 			"path":            map[string]any{"type": "string"},
 			"transfer_id":     map[string]any{"type": "string"},
-			"size":            map[string]any{"type": "integer", "minimum": 0, "maximum": transferFileLimit},
+			"size":            map[string]any{"type": "integer", "minimum": 0},
 			"sha256":          map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
 			"expected_sha256": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "upload_replace: current destination digest; commit aborts when it no longer matches"},
 			"pattern":         map[string]any{"type": "string", "maxLength": 256, "description": "list: glob matched against entry names"},
 			"hash":            map[string]any{"type": "boolean", "description": "stat: include sha256 of a regular file"},
-			"offset":          map[string]any{"type": "integer", "minimum": 0, "maximum": transferFileLimit},
+			"offset":          map[string]any{"type": "integer", "minimum": 0},
 			"data_base64":     map[string]any{"type": "string", "maxLength": base64.StdEncoding.EncodedLen(transferChunkLimit)},
 			"max_bytes":       map[string]any{"type": "integer", "minimum": 1, "maximum": transferChunkLimit},
 		}, "required": []string{"action", "path"}, "additionalProperties": false}}

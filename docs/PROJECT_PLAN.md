@@ -42,6 +42,7 @@ minimum practical MCP context loaded only when the current task needs it.
 
 ## Current execution board
 
+- **COMPLETED — GPTAdmin AI-facing artificial limits:** removed non-resource timeout and size failures across `go-hub` Code Mode and `go-shellmcp`, while retaining context truncation and real resource guards. **Evidence:** the `mcp.sh sleep 20` running-handle/readback test, the relevant Hub selection, and the full ShellMCP suite are green. PR `#181` is pushed and open with no merge or deployment.
 - **NOW — GPTADMIN connector authorization durability:** deploy only exact source candidate `25658c0` after all configured existing bearer credentials are migrated without replacement and pass the post-deploy custom endpoint, MCP Remote and relay/VRP matrix; then a newly authorized GPTADMIN Codex app connection must survive its connector/process restart and token-refresh paths and complete a real harmless `discover -> schema -> execute` interaction. **Exit gate:** focused RED/GREEN OAuth and configured-bearer regressions, redacted pre-deploy failure evidence for the known stale-resource incident, fresh green post-deploy matrix for every existing supported credential, and fresh live-client evidence; no authorization-related deployment before the candidate, rollback material and explicit post-deploy gates are ready.
 - **NEXT 1:** finish the existing S4.2 capability-catalog slice without overlapping its files or deployment state.
 - **NEXT 2:** resolve the recorded public-origin MCP audience mismatch with one explicit, tested policy.

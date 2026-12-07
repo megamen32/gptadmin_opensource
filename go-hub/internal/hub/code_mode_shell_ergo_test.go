@@ -51,8 +51,9 @@ func TestCodeModeShellErgonomics(t *testing.T) {
 		}
 	})
 	t.Run("clamp", func(t *testing.T) {
-		if run(t, "return 1", 70000)["note"] == nil {
-			t.Fatal("missing clamp note")
+		body, status := codeModeRun(t, host.server, r, map[string]any{"code": "return 1", "timeout_ms": 70000, "verbose": true})
+		if status != 200 || intFromAny(mapValue(body["limits"])["timeout_ms"]) != 70000 {
+			t.Fatalf("explicit timeout was not honored: %d %#v", status, body)
 		}
 	})
 }

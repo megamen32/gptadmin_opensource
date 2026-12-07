@@ -14,7 +14,7 @@ import (
 )
 
 const contentCopyPath = "/internal/owner/content-copy"
-const maxContentCopyWire = 16 << 20
+const maxContentCopyWire = 64 << 20
 
 type copyChunk struct {
 	ID    int    `json:"id"`
@@ -202,7 +202,7 @@ func storeContentCopy(db *sql.DB, c contentCopy, now time.Time) error {
 			return err
 		}
 		limits := defaultExecContentLimits
-		if allBytes+c.Source.Bytes > 128<<20 || allN >= 1000 || userBytes+c.Source.Bytes > limits.MaxTotalBytes || userN >= int64(limits.MaxSources) {
+		if allBytes+c.Source.Bytes > 256<<20 || allN >= 1000 || userBytes+c.Source.Bytes > limits.MaxTotalBytes || userN >= int64(limits.MaxSources) {
 			return errors.New("standby content quota exceeded")
 		}
 		raw, e := json.Marshal(c)

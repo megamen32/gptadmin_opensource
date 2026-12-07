@@ -15,9 +15,9 @@ import (
 
 // contentMaxSourceBytes is the largest single source the content store keeps.
 // It is also the largest result the executor can store instead of returning.
-const contentMaxSourceBytes = 2 << 20
+const contentMaxSourceBytes = 64 << 20
 
-var defaultExecContentLimits = ContentLimits{MaxSourceBytes: contentMaxSourceBytes, MaxTotalBytes: 32 << 20, MaxSources: 128, TTL: 24 * time.Hour}
+var defaultExecContentLimits = ContentLimits{MaxSourceBytes: contentMaxSourceBytes, MaxTotalBytes: 256 << 20, MaxSources: 1000, TTL: 24 * time.Hour}
 
 func (s *Server) contentStoreForExec() (*ContentStore, error) {
 	s.contentMu.Lock()
@@ -459,8 +459,8 @@ func (b *codeModeBridge) readContentSource(store *ContentStore, meta ContentSour
 		cap := 2 << 20
 		if raw, ok := opts["max_bytes"]; ok {
 			n, valid := int64FromAny(raw)
-			if !valid || n < 1 || n > 8<<20 {
-				return nil, &lookupFailure{"invalid_arguments", "readAll max_bytes must be 1..8388608", false}
+			if !valid || n < 1 || n > 64<<20 {
+				return nil, &lookupFailure{"invalid_arguments", "readAll max_bytes must be 1..67108864", false}
 			}
 			cap = int(n)
 		}

@@ -29,6 +29,8 @@ type GitHubReleaseConfig struct {
 	CurrentExe     string
 	HTTPClient     *http.Client
 	ReleaseBaseURL string
+	// BeforeReplace may fence the running executor after staging is verified.
+	BeforeReplace func(context.Context) error
 }
 
 type GitHubReleaseResult struct {
@@ -98,22 +100,40 @@ func ApplyGitHubRelease(ctx context.Context, cfg GitHubReleaseConfig) (GitHubRel
 	if err != nil {
 		return out, err
 	}
-	archivePath, got, err := downloadTemp(ctx, client, base+asset, os.TempDir(), ".gptadmin-release-*")
+	workspace, err := newReleaseWorkspace(cfg.CurrentExe)
+	if err != nil {
+		return out, fmt.Errorf("self-repair: create workspace: %w", err)
+	}
+	defer os.RemoveAll(workspace)
+	archivePath, got, err := downloadTemp(ctx, client, base+asset, workspace, "release-*")
 	if err != nil {
 		return out, err
 	}
-	defer os.Remove(archivePath)
 	if !strings.EqualFold(got, expected) {
 		return out, fmt.Errorf("self-repair: archive sha256 mismatch: got %s want %s", got, expected)
 	}
 	out.ArchiveSHA = got
-	stageFile, err := os.CreateTemp(os.TempDir(), ".shellmcp-self-repair-*.new")
+	stageDir := workspace
+	if runtime.GOOS == "windows" {
+		// The independent Windows helper needs the staged file after
+		// this function returns and its download workspace is removed.
+		stageDir = os.TempDir()
+	}
+	stageFile, err := os.CreateTemp(stageDir, ".shellmcp-self-repair-*.new")
 	if err != nil {
 		return out, fmt.Errorf("self-repair: create staged file: %w", err)
 	}
 	stage := stageFile.Name()
-	_ = stageFile.Close()
-	_ = os.Remove(stage)
+	if err := stageFile.Close(); err != nil {
+		_ = os.Remove(stage)
+		return out, fmt.Errorf("self-repair: close staged file: %w", err)
+	}
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			_ = os.Remove(stage)
+		}
+	}()
 	if err := extractShellMCP(archivePath, asset, stage); err != nil {
 		return out, err
 	}
@@ -123,7 +143,13 @@ func ApplyGitHubRelease(ctx context.Context, cfg GitHubReleaseConfig) (GitHubRel
 	}
 	if runtime.GOOS == "windows" {
 		out.Updated, out.StagedPath, out.NeedsHelper = true, stage, true
+		keepStage = true
 		return out, nil
+	}
+	if cfg.BeforeReplace != nil {
+		if err := cfg.BeforeReplace(ctx); err != nil {
+			return out, fmt.Errorf("self-repair: prepare replacement: %w", err)
+		}
 	}
 	if err := replaceUnixExecutable(ctx, stage, cfg.CurrentExe); err != nil {
 		_ = os.Remove(stage)
@@ -131,6 +157,18 @@ func ApplyGitHubRelease(ctx context.Context, cfg GitHubReleaseConfig) (GitHubRel
 	}
 	out.Updated = true
 	return out, nil
+}
+
+// newReleaseWorkspace prefers a private directory on the executable's
+// filesystem, avoiding shared /tmp cleanup during download and extraction.
+// Unprivileged or read-only installs retain the private temp-dir fallback.
+func newReleaseWorkspace(currentExe string) (string, error) {
+	if runtime.GOOS != "windows" {
+		if dir, err := os.MkdirTemp(filepath.Dir(currentExe), ".gptadmin-repair-*"); err == nil {
+			return dir, nil
+		}
+	}
+	return os.MkdirTemp("", "gptadmin-repair-*")
 }
 
 func fetchBytes(ctx context.Context, client *http.Client, url string) ([]byte, error) {

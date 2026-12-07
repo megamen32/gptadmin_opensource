@@ -30,36 +30,42 @@ import (
 	"github.com/fastschema/qjs"
 )
 
+// codeModeDefaultCallWait is how long a call without an explicit timeout
+// waits before it returns a running handle (owner decision: 30 s). A var so
+// tests can shorten it.
+var codeModeDefaultCallWait = 30 * time.Second
+
 const (
 	// exec is the only public entry to the isolated script runtime.
 	codeModeTool = "exec"
 
-	// Defaults are deliberately small: a script is a short fan-out, not a job.
+	// The script remains bounded by a generous resource budget. Long individual
+	// calls return durable handles instead of consuming the whole script budget.
 	codeModeDefaultTimeout   = 30 * time.Second
-	codeModeMaxTimeout       = 60 * time.Second
-	codeModeDefaultMaxCalls  = 32
-	codeModeMaxCallsCeiling  = 64
-	codeModeDefaultHeapBytes = 32 << 20 // 32 MiB
-	codeModeMaxHeapBytes     = 64 << 20 // 64 MiB
-	codeModeMaxCodeBytes     = 64 << 10 // 64 KiB of script source
-	codeModeDefaultOutBytes  = 16 << 10 // 16 KiB of returned JSON
-	codeModeMaxOutBytes      = 64 << 10 // 64 KiB of returned JSON
+	codeModeDefaultMaxCalls  = 256
+	codeModeMaxCallsCeiling  = 1000
+	codeModeDefaultHeapBytes = 256 << 20 // 256 MiB
+	codeModeMaxHeapBytes     = 256 << 20 // 256 MiB
+	codeModeMaxCodeBytes     = 1 << 20   // 1 MiB of script source
+	codeModeDefaultOutBytes  = 16 << 10  // 16 KiB of returned JSON
+	codeModeMaxOutBytes      = 1 << 20   // 1 MiB of returned JSON
 	codeModeDefaultConcur    = 8
 
 	// An object envelope preserves primitive and array results across the
 	// QuickJS module boundary. Logs use the bounded host bridge so they cannot
 	// be silently clipped or dropped.
-	codeModeWrapperPrefix = "const __safeJSON=globalThis.__codeModeSafeJSON;globalThis.console=Object.freeze({log:(...a)=>globalThis.__codeModeLog('xh:'+globalThis.__codeModeStrBytes.hex(__safeJSON.stringify(a,(_,v)=>typeof v==='bigint'?v.toString():v)))});const file=target=>{if(!target.startsWith('file:'))target='file:'+target;const f=(kind,path,opts={})=>globalThis.__codeModeFileCall(kind,target,path,opts);for(const k of ['ls','read','create','replace','batchEdit','checkpoint'])f[k]=(path,opts={})=>f(k,path,opts);f.readMany=async(paths,opts={})=>{const rows=[];for(const p of paths)rows.push(await f('read',p,opts));return rows;};f.readAll=async(path,opts={})=>{const cap=opts.max_bytes??2097152;if(!Number.isInteger(cap)||cap<1||cap>8388608)throw Error('readAll max_bytes must be 1..8388608');const parts=[];let start=1,bytes=0,hash='',last;for(;;){const r=await f('read',path,{start_line:start,end_line:start+2499,max_bytes:262144});if(!r.text_exact||!r.source_sha256)throw Error('Exact readAll requires an updated file node');if(r.file_bytes>cap)throw Error('File exceeds readAll byte budget');if(hash&&hash!==r.source_sha256)throw Error('File changed during readAll');hash=r.source_sha256;parts.push(r.text);bytes+=r.bytes;last=r;if(r.line_count===0||r.end_line>=r.line_count)break;if(r.end_line<start)throw Error('A line exceeds the bounded file read size');start=r.end_line+1;}if(bytes!==last.file_bytes)throw Error('Incomplete full-file read');return {path,text:parts.join(''),bytes,file_bytes:bytes,line_count:last.line_count,source_sha256:hash,text_exact:true,truncated:false};};f.index=async(path,opts={})=>{const r=await f.readAll(path,{max_bytes:opts.max_bytes??2097152});const d=await index(r.text,{name:opts.name??path,target,tool:'file_editor'});return {...d,source_sha256:r.source_sha256};};return Object.freeze(f);};export default {value: await (async () => {\n"
+	codeModeWrapperPrefix = "const __safeJSON=globalThis.__codeModeSafeJSON;globalThis.console=Object.freeze({log:(...a)=>globalThis.__codeModeLog('xh:'+globalThis.__codeModeStrBytes.hex(__safeJSON.stringify(a,(_,v)=>typeof v==='bigint'?v.toString():v)))});const file=target=>{if(!target.startsWith('file:'))target='file:'+target;const f=(kind,path,opts={})=>globalThis.__codeModeFileCall(kind,target,path,opts);for(const k of ['ls','read','create','replace','batchEdit','checkpoint'])f[k]=(path,opts={})=>f(k,path,opts);f.readMany=async(paths,opts={})=>{const rows=[];for(const p of paths)rows.push(await f('read',p,opts));return rows;};f.readAll=async(path,opts={})=>{const cap=opts.max_bytes??67108864;if(!Number.isInteger(cap)||cap<1||cap>67108864)throw Error('readAll max_bytes must be 1..67108864');const parts=[];let start=1,bytes=0,hash='',last;for(;;){const r=await f('read',path,{start_line:start,end_line:start+2499,max_bytes:1048576});if(!r.text_exact||!r.source_sha256)throw Error('Exact readAll requires an updated file node');if(r.file_bytes>cap)throw Error('File exceeds readAll byte budget');if(hash&&hash!==r.source_sha256)throw Error('File changed during readAll');hash=r.source_sha256;parts.push(r.text);bytes+=r.bytes;last=r;if(r.line_count===0||r.end_line>=r.line_count)break;if(r.end_line<start)throw Error('A line exceeds the bounded file read size');start=r.end_line+1;}if(bytes!==last.file_bytes)throw Error('Incomplete full-file read');return {path,text:parts.join(''),bytes,file_bytes:bytes,line_count:last.line_count,source_sha256:hash,text_exact:true,truncated:false};};f.index=async(path,opts={})=>{const r=await f.readAll(path,{max_bytes:opts.max_bytes??67108864});const d=await index(r.text,{name:opts.name??path,target,tool:'file_editor'});return {...d,source_sha256:r.source_sha256};};return Object.freeze(f);};export default {value: await (async () => {\n"
 	codeModeWrapperSuffix = "\n})()};\n"
 )
 
 // codeModeLimits is the resolved, clamped budget for one run.
 type codeModeLimits struct {
-	query    string
-	timeout  time.Duration
-	maxCalls int
-	heap     int
-	maxOut   int
+	query           string
+	timeout         time.Duration
+	timeoutExplicit bool
+	maxCalls        int
+	heap            int
+	maxOut          int
 }
 
 func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
@@ -82,10 +88,8 @@ func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
 		if ms < 100 {
 			return limits, errors.New("timeout_ms must be at least 100")
 		}
-		if ms > int(codeModeMaxTimeout/time.Millisecond) {
-			return limits, fmt.Errorf("timeout_ms must be at most %d", int(codeModeMaxTimeout/time.Millisecond))
-		}
 		limits.timeout = time.Duration(ms) * time.Millisecond
+		limits.timeoutExplicit = true
 	}
 	if raw, ok := args["max_calls"]; ok && raw != nil {
 		n := intFromAny(raw)
@@ -293,10 +297,11 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 	// The result does not fit the output budget. It is stored in full and the
 	// model receives a small descriptor instead. The script is never re-run.
 	if bridge.readOnly {
-		// A read-only run must not write into the user's stored sources, so it
-		// cannot use the store to make an oversized result fit. The failure is
-		// honest about the operations that already executed.
-		return nil, bridge.annotate(&codeModeError{code: "output_too_large", detail: fmt.Sprintf("the serialized result and logs use %d bytes; limit is %d. A read-only run cannot store the result", len(encoded)+len(logsJSON), limits.maxOut), call: bridge.calls(), receipt: bridge.lastReceiptSnapshot()})
+		result, err := s.aiOutputBudget(r, decoded, limits.maxOut, limits.query, "ro-result")
+		if err != nil {
+			return nil, bridge.annotate(&codeModeError{code: "content_storage_limit", detail: err.Error(), call: bridge.calls(), receipt: bridge.lastReceiptSnapshot()})
+		}
+		return &codeModeResult{result: result, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), limits: limits, elapsed: elapsed}, nil
 	}
 	descriptor, saveErr := s.saveCodeModeResult(r, bridge, decoded, encoded, limits, len(logsJSON))
 	if saveErr != nil {
@@ -309,9 +314,23 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		return nil, bridge.annotate(codeModeFailure("invalid_return", "the saved result descriptor cannot be serialized"))
 	}
 	if len(descriptorJSON)+len(logsJSON) > limits.maxOut {
-		// The descriptor and the logs together still have to fit the budget.
-		// The saved source is named, so the result is not lost.
-		return nil, bridge.annotate(&codeModeError{code: "output_too_large", detail: fmt.Sprintf("the saved result descriptor and the logs use %d bytes; limit is %d", len(descriptorJSON)+len(logsJSON), limits.maxOut), call: bridge.calls(), receipt: map[string]any{"source": firstString(descriptor, "source")}})
+		// The saved source is named, so compact the receipt until it fits rather
+		// than turning a successful durable save into an output failure.
+		descriptor = map[string]any{
+			"saved":       true,
+			"source":      firstString(descriptor, "source"),
+			"bytes":       descriptor["bytes"],
+			"truncated":   true,
+			"next_action": "Use mcp.content.readAll for the full result or raise max_output_bytes up to 1048576.",
+		}
+		descriptorJSON, err = json.Marshal(descriptor)
+		if err != nil {
+			return nil, bridge.annotate(codeModeFailure("invalid_return", "the compact result descriptor cannot be serialized"))
+		}
+		if len(descriptorJSON)+len(logsJSON) > limits.maxOut {
+			logs = nil
+			logsJSON = []byte("null")
+		}
 	}
 	return &codeModeResult{result: descriptor, logs: logs, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), limits: limits, elapsed: elapsed}, nil
 }
@@ -362,22 +381,24 @@ func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, dec
 		return nil, err
 	}
 	descriptor := map[string]any{
-		"saved":      true,
-		"source":     source.ID,
-		"name":       source.Name,
-		"bytes":      source.Bytes,
-		"format":     source.Format,
-		"complete":   source.Complete,
-		"indexed":    source.Indexed,
-		"chunks":     source.Chunks,
-		"created_at": source.CreatedAt.UTC().Format(time.RFC3339),
-		"expires_at": source.ExpiresAt.UTC().Format(time.RFC3339),
-		"origin":     contentOriginDescription(source.Origin),
-		"read":       map[string]any{"call": "mcp.content.read", "args": map[string]any{"source": source.ID, "chunk_id": 1}},
-		"read_all":   map[string]any{"call": "mcp.content.readAll", "args": map[string]any{"source": source.ID, "max_bytes": source.Bytes}},
-		"search":     map[string]any{"call": "mcp.content.search", "args": map[string]any{"source": source.ID, "query": "<term>"}},
-		"index":      map[string]any{"call": "mcp.content.indexSource", "args": map[string]any{"source": source.ID}},
-		"note":       "The result did not fit the output budget and was stored in full. It was not re-run. Unindexed exec results may be reclaimed oldest-first under storage pressure; indexSource retains this result until its expiry. Read it with mcp.content.read, find something in it with mcp.content.search (the first search builds the index), or build the index now with mcp.content.indexSource.",
+		"saved":       true,
+		"source":      source.ID,
+		"name":        source.Name,
+		"bytes":       source.Bytes,
+		"format":      source.Format,
+		"complete":    source.Complete,
+		"indexed":     source.Indexed,
+		"chunks":      source.Chunks,
+		"created_at":  source.CreatedAt.UTC().Format(time.RFC3339),
+		"expires_at":  source.ExpiresAt.UTC().Format(time.RFC3339),
+		"origin":      contentOriginDescription(source.Origin),
+		"read":        map[string]any{"call": "mcp.content.read", "args": map[string]any{"source": source.ID, "chunk_id": 1}},
+		"read_all":    map[string]any{"call": "mcp.content.readAll", "args": map[string]any{"source": source.ID, "max_bytes": source.Bytes}},
+		"search":      map[string]any{"call": "mcp.content.search", "args": map[string]any{"source": source.ID, "query": "<term>"}},
+		"index":       map[string]any{"call": "mcp.content.indexSource", "args": map[string]any{"source": source.ID}},
+		"expand":      map[string]any{"call": "mcp.content.readAll", "args": map[string]any{"source": source.ID, "max_bytes": source.Bytes}},
+		"next_action": "Use mcp.content.readAll for the full result, mcp.files.download for a file, or raise max_output_bytes up to 1048576.",
+		"note":        "The result did not fit the output budget and was stored in full. It was not re-run. Unindexed exec results may be reclaimed oldest-first under storage pressure; indexSource retains this result until its expiry. Read it with mcp.content.read, find something in it with mcp.content.search (the first search builds the index), or build the index now with mcp.content.indexSource.",
 	}
 	s.mu.Lock()
 	enabled := s.hubSettingBoolLocked("overflow_ranked_chunks")
@@ -386,6 +407,20 @@ func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, dec
 		store.addOverflowPreview(principal, source, limits.query, descriptor, limits.maxOut, logBytes)
 	}
 	return descriptor, nil
+}
+
+func codeModeInlinePreview(encoded []byte, maxOut int) map[string]any {
+	const descriptorBytes = 320
+	previewBytes := maxOut - descriptorBytes
+	if previewBytes < 0 {
+		previewBytes = 0
+	}
+	return map[string]any{
+		"preview":     utf8Prefix(encoded, previewBytes),
+		"truncated":   true,
+		"bytes":       len(encoded),
+		"next_action": "Run exec again with max_output_bytes up to 1048576, or use mcp.files.download for a file.",
+	}
 }
 
 // codeModeResultPayload returns the text that is stored for a returned value.

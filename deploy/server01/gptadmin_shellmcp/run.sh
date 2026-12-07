@@ -85,6 +85,9 @@ export SHELL_OUTBOX_DIR="/data/outbox"
 export SHELL_IDENTITY_DIR="$ID_DIR"
 export HUB_PUBLIC_KEY_FILE="$ID_DIR/hub_ed25519.pub"
 export SHELL_MODE="long_poll"
+# A successful binary self-repair must replace the main process in place.
+# Exiting normally would stop this add-on rather than restart the agent.
+export SHELLMCP_SELF_REPAIR_REEXEC=1
 export SHELL_QUEUE="$( [[ "$SHELL_QUEUE" == true || "$SHELL_QUEUE" == 1 ]] && echo 1 || echo 0 )"
 export SHELL_HEARTBEAT="$( [[ "$SHELL_HEARTBEAT" == true || "$SHELL_HEARTBEAT" == 1 ]] && echo 1 || echo 0 )"
 export SHELL_DEFAULT_USER="root"
