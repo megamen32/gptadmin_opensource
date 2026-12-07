@@ -555,7 +555,7 @@ func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEn
 	}()
 	defer close(initDone)
 	handshakeMethod := "initialize"
-	handshakeParams := any(map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}})
+	handshakeParams := any(map[string]any{"protocolVersion": protocolVersion, "capabilities": childClientCapabilities(), "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}})
 	if session.modern {
 		handshakeMethod = "server/discover"
 		handshakeParams = modernRequestParams(nil)
@@ -603,7 +603,7 @@ func modernRequestParams(params any) map[string]any {
 	}
 	result["_meta"] = map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    modernProtocolVersion,
-		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		"io.modelcontextprotocol/clientCapabilities": childClientCapabilities(),
 		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "shellmcp-go", "version": "1"},
 	}
 	return result

@@ -54,13 +54,85 @@ func (s *Server) secretToolForRequest(r *http.Request, name string, args map[str
 	}
 }
 
-func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
-	for key := range args {
-		if key != "label" && key != "env_name" && key != "ttl_seconds" && key != "single_use" {
-			return map[string]any{"status": "failed", "error": "secret_request accepts only label, env_name, ttl_seconds and single_use"}
+// secretScopeArg accepts scope as one string or a list of strings.
+func secretScopeArg(raw any) ([]string, bool) {
+	switch typed := raw.(type) {
+	case nil:
+		return nil, true
+	case string:
+		return []string{typed}, true
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			value, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, value)
+		}
+		return out, len(out) <= maxSecretScopeEntries
+	case []string:
+		return typed, len(typed) <= maxSecretScopeEntries
+	default:
+		return nil, false
+	}
+}
+
+// lookupBeforeRequest finds remembered secrets that already answer a request:
+// by name when one is given, else by any scope entry, narrowed by account.
+func (s *Server) lookupBeforeRequest(owner string, meta SecretRequestMeta) []SecretMeta {
+	if meta.Name != "" {
+		return s.secretStore.Find(owner, SecretQuery{Name: meta.Name, Account: meta.Account})
+	}
+	for _, scope := range meta.Scope {
+		if found := s.secretStore.Find(owner, SecretQuery{Scope: scope, Account: meta.Account}); len(found) > 0 {
+			return found
 		}
 	}
+	return nil
+}
+
+func secretUseHint(ref string) map[string]any {
+	return map[string]any{"$secret": ref}
+}
+
+var secretRequestArgs = map[string]bool{"label": true, "name": true, "scope": true, "account": true, "remember": true,
+	"env_name": true, "ttl_seconds": true, "single_use": true}
+
+func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
+	for key := range args {
+		if !secretRequestArgs[key] {
+			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds and single_use"}
+		}
+	}
+	scope, ok := secretScopeArg(args["scope"])
+	if !ok {
+		return map[string]any{"status": "failed", "error": "scope must be a string or a list of at most 16 strings"}
+	}
+	meta := SecretRequestMeta{Name: strings.TrimSpace(firstString(args, "name")), Scope: scope, Account: strings.TrimSpace(firstString(args, "account"))}
+	meta.Remember = meta.Name != "" || len(normalizeSecretScopes(scope)) > 0
+	if raw, supplied := args["remember"]; supplied {
+		value, valid := raw.(bool)
+		if !valid {
+			return map[string]any{"status": "failed", "error": "remember must be a boolean"}
+		}
+		meta.Remember = value
+	}
+	if found := s.lookupBeforeRequest(owner, meta); len(found) == 1 {
+		return map[string]any{"status": "ready", "found": true, "secret_ref": found[0].Ref, "name": found[0].Name,
+			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref),
+			"next_step": "Pass use as the value (e.g. bezbrowser browser_login password) or secret_env for shell_exec. The hub substitutes it; you never see it."}
+	} else if len(found) > 1 {
+		return map[string]any{"status": "choose", "found": true, "candidates": found,
+			"next_step": "Several saved secrets match. Pick one by account and pass {\"$secret\":\"<secret_ref>\"}; or call again with account or name."}
+	}
 	label := firstString(args, "label")
+	if label == "" {
+		label = meta.Name
+	}
+	if label == "" && len(scope) > 0 {
+		label = scope[0]
+	}
 	envName := firstString(args, "env_name")
 	if envName == "" {
 		envName = "GPTADMIN_SECRET"
@@ -73,11 +145,11 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	if _, supplied := args["single_use"]; supplied && !valid {
 		return map[string]any{"status": "failed", "error": "single_use must be a boolean"}
 	}
-	request, token, err := s.secretStore.createRequest(owner, label, envName, ttl, singleUse)
+	request, token, err := s.secretStore.createNamedRequest(owner, label, envName, ttl, singleUse, meta)
 	if err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"status":     request.Status,
 		"request_id": request.Ref,
 		"input_url":  strings.TrimRight(s.origin(r), "/") + "/secret-input/" + token,
@@ -85,18 +157,40 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 		"env_name":   request.EnvName,
 		"file":       filepath.Join(s.cfg.SecretStoreDir, request.Ref+".json"),
 		"expires_at": request.ExpiresAt,
+		"use":        secretUseHint(request.Ref),
+		"next_step":  "Show input_url to the human as a link. After they submit, pass use where the value is needed.",
 	}
+	if meta.Remember {
+		out["remember"] = true
+	}
+	return out
 }
 
+// secretStatusForOwner reads one secret's status, forgets it (forget:true), or,
+// without secret_ref, lists saved secrets matching query/name/scope/account.
 func (s *Server) secretStatusForOwner(owner string, args map[string]any) map[string]any {
+	allowed := map[string]bool{"secret_ref": true, "forget": true, "query": true, "name": true, "scope": true, "account": true}
 	for key := range args {
-		if key != "secret_ref" {
-			return map[string]any{"status": "failed", "error": "secret_status accepts only secret_ref"}
+		if !allowed[key] {
+			return map[string]any{"status": "failed", "error": "secret_status accepts only secret_ref, forget, query, name, scope and account"}
 		}
 	}
 	ref := firstString(args, "secret_ref")
+	if forget, _ := args["forget"].(bool); forget {
+		target := firstString(args, "secret_ref", "name")
+		if target == "" {
+			return map[string]any{"status": "failed", "error": "forget needs secret_ref or name"}
+		}
+		meta, err := s.secretStore.Forget(target, owner)
+		if err != nil {
+			return map[string]any{"status": "failed", "error": err.Error()}
+		}
+		return map[string]any{"status": "forgotten", "secret": meta}
+	}
 	if ref == "" {
-		return map[string]any{"status": "failed", "error": "secret_ref is required"}
+		found := s.secretStore.Find(owner, SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
+			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
+		return map[string]any{"status": "completed", "secrets": found, "count": len(found)}
 	}
 	secret, err := s.secretStore.Status(ref, owner)
 	if err != nil {
@@ -143,7 +237,7 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 			env[envName] = value
 			continue
 		}
-		value, err := s.secretStore.Resolve(ref, owner)
+		value, err := s.secretStore.ResolveRefOrName(ref, owner)
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
 		}
@@ -206,27 +300,32 @@ func redactSecretValues(value any, secrets []string) any {
 	return receiptredaction.Values(value, secrets)
 }
 
-const secretRequestRule = "Need a password, token or key from the human? Call secret_request now and give them its input_url; never ask for secrets in chat or ask the human to place keys on servers manually."
-const secretRequestExample = `secret_request({label:"Database password"})`
+const secretRequestRule = "Need a password, token or key? Call secret_request with name or scope (site/app): it reuses a saved secret or returns input_url for the human. Never ask for secrets in chat."
+const secretRequestExample = `secret_request({scope:"github.com"})`
 const secretCredentialHint = "With authorized Hub access, use secret_request for a credential the human must supply."
 
 func secretHubTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "secret_request",
-			"description": "Need a password, token or API key from the user? Call " + secretRequestExample + " and share input_url for one-time browser entry.",
+			"description": "Need a password, token or key from the user? " + secretRequestExample + " reuses a saved one or returns input_url. Pass the returned use as a tool argument.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"label":       map[string]any{"type": "string", "minLength": 1},
+				"label":       map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
+				"name":        map[string]any{"type": "string", "description": "Stable name for reuse"},
+				"scope":       map[string]any{"description": "Site or app; string or array"},
+				"account":     map[string]any{"type": "string", "description": "Login it belongs to"},
+				"remember":    map[string]any{"type": "boolean"},
 				"env_name":    map[string]any{"type": "string"},
 				"single_use":  map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
 				"ttl_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
-			}, "required": []string{"label"}, "additionalProperties": false},
+			}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
 		{
 			"name":        "secret_status",
-			"description": "Read secret request status and metadata without returning the value.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"secret_ref": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"secret_ref"}, "additionalProperties": false},
+			"description": "secret_ref: status (forget:true deletes). Else lists saved secrets by query/scope/account, no values.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"secret_ref": map[string]any{"type": "string"}, "forget": map[string]any{"type": "boolean"},
+				"query": map[string]any{"type": "string"}, "scope": map[string]any{"type": "string"}, "account": map[string]any{"type": "string"}}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
 	}
@@ -246,4 +345,29 @@ func secretAppsTools() []map[string]any {
 		}
 	}
 	return tools
+}
+
+func isSecretHubTool(name string) bool {
+	switch name {
+	case "secret_request", "secret_status":
+		return true
+	}
+	return false
+}
+
+// substituteSecretArgsForRequest resolves {"$secret": ref-or-name} placeholders in
+// tool arguments for the authenticated owner. The plaintexts are returned for
+// redaction of the call's receipts and results.
+func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string]any) (map[string]any, []string, error) {
+	owner := secretOwnerFingerprint(r)
+	if owner == "" || s.secretStore == nil || s.secretStoreErr != nil {
+		return nil, nil, ErrSecretNotFound
+	}
+	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
+		return s.secretStore.ResolveRefOrName(ref, owner)
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved.(map[string]any), values, nil
 }

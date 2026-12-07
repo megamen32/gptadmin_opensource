@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestInstructionSessionReceiptsEnabledByDefault(t *testing.T) {
@@ -22,12 +23,29 @@ func TestInstructionReceiptSuppressesRepeatAndTokenEcho(t *testing.T) {
 		t.Fatal("first delivery must carry the instructions and delivery state")
 	}
 	again := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "status"}))
-	if firstString(again, "instructions") == "" || firstString(again, "context") == "" || firstString(again, "instructions_status") != "delivered" {
-		t.Fatalf("reconnect bootstrap omitted current instructions or context: %v", again)
+	// Delivered minutes ago on this credential: only version + context, not the text again.
+	if firstString(again, "instructions") != "" || firstString(again, "context") == "" || firstString(again, "instructions_status") != "unchanged" {
+		t.Fatalf("repeat bootstrap must omit the text but keep context: %v", again)
+	}
+	reread := mapValue(s.appsSDKCallForRequest(r, "schema", map[string]any{"target": "hub", "detail": "full"}))
+	if firstString(reread, "instructions") == "" {
+		t.Fatalf("explicit reread must return the text: %v", reread)
 	}
 	out := mapValue(s.appsSDKCallForRequest(r, "exec", map[string]any{"code": "return {answer:42};"}))
 	if out["executed"] == false || out["error"] != nil {
 		t.Fatalf("exec without a context token was refused after delivery: %v", out)
+	}
+}
+
+func TestNeedInstructionRepeat(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		delivered time.Time
+		want      bool
+	}{{time.Time{}, true}, {now.Add(-time.Minute), false}, {now.Add(-instructionRepeatWindow), true}} {
+		if got := needInstructionRepeat(c.delivered, now); got != c.want {
+			t.Fatalf("needInstructionRepeat(%v)=%v want %v", c.delivered, got, c.want)
+		}
 	}
 }
 

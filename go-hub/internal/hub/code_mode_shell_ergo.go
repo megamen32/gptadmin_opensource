@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const shellHelperDescription = "Use mcp.sh(host,script,opts) or mcp.sh(host)`script ${value}` for bash -s via stdin, placing substitutions in unquoted shell word positions. Use mcp.raw(x) to insert trusted Bash syntax verbatim."
+const shellHelperDescription = "Use mcp.sh(host,script,opts) or mcp.sh(host)`script ${value}` for bash -s via stdin, placing substitutions in unquoted shell word positions; opts: cwd, timeout (seconds; or timeout_s / timeout_ms), run_as_user. Use mcp.raw(x) to insert trusted Bash syntax verbatim."
 const shellExecTimeoutNote = "timeout_ms was clamped to 60000 ms."
 
 func shellWaitReceipt(response map[string]any) map[string]any {

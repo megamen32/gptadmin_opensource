@@ -1,7 +1,7 @@
 ## Shared engineering workflow (LHC + Agent Herder)
 
 Engineering clients with or without plugins must preserve profile rules, access limits and user authorization.
-Need a password, token or key from the human? Call secret_request now and give them its input_url; never ask for secrets in chat or ask the human to place keys on servers manually.
+Need a password, token or key? Call secret_request with name or scope (site/app): it reuses a saved secret or returns input_url for the human. Never ask for secrets in chat.
 
 - Use the existing project plan/board, keep source, review, merge, installation and live verification distinct. Record branch, exact commit, PR and evidence. Put large-task plans in the existing LHC plan, not a competing tracker.
 - Each task uses its own branch and worktree from the verified integration target. Commit coherent changes (WIP included) and push the task branch freely: a branch is not a PR. Then deploy to the agreed or your own environment and manually exercise the real scenario. Open the PR ONLY after that scenario passed; it is the last step before integration. No early or draft PR for unfinished work; the plan link goes into the PR only then (check its audience/access first).

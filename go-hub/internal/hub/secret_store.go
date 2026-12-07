@@ -70,15 +70,21 @@ type SecretReference struct {
 }
 
 type persistedSecretRequest struct {
-	SingleUse        bool   `json:"single_use,omitempty"`
-	Ref              string `json:"ref"`
-	TokenHash        string `json:"token_hash"`
-	OwnerFingerprint string `json:"owner_fingerprint"`
-	Label            string `json:"label"`
-	EnvName          string `json:"env_name"`
-	Status           string `json:"status"`
-	CreatedAt        int64  `json:"created_at"`
-	ExpiresAt        int64  `json:"expires_at"`
+	SingleUse bool `json:"single_use,omitempty"`
+	// Named secrets outlive their input link: once submitted they stay ready
+	// until replaced or forgotten. Scope holds hosts, URLs or app names.
+	Name             string   `json:"name,omitempty"`
+	Scope            []string `json:"scope,omitempty"`
+	Account          string   `json:"account,omitempty"`
+	Remember         bool     `json:"remember,omitempty"`
+	Ref              string   `json:"ref"`
+	TokenHash        string   `json:"token_hash"`
+	OwnerFingerprint string   `json:"owner_fingerprint"`
+	Label            string   `json:"label"`
+	EnvName          string   `json:"env_name"`
+	Status           string   `json:"status"`
+	CreatedAt        int64    `json:"created_at"`
+	ExpiresAt        int64    `json:"expires_at"`
 }
 
 type persistedSecretState struct {
@@ -180,6 +186,10 @@ func (s *SecretStore) CreateRequest(ownerFingerprint, label, envName string, ttl
 }
 
 func (s *SecretStore) createRequest(ownerFingerprint, label, envName string, ttl time.Duration, singleUse bool) (SecretIngressRequest, string, error) {
+	return s.createNamedRequest(ownerFingerprint, label, envName, ttl, singleUse, SecretRequestMeta{})
+}
+
+func (s *SecretStore) createNamedRequest(ownerFingerprint, label, envName string, ttl time.Duration, singleUse bool, meta SecretRequestMeta) (SecretIngressRequest, string, error) {
 	if strings.TrimSpace(ownerFingerprint) == "" {
 		return SecretIngressRequest{}, "", ErrSecretInvalidOwner
 	}
@@ -204,7 +214,11 @@ func (s *SecretStore) createRequest(ownerFingerprint, label, envName string, ttl
 	}
 	now := s.now()
 	persisted := persistedSecretRequest{
-		SingleUse:        singleUse,
+		SingleUse:        singleUse && !meta.Remember,
+		Name:             strings.TrimSpace(meta.Name),
+		Scope:            normalizeSecretScopes(meta.Scope),
+		Account:          strings.TrimSpace(meta.Account),
+		Remember:         meta.Remember,
 		Ref:              ref,
 		TokenHash:        hashSecretToken(rawToken),
 		OwnerFingerprint: ownerFingerprint,
@@ -250,17 +264,23 @@ func (s *SecretStore) ConsumeRequest(rawToken, value string) (SecretReference, e
 	if err := s.writeEncryptedRecord(ref, []byte(value)); err != nil {
 		return SecretReference{}, err
 	}
+	previous, original := s.requests, request
+	if request.Remember {
+		s.requests = retireReplacedSecrets(s.requests, request)
+		request.ExpiresAt = rememberedSecretExpiry
+	}
 	request.Status = "ready"
 	s.requests[ref] = request
 	if err := s.saveStateLocked(); err != nil {
+		s.requests = previous
 		deleteErr := os.Remove(s.recordPath(ref))
 		if deleteErr != nil && !errors.Is(deleteErr, os.ErrNotExist) {
 			return SecretReference{}, fmt.Errorf("persist consumed secret request: %w (cleanup: %v)", err, deleteErr)
 		}
-		request.Status = "pending"
-		s.requests[ref] = request
+		s.requests[ref] = original
 		return SecretReference{}, err
 	}
+	s.removeRetiredRecordsLocked(previous)
 	return secretReferenceFromPersisted(request), nil
 }
 

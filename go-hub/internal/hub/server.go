@@ -1920,6 +1920,7 @@ func (s *Server) Handler() http.Handler {
 	// Canonical OAuth paths are namespaced; root aliases remain for clients
 	// pinned to the pre-contract endpoint names during the migration window.
 	mux.HandleFunc("/oauth/authorize", s.oauthAuthorize)
+	mux.HandleFunc(childOAuthCallbackPrefix, s.childOAuthCallback)
 	mux.HandleFunc("/oauth/token", s.oauthToken)
 	mux.HandleFunc("/mcp", s.mcpEndpoint)
 	mux.HandleFunc(ownerReadPath, s.ownerReadHTTP)
@@ -5502,6 +5503,9 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			return map[string]any{"status": "failed", "error": "offline execution is limited to the authorized local shell_exec", "executed": false}, http.StatusForbidden
 		}
 	}
+	if canonical, err := s.canonicalPublicTarget(target); err == nil {
+		args = withChildOAuthRedirect(canonical, toolName, args, s.origin(r))
+	}
 	if err := authorizeToolAction(r, target, toolName, args); err != nil {
 		var banErr *CodexCallerBanError
 		if errors.As(err, &banErr) {
@@ -5563,6 +5567,14 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	secretValues := []string(nil)
 	if toolName == "shell_exec" {
 		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForRequest(r, target, args)
+		if err != nil {
+			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
+			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
+		}
+		args = resolvedArgs
+		secretValues = resolvedSecrets
+	} else if target != "hub" && target != "control:hub" && containsSecretPlaceholder(args) {
+		resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
 		if err != nil {
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
@@ -6358,7 +6370,7 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		return failure, http.StatusPreconditionRequired
 	}
 	args = withoutInstructionContext(args)
-	if name == "secret_request" || name == "secret_status" {
+	if isSecretHubTool(name) {
 		result := mapValue(s.secretToolForRequest(r, name, args))
 		if firstString(result, "status") == "failed" {
 			return result, http.StatusBadRequest
@@ -6595,7 +6607,11 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 				awaiting++
 			}
 		}
-		return map[string]any{"ok": true, "servers": len(s.agents), "awaiting_approval": awaiting, "relay_jobs": len(s.relayJobs), "shell_jobs": len(s.shellJobs)}, http.StatusOK
+		out := map[string]any{"ok": true, "servers": len(s.agents), "awaiting_approval": awaiting, "relay_jobs": len(s.relayJobs), "shell_jobs": len(s.shellJobs)}
+		if hint := hubLogsHint(os.Getenv); hint != "" {
+			out["logs"] = hint
+		}
+		return out, http.StatusOK
 	case "demo":
 		return map[string]any{
 			"status":        "ok",
@@ -6805,7 +6821,7 @@ func hubTools() []map[string]any {
 		fleetTransferToolDefinition(),
 		fileShareToolDefinition(),
 		exposeToolDefinition(),
-		{"name": "status", "description": "Return Hub status", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "status", "description": "Return Hub status and where its logs are (journal namespace command)", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "settings_schema", "description": "Describe the unified typed Hub settings registry", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_get", "description": "Read persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_set", "description": "Update one or more persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"settings": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"settings"}, "additionalProperties": false}},
@@ -6852,7 +6868,7 @@ func shellTools() []map[string]any {
 // guessing a second routing convention.
 func childMCPToolDefinitions() []map[string]any {
 	return []map[string]any{
-		{"name": "mcp_manage", "description": "Inspect or manage child MCP definitions on this ShellMCP host, including starting an outbound OAuth authorization URL and reading its state. Configuration is persisted by ShellMCP; restart action is explicit.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"action"}, "additionalProperties": false}},
+		{"name": "mcp_manage", "description": "Add, inspect or remove child MCP servers on this host. Add stdio: {action:'upsert', config:{ref, command, args}}. Add remote: {action:'upsert', config:{ref, url}} plus oauth:true for an OAuth server, then {action:'oauth_start', ref} returns authorization_url that a human can open on any device (the callback returns through this Hub); {action:'oauth_state', ref} shows progress. Use the child with mcp_tools {ref} / mcp_call {ref,name,arguments} here or target mcp:shell:<host>:<ref>.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true, "description": "upsert: stdio {ref, command, args?, env?} or remote {ref, url, oauth?:true, headers?}; transport is inferred"}, "redirect_uri": map[string]any{"type": "string"}, "state": map[string]any{"type": "string"}, "code": map[string]any{"type": "string"}, "error": map[string]any{"type": "string"}}, "required": []string{"action"}, "additionalProperties": false}},
 		{"name": "mcp_tools", "description": "Read tools/list for one configured child MCP. Use the ref returned by mcp_manage.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref"}, "additionalProperties": false}},
 		{"name": "mcp_call", "description": "Call a named tool on a child MCP hosted by this node.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object", "additionalProperties": true}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "name"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one owned child MCP connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
@@ -8773,9 +8789,26 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "gptadmin.read gptadmin.exec"
 	}
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}.hint code{color:#fff}input,button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;word-break:break-all}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><p>Scopes: ` + html.EscapeString(scope) + `</p><div class="hint">Эта страница выпускает Bearer JWT для MCP/Custom GPT. Используйте OAuth или готовый Bearer JWT, выпущенный через Hub; credential values никогда не показываются на этой странице.</div><form method="POST" action="/oauth/authorize">` + hidden + `<label>Admin password</label><input type="password" name="password" autofocus required autocomplete="current-password"><button type="submit">Authorize</button></form></main></body></html>`
+	// A signed-in admin (SSO cookie) only confirms: one click, no password.
+	// The POST then needs a token bound to these exact parameters, and the
+	// Lax cookie is not sent on a cross-site POST, so a foreign page cannot
+	// approve a connector on the admin's behalf.
+	credentialField := `<label>Admin password</label><input type="password" name="password" autofocus required autocomplete="current-password">`
+	if s.authenticatedAdminCookie(r) {
+		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(q)) + `"><p class="muted">Signed in as admin: confirm to connect.</p>`
+	}
+	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}.hint code{color:#fff}input,button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;word-break:break-all}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><p>Scopes: ` + html.EscapeString(scope) + `</p><div class="hint">Эта страница выпускает Bearer JWT для MCP/Custom GPT. Используйте OAuth или готовый Bearer JWT, выпущенный через Hub; credential values никогда не показываются на этой странице.</div><form method="POST" action="/oauth/authorize">` + hidden + credentialField + `<button type="submit">Authorize</button></form></main></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(page))
+}
+
+// oauthConsentToken binds a cookie-session consent to one authorize request.
+func (s *Server) oauthConsentToken(form url.Values) string {
+	parts := []string{"oauth-consent"}
+	for _, k := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
+		parts = append(parts, form.Get(k))
+	}
+	return base64.RawURLEncoding.EncodeToString(s.adminSessionMAC(strings.Join(parts, "\x00")))
 }
 
 func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
@@ -8786,7 +8819,8 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
-	if !s.adminPasswordOK(r.Form.Get("password")) {
+	sessionConsent := s.authenticatedAdminCookie(r) && hmac.Equal([]byte(r.Form.Get("consent")), []byte(s.oauthConsentToken(r.Form)))
+	if !sessionConsent && !s.adminPasswordOK(r.Form.Get("password")) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid password", "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "invalid password"})
 		return
@@ -9261,7 +9295,7 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if _, managed := r.Context().Value(connectionContextKey{}).(connectionScope); managed {
-			writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": map[string]any{"code": -32601, "message": "managed child connection supports tools only"}})
+			writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": map[string]any{"code": -32601, "message": "managed child connection supports tools and resources only"}})
 			return
 		}
 		s.serveTaskSubscription(w, r, body, agent.AgentID)
@@ -9604,13 +9638,13 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	method := firstString(body, "method")
 	if _, managed := r.Context().Value(connectionContextKey{}).(connectionScope); managed {
 		switch method {
-		case "initialize", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call":
+		case "initialize", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call", "resources/list", "resources/read":
 		case "ping":
 			releaseAuthAdmission(r)
 			return map[string]any{}, nil, false
 		default:
 			releaseAuthAdmission(r)
-			return nil, map[string]any{"code": -32601, "message": "managed child connection supports tools only"}, false
+			return nil, map[string]any{"code": -32601, "message": "managed child connection supports tools and resources only"}, false
 		}
 	}
 	if method == "initialize" || method == "server/discover" || method == "prompts/list" || method == "prompts/get" {
@@ -9639,7 +9673,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if agent.AgentID != "hub" {
 				instructions = s.startupInstructionsTextForRequest(r)
 			}
-			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
+			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
 		}
 		jobID := s.enqueueRelayWithTraceParentForRequest(r, agent.AgentID, method, params, requestTraceID(r), requestTraceParent(r))
 		result, rpcErr := unwrapMCPUpstream(s.waitRelay(jobID, s.cfg.DefaultTimeout))
@@ -10085,6 +10119,9 @@ func (s *Server) agentResourcesList(r *http.Request, agent Agent) (any, any) {
 	if isVirtualMCPAgent(agent) {
 		return map[string]any{"resources": []any{}}, nil
 	}
+	if isChildMCPAgent(agent) {
+		return s.childMCPResourceRequest(r, agent, "resources/list", nil)
+	}
 	if strings.HasPrefix(agent.AgentID, "shell:") {
 		return map[string]any{"resources": []map[string]any{
 			{"uri": startupInstructionsResourceURI, "name": "GPTAdmin startup instructions", "mimeType": "text/markdown"},
@@ -10112,6 +10149,9 @@ func (s *Server) agentResourceRead(r *http.Request, agent Agent, uri string) (an
 	}
 	if isVirtualMCPAgent(agent) {
 		return nil, map[string]any{"code": -32601, "message": "resources/read is not supported by this virtual MCP"}
+	}
+	if isChildMCPAgent(agent) && !strings.HasPrefix(uri, "gptadmin://") {
+		return s.childMCPResourceRequest(r, agent, "resources/read", map[string]any{"uri": uri})
 	}
 	if strings.HasPrefix(agent.AgentID, "shell:") {
 		if strings.HasPrefix(uri, "gptadmin://task/") {
@@ -10330,15 +10370,22 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		// Legacy compatibility shim; MCP 2026-07-28 itself is stateless.
 		protocol := connectionProtocol(firstString(params, "protocolVersion"))
 		w.Header().Set("MCP-Protocol-Version", protocol)
-		result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}, "serverInfo": map[string]any{"name": "gptadmin-go-hub", "version": BuildVersion}, "instructions": agentMap}
+		result = map[string]any{"protocolVersion": protocol, "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}, "serverInfo": map[string]any{"name": "gptadmin-go-hub", "version": BuildVersion}, "instructions": agentMap}
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case "tools/list":
-		result = mcpCacheableResult(map[string]any{"tools": nativeFacadeTools(r, compactFacadeTools(r, fullDetailRequested(params["detail"])))}, 30000, "private")
+		facade := nativeFacadeTools(r, compactFacadeTools(r, fullDetailRequested(params["detail"])))
+		mounts, _ := s.appMountsForRequest(r)
+		result = mcpCacheableResult(map[string]any{"tools": append(facade, mounts.Tools...)}, 30000, "private")
 	case "tools/call":
 		name := firstString(params, "name")
 		args := mapValue(params["arguments"])
+		if child, mounted := s.rootAppToolTarget(r, name); mounted {
+			// A mounted MCP App tool runs exactly as on its child endpoint.
+			result, rpcErr, _ = s.agentMCPJSONRPC(r, child, body)
+			break
+		}
 		if name == "code_exec" {
 			result = mcpToolResult(map[string]any{"status": "failed", "error": "code_exec was renamed to exec; use search then exec"})
 			break
@@ -10512,11 +10559,27 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			s.auditToolDecision(r, "hub", name, callArgs, "allow", "", map[string]any{}, http.StatusOK)
 		}
 	case "resources/list":
-		result = mcpCacheableResult(s.appsSDKResourcesListForRequest(r), 0, "private")
+		listed := s.appsSDKResourcesListForRequest(r)
+		if mounts, _ := s.appMountsForRequest(r); len(mounts.URIChild) > 0 {
+			listed = cloneMap(listed)
+			resources := append([]any{}, sliceValue(listed["resources"])...)
+			for _, item := range appMountResources(mounts) {
+				resources = append(resources, item)
+			}
+			listed["resources"] = resources
+		}
+		result = mcpCacheableResult(listed, 0, "private")
 	case "resources/read":
 		uri := firstString(params, "uri")
 		if uri == "" {
 			rpcErr = map[string]any{"code": -32602, "message": "resource uri is required"}
+		} else if child, mounted := s.rootAppResourceTarget(r, uri); mounted {
+			result, rpcErr = s.agentResourceRead(r, child, uri)
+			if rpcErr == nil {
+				if m, ok := result.(map[string]any); ok {
+					result = mcpCacheableResult(m, 0, "private")
+				}
+			}
 		} else {
 			payload := s.protocolResourceRead(r, uri)
 			if rpcErr = schemaResourceRPCError(payload); rpcErr == nil {
@@ -10717,6 +10780,8 @@ func mcpDiscoverResult(name, version string) map[string]any {
 			"prompts":   map[string]any{},
 			"extensions": map[string]any{
 				"io.modelcontextprotocol/tasks": map[string]any{},
+				// ui:// views of the Hub and of child MCPs are served unchanged.
+				mcpAppsExtension: map[string]any{},
 			},
 		},
 		"serverInfo": map[string]any{"name": name, "version": version},
@@ -11311,7 +11376,7 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 	if id := virtualMCPToolID(name); id != "" {
 		return map[string]any{"status": "failed", "error": "tool is exposed only by the optional virtual MCP " + id}
 	}
-	if name == "secret_request" || name == "secret_status" {
+	if isSecretHubTool(name) {
 		return s.secretToolForRequest(r, name, args)
 	}
 	if name == "resource_receipt" {

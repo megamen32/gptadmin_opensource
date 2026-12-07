@@ -513,7 +513,7 @@ func (s *legacySSESession) close() error {
 }
 
 func initializeParams() map[string]any {
-	return map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}}
+	return map[string]any{"protocolVersion": protocolVersion, "capabilities": childClientCapabilities(), "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}}
 }
 
 func remoteProtocolVersion(agent supervisor.Agent) string {
@@ -526,7 +526,7 @@ func remoteProtocolVersion(agent supervisor.Agent) string {
 func modernRequestMetadata() map[string]any {
 	return map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    modernProtocolVersion,
-		"io.modelcontextprotocol/clientCapabilities": map[string]any{},
+		"io.modelcontextprotocol/clientCapabilities": childClientCapabilities(),
 		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "shellmcp-go", "version": "1"},
 	}
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ func (s *Server) secretIngress(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		s.secretIngressForm(w)
+		s.secretIngressForm(w, token)
 	case http.MethodPost:
 		contentType := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]))
 		if contentType != "application/x-www-form-urlencoded" && contentType != "multipart/form-data" {
@@ -55,11 +56,14 @@ func (s *Server) secretIngress(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) secretIngressForm(w http.ResponseWriter) {
+func (s *Server) secretIngressForm(w http.ResponseWriter, token string) {
 	page, err := os.ReadFile(filepath.Join(s.cfg.PublicDir, "secret-input", "index.html"))
 	if err != nil {
 		writeSecretIngressMessage(w, http.StatusNotFound, "Secret input page was not found.")
 		return
+	}
+	if meta, ok := s.secretStore.PeekRequestByToken(token); ok {
+		page = withSecretRequestDescription(page, meta)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -76,4 +80,19 @@ func writeSecretIngressMessage(w http.ResponseWriter, status int, message string
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(message + "\n"))
+}
+
+// withSecretRequestDescription tells the human what the value is for: label,
+// sites/apps and account, and whether it will be remembered. All text is escaped.
+func withSecretRequestDescription(page []byte, meta SecretMeta) []byte {
+	const anchor = "</h1>"
+	parts := []string{"<p><strong>" + html.EscapeString(meta.Label) + "</strong>"}
+	if len(meta.Scope) > 0 {
+		parts = append(parts, " · "+html.EscapeString(strings.Join(meta.Scope, ", ")))
+	}
+	if meta.Account != "" {
+		parts = append(parts, " · "+html.EscapeString(meta.Account))
+	}
+	parts = append(parts, "</p>")
+	return []byte(strings.Replace(string(page), anchor, anchor+strings.Join(parts, ""), 1))
 }

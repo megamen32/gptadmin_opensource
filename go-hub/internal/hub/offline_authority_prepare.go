@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -628,7 +629,7 @@ func PrepareStoppedAuthorityWriter(cfg Config, options AuthorityHandoffPrepareOp
 	}
 	for ref, request := range localSecrets.Requests {
 		other, ok := sourceSecrets.Requests[ref]
-		if !ok || request != other || localSecrets.Values[ref] != sourceSecrets.Values[ref] {
+		if !ok || !reflect.DeepEqual(request, other) || localSecrets.Values[ref] != sourceSecrets.Values[ref] {
 			return result, errors.New("target has distinct secret ingress state; explicit preservation required")
 		}
 	}

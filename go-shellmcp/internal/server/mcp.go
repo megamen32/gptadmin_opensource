@@ -250,13 +250,17 @@ func (s *Server) mcpTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "mcp_manage",
-			"description": "Manage child MCP definitions on this selected ShellMCP host. Use list/status/config to inspect; upsert/remove/enable/disable/restart to change or run them. GPTAdmin Hub only routes the call and does not start the child elsewhere. To manage another machine, select that machine's ShellMCP target. A remote URL is reached from this host; no SSH tunnel is implied.",
+			"description": mcpManageDescription,
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state"}},
-					"ref":    map[string]any{"type": []string{"string", "null"}},
-					"config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
+					"action":       map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}},
+					"ref":          map[string]any{"type": []string{"string", "null"}, "description": "Child ref. For upsert it is also used when config.ref is empty."},
+					"config":       mcpManageConfigSchema(),
+					"redirect_uri": map[string]any{"type": "string", "description": "oauth_start only: public HTTPS callback (GPTAdmin Hub fills it in)."},
+					"state":        map[string]any{"type": "string", "description": "oauth_complete only."},
+					"code":         map[string]any{"type": "string", "description": "oauth_complete only."},
+					"error":        map[string]any{"type": "string", "description": "oauth_complete only: provider error, cancels the flow."},
 				},
 				"required":             []string{"action"},
 				"additionalProperties": false,
@@ -536,7 +540,7 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		if !ok {
 			return nil, errors.New("mcp_manage upsert requires config")
 		}
-		data, err := json.Marshal(config)
+		data, err := json.Marshal(upsertConfigForDecode(config))
 		if err != nil {
 			return nil, fmt.Errorf("encode MCP config: %w", err)
 		}
@@ -544,13 +548,38 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		if err := json.Unmarshal(data, &agent); err != nil {
 			return nil, fmt.Errorf("decode MCP config: %w", err)
 		}
+		agent = normalizeUpsertAgent(agent, ref, config)
 		if err := s.supervisor.Upsert(agent); err != nil {
 			return nil, err
 		}
 		if err := s.childMCP.Close(agent.Ref); err != nil {
 			return nil, err
 		}
-		return mcpText("MCP definition saved", map[string]any{"action": action, "ref": agent.Ref}), nil
+		saved := map[string]any{"action": action, "ref": agent.Ref, "transport": agent.Transport, "enabled": agent.Enabled}
+		if agent.OAuth != nil && agent.OAuth.Enabled {
+			saved["next_action"] = map[string]any{"action": "oauth_start", "ref": agent.Ref}
+		} else {
+			saved["next_action"] = map[string]any{"tool": "mcp_tools", "ref": agent.Ref}
+		}
+		return mcpText("MCP definition saved", saved), nil
+	}
+	if action == "oauth_complete" {
+		// The browser landed on a public callback (GPTAdmin Hub), which relays
+		// the one-time state and code here. The state alone selects the flow.
+		if s.oauthManager == nil {
+			return nil, errors.New("outbound OAuth is unavailable")
+		}
+		state, _ := args["state"].(string)
+		if providerError, _ := args["error"].(string); strings.TrimSpace(providerError) != "" {
+			s.oauthManager.Cancel(state)
+			return nil, errors.New("authorization was not completed by the provider")
+		}
+		code, _ := args["code"].(string)
+		completedRef, err := s.oauthManager.CompleteRef(ctx, state, code)
+		if err != nil {
+			return nil, err
+		}
+		return mcpText("MCP OAuth authorization completed", map[string]any{"ref": completedRef, "completed": true}), nil
 	}
 	if ref == "" {
 		return nil, errors.New("mcp_manage requires ref for action " + action)
@@ -573,7 +602,11 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 			}
 			return mcpText("MCP OAuth status", map[string]any{"ref": ref, "oauth": status}), nil
 		}
-		started, startErr := s.oauthManager.Start(ctx, ref, agent.URL, *agent.OAuth)
+		oauthConfig := *agent.OAuth
+		if redirect, _ := args["redirect_uri"].(string); strings.TrimSpace(redirect) != "" {
+			oauthConfig.RedirectURI = strings.TrimSpace(redirect)
+		}
+		started, startErr := s.oauthManager.Start(ctx, ref, agent.URL, oauthConfig)
 		if startErr != nil {
 			return nil, startErr
 		}
@@ -1012,9 +1045,8 @@ func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[
 	if scope != "" {
 		ctx = mcpclient.WithExpectedGeneration(ctx, generation)
 	}
-	if scope == "" {
-		return nil, errors.New("mcp_request requires _connection_scope")
-	}
+	// An unscoped request uses the shared ref-only session, like mcp_tools and
+	// mcp_call do. Public child endpoints read MCP Apps ui:// views this way.
 	agent, err := s.supervisor.Agent(ref)
 	if err != nil {
 		return nil, err

@@ -30,7 +30,7 @@ func TestSecretDiscoveryContract(t *testing.T) {
 		found := false
 		for _, entry := range rows {
 			row := mapValue(entry)
-			if row["target"] == "hub" && row["name"] == "secret_request" && strings.Contains(firstString(row, "call", "description"), `secret_request({label:"Database password"})`) {
+			if row["target"] == "hub" && row["name"] == "secret_request" && strings.Contains(firstString(row, "call", "description"), secretRequestExample) {
 				found = true
 			}
 		}

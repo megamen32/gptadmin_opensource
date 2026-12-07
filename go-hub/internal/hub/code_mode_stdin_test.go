@@ -63,3 +63,35 @@ func TestCodeModeShellValidatesStdinBeforeCallingTool(t *testing.T) {
 		t.Fatalf("invalid input reached agent: %d", host.agent.callCount())
 	}
 }
+
+func TestCodeModeShForwardsRunAsUser(t *testing.T) {
+	host := codeModeQuotedShellHost(t)
+	request := codeModeHostRequest(t, host)
+	body, status := codeModeRun(t, host.server, request, map[string]any{"code": "return await mcp.sh('fixture','echo hi',{run_as_user:'root'});", "timeout_ms": 10000})
+	if status != http.StatusOK {
+		t.Fatalf("mcp.sh with run_as_user failed: %d %#v", status, body)
+	}
+	calls := host.agent.callsFor("shell_exec")
+	if len(calls) != 1 || mapValue(calls[0]["args"])["run_as_user"] != "root" {
+		t.Fatalf("run_as_user not forwarded: %#v", calls)
+	}
+}
+
+func TestExecCallFormRunsOneToolWithoutCode(t *testing.T) {
+	host := codeModeQuotedShellHost(t)
+	request := codeModeHostRequest(t, host)
+	body, status := codeModeRun(t, host.server, request, map[string]any{"call": map[string]any{"target": "shell:fixture", "tool": "shell_exec", "args": map[string]any{"cmd": `printf '%s' "a'b\"c"`}}, "timeout_ms": 10000})
+	if status != http.StatusOK || mapValue(body["result"])["stdout"] != `a'b"c` {
+		t.Fatalf("call form: %d %#v", status, body)
+	}
+}
+
+func TestCodeModeShAcceptsTimeoutMs(t *testing.T) {
+	host := codeModeQuotedShellHost(t)
+	request := codeModeHostRequest(t, host)
+	_, status := codeModeRun(t, host.server, request, map[string]any{"code": "return await mcp.sh('fixture','true',{timeout_ms:90000});", "timeout_ms": 10000})
+	calls := host.agent.callsFor("shell_exec")
+	if status != http.StatusOK || len(calls) != 1 || intFromAny(mapValue(calls[0]["args"])["timeout"]) != 90 {
+		t.Fatalf("timeout_ms not converted: %d %#v", status, calls)
+	}
+}

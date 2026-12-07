@@ -665,14 +665,20 @@ func (m *Manager) tokenRequest(ctx context.Context, endpoint string, values url.
 }
 
 func (m *Manager) Complete(ctx context.Context, state, code string) error {
+	_, err := m.CompleteRef(ctx, state, code)
+	return err
+}
+
+// CompleteRef finishes one pending authorization and names the child it was for.
+func (m *Manager) CompleteRef(ctx context.Context, state, code string) (string, error) {
 	if !validString(state) || len(state) > 256 || !validString(code) || len(code) > maxStringBytes {
-		return errors.New("invalid OAuth callback")
+		return "", errors.New("invalid OAuth callback")
 	}
 	now := time.Now().Unix()
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
 		m.mu.Unlock()
-		return err
+		return "", err
 	}
 	pending, ok := m.state.Pending[state]
 	if !ok || pending.ExpiresAt < now {
@@ -681,18 +687,18 @@ func (m *Manager) Complete(ctx context.Context, state, code string) error {
 			_ = m.saveLocked()
 		}
 		m.mu.Unlock()
-		return errors.New("OAuth callback state is invalid or expired")
+		return "", errors.New("OAuth callback state is invalid or expired")
 	}
 	delete(m.state.Pending, state)
 	if err := m.saveLocked(); err != nil {
 		m.mu.Unlock()
-		return errors.New("OAuth callback state could not be consumed")
+		return "", errors.New("OAuth callback state could not be consumed")
 	}
 	m.mu.Unlock()
 	values := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {pending.RedirectURI}, "client_id": {pending.ClientID}, "code_verifier": {pending.CodeVerifier}, "resource": {pending.Resource}}
 	token, err := m.tokenRequest(ctx, pending.TokenURL, values)
 	if err != nil {
-		return err
+		return "", err
 	}
 	obtained := time.Now().Unix()
 	record := tokenRecord{AccessToken: token.AccessToken, RefreshToken: token.RefreshToken, TokenType: firstNonEmpty(token.TokenType, "Bearer"), ClientID: pending.ClientID, Issuer: pending.Issuer, TokenURL: pending.TokenURL, Resource: pending.Resource, Scope: firstNonEmpty(token.Scope, pending.Scope), ObtainedAt: obtained}
@@ -705,10 +711,10 @@ func (m *Manager) Complete(ctx context.Context, state, code string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := m.loadLocked(); err != nil {
-		return err
+		return "", err
 	}
 	m.state.Tokens[pending.Ref] = record
-	return m.saveLocked()
+	return pending.Ref, m.saveLocked()
 }
 
 // Cancel consumes a pending state after an authorization server returned an

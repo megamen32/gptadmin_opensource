@@ -204,7 +204,13 @@ const instructionReceiptLimit = 4096
 type instructionReceipt struct {
 	DigestHex string    `json:"digest"`
 	Expires   time.Time `json:"expires"`
+	// Delivered is when the full text last went out on a bootstrap reply.
+	Delivered time.Time `json:"delivered,omitempty"`
 }
+
+// Within this window a bootstrap reply (search/discover/schema) to the same
+// credential and profile carries only the version, not the ~4 KB text again.
+const instructionRepeatWindow = 20 * time.Minute
 
 func (s *Server) instructionReceiptPath() string {
 	if s.cfg.ConfigDir == "" {
@@ -284,8 +290,37 @@ func (s *Server) rememberInstructionReceipt(r *http.Request, set InstructionSet)
 		}
 	}
 	digest := instructionSetDigest(set)
-	s.instructionReceipts[key] = instructionReceipt{DigestHex: hex.EncodeToString(digest[:]), Expires: now.Add(instructionReceiptTTL)}
+	s.instructionReceipts[key] = instructionReceipt{DigestHex: hex.EncodeToString(digest[:]), Expires: now.Add(instructionReceiptTTL), Delivered: now}
 	s.persistInstructionReceiptsLocked()
+}
+
+// claimInstructionRepeat reports whether the full text must be sent again
+// (never sent, changed, or older than the repeat window) and, if so, records
+// the delivery now.
+func (s *Server) claimInstructionRepeat(r *http.Request) bool {
+	key := instructionReceiptKey(r)
+	if !s.cfg.InstructionSessionReceipts || key == "" {
+		return true
+	}
+	now := time.Now()
+	s.instructionReceiptMu.Lock()
+	defer s.instructionReceiptMu.Unlock()
+	s.loadInstructionReceiptsLocked()
+	item, ok := s.instructionReceipts[key]
+	if !ok {
+		return true
+	}
+	if needInstructionRepeat(item.Delivered, now) {
+		item.Delivered = now
+		s.instructionReceipts[key] = item
+		s.persistInstructionReceiptsLocked()
+		return true
+	}
+	return false
+}
+
+func needInstructionRepeat(delivered, now time.Time) bool {
+	return delivered.IsZero() || now.Sub(delivered) >= instructionRepeatWindow
 }
 
 func (s *Server) hasInstructionReceipt(r *http.Request) bool {
@@ -488,10 +523,17 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 			}
 		}
 		out["context"] = token
-		out["instructions"] = set.Content
-		out["instructions_status"] = "delivered"
 		out["instruction_version"] = set.Version
-		out["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
+		if fullDetailRequested(args["detail"]) && name != "search" || s.claimInstructionRepeat(r) {
+			out["instructions"] = set.Content
+			out["instructions_status"] = "delivered"
+			out["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
+		} else {
+			// Same text went out minutes ago on this connection: send the
+			// version only. Reread on demand, never on every search.
+			out["instructions_status"] = "unchanged"
+			out["instructions_reread"] = `schema({target:"hub",detail:"full"})`
+		}
 	}
 	if selected {
 		s.bindInstructionContext(ref, token)

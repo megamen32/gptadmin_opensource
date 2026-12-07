@@ -608,12 +608,13 @@ func TestCodeModeIsDiscoverableInHubSchema(t *testing.T) {
 		}
 		definition := mapValue(tool)
 		schema := mapValue(definition["inputSchema"])
-		required := outputRows(schema["required"])
-		if len(required) != 1 || fmt.Sprintf("%v", required[0]) != "code" {
+		// code or call: neither alone is required by the schema; the
+		// runtime refuses a call with neither or both.
+		if required := outputRows(schema["required"]); len(required) != 0 {
 			t.Fatalf("unexpected required fields: %v", required)
 		}
 		properties := mapValue(schema["properties"])
-		for _, field := range []string{"code", "timeout_ms", "max_calls", "max_output_bytes"} {
+		for _, field := range []string{"code", "call", "timeout_ms", "max_calls", "max_output_bytes"} {
 			if properties[field] == nil {
 				t.Fatalf("%s missing from the input schema", field)
 			}

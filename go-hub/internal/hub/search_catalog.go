@@ -130,7 +130,7 @@ func newToolSearchIndex() (*toolSearchIndex, error) {
 			return nil, fmt.Errorf("bound SQLite FTS memory: %w", err)
 		}
 	}
-	if _, err = db.Exec(`CREATE VIRTUAL TABLE tool_search USING fts5(target UNINDEXED, name, title, description, labels, settings, tokenize='unicode61 remove_diacritics 2')`); err != nil {
+	if _, err = db.Exec(`CREATE VIRTUAL TABLE tool_search USING fts5(target UNINDEXED, name, title, description, labels, settings, tokenize='porter unicode61 remove_diacritics 2')`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create SQLite FTS5 tool catalog: %w", err)
 	}
@@ -251,7 +251,8 @@ func (i *toolSearchIndex) replaceLocked(rows []map[string]any) error {
 	}
 	defer stmt.Close()
 	for _, row := range rows {
-		if _, err = stmt.Exec(firstString(row, "target"), firstString(row, "name"), firstString(row, "title"), firstString(row, "description"), firstString(row, "labels"), firstString(row, "settings")); err != nil {
+		labels := strings.TrimSpace(firstString(row, "labels") + " " + schemaSearchTerms(row["inputSchema"]))
+		if _, err = stmt.Exec(firstString(row, "target"), firstString(row, "name"), firstString(row, "title"), firstString(row, "description"), labels, firstString(row, "settings")); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -279,11 +280,56 @@ func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]
 		return nil, nil
 	}
 	hits, err := i.queryMatchLocked(strings.Join(quoted, " AND "), query, targetFilter, limit)
-	if err != nil || len(hits) > 0 || len(quoted) == 1 || !strings.ContainsAny(query, " \t") {
+	if err != nil || len(hits) > 0 || len(quoted) == 1 {
 		return hits, err
 	}
-	// A missing qualifier must not hide every relevant capability.
+	// A missing qualifier ("stdio") must not hide every relevant capability.
+	// BM25 over OR sums per-term weight, so rows matching more terms rank first.
 	return i.queryMatchLocked(strings.Join(quoted, " OR "), query, targetFilter, limit)
+}
+
+// schemaSearchTerms indexes argument names and enum values, so a query for an
+// action ("restart") finds the tool whose action enum offers it. Bounded.
+func schemaSearchTerms(schema any) string {
+	var terms []string
+	size := 0
+	var walk func(v any, depth int)
+	walk = func(v any, depth int) {
+		node := mapValue(v)
+		if node == nil || depth > 3 || size > 2048 {
+			return
+		}
+		for _, text := range stringSlice(node["enum"]) {
+			if len(text) <= 64 {
+				terms = append(terms, text)
+				size += len(text) + 1
+			}
+		}
+		for name, child := range mapValue(node["properties"]) {
+			if strings.HasPrefix(name, "_") {
+				continue
+			}
+			terms = append(terms, name)
+			size += len(name) + 1
+			walk(child, depth+1)
+		}
+		walk(node["items"], depth+1)
+	}
+	walk(schema, 0)
+	sort.Strings(terms)
+	return strings.Join(terms, " ")
+}
+
+// settingsSearchText flattens settings metadata into human words only. Raw
+// JSON would index structural keys ("restart_required", "dangerous") of every
+// setting and make the settings row match almost any query.
+func settingsSearchText(schema map[string]any) string {
+	var parts []string
+	for _, item := range sliceValue(schema["settings"]) {
+		setting := mapValue(item)
+		parts = append(parts, firstString(setting, "key"), firstString(setting, "title"), firstString(setting, "description"))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, limit int) ([]map[string]any, error) {
@@ -292,7 +338,7 @@ func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, li
 	// The bounded catalog is materialized once; every hit retains its exact target.
 	rows, err := i.db.Query(`WITH hits AS MATERIALIZED (
 		SELECT target,name,title,description,settings,
-		bm25(tool_search,0.0,4.0,2.0,1.0,2.5,3.0) AS score,
+		bm25(tool_search,0.0,4.0,2.0,1.0,2.0,0.5) AS score,
 		CASE WHEN lower(name)=lower(?) THEN 0 WHEN lower(title)=lower(?) THEN 1 ELSE 2 END AS exact_rank
 		FROM tool_search WHERE tool_search MATCH ? AND (?='' OR target=?)
 	), diverse AS (
@@ -315,10 +361,7 @@ func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, li
 		}
 		item := map[string]any{"target": target, "name": name, "title": title, "description": description, "score": score}
 		if settings != "" {
-			var metadata any
-			if json.Unmarshal([]byte(settings), &metadata) == nil {
-				item["settingSchema"] = metadata
-			}
+			item["settings_hint"] = "read keys and values with settings_get"
 		}
 		out = append(out, item)
 	}
@@ -423,7 +466,7 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 			}
 			seen[key] = true
 			definitions[key] = tool
-			row := map[string]any{"target": target, "name": name, "title": firstString(tool, "title"), "description": firstString(tool, "description"), "labels": labels, "settings": settings}
+			row := map[string]any{"target": target, "name": name, "title": firstString(tool, "title"), "description": firstString(tool, "description"), "labels": labels, "settings": settings, "inputSchema": tool["inputSchema"]}
 			if rule, ok := profileToolRule(r, target, name); ok {
 				row["read_only_rule"] = rule.ReadOnly
 				if len(rule.Actions) > 0 {
@@ -491,7 +534,9 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 	// Settings are indexed as read-only schema metadata, never current values.
 	if targetFilter == "" || targetFilter == "control:hub" || targetFilter == "hub" {
 		encoded, _ := json.Marshal(hubSettingsSchema())
-		rows = append(rows, map[string]any{"target": "control:hub", "name": "settings", "title": "Hub settings", "description": "Typed Hub settings schema", "labels": "control configuration persisted settings restart requirements", "settings": string(encoded)})
+		var schema map[string]any
+		_ = json.Unmarshal(encoded, &schema)
+		rows = append(rows, map[string]any{"target": "control:hub", "name": "settings", "title": "Hub settings", "description": "Typed Hub settings schema", "labels": "control configuration persisted settings", "settings": settingsSearchText(schema)})
 	}
 	if len(rows) > toolSearchCatalogRowLimit {
 		return map[string]any{"status": "failed", "error": "search catalog exceeds its bounded row budget"}

@@ -290,6 +290,7 @@ type Server struct {
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
 	queuePollCount        atomic.Int64
+	queueLoopBeat         atomic.Int64 // unix seconds of the last queue loop progress
 	queuePollErrors       atomic.Int64
 	queuePollLatencyMS    atomic.Int64
 	outboxRetryFailures   atomic.Int64
@@ -554,7 +555,12 @@ func (s *Server) ListenAndServeContext(ctx context.Context) error {
 	go func() { defer close(outboxDone); s.outboxLoop(outboxCtx) }()
 	defer func() { cancelOutbox(); <-outboxDone }()
 	if !s.needsLocalListener() {
+		s.queueLoopBeat.Store(time.Now().Unix())
 		go s.queueLoop(ctx)
+		go s.queueWatchdog(ctx, func() {
+			log.Printf("queue watchdog: no queue poll progress for %s; exiting so the service manager restarts ShellMCP", queueStallLimit)
+			os.Exit(75)
+		})
 	}
 	s.startUpdateLoop(ctx)
 	if s.cfg.QueueEnabled {
@@ -1340,6 +1346,7 @@ func (s *Server) queueLoop(ctx context.Context) {
 			continue
 		}
 		pollStarted := time.Now()
+		s.queueLoopBeat.Store(pollStarted.Unix())
 		q, ok, err := s.hub.PollQueue(ctx, s.newBeat(), s.queueTimeout())
 		s.queuePollCount.Add(1)
 		s.queuePollLatencyMS.Store(time.Since(pollStarted).Milliseconds())

@@ -4,6 +4,7 @@ package hub
 // second job queue. A start still traverses ordinary dispatch authorization,
 // approval, schema validation, audit, idempotency and drain controls.
 import (
+	"encoding/json"
 	"github.com/fastschema/qjs"
 	"net/http"
 	"time"
@@ -108,14 +109,14 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	}
 	if action == "get" {
 		b.recordToolCall("hub", "tasks/get", firstString(task, "status"))
-		return b.jsonValue(this, task), nil
+		return b.jsonValue(this, scriptTaskView(task)), nil
 	}
 	if action == "result" {
 		if firstString(task, "status") != "completed" {
 			return nil, b.fail("task_not_completed", "task result is available only after successful completion", map[string]any{"taskId": id, "status": task["status"]})
 		}
 		b.recordToolCall("hub", "tasks/result", "completed")
-		return b.jsonValue(this, task["result"]), nil
+		return b.jsonValue(this, scriptTaskView(task)["result"]), nil
 	}
 	if action == "cancel" || action == "update" {
 		// Reuse native mutation logic only after the native receipt authorization
@@ -138,9 +139,11 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	millis := 30000
 	if raw, ok := args["timeout_ms"]; ok {
 		millis = intFromAny(raw)
-		if millis < 0 || millis > 55000 {
-			return nil, b.fail("invalid_arguments", "task wait timeout_ms must be 0..55000", nil)
+		if millis < 0 {
+			return nil, b.fail("invalid_arguments", "task wait timeout_ms must be >= 0", nil)
 		}
+		// Larger waits are clamped to what is left of this run (below),
+		// not refused: exec allows 60 s, so wait(id,{timeout_ms:60000}) works.
 	}
 	budget := time.Duration(millis) * time.Millisecond
 	if cap := remaining - 100*time.Millisecond; budget > cap {
@@ -169,5 +172,37 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		}
 	}
 	b.recordToolCall("hub", "tasks/get", firstString(task, "status"))
-	return b.jsonValue(this, task), nil
+	return b.jsonValue(this, scriptTaskView(task)), nil
+}
+
+// scriptTaskView gives a script the same value mcp.call would have returned
+// for the task's tool, instead of the MCP CallToolResult whose text content
+// repeats the whole Hub envelope as JSON (the same bytes 2-3 times).
+func scriptTaskView(task map[string]any) map[string]any {
+	result := mapValue(task["result"])
+	envelope := mapValue(result["structuredContent"])
+	if _, wrapped := envelope["response"]; !wrapped {
+		return task
+	}
+	progress := mapValue(mapValue(task["_meta"])["io.gptadmin/taskProgress"])
+	out := cloneMap(task)
+	value := codeModeUsableValueForTool(envelope, firstString(progress, "target"), firstString(progress, "tool", "method"))
+	out["result"] = value
+	if failed := mapValue(value); truthyAny(failed["isError"]) {
+		// The shell transport completed, the child tool did not.
+		out["ok"] = false
+		out["error"] = childErrorText(failed)
+	}
+	return out
+}
+
+func childErrorText(value map[string]any) string {
+	if text := firstString(value, "message", "error", "detail", "code"); text != "" {
+		return text
+	}
+	if text, ok := soleTextContent(value["content"]); ok {
+		return text
+	}
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
 }

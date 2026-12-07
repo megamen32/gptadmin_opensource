@@ -4,6 +4,7 @@ package hub
 // catalog and call tools through the ordinary authorized dispatch path.
 
 import (
+	"encoding/json"
 	"net/http"
 )
 
@@ -18,6 +19,17 @@ func codeModeInputSchema() map[string]any {
 				"minLength":   1,
 				"maxLength":   codeModeMaxCodeBytes,
 				"description": "JavaScript: search({query,limit}).items; mcp.inspect(target,tool) for one exact inputSchema; await tools[target].tool(args) or call(target,tool,args). Arguments are validated before dispatch. Batch calls and return only needed fields. mcp.shell('shell:<host>',argv,{stdin:text}) avoids shell quoting; mcp.files provides bounded file operations. mcp.text.hex(s)/hexify(v) return [0-9a-f] hex so CSI-like byte runs in shell output or file text survive client-side output filters byte-exact; decode locally. Long work: await mcp.tasks.start(target,tool,args), then get/wait/cancel/update the returned taskId; never resubmit to poll. mcp.schema remains compatible. All calls retain caller permissions. No direct filesystem, environment, processes, network or timers.",
+			},
+			"call": map[string]any{
+				"type":        "object",
+				"description": "Single tool call without writing code: {target, tool, args} with args as a plain JSON object (no quoting or escaping). Same as code \"return await mcp.call(target, tool, args)\". Use code to batch or filter several calls.",
+				"properties": map[string]any{
+					"target": map[string]any{"type": "string"},
+					"tool":   map[string]any{"type": "string"},
+					"args":   map[string]any{"type": "object", "additionalProperties": true},
+				},
+				"required":             []string{"target", "tool"},
+				"additionalProperties": false,
 			},
 			"query":                   map[string]any{"type": "string", "description": "Rank chunks of an oversized result using these search terms (defaults to context)."},
 			"context":                 map[string]any{"type": "string", "description": "Instruction context returned by search when required."},
@@ -39,7 +51,7 @@ func codeModeInputSchema() map[string]any {
 				"description": "Maximum combined serialized size of the returned value and console.log entries.",
 			},
 		},
-		"required":             []string{"code"},
+		"description":          "Pass code (JavaScript) or call ({target, tool, args}), not both.",
 		"additionalProperties": false,
 	}
 }
@@ -107,9 +119,9 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 			return codeModeFailed("forbidden", err.Error(), 0), http.StatusForbidden
 		}
 	}
-	code := firstString(args, "code")
-	if code == "" {
-		return codeModeFailed("invalid_arguments", "code is required", 0), http.StatusBadRequest
+	code, codeErr := codeModeSource(args)
+	if codeErr != "" {
+		return codeModeFailed("invalid_arguments", codeErr, 0), http.StatusBadRequest
 	}
 	verbose, hasVerbose := args["verbose"].(bool)
 	if _, present := args["verbose"]; present && !hasVerbose {
@@ -228,4 +240,42 @@ func codeModeStatusFor(code string) int {
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+// codeModeSource returns the script to run: the caller's code, or a one-call
+// script built from call:{target,tool,args}. The JSON literal is a valid JS
+// expression, so the caller never quotes or escapes anything.
+func codeModeSource(args map[string]any) (string, string) {
+	code := firstString(args, "code")
+	raw, hasCall := args["call"]
+	if !hasCall || raw == nil {
+		if code == "" {
+			return "", "code or call is required"
+		}
+		return code, ""
+	}
+	if code != "" {
+		return "", "pass either code or call, not both"
+	}
+	call := mapValue(raw)
+	if text, isText := raw.(string); isText {
+		// A client with a stale tool schema may send the object as JSON text.
+		_ = json.Unmarshal([]byte(text), &call)
+	}
+	target, tool := firstString(call, "target"), firstString(call, "tool")
+	if target == "" || tool == "" {
+		return "", "call needs target and tool"
+	}
+	callArgs := call["args"]
+	if callArgs == nil {
+		callArgs = map[string]any{}
+	}
+	if _, ok := callArgs.(map[string]any); !ok {
+		return "", "call.args must be an object"
+	}
+	encoded, err := json.Marshal([]any{target, tool, callArgs})
+	if err != nil {
+		return "", "call cannot be encoded"
+	}
+	return "const [t,n,a]=" + string(encoded) + "; return await mcp.call(t,n,a);", ""
 }

@@ -48,7 +48,10 @@ const shellCommand = (target, command, options={}) => {
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('shell options must be an object');
   const spec = command !== null && typeof command === 'object' && !Array.isArray(command) ? command : {};
   const opts = {...spec,...options};
-  for (const key of Object.keys(opts)) if (!['argv','cmd','stdin','cwd','timeout','full'].includes(key)) throw new TypeError('unknown shell option: ' + key);
+  // timeout is seconds (ShellMCP); timeout_s/timeout_ms are explicit aliases.
+  if (opts.timeout_s !== undefined) { opts.timeout = opts.timeout_s; delete opts.timeout_s; }
+  if (opts.timeout_ms !== undefined) { opts.timeout = Math.max(1, Math.ceil(Number(opts.timeout_ms)/1000)); delete opts.timeout_ms; }
+  for (const key of Object.keys(opts)) if (!['argv','cmd','stdin','cwd','timeout','full','run_as_user'].includes(key)) throw new TypeError('unknown shell option: ' + key);
   const argv = Array.isArray(command) ? command : opts.argv;
   if ((argv !== undefined && opts.cmd !== undefined) || (typeof command === 'string' && (opts.argv !== undefined || opts.cmd !== undefined)) || (Array.isArray(command) && opts.argv !== undefined)) throw new TypeError('shell accepts exactly one of argv or cmd');
   let args;
@@ -76,6 +79,10 @@ const shellCommand = (target, command, options={}) => {
   }
   if (opts.cwd !== undefined) args.cwd=opts.cwd;
   if (opts.timeout !== undefined) args.timeout=opts.timeout;
+  if (opts.run_as_user !== undefined) {
+    if (typeof opts.run_as_user !== 'string' || !/^[a-z_][a-z0-9_.-]{0,31}$/i.test(opts.run_as_user)) throw new TypeError('shell run_as_user must be a user name');
+    args.run_as_user=opts.run_as_user;
+  }
   return call({target,tool:'shell_exec',args,__shell:true}).then((result)=>{
     if (result.status === 'running' && result.wait) return result;
     const code=result.returncode ?? result.exit_code ?? null;
@@ -1180,6 +1187,13 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	} else if callArgs := mapValue(args["arguments"]); callArgs != nil {
 		resolvedArgs = callArgs
 	}
+	if asTask {
+		// control:<host> mcp_call cannot be a durable task, but the same child
+		// is addressable as mcp:shell:<host>:<ref>. Route there instead of failing.
+		if childTarget, childTool, childArgs, ok := childTaskRoute(target, tool, resolvedArgs); ok {
+			target, tool, resolvedArgs = childTarget, childTool, childArgs
+		}
+	}
 	inputSchema, prepared := b.preparedSchema(target, tool)
 	if !prepared {
 		inputSchema, prepared = b.server.builtInInputSchemaForTarget(target, tool)
@@ -1200,7 +1214,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 			return nil, b.fail("forbidden", "read-only execution cannot start durable tasks", nil)
 		}
 		if indexResult || !(strings.HasPrefix(target, "shell:") || strings.HasPrefix(target, "mcp:")) {
-			return nil, b.fail("invalid_arguments", "tasks.start requires an executor or child MCP target and cannot index an unfinished result", nil)
+			return nil, b.fail("invalid_arguments", "tasks.start needs a shell:<host> or mcp:shell:<host>:<child> target (discover gives the child ref) and cannot index an unfinished result", nil)
 		}
 	}
 	// Forward the optional schema-contract metadata so a strict caller can pass
@@ -1380,14 +1394,26 @@ func codeModeUsableValueForTool(response map[string]any, target, tool string) an
 						structured = mapValue(business["structuredContent"])
 					}
 				}
+				// control:<host> mcp_call returns {ref,name,result:<child MCP
+				// response>}: unwrap it the same way mcp:shell:<host>:<child>
+				// already is, so every child call yields the child's own value.
+				if tool == "mcp_call" && firstString(structured, "name") != "" && firstString(structured, "ref") != "" {
+					if child := mapValue(structured["result"]); len(child) > 0 {
+						business = child
+						structured = mapValue(child["structuredContent"])
+					}
+				}
 				// ShellMCP's command envelope is stable and identifiable. Unwrap
 				// that known transport shape so short scripts can use r.stdout.
 				if target != "" && strings.HasPrefix(target, "shell:") && tool == "shell_exec" {
+					if _, has := business["stdout"]; has && len(structured) == 0 {
+						return withShellExitFields(business)
+					}
 					for depth := 0; depth < 4; depth++ {
 						current := mapValue(structured["result"])
 						if len(current) == 0 {
 							if _, has := structured["stdout"]; has {
-								return structured
+								return withShellExitFields(structured)
 							}
 							break
 						}
@@ -1397,18 +1423,34 @@ func codeModeUsableValueForTool(response map[string]any, target, tool string) an
 						}
 					}
 					if _, has := structured["stdout"]; has {
-						return structured
+						return withShellExitFields(structured)
 					}
 				}
 				// For child and ordinary MCP tools, prefer structured business
 				// data while preserving content alongside it. Do not unwrap an
 				// arbitrary tool's `result` property.
 				if len(structured) > 0 {
-					if content, exists := business["content"]; exists {
+					if content, exists := business["content"]; exists && !contentDuplicatesStructured(content) {
 						structured = cloneMap(structured)
 						structured["content"] = content
 					}
+					if truthyAny(business["isError"]) {
+						// Keep the child's failure visible after unwrapping.
+						structured = cloneMap(structured)
+						structured["isError"] = true
+					}
 					return structured
+				}
+				if text, ok := soleTextContent(business["content"]); ok && len(business) <= 2 && !truthyAny(business["isError"]) {
+					// A text-only child reply: give the script the text (or its
+					// parsed JSON) instead of an MCP content envelope.
+					var parsed any
+					if json.Unmarshal([]byte(text), &parsed) == nil {
+						if obj, isObj := parsed.(map[string]any); isObj {
+							return obj
+						}
+					}
+					return map[string]any{"text": text}
 				}
 				return business
 			}
@@ -1417,6 +1459,92 @@ func codeModeUsableValueForTool(response map[string]any, target, tool string) an
 	value := cloneMap(response)
 	delete(value, "server_id")
 	return value
+}
+
+// slowChildCallHint: a long control:<host> mcp_call ends as a gateway or
+// timeout failure with no receipt. Name the call shape that does survive it.
+func slowChildCallHint(target, tool, terminal string, status int, detail string) string {
+	if terminal == "completed" || tool != "mcp_call" || !strings.HasPrefix(target, "control:") {
+		return ""
+	}
+	low := strings.ToLower(detail)
+	if status != http.StatusBadGateway && status != http.StatusGatewayTimeout && !strings.Contains(low, "bad gateway") && !strings.Contains(low, "timeout") && !strings.Contains(low, "deadline") {
+		return ""
+	}
+	return "For calls longer than ~30 s use mcp.tasks.start(target, 'mcp_call', {ref,name,arguments}) (routed to mcp:shell:<host>:<ref>) and then mcp.tasks.wait(taskId)."
+}
+
+// childTaskRoute maps control:<host> mcp_call {ref,name,arguments} to the
+// equivalent direct child call. Only plain calls are rewritten: connection
+// scope/instance arguments keep the original control path.
+func childTaskRoute(target, tool string, args map[string]any) (string, string, map[string]any, bool) {
+	host, isControl := strings.CutPrefix(target, "control:")
+	if !isControl || host == "" || host == "hub" || tool != "mcp_call" {
+		return "", "", nil, false
+	}
+	for key := range args {
+		if key != "ref" && key != "name" && key != "arguments" {
+			return "", "", nil, false
+		}
+	}
+	ref, name := firstString(args, "ref"), firstString(args, "name")
+	if ref == "" || name == "" || strings.Contains(ref, ":") {
+		return "", "", nil, false
+	}
+	childArgs := mapValue(args["arguments"])
+	if childArgs == nil {
+		childArgs = map[string]any{}
+	}
+	return "mcp:shell:" + host + ":" + ref, name, childArgs, true
+}
+
+// withShellExitFields gives mcp.call(shell_exec) the same ok/exit_code fields
+// that mcp.sh and mcp.shell return, keeping returncode for old scripts.
+func withShellExitFields(result map[string]any) map[string]any {
+	out := cloneMap(result)
+	code, has := out["returncode"]
+	if !has {
+		code, has = out["exit_code"]
+	}
+	if has && code != nil {
+		out["exit_code"] = code
+		out["ok"] = intFromAny(code) == 0
+	}
+	return out
+}
+
+func soleTextContent(content any) (string, bool) {
+	items := sliceValue(content)
+	if len(items) != 1 {
+		return "", false
+	}
+	item := mapValue(items[0])
+	if firstString(item, "type") != "text" {
+		return "", false
+	}
+	text, ok := item["text"].(string)
+	return text, ok
+}
+
+// contentDuplicatesStructured: MCP servers usually mirror structuredContent
+// as JSON text (or send a short label). Either way it is noise beside the
+// structured value and doubles the tokens a script returns.
+func contentDuplicatesStructured(content any) bool {
+	items := sliceValue(content)
+	if len(items) == 0 {
+		return true
+	}
+	for _, raw := range items {
+		item := mapValue(raw)
+		if firstString(item, "type") != "text" {
+			return false
+		}
+		text := strings.TrimSpace(firstString(item, "text"))
+		if len(text) > 120 && !json.Valid([]byte(text)) {
+			return false
+		}
+	}
+	return true
 }
 
 func codeModeOperationReceipt(response map[string]any, target, tool string, payload map[string]any) map[string]any {
@@ -1539,6 +1667,9 @@ func codeModeCallPayload(response map[string]any, status int, target, tool strin
 	}
 	if detail != "" {
 		payload["detail"] = detail
+	}
+	if hint := slowChildCallHint(target, tool, terminal, status, detail); hint != "" {
+		payload["next_action"] = hint
 	}
 	if failure := mapValue(response["error"]); len(failure) > 0 && terminal != "completed" {
 		if firstString(failure, "code") == "invalid_arguments" || firstString(failure, "code") == "invalid_tool_schema" {
