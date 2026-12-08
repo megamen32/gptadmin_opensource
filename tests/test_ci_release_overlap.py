@@ -70,7 +70,7 @@ def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
              for os in group["strategy"]["matrix"]["os"]
              for shard in group["strategy"]["matrix"]["shard"]]
     assert len(cases) == 8
-    assert set(cases) == {(os, shard) for os in ("ubuntu-latest", "macos-latest") for shard in range(4)}
+    assert set(cases) == {(os, shard) for os in ("ubuntu-latest", "macos-26-intel") for shard in range(4)}
     job = groups[0]
     profile = {key: value for key, value in job.items() if key not in {"needs", "strategy"}}
     for group in groups:
