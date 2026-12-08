@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -75,4 +76,29 @@ func TestHandoverStatusToolDescriptionExplainsScope(t *testing.T) {
 		return
 	}
 	t.Fatal("handover_status tool missing")
+}
+
+func TestDiagnoseHubOrderedProbesConfiguredListener(t *testing.T) {
+	probe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Errorf("unexpected probe path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"mesh_mode":"ordered","role":"writer","node_id":"test-local","writer_id":"test-local"}`))
+	}))
+	defer probe.Close()
+	s := New(Config{ConfigDir: t.TempDir()})
+	defer s.Close()
+	s.cfg.MeshMode = "ordered"
+	s.cfg.Addr = strings.TrimPrefix(probe.URL, "http://")
+	got := s.diagnoseHub()["health"].(map[string]any)
+	local, ok := got["local"].(map[string]any)
+	if !ok || local["ok"] != true || local["role"] != "writer" || local["origin"] != probe.URL {
+		t.Fatalf("diagnose must describe the actual ordered listener, not a legacy port: %#v", got)
+	}
+	if _, exists := got["standby"]; exists {
+		t.Fatalf("must not label an unrelated local port as a mesh standby: %#v", got)
+	}
 }

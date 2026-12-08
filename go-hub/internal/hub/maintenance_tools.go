@@ -3,6 +3,8 @@ package hub
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -74,10 +76,42 @@ func localHealth(url string) map[string]any {
 	c := http.Client{Timeout: 2 * time.Second}
 	resp, err := c.Get(strings.TrimRight(url, "/") + "/healthz")
 	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}
+		return map[string]any{"ok": false, "error": err.Error(), "origin": url}
 	}
 	defer resp.Body.Close()
-	return map[string]any{"ok": resp.StatusCode >= 200 && resp.StatusCode < 300, "status": resp.StatusCode}
+	result := map[string]any{"ok": resp.StatusCode >= 200 && resp.StatusCode < 300, "status": resp.StatusCode, "origin": url}
+	var payload map[string]any
+	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload) == nil {
+		for _, key := range []string{"role", "node_id", "writer_id", "mesh_mode", "ordered"} {
+			if value, ok := payload[key]; ok {
+				result[key] = value
+			}
+		}
+		if payload["ok"] == false {
+			result["ok"] = false
+		}
+	}
+	return result
+}
+
+// The ordered mesh has one local listener per node, not a local primary/
+// standby pair. Probe the configured listener and preserve its actual role;
+// fixed legacy ports can belong to a different process or no process at all.
+func (s *Server) diagnosticHealth() map[string]any {
+	if s.cfg.MeshMode != "ordered" {
+		return map[string]any{"primary": localHealth("http://127.0.0.1:9001"), "standby": localHealth("http://127.0.0.1:19001")}
+	}
+	host, port, err := net.SplitHostPort(s.cfg.Addr)
+	if err != nil || port == "" {
+		return map[string]any{"mode": "ordered", "local": map[string]any{"ok": false, "error": "invalid configured Hub listener"}}
+	}
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return map[string]any{"mode": "ordered", "local": localHealth("http://" + net.JoinHostPort(host, port))}
 }
 
 func (s *Server) startHubHandover(actor string) (map[string]any, int) {
@@ -218,7 +252,7 @@ func (s *Server) diagnoseHub() map[string]any {
 	return map[string]any{
 		"ok":                  true,
 		"build":               map[string]any{"version": BuildVersion, "git_commit": GitCommit},
-		"health":              map[string]any{"primary": localHealth("http://127.0.0.1:9001"), "standby": localHealth("http://127.0.0.1:19001")},
+		"health":              s.diagnosticHealth(),
 		"handover":            readHubHandoverState(),
 		"agents":              map[string]any{"total": lenFromCounts(statuses), "by_status": statuses, "by_kind": kinds},
 		"jobs":                map[string]any{"running_or_queued": runningJobs, "failed_retained": failedJobs, "oldest_running_created_at": oldestRunning},

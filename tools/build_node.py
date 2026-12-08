@@ -185,11 +185,11 @@ def ordered_tools(stage: Path) -> dict[str, Path]:
     if not archive:
         archive = stage / 'ordered-tools.tar.gz'
         url = ('https://github.com/megamen32/mesh-core/releases/download/'
-               'v0.1.0-036c9d22fbff/mesh-core-meshd-linux-x86_64.tar.gz')
+               'v0.1.0-7f3473eb62c2/mesh-core-meshd-linux-x86_64.tar.gz')
         with urllib.request.urlopen(url, timeout=120) as source, archive.open('xb') as output:
             shutil.copyfileobj(source, output)
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        if digest != '12ea7cdaa2aa095e6019e70d28c659a8fe9045ea0a19d5e8d9a23dcc943ab8b5':
+        if digest != 'fa90040a7ea8a6f5e071b8725afd0d6763ff2d071ac908ef85499e182226ca1c':
             raise RuntimeError('ordered tools release archive checksum mismatch')
     files = {}
     with tarfile.open(archive, 'r:gz') as package:

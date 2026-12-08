@@ -70,7 +70,22 @@ func TestExposePrivateLoginFlowAndRevoke(t *testing.T) {
 	if !strings.HasPrefix(aw.Header().Get("Location"), "/admin/login?next=") {
 		t.Fatalf("hub did not demand login: %v", aw.Header())
 	}
-	auth.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: s.signAdminSession(time.Now().Add(time.Hour))})
+	// Exercise the real password form rather than minting an admin cookie in
+	// the test. The next parameter must survive both the form and the POST.
+	loginURL, err := url.Parse("https://hub.test" + aw.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"password": {"fixture"}, "next": {loginURL.Query().Get("next")}}
+	post := httptest.NewRequest(http.MethodPost, "https://hub.test/admin/login", strings.NewReader(form.Encode()))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	pw := httptest.NewRecorder()
+	s.adminLogin(pw, post)
+	adminCookies := pw.Result().Cookies()
+	if pw.Code != http.StatusFound || pw.Header().Get("Location") != auth.URL.RequestURI() || len(adminCookies) != 1 || adminCookies[0].Name != adminSessionCookieName {
+		t.Fatalf("admin login did not preserve exposure continuation: status=%d location=%q", pw.Code, pw.Header().Get("Location"))
+	}
+	auth.AddCookie(adminCookies[0])
 	aw = httptest.NewRecorder()
 	s.exposeAuthHTTP(aw, auth)
 	login := aw.Header().Get("Location")
