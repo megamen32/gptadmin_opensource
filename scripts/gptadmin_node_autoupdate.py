@@ -19,7 +19,11 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
-API = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=100'
+RELEASE_PAGE_SIZE = 20
+MAX_RELEASE_PAGES = 5
+MAX_RELEASE_PAGE_BYTES = 2 * 1024**2
+MAX_RELEASE_INDEX_BYTES = MAX_RELEASE_PAGES * MAX_RELEASE_PAGE_BYTES
+API = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=' + str(RELEASE_PAGE_SIZE)
 ATOM = 'https://github.com/' + REPOSITORY + '/releases.atom'
 GIT_REPOSITORY = 'https://github.com/' + REPOSITORY + '.git'
 MANAGER = Path('/usr/local/lib/gptadmin/gptadmin_node_manage.py')
@@ -270,8 +274,8 @@ def source_from_public_mirror(mirror_commit, prefix, deadline):
     return _validate_public_mirror_message(header, mirror_commit, prefix)
 
 
-def latest_public_tag_from_refs(deadline):
-    """Fallback to immutable Node tag refs when GitHub's Atom feed omits Node entries."""
+def _latest_public_tag_ref_metadata(deadline):
+    """Resolve the newest immutable Node tag without downloading its source."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise RuntimeError('Node automatic update deadline')
@@ -314,6 +318,12 @@ def latest_public_tag_from_refs(deadline):
         mirror = entry.get('peeled', entry['base'])
         candidates.append((entry['version'], tag, entry['prefix'], mirror))
     version, tag, prefix, mirror = max(candidates, key=lambda row: (row[0], row[1]))
+    return tag, prefix, mirror, version
+
+
+def latest_public_tag_from_refs(deadline):
+    """Fallback to immutable Node tag refs when GitHub's Atom feed omits Node entries."""
+    tag, prefix, mirror, version = _latest_public_tag_ref_metadata(deadline)
     return tag, source_from_public_mirror(mirror, prefix, deadline), version
 
 
@@ -345,6 +355,11 @@ def latest_public_tag(deadline):
     if len(entries) > MAX_PUBLIC_NODE_RELEASES:
         raise ValueError('public Node release feed contains no bounded Node releases')
     version, _, tag, prefix = max(entries, key=lambda row: (row[0], row[1]))
+    # A cached Atom feed can still contain Node entries after a newer tag is
+    # published. Prefer newer immutable refs, with the same provenance checks.
+    ref_tag, ref_prefix, ref_mirror, ref_version = _latest_public_tag_ref_metadata(deadline)
+    if ref_version > version:
+        return ref_tag, source_from_public_mirror(ref_mirror, ref_prefix, deadline), ref_version
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise RuntimeError('Node automatic update deadline')
@@ -424,12 +439,29 @@ def refresh_installed_helpers(verified_root):
 
 
 def get_release_index(deadline):
-    # A broken chunked response is not a valid index. Retry the entire read
-    # once within the original deadline; never use a partial response.
-    try:
-        return get(API, 2 * 1024**2, deadline)
-    except http.client.IncompleteRead:
-        return get(API, 2 * 1024**2, deadline)
+    # Keep the existing 100-release selection window without requiring all of
+    # its asset metadata to fit in one response. Every read shares the original
+    # deadline; malformed or incomplete later pages never yield a partial index.
+    releases = []
+    total_bytes = 0
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        url = API + '&page=' + str(page)
+        try:
+            raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
+        except http.client.IncompleteRead:
+            # Retry only this page, once, within the same overall deadline.
+            raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
+        total_bytes += len(raw)
+        if total_bytes > MAX_RELEASE_INDEX_BYTES:
+            raise ValueError('public Node release index exceeds byte budget')
+        entries = json.loads(raw)
+        if (not isinstance(entries, list) or len(entries) > RELEASE_PAGE_SIZE
+                or any(not isinstance(entry, dict) for entry in entries)):
+            raise ValueError('invalid public Node release index page')
+        releases.extend(entries)
+        if len(entries) < RELEASE_PAGE_SIZE:
+            break
+    return json.dumps(releases, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
 def release_from_immutable_tag(tag, source, version, arch, deadline):

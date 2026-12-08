@@ -247,6 +247,10 @@ func (s *stdioClient) status(ref string) RuntimeStatus {
 func (c *Client) CloseAll() {
 	c.closePartitions("", "")
 	c.mu.Lock()
+	// Retired sessions can still have queued callers holding their old generation.
+	for ref := range c.generations {
+		c.generations[ref]++
+	}
 	sessions := make([]*stdioClient, 0, len(c.stdio))
 	for _, session := range c.stdio {
 		sessions = append(sessions, session)
@@ -256,8 +260,7 @@ func (c *Client) CloseAll() {
 		remotes = append(remotes, session)
 	}
 	starting := make([]*startingSession, 0, len(c.starting))
-	for ref, session := range c.starting {
-		c.generations[ref]++
+	for _, session := range c.starting {
 		starting = append(starting, session)
 	}
 	c.stdio = make(map[string]*stdioClient)
@@ -339,17 +342,37 @@ func (c *Client) session(ctx context.Context, agent supervisor.Agent, method str
 }
 
 func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, method string, params any) (map[string]any, error) {
-	session, err := c.getStdio(ctx, agent)
-	if err != nil {
-		return nil, err
+	// A queued call may recover a failed pipe, but cannot outlive an explicit Close.
+	generation := c.rememberStdioGeneration(agent.Ref)
+	var session *stdioClient
+	for {
+		var err error
+		session, err = c.getStdioForGeneration(ctx, agent, generation)
+		if err != nil {
+			return nil, err
+		}
+		session.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			session.mu.Unlock()
+			return nil, err
+		}
+		if c.Generation(agent.Ref) != generation {
+			session.mu.Unlock()
+			return nil, fmt.Errorf("mcp child %q configuration changed while waiting", agent.Ref)
+		}
+		// A previous request may have retired this pipe while we queued.
+		select {
+		case <-session.done:
+			session.mu.Unlock()
+			if c.frozenHeaders && agent.ConnectionMode != "stateless" {
+				return nil, errors.New("mcp stateful child exited; initialize a new connection")
+			}
+			continue
+		default:
+		}
+		break
 	}
-	session.mu.Lock()
-	select {
-	case <-ctx.Done():
-		session.mu.Unlock()
-		return nil, ctx.Err()
-	default:
-	}
+	defer session.mu.Unlock()
 	requestParams := params
 	if session.modern {
 		requestParams = modernRequestParams(params)
@@ -357,9 +380,7 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	session.nextID++
 	id := session.nextID
 	if method == "initialize" && session.initializeResult != nil {
-		result := cloneMap(session.initializeResult)
-		session.mu.Unlock()
-		return result, nil
+		return cloneMap(session.initializeResult), nil
 	}
 	requestDone := make(chan struct{})
 	go func() {
@@ -371,22 +392,18 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	}()
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: requestParams}); err != nil {
 		close(requestDone)
-		session.mu.Unlock()
 		c.closeIfCurrent(agent.Ref, session)
 		return nil, err
 	}
 	res, err := readMatchingStdioResponse(session.dec, id)
+	close(requestDone)
 	if err != nil {
-		close(requestDone)
-		session.mu.Unlock()
 		c.closeIfCurrent(agent.Ref, session)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("mcp child %q decode: %w (%s)", agent.Ref, err, strings.TrimSpace(session.stderr.String()))
 	}
-	close(requestDone)
-	session.mu.Unlock()
 	if res.Error != nil {
 		return nil, fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message)
 	}
@@ -404,8 +421,26 @@ func (c *Client) closeIfCurrent(ref string, session *stdioClient) {
 	c.mu.Unlock()
 }
 
-func (c *Client) getStdio(ctx context.Context, agent supervisor.Agent) (*stdioClient, error) {
+// Remember admitted refs even after their pipe is retired, so CloseAll also
+// invalidates requests still queued on a session removed from the active map.
+func (c *Client) rememberStdioGeneration(ref string) uint64 {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	generation := c.generations[ref]
+	c.generations[ref] = generation
+	return generation
+}
+
+func (c *Client) getStdio(ctx context.Context, agent supervisor.Agent) (*stdioClient, error) {
+	return c.getStdioForGeneration(ctx, agent, c.rememberStdioGeneration(agent.Ref))
+}
+
+func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Agent, generation uint64) (*stdioClient, error) {
+	c.mu.Lock()
+	if c.generations[agent.Ref] != generation {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("mcp child %q configuration changed while waiting", agent.Ref)
+	}
 	if existing := c.stdio[agent.Ref]; existing != nil {
 		if existing.status(agent.Ref).Running {
 			c.mu.Unlock()
@@ -427,22 +462,21 @@ func (c *Client) getStdio(ctx context.Context, agent supervisor.Agent) (*stdioCl
 	}
 	if starting := c.starting[agent.Ref]; starting != nil {
 		done := starting.done
-		generation := starting.generation
+		waitingGeneration := starting.generation
 		c.mu.Unlock()
 		select {
 		case <-done:
 			c.mu.Lock()
-			invalidated := c.generations[agent.Ref] != generation
+			invalidated := c.generations[agent.Ref] != waitingGeneration
 			c.mu.Unlock()
 			if invalidated {
 				return nil, fmt.Errorf("mcp child %q configuration changed while waiting", agent.Ref)
 			}
-			return c.getStdio(ctx, agent)
+			return c.getStdioForGeneration(ctx, agent, generation)
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	generation := c.generations[agent.Ref]
 	startCtx, cancel := context.WithCancel(ctx)
 	starting := &startingSession{cancel: cancel, done: make(chan struct{}), generation: generation}
 	c.starting[agent.Ref] = starting

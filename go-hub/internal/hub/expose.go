@@ -193,8 +193,14 @@ func (st *exposeStore) write(state exposeState) error {
 			st.cacheState, st.cacheAt, st.cacheOK = state, time.Now(), true
 		}
 	}
+	if err := writeAccessProfilesStateAtomic(st.path, data); err != nil {
+		return err
+	}
 	st.lastLocal = data
-	return writeAccessProfilesStateAtomic(st.path, data)
+	if state.BaseDomain != "" {
+		exposeBaseFromState.Store(state.BaseDomain)
+	}
+	return nil
 }
 
 // update runs fn on the state under the lock and persists it when fn returns nil.
@@ -228,7 +234,13 @@ func (st *exposeStore) update(fn func(*exposeState) error) error {
 				return err
 			}
 		}
-		return writeOrderedChanges(o, "expose_route", old, state.Grants)
+		if err := writeOrderedChanges(o, "expose_route", old, state.Grants); err != nil {
+			return err
+		}
+		if state.BaseDomain != "" {
+			exposeBaseFromState.Store(state.BaseDomain)
+		}
+		return nil
 	}
 	if err := fn(&state); err != nil {
 		return err

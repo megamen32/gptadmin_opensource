@@ -34,6 +34,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     calls: list[dict[str, Any]] = []
     failure: str | None = None
+    repeated_discovery: bool = False
+    reread_failure: str | None = None
 
     def _send(self, status: int, payload: Any, content_type: str = "application/json") -> None:
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
@@ -66,9 +68,24 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             name = request["params"]["name"]
             if name == "discover":
-                payload = {"servers": [{"server_id": "hub"}], "instructions": "Read-only local fixture.", "context": "fixture-context"}
+                payload = {"servers": [{"server_id": "hub"}], "instructions": "Read-only local fixture.",
+                           "context": "fixture-context", "instructions_status": "delivered", "instruction_version": "fixture-v1"}
+                if self.repeated_discovery:
+                    payload.pop("instructions")
+                    payload["instructions_status"] = "unchanged"
             elif name == "schema":
                 payload = {"response": {"tools": [{"name": "demo", "inputSchema": {"type": "object"}}]}, }
+                if "tool" not in request["params"]["arguments"]:
+                    payload.update({"instructions": "Read-only local fixture.", "context": "fresh-fixture-context",
+                                    "instructions_status": "delivered", "instruction_version": "fixture-v1"})
+                    if self.reread_failure == "text":
+                        payload["instructions"] = ""
+                    elif self.reread_failure == "context":
+                        payload.pop("context")
+                    elif self.reread_failure == "version":
+                        payload["instruction_version"] = "fixture-v2"
+                    elif self.reread_failure == "status":
+                        payload["instructions_status"] = "unchanged"
             else:
                 payload = {"result": {"status": "ok", "capabilities": ["read_only_demo"]}, "status": "completed"}
             result = {"structuredContent": payload}
@@ -124,6 +141,36 @@ def test_live_runner_rejects_tool_failure_without_echoing_provider_data(failure:
         assert "private-provider-text" not in str(caught.value)
     finally:
         _Handler.failure = None
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.mark.parametrize("reread_failure", [None, "text", "context", "version", "status"])
+def test_live_runner_requires_actual_profile_reread_after_unchanged_discovery(reread_failure: str | None) -> None:
+    """Local control-flow test: an unchanged marker cannot substitute for delivered text."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    _Handler.calls = []
+    _Handler.repeated_discovery = True
+    _Handler.reread_failure = reread_failure
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        if reread_failure is None:
+            summary = live_acceptance.run_acceptance(f"http://127.0.0.1:{server.server_port}", "test-bearer")
+            assert summary["status"] == "passed"
+        else:
+            with pytest.raises(live_acceptance.LiveAcceptanceError):
+                live_acceptance.run_acceptance(f"http://127.0.0.1:{server.server_port}", "test-bearer")
+        calls = [call["params"] for call in _Handler.calls if call["method"] == "tools/call"]
+        assert calls[1] == {"name": "schema", "arguments": {"target": "hub", "detail": "full"}}
+        assert [call["name"] for call in calls] == (
+            ["discover", "schema", "schema", "exec"] if reread_failure is None else ["discover", "schema"]
+        )
+    finally:
+        _Handler.repeated_discovery = False
+        _Handler.reread_failure = None
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
@@ -206,6 +253,18 @@ def test_live_runner_checks_actual_go_hub_process(disposable_real_hub: str) -> N
     summary = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
     assert summary["status"] == "passed"
     assert summary["tool_count"] == 7
+
+
+def test_live_runner_rereads_profile_on_reconnect_to_actual_go_hub(disposable_real_hub: str) -> None:
+    """A repeated smoke must read the real profile even when discovery deduplicates it."""
+
+    first = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
+    discovery = live_acceptance._call_tool(disposable_real_hub, "ctl", "discover", {})
+    assert discovery.get("instructions_status") == "unchanged"
+    assert "instructions" not in discovery
+    assert discovery.get("context") and discovery.get("instruction_version")
+    repeated = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
+    assert first == repeated
 
 
 def test_admin_password_login_persists_across_redirect_refresh_and_api(disposable_real_hub: str) -> None:

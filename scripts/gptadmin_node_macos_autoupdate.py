@@ -17,7 +17,11 @@ import xml.etree.ElementTree as ET
 
 REPO = 'megamen32/gptadmin_opensource'
 ROOT = Path(os.environ.get('GPTADMIN_NODE_MACOS_ROOT', Path.home() / 'Library/Application Support/GPTAdmin/Node'))
-API = f'https://api.github.com/repos/{REPO}/releases?per_page=100'
+RELEASE_PAGE_SIZE = 20
+MAX_RELEASE_PAGES = 5
+MAX_RELEASE_PAGE_BYTES = 2 * 1024**2
+MAX_RELEASE_INDEX_BYTES = MAX_RELEASE_PAGES * MAX_RELEASE_PAGE_BYTES
+API = f'https://api.github.com/repos/{REPO}/releases?per_page={RELEASE_PAGE_SIZE}'
 ATOM = f'https://github.com/{REPO}/releases.atom'
 ALLOWED_HOSTS = {'api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 
@@ -48,12 +52,28 @@ def fetch(url, limit):
     return data
 
 def release_index():
-    # Discard a truncated response and retry this read once. Installation is
-    # not retried: its outcome must be verified separately by the manager.
-    try:
-        return fetch(API, 2 * 1024 * 1024)
-    except http.client.IncompleteRead:
-        return fetch(API, 2 * 1024 * 1024)
+    # Preserve the 100-release selection window without requiring its entire
+    # asset metadata to fit in one response. Never select from a partial scan.
+    releases = []
+    total_bytes = 0
+    for page in range(1, MAX_RELEASE_PAGES + 1):
+        url = API + f'&page={page}'
+        # Retry only this incomplete read once; never retry installation.
+        try:
+            raw = fetch(url, MAX_RELEASE_PAGE_BYTES)
+        except http.client.IncompleteRead:
+            raw = fetch(url, MAX_RELEASE_PAGE_BYTES)
+        total_bytes += len(raw)
+        if total_bytes > MAX_RELEASE_INDEX_BYTES:
+            raise ValueError('public Node release index exceeds aggregate byte limit')
+        rows = json.loads(raw)
+        if (not isinstance(rows, list) or len(rows) > RELEASE_PAGE_SIZE
+                or any(not isinstance(row, dict) for row in rows)):
+            raise ValueError('invalid public Node release index page')
+        releases.extend(rows)
+        if len(rows) < RELEASE_PAGE_SIZE:
+            break
+    return json.dumps(releases, separators=(',', ':'), ensure_ascii=False).encode()
 
 def select_public_release():
     try:

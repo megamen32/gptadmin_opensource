@@ -30,6 +30,10 @@ import (
 var externalBootstrapAssets embed.FS
 
 func bootstrapAuditPath(path string) string {
+	// Registered applications can carry their access capability in the path.
+	if strings.HasPrefix(path, "/_services/") {
+		return "/_services/[redacted]"
+	}
 	if strings.HasPrefix(path, fileSharePath) {
 		return fileSharePath + "[redacted]"
 	}
@@ -44,6 +48,9 @@ func bootstrapAuditReferer(value string) string {
 		return "[redacted file share URL]"
 	}
 	parsed, err := url.Parse(value)
+	if (err == nil && strings.HasPrefix(parsed.Path, "/_services/")) || strings.Contains(value, "/_services/") {
+		return "[redacted service URL]"
+	}
 	if (err == nil && strings.HasPrefix(parsed.Path, "/bootstrap/")) || strings.Contains(value, "/bootstrap/") {
 		return "[redacted bootstrap URL]"
 	}

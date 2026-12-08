@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+func TestAgentMapRoutesChildCallsThroughExec(t *testing.T) {
+	s, _ := codeModeFixture(t)
+	defer s.Close()
+	instructions, _ := mcpResult(t, s, 1, "initialize", `{}`)["instructions"].(string)
+	for _, want := range []string{
+		"Use authorized exec for child tool calls, including read-like calls",
+		"return await mcp.call(childTarget,tool,args)",
+		"Never use raw mcp_call in ro",
+	} {
+		if !strings.Contains(instructions, want) {
+			t.Errorf("initialize instructions missing %q", want)
+		}
+	}
+}
+
 func TestFreshAgentChildLookup(t *testing.T) {
 	row := map[string]any{"server_id": "mcp:shell:node:userio", "name": "Messages", "status": "online", "meta": map[string]any{"parent_server_id": "shell:node", "child_ref": "opaque-child-ref", "public_mcp_endpoint": "https://example.test/server/messages/mcp", "public_mcp_auth": map[string]any{"oauth": true}, "health": map[string]any{"process": map[string]any{"state": "stopped"}, "protocol": map[string]any{"state": "unknown", "last_error": "handshake failed"}}}}
 	raw := map[string]any{"servers": []map[string]any{row}, "mesh": map[string]any{"nodes": 12}}

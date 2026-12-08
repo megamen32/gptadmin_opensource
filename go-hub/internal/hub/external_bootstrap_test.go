@@ -638,6 +638,37 @@ func TestBootstrapRequestAuditRedactsCapability(t *testing.T) {
 	}
 }
 
+func TestPublishedServiceRequestAuditRedactsCapability(t *testing.T) {
+	s, _ := bootstrapTestServer(t)
+	const capability = "private-service-capability"
+	for _, route := range []string{
+		"/_services/dom-preview/web/" + capability + "/",
+		"/%5Fservices%2Fdom-preview/web/" + capability + "/",
+	} {
+		t.Run(route, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "https://preview.example"+route, nil)
+			r.Header.Set("Referer", "https://preview.example"+route)
+			fields := s.requestForAudit(r)
+			if got := fields["path"]; got != "/_services/[redacted]" {
+				t.Errorf("audit path = %q, want redacted service path", got)
+			}
+			if got := fields["referer"]; got != "[redacted service URL]" {
+				t.Errorf("audit referer = %q, want redacted service URL", got)
+			}
+			data, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), capability) {
+				t.Error("request audit retains service capability")
+			}
+		})
+	}
+	if bootstrapAuditPath("/mcp") != "/mcp" || bootstrapAuditReferer("https://hub.example/admin/") != "https://hub.example/admin/" {
+		t.Fatal("ordinary request metadata changed")
+	}
+}
+
 func TestExternalBootstrapUsesCurrentGrantProfile(t *testing.T) {
 	s, _ := bootstrapTestServer(t)
 	_, path, _ := bootstrapCreate(t, s)

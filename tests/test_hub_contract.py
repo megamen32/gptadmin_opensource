@@ -461,7 +461,11 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
         3,
     )
     discovery = _structured_content(list_servers)
-    assert isinstance(discovery.get("instructions"), str) and discovery["instructions"].strip()
+    # The actual resource read above already delivered this profile. Compact
+    # bootstrap preserves its receipt/version without repeating the document.
+    assert discovery.get("instructions_status") == "unchanged"
+    assert "instructions" not in discovery
+    assert isinstance(discovery.get("instruction_version"), str) and discovery["instruction_version"]
     assert isinstance(discovery.get("context"), str) and discovery["context"]
     servers = discovery.get("servers")
     assert isinstance(servers, list)
@@ -482,7 +486,12 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
         {"name": "discover", "arguments": {"detail": "full"}},
         31,
     )
-    detailed_servers = _structured_content(detailed).get("servers")
+    detailed_discovery = _structured_content(detailed)
+    assert detailed_discovery.get("instructions_status") == "delivered"
+    assert detailed_discovery.get("instructions") == profile_instructions
+    assert detailed_discovery.get("instruction_version") == discovery["instruction_version"]
+    assert isinstance(detailed_discovery.get("context"), str) and detailed_discovery["context"]
+    detailed_servers = detailed_discovery.get("servers")
     assert any("meta" in server for server in detailed_servers if isinstance(server, dict))
 
     selected = _structured_content(hub_contract.rpc(

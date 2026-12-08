@@ -292,15 +292,18 @@ async def check_writer_receipt(session, context, writer, task_id, marker, phase)
     task = await task_call(session, context, code)
     if task.get("taskId") != task_id or task.get("status") != "completed":
         raise RuntimeError(f"{phase}: missing or nonterminal writer receipt for {task_id}")
-    job = task["result"]["structuredContent"]
-    if job.get("server_id") != writer.target or job.get("job_id") != task_id:
-        raise RuntimeError(f"{phase}: receipt belongs to a different executor or job")
-    command = job["response"]["structuredContent"]["result"]
-    if command.get("returncode") != 0 or command.get("stdout") != f"{marker} {writer.name}":
+    # Code Mode unwraps the shell result; task identity and executor stay on
+    # the task itself, independently of the MCP wire result envelope.
+    progress = (task.get("_meta") or {}).get("io.gptadmin/taskProgress", {})
+    if progress.get("target") != writer.target or progress.get("tool") != "shell_exec":
+        raise RuntimeError(f"{phase}: receipt belongs to a different executor or tool")
+    command = task.get("result") or {}
+    if (command.get("ok") is not True or command.get("returncode") != 0
+            or command.get("stdout") != f"{marker} {writer.name}"):
         raise RuntimeError(f"{phase}: writer receipt returned unexpected stdout or exit code")
     if (writer.directory / "receipt-invocations").read_text().splitlines() != [marker]:
         raise RuntimeError(f"{phase}: expected exactly one invocation of the retained writer task")
-    print(f"{phase}: taskId={task_id} owner={job['server_id']} stdout={command['stdout']!r} "
+    print(f"{phase}: taskId={task_id} owner={progress['target']} stdout={command['stdout']!r} "
           "returncode=0 disk_entries=1", flush=True)
 
 

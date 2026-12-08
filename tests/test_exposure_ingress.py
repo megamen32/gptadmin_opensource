@@ -39,3 +39,26 @@ def test_renderer_fails_on_unreviewed_or_ambiguous_configs():
         render_nginx(NGINX + NGINX)
     with pytest.raises(ValueError):
         render_nginx("unrelated config")
+
+
+def test_domain_replacement_keeps_ingress_patterns_consistent(tmp_path):
+    """Public source export replaces literal domains before importing scripts."""
+    import runpy
+
+    source = (Path(__file__).resolve().parents[1] / "scripts" / "gptadmin_exposure_ingress.py").read_text()
+    relocated = source.replace("became.bezrabotnyi.com", "preview.example.test")
+    script = tmp_path / "exposure_ingress.py"
+    script.write_text(relocated)
+    renderer = runpy.run_path(str(script))
+    haos_pattern = renderer["HAOS_ACL"].split(" -m reg ", 1)[1]
+    nginx_pattern = renderer["NGINX_NEW"].split('"', 2)[1].removeprefix("~")
+    for pattern in (haos_pattern, nginx_pattern):
+        assert re.fullmatch(pattern, "18479-node-100-abcdefghij23.t.preview.example.test")
+        for host in (
+            "18479-node-100-abcdefghij23.t.became.bezrabotnyi.com",
+            "18479-node-100-abcdefghij23.t.preview.example.test.evil.test",
+            "18479-node-100-abcdefghij23XtXpreviewXexampleXtest",
+            "18479-node-100-short.t.preview.example.test",
+            "expose-stage.t.preview.example.test",
+        ):
+            assert not re.fullmatch(pattern, host)

@@ -649,6 +649,176 @@ done
 	}
 }
 
+func TestQueuedStdioCallUsesFreshPipeAfterInFlightCancellation(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "child.sh")
+	started := filepath.Join(dir, "reconnect-started")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
+    *'"name":"reconnect"'*) touch "$1" ;;
+    *'"name":"inventory"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tabs":[]}}' ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{started}, Enabled: true}
+	c := New()
+	defer c.CloseAll()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		_, err := c.CallTool(ctx, agent, "reconnect", nil)
+		first <- err
+	}()
+	waitForFile(t, started)
+	second := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		result, err := c.CallTool(ctx, agent, "inventory", nil)
+		if err == nil && result["tabs"] == nil {
+			err = fmt.Errorf("missing inventory: %v", result)
+		}
+		second <- err
+	}()
+	// Give the second caller time to queue behind the unanswered reconnect.
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("reconnect error = %v, want cancellation", err)
+	}
+	if err := <-second; err != nil {
+		t.Fatalf("queued inventory: %v", err)
+	}
+}
+
+func TestQueuedStdioCallDoesNotReviveClosedGeneration(t *testing.T) {
+	for name, closeChild := range map[string]func(*Client, string) error{
+		"Close":    func(c *Client, ref string) error { return c.Close(ref) },
+		"CloseAll": func(c *Client, _ string) error { c.CloseAll(); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := filepath.Join(dir, "child.sh")
+			started := filepath.Join(dir, "reconnect-started")
+			starts := filepath.Join(dir, "starts")
+			body := `#!/bin/sh
+echo x >> "$2"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
+    *'"name":"reconnect"'*) touch "$1" ;;
+    *'"name":"inventory"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tabs":[]}}' ;;
+  esac
+done
+`
+			if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{started, starts}, Enabled: true}
+			c := New()
+			defer c.CloseAll()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			first := make(chan error, 1)
+			go func() {
+				_, err := c.CallTool(ctx, agent, "reconnect", nil)
+				first <- err
+			}()
+			waitForFile(t, started)
+			second := make(chan error, 1)
+			go func() {
+				_, err := c.CallTool(ctx, agent, "inventory", nil)
+				second <- err
+			}()
+			// Keep the request queued behind the unanswered call before retiring its generation.
+			time.Sleep(50 * time.Millisecond)
+			if err := closeChild(c, agent.Ref); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-first; err == nil {
+				t.Fatal("in-flight request unexpectedly survived explicit Close")
+			}
+			if err := <-second; err == nil {
+				t.Fatal("queued request restarted the explicitly closed child")
+			}
+			if status := c.Status(agent.Ref); status.Running {
+				t.Fatalf("queued request revived the closed child: %+v", status)
+			}
+			data, err := os.ReadFile(starts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(data), "x"); got != 1 {
+				t.Fatalf("process starts=%d, want one before explicit Close", got)
+			}
+
+		})
+	}
+}
+
+func TestQueuedStdioCallDoesNotReviveRetiredGenerationAfterCloseAll(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "child.sh")
+	starts := filepath.Join(dir, "starts")
+	body := `#!/bin/sh
+echo x >> "$1"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}' ;;
+    *'"name":"inventory"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tabs":[]}}' ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{starts}, Enabled: true}
+	c := New()
+	defer c.CloseAll()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := c.Start(ctx, agent); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	session := c.stdio[agent.Ref]
+	c.mu.Unlock()
+	session.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			session.mu.Unlock()
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.CallTool(ctx, agent, "inventory", nil)
+		done <- err
+	}()
+	// Keep dispatch queued until its retired session has left the active map.
+	time.Sleep(50 * time.Millisecond)
+	c.closeIfCurrent(agent.Ref, session)
+	c.CloseAll()
+	session.mu.Unlock()
+	locked = false
+	if err := <-done; err == nil {
+		t.Fatal("queued request recreated a retired child after CloseAll")
+	}
+	data, err := os.ReadFile(starts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(data), "x"); got != 1 {
+		t.Fatalf("process starts=%d, want no restart after CloseAll", got)
+	}
+}
+
 func TestCloseGenerationRejectsSessionStartingFromStaleSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	script := filepath.Join(dir, "child.sh")

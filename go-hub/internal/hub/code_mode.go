@@ -67,6 +67,7 @@ func codeModeOutputSchema() map[string]any {
 			"logs":       map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{}}, "description": "Structured console.log arguments, included in the combined output budget."},
 			"calls":      map[string]any{"type": "integer", "minimum": 0},
 			"tool_calls": map[string]any{"type": "array", "description": "Called target/tool/status metadata without potentially sensitive arguments; only present when calls were made.", "items": map[string]any{"type": "object"}},
+			"hints":      map[string]any{"type": "array", "description": "Contextual recovery hints for a failed run or a timed-out nested shell command.", "items": map[string]any{"type": "object"}},
 			"elapsed_ms": map[string]any{"type": "integer", "minimum": 0},
 			"limits": map[string]any{
 				"type": "object",
@@ -152,6 +153,13 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 		if includePartial && runErr.completedOmitted > 0 {
 			failure["error"].(map[string]any)["completed_omitted"] = runErr.completedOmitted
 		}
+		inputs := append([]contextHintInput(nil), runErr.hintInputs...)
+		if runErr.hintInput != nil {
+			inputs = append(inputs, *runErr.hintInput)
+		}
+		if hints := s.contextHintsForRequest(r, inputs); len(hints) > 0 {
+			failure["hints"] = hints
+		}
 		return failure, codeModeStatusFor(runErr.code)
 	}
 	// A successful Code Mode run should read like a tool result, not an
@@ -162,6 +170,11 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	}
 	if len(run.logs) > 0 || verbose {
 		out["logs"] = run.logs
+	}
+	if len(run.hintInputs) > 0 {
+		if hints := s.contextHintsForRequest(r, run.hintInputs); len(hints) > 0 {
+			out["hints"] = hints
+		}
 	}
 	if verbose {
 		out["elapsed_ms"] = run.elapsed.Milliseconds()

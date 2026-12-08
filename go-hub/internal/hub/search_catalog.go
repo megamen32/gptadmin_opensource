@@ -215,17 +215,23 @@ func (s *Server) acquireToolSearchForRequest(r *http.Request) (*toolSearchIndex,
 	return entry.index, release, nil
 }
 
+func toolSearchRowInputBytes(row map[string]any) int64 {
+	var size int64
+	for _, field := range []string{"target", "name", "title", "description", "labels", "settings"} {
+		size += int64(len(firstString(row, field)))
+	}
+	return size
+}
+
 func (i *toolSearchIndex) replaceLocked(rows []map[string]any) error {
 	if len(rows) > toolSearchCatalogRowLimit {
 		return errToolSearchCatalogTooLarge
 	}
 	var inputBytes int64
 	for _, row := range rows {
-		for _, field := range []string{"target", "name", "title", "description", "labels", "settings"} {
-			inputBytes += int64(len(firstString(row, field)))
-			if inputBytes > toolSearchCatalogInputLimit {
-				return errToolSearchCatalogTooLarge
-			}
+		inputBytes += toolSearchRowInputBytes(row)
+		if inputBytes > toolSearchCatalogInputLimit {
+			return errToolSearchCatalogTooLarge
 		}
 	}
 	encoded, err := json.Marshal(rows)
@@ -504,6 +510,10 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		return map[string]any{"status": "failed", "error": "search catalog exceeds its bounded row budget"}
 	}
 	settingsRow := targetFilter == "" || targetFilter == "control:hub" || targetFilter == "hub"
+	contextSkillRows := []map[string]any{}
+	if targetFilter == "" || targetFilter == "hub" {
+		contextSkillRows = contextPluginSearchRows()
+	}
 	extraSettingsRow := 0
 	if settingsRow {
 		extraSettingsRow = 1
@@ -538,6 +548,25 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		_ = json.Unmarshal(encoded, &schema)
 		rows = append(rows, map[string]any{"target": "control:hub", "name": "settings", "title": "Hub settings", "description": "Typed Hub settings schema", "labels": "control configuration persisted settings", "settings": settingsSearchText(schema)})
 	}
+	// Optional documentation uses only the remaining row and byte budgets.
+	var inputBytes int64
+	for _, row := range rows {
+		inputBytes += toolSearchRowInputBytes(row)
+	}
+	for _, row := range contextSkillRows {
+		if len(rows) >= toolSearchCatalogRowLimit {
+			break
+		}
+		size := toolSearchRowInputBytes(row)
+		if inputBytes+size > toolSearchCatalogInputLimit {
+			continue
+		}
+		inputBytes += size
+		key := firstString(row, "target") + "\x00" + firstString(row, "name")
+		seen[key] = true
+		definitions[key] = row
+		rows = append(rows, row)
+	}
 	if len(rows) > toolSearchCatalogRowLimit {
 		return map[string]any{"status": "failed", "error": "search catalog exceeds its bounded row budget"}
 	}
@@ -566,11 +595,47 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		if !profileAllowsTarget(r, target) {
 			continue
 		}
+		definition := definitions[target+"\x00"+name]
+		contextSkill := mapValue(definition["context_skill"])
 		checkName := name
 		if name == "settings" {
 			checkName = "settings_schema"
 		}
-		if err := authorizeToolCall(r, target, checkName); err != nil {
+		if len(contextSkill) == 0 {
+			if err := authorizeToolCall(r, target, checkName); err != nil {
+				continue
+			}
+		}
+		if len(contextSkill) > 0 {
+			read := s.contextPluginReadForRequest(r, firstString(contextSkill, "uri"))
+			if read == nil {
+				continue
+			}
+			for _, key := range []string{"plugin", "skill", "uri", "protocol_read"} {
+				if value, ok := contextSkill[key]; ok {
+					hit[key] = value
+				}
+			}
+			hit["kind"] = "resource"
+			hit["read"] = read
+			hit["path"] = `tools["hub"]["expand"]`
+			if detail != "full" {
+				if desc := firstString(hit, "description"); len(desc) > 180 {
+					hit["description"] = string(utf8Prefix([]byte(desc), 180))
+				}
+				delete(hit, "score")
+				delete(hit, "labels")
+				delete(hit, "settings")
+			}
+			encoded, _ := json.Marshal(hit)
+			if usedBytes+len(encoded) > maxSearchBytes {
+				continue
+			}
+			usedBytes += len(encoded)
+			out = append(out, hit)
+			if len(out) >= limit {
+				break
+			}
 			continue
 		}
 		// The FTS round trip persists only the indexed columns, so the action
@@ -583,7 +648,6 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 				hit["allowed_actions"] = append([]string(nil), rule.Actions...)
 			}
 		}
-		definition := definitions[target+"\x00"+name]
 		var schema any
 		if name == "settings" {
 			schema = map[string]any{"type": "object", "description": "Hub settings schema metadata; read values with control:hub settings_get"}

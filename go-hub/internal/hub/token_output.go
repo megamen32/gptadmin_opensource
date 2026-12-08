@@ -94,7 +94,7 @@ type tokenOperation struct {
 func expandToolDefinition(security []map[string]any, meta map[string]any) map[string]any {
 	return map[string]any{
 		"name": "expand", "title": "Раскрыть операцию",
-		"description": "Read saved operation details without executing again. id=operation_id; path is a JSON Pointer; offset/limit page UTF-8 bytes. Expires after 30 minutes, eviction or restart.",
+		"description": "Read saved operation details or a discovered static skill without executing again. id=operation_id or skill reference; path is a JSON Pointer; offset/limit page UTF-8 bytes. Operation results expire after 30 minutes, eviction or restart.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"id": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"},
 			"offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 16000},
@@ -240,6 +240,9 @@ func (s *Server) expandOperation(r *http.Request, args map[string]any) map[strin
 	s.operationMu.Lock()
 	item, ok := s.operations[id]
 	s.operationMu.Unlock()
+	if !ok {
+		item, ok = s.contextPluginOperationForRequest(r, id)
+	}
 	if !ok || time.Since(item.Created) > operationTTL || item.Principal != operationPrincipal(r) {
 		return fail("operation unavailable: expired, evicted, restarted or different caller; never replay a write for details")
 	}

@@ -127,6 +127,7 @@ const search = (query, opts={}) => {
   const data=__searchMCP(query,opts);
   if (!data || !Array.isArray(data.results)) return data;
   const items=data.results.map(item=>{
+    if (item.kind==='resource') return item;
     if (typeof item.target!=='string' || typeof item.name!=='string') return item;
     // Exact runnable path. Several MCP instances may share the same alias.
     const toolName=item.target==='control:hub' && item.name==='settings' ? 'settings_get' : item.name;
@@ -366,8 +367,9 @@ type codeModeBridge struct {
 	origins []string
 	// partialJob is the job of the last call that returned only a tail. It is
 	// the handle to the confirmed full output of that operation.
-	partialJob    string
-	partialTarget string
+	partialJob         string
+	partialTarget      string
+	timedOutHintInputs []contextHintInput
 	// fatal is set once, by the first nested call that did not complete. Later
 	// bridge calls are refused even if the script catches the exception, and the
 	// whole run ends as failed. A script cannot acknowledge a failed or pending
@@ -384,9 +386,10 @@ type codeModePendingCall struct {
 
 // codeModeFatal is the bounded receipt of the first non-completing call.
 type codeModeFatal struct {
-	code    string
-	message string
-	receipt map[string]any
+	code      string
+	message   string
+	receipt   map[string]any
+	hintInput *contextHintInput
 }
 
 func newCodeModeBridge(s *Server, r *http.Request, ctx context.Context, deadline time.Time, limits codeModeLimits) *codeModeBridge {
@@ -498,12 +501,22 @@ func (b *codeModeBridge) partialSource() (string, string) {
 // fail records the first non-completing outcome. Later failures never overwrite
 // the original receipt, so the caller always learns why the run stopped first.
 func (b *codeModeBridge) fail(code, message string, receipt map[string]any) *codeModeError {
+	return b.failWithHint(code, message, receipt, nil)
+}
+
+func (b *codeModeBridge) failWithHint(code, message string, receipt map[string]any, hintInput *contextHintInput) *codeModeError {
 	b.mu.Lock()
 	if b.fatal == nil {
-		b.fatal = &codeModeFatal{code: code, message: message, receipt: receipt}
+		b.fatal = &codeModeFatal{code: code, message: message, receipt: receipt, hintInput: hintInput}
 	}
 	b.mu.Unlock()
 	return codeModeFailure(code, message)
+}
+
+func (b *codeModeBridge) timedOutHintInputsSnapshot() []contextHintInput {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]contextHintInput(nil), b.timedOutHintInputs...)
 }
 
 // install binds the bridge functions onto the sandbox global object.
@@ -596,6 +609,7 @@ func (b *codeModeBridge) annotate(err *codeModeError) *codeModeError {
 	if err.receipt == nil && b.lastReceipt != nil {
 		err.receipt = cloneMap(b.lastReceipt)
 	}
+	err.hintInputs = append([]contextHintInput(nil), b.timedOutHintInputs...)
 	return err
 }
 
@@ -1275,7 +1289,8 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		if shellHelper {
 			payload["detail"] = b.shellFailureDetail(target, status, firstString(payload, "detail"))
 		}
-		b.fail(code, firstString(payload, "detail"), payload)
+		hintInput := b.server.contextHintInput(target, tool, resolvedArgs, payload, response, status)
+		b.failWithHint(code, firstString(payload, "detail"), payload, &hintInput)
 		return payload, nil
 	}
 	// The call succeeded, so its target/tool is a source of everything this
@@ -1296,6 +1311,9 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	}
 	b.mu.Lock()
 	b.lastReceipt = receipt
+	if contextHintValueTimedOut(payload) || contextHintValueTimedOut(response) {
+		b.timedOutHintInputs = append(b.timedOutHintInputs, b.server.contextHintInput(target, tool, resolvedArgs, payload, response, status))
+	}
 	// Keep bounded, redacted completed receipts if a later call fails. The
 	// failure remains sticky; these are evidence, not permission to continue.
 	encodedReceipt, receiptErr := json.Marshal(receipt)

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hints": [
+    {
+      "id": "macos-approval/recover",
+      "skill": "recover-privileges",
+      "when": {
+        "events": ["executor_unreachable", "privilege_unavailable"],
+        "os": ["darwin"]
+      },
+      "hint": "macOS executor unreachable or lacks root. If you have authorized SSH (e.g. via another host), repair GPT Admin there; for a needed root step run `~/.local/bin/gptadmin-approve --request --reason ... -- <argv>` (owner Touch ID). Never after forbidden."
+    }
+  ]
+}

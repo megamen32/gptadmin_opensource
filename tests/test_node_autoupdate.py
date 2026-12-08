@@ -612,7 +612,8 @@ class NodeAutoupdateTests(unittest.TestCase):
 
     def test_primary_update_publishes_ui_from_the_same_manifest_after_health(self):
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
-            root=Path(d);layout=manager.Layout(opt_root=root/'opt')
+            root=Path(d);layout=manager.Layout(opt_root=root/'opt',
+                    config_root=root/'config',state_root=root/'state')
             old=layout.versions_root()/('a'*40+'-1')
             old.mkdir(parents=True);manager.switch_current(layout,old)
             public=root/'public';(public/'admin').mkdir(parents=True)
@@ -656,7 +657,8 @@ class NodeAutoupdateTests(unittest.TestCase):
     def test_primary_update_migrates_legacy_hooks_and_reloads_before_restart(self):
         for foreign in (False, True):
             with self.subTest(foreign=foreign), tempfile.TemporaryDirectory() as d, ExitStack() as stack:
-                root=Path(d);layout=manager.Layout(opt_root=root/'opt')
+                root=Path(d);layout=manager.Layout(opt_root=root/'opt',
+                    config_root=root/'config',state_root=root/'state')
                 old=layout.versions_root()/('a'*40+'-1');old.mkdir(parents=True)
                 manager.switch_current(layout,old)
                 dropin=root/'primary.conf'
@@ -950,6 +952,42 @@ class NodeAutoupdateTests(unittest.TestCase):
              patch.object(update.subprocess, 'run', return_value=invalid_refs):
             with self.assertRaisesRegex(ValueError, 'refs'):
                 update.latest_public_tag(time.monotonic() + 30)
+
+    def test_stale_atom_feed_reconciles_to_newer_immutable_node_ref(self):
+        stale = 'node-v117-' + '1' * 12
+        latest = 'node-v118-' + '2' * 12
+        mirrors = {stale: '1' * 12 + '3' * 28, latest: '2' * 12 + '4' * 28}
+        feed = (
+            '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>'
+            f'tag:github.com,2008:Repository/1/{stale}</id>'
+            '<updated>2026-11-27T00:00:00Z</updated></entry></feed>'
+        ).encode()
+
+        def read_public(url, *args, **kwargs):
+            if url == update.ATOM:
+                return feed
+            for mirror in mirrors.values():
+                if url.endswith('/commit/' + mirror + '.patch'):
+                    return (f'From {mirror} Mon Sep 17 00:00:00 2001\n'
+                            'Subject: [PATCH] mirror snapshot\n\n'
+                            f'Source-Commit: {"5" * 40}\n---\n').encode()
+            self.fail('unexpected public URL: ' + url)
+
+        def list_refs(argv, **kwargs):
+            if argv[-2:] == ['refs/tags/node-v*', 'refs/tags/node-v*^{}']:
+                tags = [stale, latest]
+            else:
+                tags = [tag for tag in mirrors
+                        if argv[-2:] == ['refs/tags/' + tag, 'refs/tags/' + tag + '^{}']]
+                self.assertEqual(len(tags), 1)
+            rows = ''.join(f'{"6" * 40}\trefs/tags/{tag}\n'
+                           f'{mirrors[tag]}\trefs/tags/{tag}^{{}}\n' for tag in tags)
+            return SimpleNamespace(returncode=0, stdout=rows.encode(), stderr=b'')
+
+        with patch.object(update, 'get', side_effect=read_public), \
+             patch.object(update.subprocess, 'run', side_effect=list_refs):
+            self.assertEqual(update.latest_public_tag(time.monotonic() + 30),
+                             (latest, mirrors[latest], 118))
 
     def test_public_feed_binds_sanitized_tag_to_exact_source_commit_trailer(self):
         latest='node-v124-'+'2'*12

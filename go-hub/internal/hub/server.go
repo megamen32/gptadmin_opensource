@@ -417,6 +417,7 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
+	{Key: "context_hints_disabled", Type: "string", Category: "transport", Title: "Отключённые контекстные подсказки", Description: "Список имён plugin через запятую, для которых Hub не доставляет контекстные подсказки.", Default: "", RestartRequired: false, Advanced: true, Order: 52},
 	{Key: "mcp_auto_cleanup_enabled", Type: "boolean", Category: "mcp_registry", Title: "Автоочистка stale MCP", Description: "Автоматически удалять stale non-shell MCP по retention policy.", Default: true, RestartRequired: false, Order: 5},
 	{Key: "stale_mcp_retention_days", Type: "integer", Category: "mcp_registry", Title: "Удаление stale MCP", Description: "Удалять stale non-shell MCP из registry после указанного срока.", Default: defaultStaleMCPRetentionDays, Minimum: intPtr(1), Maximum: intPtr(3650), Unit: "days", RestartRequired: false, Order: 10},
 	{Key: "mcp_offline_after_seconds", Type: "integer", Category: "agent_lifecycle", Title: "Порог offline", Description: "Считать агент offline, если Hub не видел poll/heartbeat дольше этого времени.", Default: 90, Minimum: intPtr(15), Maximum: intPtr(86400), Unit: "seconds", RestartRequired: false, Order: 10},
@@ -616,6 +617,8 @@ type Server struct {
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
 	instructionReceipts  map[string]instructionReceipt
+	contextHintMu        sync.Mutex
+	contextHintDelivered map[string]time.Time
 
 	operationMu sync.Mutex
 	operations  map[string]tokenOperation
@@ -10147,6 +10150,12 @@ func (s *Server) agentResourceRead(r *http.Request, agent Agent, uri string) (an
 	if !profileAllowsTarget(r, agent.AgentID) {
 		return nil, map[string]any{"code": -32003, "message": "access profile denies this resource target"}
 	}
+	if isContextPluginResourceURI(uri) {
+		if _, _, ok := contextPluginResource(uri); !ok {
+			return nil, map[string]any{"code": -32602, "message": "unknown GPTAdmin context skill"}
+		}
+		return contextPluginResourceRead(uri), nil
+	}
 	if isVirtualMCPAgent(agent) {
 		return nil, map[string]any{"code": -32601, "message": "resources/read is not supported by this virtual MCP"}
 	}
@@ -11801,6 +11810,9 @@ func (s *Server) appsSDKResourceRead(r *http.Request, uri string) map[string]any
 	if isMCPSchemaResourceURI(uri) {
 		return s.schemaResourceRead(r, uri)
 	}
+	if isContextPluginResourceURI(uri) {
+		return contextPluginResourceRead(uri)
+	}
 	if strings.HasPrefix(uri, "gptadmin://task/") {
 		return s.taskOutputResourceRead(r, uri, "")
 	}
@@ -11833,8 +11845,13 @@ func (s *Server) appsSDKResourceReceipt(r *http.Request, uri string) map[string]
 	if uri == "" {
 		return failure("invalid_uri", "resource uri is required", 0)
 	}
-	if uri != startupInstructionsResourceURI && uri != "gptadmin://servers" && uri != "gptadmin://agents" && uri != "ui://widget/admin-v3.html" && !isMCPSchemaResourceURI(uri) {
+	if uri != startupInstructionsResourceURI && uri != "gptadmin://servers" && uri != "gptadmin://agents" && uri != "ui://widget/admin-v3.html" && !isMCPSchemaResourceURI(uri) && !isContextPluginResourceURI(uri) {
 		return failure("resource_not_found", "unknown GPTAdmin resource", 0)
+	}
+	if isContextPluginResourceURI(uri) {
+		if _, _, ok := contextPluginResource(uri); !ok {
+			return failure("resource_not_found", "unknown GPTAdmin context skill", 0)
+		}
 	}
 	contents, ok := s.appsSDKResourceRead(r, uri)["contents"].([]map[string]any)
 	if !ok || len(contents) != 1 {

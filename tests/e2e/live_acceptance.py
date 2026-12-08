@@ -129,9 +129,20 @@ def run_acceptance(base_url: str, bearer: str, required_tools: set[str] | None =
         raise LiveAcceptanceError("/mcp tools/list: core catalog is incomplete")
 
     discovery = _call_tool(base_url, bearer, "discover", {})
-    instructions, context = discovery.get("instructions"), discovery.get("context")
-    if not isinstance(instructions, str) or not instructions.strip() or not isinstance(context, str) or not context:
-        raise LiveAcceptanceError("/mcp discover: instruction text/context is missing")
+    profile = discovery
+    if discovery.get("instructions_status") == "unchanged":
+        # Receipts survive reconnects and restarts. A new smoke must read the
+        # document itself, not mistake an earlier delivery for missing guidance.
+        version, context = discovery.get("instruction_version"), discovery.get("context")
+        if not all(isinstance(value, str) and value.strip() for value in (version, context)):
+            raise LiveAcceptanceError("/mcp discover: instruction receipt/version is missing")
+        profile = _call_tool(base_url, bearer, "schema", {"target": "hub", "detail": "full"})
+        if profile.get("instruction_version") != version:
+            raise LiveAcceptanceError("/mcp schema: instruction version changed during profile reread")
+    instructions, context, version = (profile.get(key) for key in ("instructions", "context", "instruction_version"))
+    if (profile.get("instructions_status") != "delivered"
+            or not all(isinstance(value, str) and value.strip() for value in (instructions, context, version))):
+        raise LiveAcceptanceError("/mcp: profile instructions and delivery receipt are missing")
     if not any(isinstance(server, dict) and server.get("server_id") == "hub" for server in discovery.get("servers", [])):
         raise LiveAcceptanceError("/mcp discover: hub target is missing")
     for name in sorted({"demo"} | ((required_tools or set()) - tool_names)):

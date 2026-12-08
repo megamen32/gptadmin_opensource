@@ -9,9 +9,15 @@ from pathlib import Path
 import argparse
 import re
 
-HAOS_ACL = "    acl gptadmin_quorum_public hdr(host),field(1,:),lower -m reg ^[0-9]+-[a-z0-9-]+-[a-z2-7]{12}[.]t[.]gptadmin[.]bezrabotnyi[.]com$"
+# Keep the domain literal so the public exporter can rewrite it consistently.
+EXPOSURE_DOMAIN = "t.became.bezrabotnyi.com"
+EXPOSURE_NAME_PATTERN = r"^[0-9]+-[a-z0-9-]+-[a-z2-7]{12}"
+HAOS_ACL = (
+    "    acl gptadmin_quorum_public hdr(host),field(1,:),lower -m reg "
+    + EXPOSURE_NAME_PATTERN + "[.]" + re.escape(EXPOSURE_DOMAIN).replace(r"\.", "[.]") + "$"
+)
 HAOS_ANCHOR = re.compile(r"(?m)^    acl gptadmin_quorum_public hdr\(host\),field\(1,:\),lower -i mcp\.bezrabotnyi\.com [^\n]+$")
-NGINX_OLD = r'  "~^[0-9]+-[a-z0-9-]+-[a-z2-7]{12}\.t\.gptadmin\.bezrabotnyi\.com$" http://127.0.0.1:18950;'
+NGINX_OLD = '  "~' + EXPOSURE_NAME_PATTERN + r"\." + re.escape(EXPOSURE_DOMAIN) + '$" http://127.0.0.1:18950;'
 NGINX_NEW = NGINX_OLD.replace("http://127.0.0.1:18950", "http://gptadmin_hub_active")
 
 def render_haos(text: str) -> str:

@@ -69,6 +69,19 @@ rechecks registry availability, owner connection and caller ACL. Child refresh
 remains bounded to four cold targets. Results
 include compact necessary argument schemas and a short JavaScript call.
 
+For a registered child, discover its target and inspect the tool schema first.
+Use authorized `exec` even for read-like child calls such as `browser_status`:
+
+```javascript
+// In exec, use the child target returned by discover and schema-valid arguments.
+return await mcp.call(childTarget, "browser_status", args);
+```
+
+The caller must have access to `exec` and the child/tool. Raw `mcp_call` on a
+control target is an administrative route and is never permitted through `ro`.
+An explicitly trusted read-only rule may separately allow a direct child call
+through `ro`; upstream read-only hints alone do not grant that access.
+
 ## File helpers
 
 File helpers require an explicit `file:<host>` target and route to the existing

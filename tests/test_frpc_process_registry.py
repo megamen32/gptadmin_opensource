@@ -23,6 +23,39 @@ runtime = importlib.import_module(
 
 
 class FRPCRegistryTests(unittest.TestCase):
+    def test_package_import_keeps_process_exception_identity_with_scripts_on_path(self):
+        import subprocess
+        import sys
+
+        for preload in ("", "import gptadmin_frpc_processes", "import gptadmin_failover_watchdog"):
+            with self.subTest(preload=preload):
+                source = (
+                    "import sys\n"
+                    f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+                    f"{preload}\n"
+                    "from scripts import gptadmin_frpc_processes as owned\n"
+                    "from scripts import gptadmin_failover_watchdog as watchdog\n"
+                    "assert watchdog.ProcessArgumentsPending is owned.ProcessArgumentsPending\n"
+                    "assert watchdog.inspect is owned.inspect\n"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-c", source], cwd=ROOT, capture_output=True,
+                    text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_watchdog_can_run_directly_from_outside_the_package(self):
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as cwd:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/gptadmin_failover_watchdog.py"), "--help"],
+                cwd=cwd, capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--frpc-bin", result.stdout)
+
     def test_paths_are_bounded_and_one_config_per_endpoint(self):
         self.assertEqual(owned.config_paths('/lease/frpc.toml', 1), [Path('/lease/frpc.toml')])
         self.assertEqual(len(owned.config_paths('/lease/frpc.toml', 3)), 3)

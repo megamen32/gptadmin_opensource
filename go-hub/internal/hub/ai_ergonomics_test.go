@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -63,12 +64,33 @@ func TestShellHelperAcceptsRunAsUser(t *testing.T) {
 }
 
 func TestHubLogsHint(t *testing.T) {
-	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
-	if got := hubLogsHint(env(map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": "application"})); got != "journalctl --namespace=application -u gptadmin-hub" {
-		t.Fatalf("got %q", got)
+	// This is an integration check of the native reader. Tests may themselves
+	// run under a systemd service, so use the real cgroup instead of assuming
+	// that the fallback unit applies. The parser is independently table-tested.
+	raw, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
 	}
-	if got := hubLogsHint(env(nil)); got != "" {
-		t.Fatalf("outside systemd want empty, got %q", got)
+	unit := systemdUnitFromCgroup(string(raw))
+	if unit == "" {
+		unit = "gptadmin-hub"
+	}
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"namespaced", map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": " application "}, "journalctl --namespace=application -u " + unit},
+		{"plain", map[string]string{"INVOCATION_ID": "x"}, "journalctl -u " + unit},
+		{"outside-systemd", nil, ""},
+		{"explicit-override", map[string]string{"GPTADMIN_LOGS_HINT": " tail -f /tmp/hub.log \n"}, "tail -f /tmp/hub.log"},
+		{"override-systemd", map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": "application", "GPTADMIN_LOGS_HINT": "custom logs"}, "custom logs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hubLogsHint(func(k string) string { return tc.env[k] }); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -111,8 +133,24 @@ func TestScriptTaskViewKeepsChildFailure(t *testing.T) {
 }
 
 func TestSystemdUnitFromCgroup(t *testing.T) {
-	if got := systemdUnitFromCgroup("0::/system.slice/system-gptadmin\\x2dnode.slice/gptadmin-node@node-100.service\n"); got != "gptadmin-node@node-100.service" {
-		t.Fatalf("got %q", got)
+	for _, tc := range []struct {
+		name   string
+		cgroup string
+		want   string
+	}{
+		{"empty", "", ""},
+		{"unified-root", "0::/\n", ""},
+		{"native-node", "0::/system.slice/system-gptadmin\\x2dnode.slice/gptadmin-node@node-100.service\n", "gptadmin-node@node-100.service"},
+		{"nested-scope", "0::/system.slice/gptadmin-node@node.service/executor.scope\n", "gptadmin-node@node.service"},
+		{"legacy-controllers", "11:memory:/\n1:name=systemd:/system.slice/gptadmin-hub.service\n", "gptadmin-hub.service"},
+		{"session-scope", "0::/user.slice/user-1000.slice/session-3.scope\n", ""},
+		{"service-substring", "0::/system.slice/not.service.scope\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := systemdUnitFromCgroup(tc.cgroup); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

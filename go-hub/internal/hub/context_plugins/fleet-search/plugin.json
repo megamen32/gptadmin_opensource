@@ -1,0 +1,5 @@
+{
+  "name": "fleet-search",
+  "version": "1.0.0",
+  "description": "Faster filesystem search guidance for GPTAdmin shell calls."
+}

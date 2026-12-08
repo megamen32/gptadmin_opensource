@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "hints": [
+    {
+      "id": "fleet-search/rg",
+      "skill": "filesystem-search",
+      "when": {
+        "events": [
+          "command_timeout"
+        ],
+        "tools": [
+          "shell_exec"
+        ],
+        "command_words": [
+          "find",
+          "grep",
+          "locate"
+        ]
+      },
+      "hint": "Slow filesystem scan. Use `rg` (respects .gitignore, much faster) on a known path, or GrepMesh search/find_paths for unknown locations across hosts."
+    }
+  ]
+}

@@ -99,9 +99,9 @@ class Command:
         # Read the original handle via a new client. Return bounded evidence even for large results.
         code = (f"const task = await mcp.tasks.wait({json.dumps(self.task_id)}, {{timeout_ms: 0}});"
                 "if (task.status !== 'completed') return {status:task.status};"
-                "const job = task.result.structuredContent; const r = job.response.structuredContent.result;"
-                "return {status:task.status, handle:task.taskId, job:job.job_id, executor:job.server_id,"
-                "rc:r.returncode, bytes:r.stdout.length, first:r.stdout.slice(0,64), last:r.stdout.slice(-64)};")
+                "const progress = task._meta['io.gptadmin/taskProgress']; const r = task.result;"
+                "return {status:task.status, handle:task.taskId, executor:progress.target, tool:progress.tool,"
+                "ok:r.ok, rc:r.returncode, bytes:r.stdout.length, first:r.stdout.slice(0,64), last:r.stdout.slice(-64)};")
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             try:
@@ -114,8 +114,9 @@ class Command:
             else:
                 if result.get("status") not in ("working", "queued", "running"):
                     expected = self.output or (self.request_id + " " + self.executor.name)
-                    if result != {"status": "completed", "handle": self.task_id, "job": self.task_id,
-                                  "executor": self.executor.target, "rc": 0, "bytes": len(expected),
+                    if result != {"status": "completed", "handle": self.task_id,
+                                  "executor": self.executor.target, "tool": "shell_exec", "ok": True,
+                                  "rc": 0, "bytes": len(expected),
                                   "first": expected[:64], "last": expected[-64:]}:
                         raise RuntimeError(f"wrong task, executor, exit status or stdout for {self.task_id}")
                     self.check_effect()

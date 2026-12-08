@@ -118,12 +118,13 @@ func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
 // value, and run accounting are exposed; intermediate tool results are never
 // included unless the script explicitly returns them.
 type codeModeResult struct {
-	result    any
-	logs      []any
-	calls     int
-	toolCalls []map[string]any
-	limits    codeModeLimits
-	elapsed   time.Duration
+	result     any
+	logs       []any
+	calls      int
+	toolCalls  []map[string]any
+	hintInputs []contextHintInput
+	limits     codeModeLimits
+	elapsed    time.Duration
 }
 
 // codeModeError carries a machine-readable failure code so the caller can fail
@@ -139,6 +140,8 @@ type codeModeError struct {
 	receipt          map[string]any
 	completed        []map[string]any
 	completedOmitted int
+	hintInput        *contextHintInput
+	hintInputs       []contextHintInput
 }
 
 func (e *codeModeError) Error() string { return e.detail }
@@ -256,11 +259,11 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 	// the caller is told.
 	if fatal := bridge.fatalReceipt(); fatal != nil {
 		completed, omitted := bridge.completedReceiptSnapshot()
-		return nil, &codeModeError{code: fatal.code, detail: fatal.message, call: bridge.calls(), receipt: fatal.receipt, completed: completed, completedOmitted: omitted}
+		return nil, bridge.annotate(&codeModeError{code: fatal.code, detail: fatal.message, call: bridge.calls(), receipt: fatal.receipt, completed: completed, completedOmitted: omitted, hintInput: fatal.hintInput})
 	}
 	if evalErr != nil {
 		if issue := bridge.uncaughtValidation(evalErr); issue != nil {
-			return nil, issue
+			return nil, bridge.annotate(issue)
 		}
 		return nil, bridge.annotate(bridge.classify(evalErr, elapsed))
 	}
@@ -292,7 +295,7 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 	if len(encoded)+len(logsJSON) <= limits.maxOut {
 		// A small result is returned exactly as before: no descriptor and no
 		// store write.
-		return &codeModeResult{result: decoded, logs: logs, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), limits: limits, elapsed: elapsed}, nil
+		return &codeModeResult{result: decoded, logs: logs, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), hintInputs: bridge.timedOutHintInputsSnapshot(), limits: limits, elapsed: elapsed}, nil
 	}
 	// The result does not fit the output budget. It is stored in full and the
 	// model receives a small descriptor instead. The script is never re-run.
@@ -301,7 +304,7 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		if err != nil {
 			return nil, bridge.annotate(&codeModeError{code: "content_storage_limit", detail: err.Error(), call: bridge.calls(), receipt: bridge.lastReceiptSnapshot()})
 		}
-		return &codeModeResult{result: result, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), limits: limits, elapsed: elapsed}, nil
+		return &codeModeResult{result: result, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), hintInputs: bridge.timedOutHintInputsSnapshot(), limits: limits, elapsed: elapsed}, nil
 	}
 	descriptor, saveErr := s.saveCodeModeResult(r, bridge, decoded, encoded, limits, len(logsJSON))
 	if saveErr != nil {
@@ -332,7 +335,7 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 			logsJSON = []byte("null")
 		}
 	}
-	return &codeModeResult{result: descriptor, logs: logs, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), limits: limits, elapsed: elapsed}, nil
+	return &codeModeResult{result: descriptor, logs: logs, calls: bridge.calls(), toolCalls: bridge.toolCallTrace(), hintInputs: bridge.timedOutHintInputsSnapshot(), limits: limits, elapsed: elapsed}, nil
 }
 
 // codeModeResultSourceName is the name of a result that was stored because it

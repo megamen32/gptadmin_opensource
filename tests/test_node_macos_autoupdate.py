@@ -53,6 +53,82 @@ class MacNodeUpdaterTests(unittest.TestCase):
             self.assertTrue(job['RunAtLoad'])
             self.assertTrue(json.loads((root / 'autoupdate.json').read_text())['enabled'])
 
+    def test_large_release_window_is_read_in_bounded_pages(self):
+        # Local read/selection logic only. A 100-release response exceeds the
+        # wire budget, while each 20-release page remains below that budget.
+        from urllib.parse import parse_qs, urlsplit
+
+        releases = [{'tag_name': f'v{n}', 'body': 'x' * 32768} for n in range(100)]
+        self.assertGreater(len(json.dumps(releases).encode()), 2 * 1024**2)
+        requests = []
+
+        def fetch_page(url, limit):
+            query = parse_qs(urlsplit(url).query)
+            size = int(query['per_page'][0])
+            page = int(query.get('page', ['1'])[0])
+            requests.append((size, page, limit))
+            payload = json.dumps(releases[(page - 1) * size:page * size]).encode()
+            if len(payload) > limit:
+                raise ValueError('release response exceeds limit')
+            return payload
+
+        with patch.object(updater, 'fetch', side_effect=fetch_page):
+            self.assertEqual(json.loads(updater.release_index()), releases)
+        self.assertEqual(requests, [(20, n, 2 * 1024**2) for n in range(1, 6)])
+
+    def test_release_index_stops_at_short_page(self):
+        first = [{'tag_name': f'v{n}'} for n in range(20)]
+        second = [{'tag_name': 'v20'}]
+        with patch.object(updater, 'fetch', side_effect=[
+                json.dumps(first).encode(), json.dumps(second).encode()]) as fetch:
+            self.assertEqual(json.loads(updater.release_index()), first + second)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_release_index_retries_only_the_incomplete_later_page(self):
+        first = [{'tag_name': f'v{n}'} for n in range(20)]
+        second = [{'tag_name': 'v20'}]
+        with patch.object(updater, 'fetch', side_effect=[
+                json.dumps(first).encode(), http.client.IncompleteRead(b'partial'),
+                json.dumps(second).encode()]) as fetch:
+            self.assertEqual(json.loads(updater.release_index()), first + second)
+        self.assertEqual(fetch.call_count, 3)
+        self.assertNotEqual(fetch.call_args_list[0], fetch.call_args_list[1])
+        self.assertEqual(fetch.call_args_list[1], fetch.call_args_list[2])
+
+    def test_release_index_rejects_bad_later_page_without_partial_selection(self):
+        first = json.dumps([{'tag_name': f'v{n}'} for n in range(20)]).encode()
+        for bad in (b'{"unfinished":', b'{}', json.dumps([{}] * 21).encode(), b'[null]'):
+            with self.subTest(page=bad[:40]), patch.object(
+                    updater, 'fetch', side_effect=[first, bad]) as fetch:
+                with self.assertRaises(ValueError):
+                    updater.release_index()
+                self.assertEqual(fetch.call_count, 2)
+
+    def test_release_index_does_not_retry_later_authorization_refusal(self):
+        first = json.dumps([{'tag_name': f'v{n}'} for n in range(20)]).encode()
+        error = urllib.error.HTTPError(updater.API, 403, 'forbidden', {}, None)
+        with patch.object(updater, 'fetch', side_effect=[first, error]) as fetch:
+            with self.assertRaises(urllib.error.HTTPError):
+                updater.release_index()
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_release_index_enforces_aggregate_byte_budget(self):
+        pages = [json.dumps([{'tag_name': f'v{n}'} for n in range(20)]).encode(),
+                 json.dumps([{'tag_name': 'v20'}]).encode()]
+        with patch.object(updater, 'MAX_RELEASE_INDEX_BYTES', sum(map(len, pages)) - 1, create=True), \
+             patch.object(updater, 'fetch', side_effect=pages):
+            with self.assertRaisesRegex(ValueError, 'aggregate'):
+                updater.release_index()
+
+    def test_newest_version_conflict_on_later_page_is_not_hidden(self):
+        first = [{'tag_name': 'node-v1084-aaaaaaaaaaaa', 'draft': False, 'prerelease': False}]
+        first.extend({'tag_name': f'v{n}'} for n in range(19))
+        second = [{'tag_name': 'node-v1084-bbbbbbbbbbbb', 'draft': False, 'prerelease': False}]
+        with patch.object(updater, 'fetch', side_effect=[
+                json.dumps(first).encode(), json.dumps(second).encode()]):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                updater.select_public_release()
+
     def test_incomplete_release_index_is_retried_without_using_partial_data(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

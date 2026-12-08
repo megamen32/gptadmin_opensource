@@ -18,10 +18,11 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-try:
+if __package__:
+    # Keep one exception identity when the package and script directory are both importable.
+    from .gptadmin_frpc_processes import config_paths, read_records, write_records, inspect, stop_records, ProcessArgumentsPending
+else:
     from gptadmin_frpc_processes import config_paths, read_records, write_records, inspect, stop_records, ProcessArgumentsPending
-except ModuleNotFoundError:
-    from scripts.gptadmin_frpc_processes import config_paths, read_records, write_records, inspect, stop_records, ProcessArgumentsPending
 import urllib.error
 import urllib.parse
 import urllib.request
