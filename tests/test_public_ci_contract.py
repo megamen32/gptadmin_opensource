@@ -125,7 +125,7 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
              for os in job['strategy']['matrix']['os']
              for shard in job['strategy']['matrix']['shard']]
     assert len(cases) == 8
-    assert set(cases) == {(os, shard) for os in ('ubuntu-latest', 'macos-latest') for shard in range(4)}
+    assert set(cases) == {(os, shard) for os in ('ubuntu-latest', 'macos-26-intel') for shard in range(4)}
     assert groups[0]['steps'] == groups[1]['steps']
     capture = tmp_path / 'arguments.json'
     shim_dir = tmp_path / 'bin'
@@ -139,7 +139,7 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
         assert job['strategy']['fail-fast'] is False
         assert matrix['shard'] == [0, 1, 2, 3]
         assert len(matrix['os']) == 1
-        runner = {'ubuntu-latest': 'Linux', 'macos-latest': 'macOS'}[matrix['os'][0]]
+        runner = {'ubuntu-latest': 'Linux', 'macos-26-intel': 'macOS'}[matrix['os'][0]]
         modules = ['go-hub', 'go-shellmcp']
         if runner == 'Linux':
             modules += ['go-proxyrelay', 'bezhook']
@@ -164,7 +164,7 @@ def test_macos_cross_compile_keeps_the_full_package_gate_in_the_smoke_job(tmp_pa
                    for name in ('go-unit-tests', 'go-unit-tests-linux')
                    for step in jobs[name]['steps'])
     job = jobs['macos-build']
-    assert job['runs-on'] == 'macos-latest'
+    assert job['runs-on'] == 'macos-26-intel'
     assert job['needs'] == 'macos-release-packages'
     assert any(step.get('uses', '').startswith('actions/setup-go@') for step in job['steps'])
     step = next(step for step in job['steps']

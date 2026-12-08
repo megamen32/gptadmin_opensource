@@ -78,7 +78,7 @@ print(json.dumps({"ok": True, "values": ["192.0.2.22"] if (root / "visible").exi
 			`","name":"shell:spaceweb-relay","connect_to":"192.0.2.99","frp_relay_ipv4":"192.0.2.99"}`)
 		r := membershipHTTP(leader, http.MethodPost, "/admin/api/nodes/join", grant.Grant, payload)
 		if r.Code != want || strings.Contains(r.Body.String(), "untrusted-fixture-provider-body") {
-			t.Fatalf("join HTTP %d, want %d", r.Code, want)
+			t.Fatalf("join HTTP %d, want %d: %s", r.Code, want, r.Body.String())
 		}
 		if want == http.StatusServiceUnavailable && !strings.Contains(r.Body.String(), "frp_dns_publication_failed") {
 			t.Fatal("missing publication failure")
