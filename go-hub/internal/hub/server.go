@@ -11646,7 +11646,7 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "ui",
 			"title":           "Open UI",
-			"description":     "Open the GPTAdmin UI when interactive server or tool selection is needed.",
+			"description":     "Open GPTAdmin's interactive server/tool selector.",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"type": "string"}, "app": map[string]any{"type": "string"}, "server_count": map[string]any{"type": "integer"}, "servers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}, "hint": map[string]any{"type": "string"}}, "required": []string{"status", "app"}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
@@ -11656,7 +11656,7 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "resource_receipt",
 			"title":           "Resource read receipt",
-			"description":     "Read one GPTAdmin MCP resource receipt: URI, MIME type, byte size, SHA-256, content count, status. Contents are never returned.",
+			"description":     "Read one resource receipt: URI, MIME type, bytes, SHA-256, content count, status. Never returns contents.",
 			"inputSchema":     resourceReceiptInputSchema(),
 			"outputSchema":    resourceReceiptOutputSchema(),
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
@@ -11713,7 +11713,7 @@ func appsSDKTools() []map[string]any {
 			"title":           "Schema",
 			"description":     "Read profile instructions and exact tool schema. full preserves tool selection. Reuse call_ref or context.",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false},
-			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"server_id": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "response": map[string]any{"type": "object", "description": "May include schema_version and schema_digest_sha256 as optional cache/debug metadata when listing tools.", "additionalProperties": true}}, "additionalProperties": true},
+			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"server_id": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "response": map[string]any{"type": "object", "description": "Optional tool-list cache/debug metadata: schema_version and schema_digest_sha256.", "additionalProperties": true}}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
 			"securitySchemes": readSecurity,
 			"_meta":           readMeta,
@@ -11753,7 +11753,7 @@ func appsSDKTools() []map[string]any {
 		{
 			"name":            "job",
 			"title":           "Job",
-			"description":     "Read the state or result of a long call without repeating it. A scoped job ID identifies its storage owner. For a legacy job, use the owner hint returned with the receipt.",
+			"description":     "Read a long call's state/result without replay. Scoped IDs identify storage owners; legacy jobs need the receipt's owner hint.",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "owner_target": map[string]any{"type": "string"}, "owner_endpoint": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "ack": map[string]any{"type": "boolean"}, "detail": toolOutputDetailSchema()}, "required": []string{"id"}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},

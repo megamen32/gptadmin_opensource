@@ -14,7 +14,10 @@ def test_gptadmin_plugin_manifest_declares_oauth_mcp_and_workflow_skills():
     assert manifest["skills"] == "./skills/"
     assert "OAuth" in manifest["interface"]["longDescription"]
     assert "password" in manifest["interface"]["longDescription"]
-    assert {"gptadmin-connect", "gptadmin-mcp-install", "gptadmin-workflow", "gptadmin-dns-adapter"} == {
+    assert {
+        "gptadmin-connect", "gptadmin-mcp-install", "gptadmin-workflow",
+        "gptadmin-dns-adapter", "recover-privileges",
+    } == {
         path.name for path in (PLUGIN / "skills").iterdir() if path.is_dir()
     }
 
