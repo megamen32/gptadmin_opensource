@@ -87,7 +87,13 @@ func (s *Server) inspectChildSchemaLocked(r *http.Request, id string, reconcile 
 		return nil, false
 	}
 	parent := firstString(child.Meta, "parent_server_id")
-	response := map[string]any{"job_id": id, "server_id": child.AgentID, "owner_target": parent}
+	response := map[string]any{"job_id": id, "server_id": child.AgentID}
+	if handle, scoped, err := decodeOwnerHandle(id); scoped && err == nil {
+		// The Hub issued the receipt; the parent only executes tools/list.
+		response["owner_id"] = handle.OwnerID
+	} else {
+		response["owner_target"] = parent
+	}
 	failure := func(message string) (map[string]any, bool) {
 		response["status"], response["error"] = "failed", map[string]any{"code": "child_schema_dispatch_failed", "message": message}
 		return response, true

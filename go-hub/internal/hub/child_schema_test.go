@@ -68,6 +68,28 @@ func TestChildSchemaNativeDispatchUsesParentAndOneID(t *testing.T) {
 	}
 }
 
+func TestScopedChildSchemaReceiptRoutesToIssuingHub(t *testing.T) {
+	s, child := childSchemaFixture(t, t.TempDir())
+	if err := s.RegisterLocalExecutor("issuing-hub", map[string]string{
+		"server_id": "issuing-hub", "public_key": "test", "fingerprint": "test",
+	}, strings.Repeat("b", 32)); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", "/mcp", nil)
+	receipt := s.childSchemaForRequest(r, child)
+	id := firstString(receipt, "job_id")
+	if _, scoped, err := decodeOwnerHandle(id); !scoped || err != nil {
+		t.Fatalf("expected a scoped task handle: %v", receipt)
+	}
+	finishChildSchema(t, s, id, map[string]any{"tools": []map[string]any{{"name": "fixture_tool"}}})
+	reply := s.lookupJob(r, map[string]any{
+		"id": id, "owner_target": receipt["owner_target"], "owner_id": receipt["owner_id"],
+	})
+	if reply.Failure != nil || firstString(mapValue(reply.Value), "status") != "completed" {
+		t.Fatalf("published receipt did not route to its issuer: %+v (%+v)", reply, reply.Failure)
+	}
+}
+
 func TestChildSchemaRecoversExistingUndeliveredID(t *testing.T) {
 	s, child := childSchemaFixture(t, t.TempDir())
 	id := s.enqueueRelay(child.AgentID, "tools/list", map[string]any{})
