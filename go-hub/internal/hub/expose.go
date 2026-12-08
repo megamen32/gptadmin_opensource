@@ -87,10 +87,11 @@ type exposeStore struct {
 	path string
 	srv  *Server // optional: replicates state through the quorum authority store
 
-	cacheAt    time.Time
-	cacheState exposeState
-	cacheOK    bool
-	lastLocal  []byte
+	cacheAt        time.Time
+	cacheState     exposeState
+	cacheOK        bool
+	lastLocal      []byte
+	baseRetryAfter time.Time
 }
 
 const exposeAuthorityDomain, exposeAuthorityKey = "expose_service", "current"
@@ -496,8 +497,63 @@ func exposeHostID(host string) (string, string, bool) {
 	return label[i+1:], label, true
 }
 
+// restoreBaseDomain makes saved exposure hosts recognizable on the first HTTP
+// request after a restart. Read only metadata here: view would materialize local
+// state and scan every ordered route even for requests to the Hub itself.
+func (st *exposeStore) restoreBaseDomain() {
+	if v, _ := exposeBaseFromState.Load().(string); v != "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if v, _ := exposeBaseFromState.Load().(string); v != "" {
+		return
+	}
+	// Missing or unreadable metadata must not cause storage I/O on every
+	// ordinary Hub request. Retry so newly available settings still recover.
+	now := time.Now()
+	if now.Before(st.baseRetryAfter) {
+		return
+	}
+	st.baseRetryAfter = now.Add(time.Second)
+	publish := func(raw []byte) bool {
+		var meta struct {
+			Key        []byte `json:"key"`
+			BaseDomain string `json:"base_domain"`
+		}
+		if json.Unmarshal(raw, &meta) != nil || len(meta.Key) != 32 {
+			return false
+		}
+		if meta.BaseDomain != "" {
+			exposeBaseFromState.Store(meta.BaseDomain)
+			st.baseRetryAfter = time.Time{}
+		}
+		return true
+	}
+	if st.srv != nil && st.srv.ordered != nil {
+		rec, ok, err := st.srv.ordered.Get(context.Background(), "expose_meta", "settings")
+		if err != nil {
+			return
+		}
+		if ok {
+			publish(rec.Value)
+			return
+		}
+	}
+	if st.srv != nil && st.srv.quorumNode != nil {
+		img, err := st.srv.readQuorumAuthorityImageFor(map[string]string{exposeAuthorityDomain: exposeAuthorityKey})
+		if err == nil && publish(img.Values[exposeAuthorityDomain+"/"+exposeAuthorityKey]) {
+			return
+		}
+	}
+	if raw, err := os.ReadFile(st.path); err == nil {
+		publish(raw)
+	}
+}
+
 func (s *Server) withExposeIngress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.exposures.restoreBaseDomain()
 		if id, label, ok := exposeHostID(r.Host); ok {
 			s.serveExpose(w, r, id, label)
 			return

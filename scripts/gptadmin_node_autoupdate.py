@@ -558,10 +558,14 @@ def completed_manager_receipt(raw, name, source):
         return None
     if not isinstance(result,dict) or result.get('ok') is not True or result.get('git_commit')!=source:
         return None
-    if result.get('mode')=='socket-primary':
-        if name!='primary':
+    mode=result.get('mode')
+    if mode=='socket-primary':
+        if name!='primary' or result.get('name','primary')!='primary':
             return None
-    elif result.get('command')!='update' or result.get('name')!=name:
+    elif mode=='socket':
+        if name=='primary' or result.get('name')!=name:
+            return None
+    elif mode is not None or result.get('command')!='update' or result.get('name')!=name:
         return None
     slot=result.get('version_dir')
     if not isinstance(slot,str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}',slot):
@@ -590,6 +594,10 @@ def verify_completed_manager_runtime(manager, name, source, receipt):
         token=manager.read_admin_token(manager.DEFAULT_LAYOUT,name,env)
         if receipt.get('mode')=='socket-primary':
             return manager.socket_activation_enabled(runner,origin,token)
+        if receipt.get('mode')=='socket':
+            runtime=manager.verify_inherited_socket_for(runner,name,env,origin,token,source,current)
+            if runtime['handoff'].get('state')!='idle':
+                return False
         status,drain=manager.http_json('POST',origin+manager.DRAIN_ENDPOINT,token=token,body={'action':'status'})
         return status==200 and isinstance(drain,dict) and drain.get('draining') is False
     except (OSError,ValueError,RuntimeError,KeyError,urllib.error.URLError):

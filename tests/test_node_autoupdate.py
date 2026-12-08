@@ -1704,3 +1704,118 @@ class TestNativeReconcileCompletedManager(unittest.TestCase):
             with patch.object(update,'verify_completed_manager_runtime') as verify:
                 self.assertFalse(update.reconcile_completed_hold(manager,['one']))
                 verify.assert_not_called()
+
+
+    def test_named_socket_receipt_requires_exact_instance_revision_and_mode(self):
+        # Actual named-controller success shape from the 1205 update.
+        source = '29e11fb8d22e120d529f8afaf6942c0d70adb11f'
+        receipt = {'ok': True, 'mode': 'socket', 'name': 'node-100',
+                   'git_commit': source, 'version_dir': source + '-1',
+                   'previous_dir': '8c881d099c751b60f0740da3f2170f29953eac61-1'}
+        expected = {key: receipt[key] for key in
+                    ('ok', 'mode', 'name', 'git_commit', 'version_dir')}
+        self.assertEqual(update.completed_manager_receipt(
+            json.dumps(receipt).encode(), 'node-100', source), expected)
+        for changes in ({'ok': False}, {'ok': 1}, {'name': 'foreign'},
+                        {'git_commit': '3' * 40}, {'version_dir': '../foreign'},
+                        {'mode': 'socket-primary'}, {'mode': 'unknown', 'command': 'update'}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(update.completed_manager_receipt(
+                    json.dumps({**receipt, **changes}).encode(), 'node-100', source))
+        without_name = {key: value for key, value in receipt.items() if key != 'name'}
+        self.assertIsNone(update.completed_manager_receipt(
+            json.dumps(without_name).encode(), 'node-100', source))
+        for raw in (json.dumps(receipt).encode() + b'\nfailed', b'\xff', b'x' * (2 * 1024**2 + 1)):
+            with self.subTest(raw_length=len(raw)):
+                self.assertIsNone(update.completed_manager_receipt(raw, 'node-100', source))
+        legacy = {'ok': True, 'mode': 'socket-primary',
+                  'git_commit': source, 'version_dir': source + '-1'}
+        self.assertIsNotNone(update.completed_manager_receipt(
+            json.dumps(legacy).encode(), 'primary', source))
+        self.assertIsNone(update.completed_manager_receipt(
+            json.dumps({**legacy, 'name': 'foreign'}).encode(), 'primary', source))
+
+    def test_named_socket_recovery_requires_full_runtime_and_idle_inherited_socket(self):
+        # Unit boundary doubles exercise gating only; real installed readback
+        # is performed separately before any production reconciliation.
+        source, name = '2' * 40, 'node-100'
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'state').mkdir()
+            layout = manager.Layout(opt_root=root / 'opt')
+            current = layout.versions_root() / (source + '-1')
+            (current / 'bin').mkdir(parents=True)
+            binary = current / 'bin/gptadmin-node'
+            binary.write_bytes(b'local unit fixture')
+            (current / 'manifest.json').write_text(json.dumps({'git_commit': source}))
+            layout.current_link().symlink_to(current)
+            env = {'GPTADMIN_HUB_HOST': '127.0.0.1', 'GPTADMIN_HUB_PORT': '19001'}
+            origin = manager.origin_from_env(env)
+            receipt = {'ok': True, 'mode': 'socket', 'name': name,
+                       'git_commit': source, 'version_dir': current.name}
+            state = {}
+            calls = []
+
+            def process_identity(runner, unit):
+                self.assertEqual(unit, 'gptadmin-node@node-100.service')
+                return {'active': state['active'], 'pid': 321,
+                        'executable': state['executable']}
+
+            def run(argv, **kwargs):
+                self.assertEqual(argv[2], manager.socket_unit_name(name))
+                if argv[1] == 'is-active':
+                    return SimpleNamespace(returncode=0 if state['socket_active'] else 3,
+                                           stdout='active\n' if state['socket_active'] else 'inactive\n')
+                self.assertEqual(argv[1:], ['show', manager.socket_unit_name(name), '-p', 'Listen', '--value'])
+                return SimpleNamespace(returncode=0, stdout=manager.socket_bind(env))
+
+            def http(method, url, **kwargs):
+                calls.append((method, url))
+                if url == origin + '/healthz':
+                    return 200, {'ok': True}
+                if url == origin + '/version':
+                    return 200, {'git_commit': state['source']}
+                if url == origin + manager.HANDOFF_ENDPOINT:
+                    return 200, {'socket_inherited': state['inherited'], 'state': state['handoff']}
+                if url == origin + manager.DRAIN_ENDPOINT:
+                    return 200, {'draining': state['draining']}
+                self.fail('unexpected endpoint: ' + url)
+
+            runner = SimpleNamespace(run=run)
+            cases = [('verified', {}, True),
+                     ('wrong executable', {'executable': '/unrelated/node'}, False),
+                     ('wrong revision', {'source': '3' * 40}, False),
+                     ('inactive process', {'active': False}, False),
+                     ('inactive socket', {'socket_active': False}, False),
+                     ('socket not inherited', {'inherited': False}, False),
+                     ('handoff still active', {'handoff': 'handed-off'}, False),
+                     ('still draining', {'draining': True}, False)]
+            with patch.object(manager, 'DEFAULT_LAYOUT', layout), \
+                 patch.object(manager, 'Runner', return_value=runner), \
+                 patch.object(manager, 'service_identity', side_effect=process_identity), \
+                 patch.object(manager, 'read_installed_env', return_value=env), \
+                 patch.object(manager, 'read_admin_token', return_value='unit-test-token'), \
+                 patch.object(manager, 'http_json', side_effect=http), \
+                 patch.object(update, 'STATE', root / 'state'):
+                for label, change, accepted in cases:
+                    with self.subTest(case=label):
+                        state.clear()
+                        state.update(active=True, executable=str(binary), source=source,
+                                     socket_active=True, inherited=True, handoff='idle', draining=False)
+                        state.update(change)
+                        calls.clear()
+                        self.assertEqual(update.verify_completed_manager_runtime(
+                            manager, name, source, receipt), accepted)
+                        if accepted:
+                            self.assertIn(('GET', origin + manager.HANDOFF_ENDPOINT), calls)
+                            self.assertIn(('POST', origin + manager.DRAIN_ENDPOINT), calls)
+                        hold = update.STATE / 'hold.json'
+                        update.record(hold, {'complete': False, 'reason': 'manager_in_progress',
+                                            'instance': name, 'source': source, 'verified_instances': []})
+                        update.record(update.STATE / (name + '-last-private.log'), receipt)
+                        self.assertEqual(update.reconcile_completed_hold(manager, [name]), accepted)
+                        self.assertEqual(hold.exists(), not accepted)
+                state.update(active=True, executable=str(binary), source=source,
+                             socket_active=True, inherited=True, handoff='idle', draining=False)
+                self.assertFalse(update.verify_completed_manager_runtime(
+                    manager, name, source, {**receipt, 'version_dir': 'foreign-slot'}))
