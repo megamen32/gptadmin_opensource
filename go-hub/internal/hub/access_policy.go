@@ -156,6 +156,10 @@ func authorizeToolCall(r *http.Request, target, toolName string) error {
 	if target == "hub" && hubGranularScopeAllows(r, toolName) {
 		return nil
 	}
+	if target == "hub" && toolName == "access_clients" && oauthOnboardedRequest(r) {
+		// The access handlers validate the exact delegation and target again.
+		return nil
+	}
 	if toolName == "search" || toolName == "control_catalog" {
 		return nil
 	}
@@ -361,7 +365,7 @@ func authorizeFilesystemProfileAction(r *http.Request, target, tool string, args
 		}
 		return nil
 	}
-	if target == "hub" && isFacadeTool(target, tool) {
+	if target == "hub" && (isFacadeTool(target, tool) || (tool == "access_clients" && oauthOnboardedRequest(r))) {
 		return nil
 	}
 	if target == "hub" && tool == "system_resource_summary" {

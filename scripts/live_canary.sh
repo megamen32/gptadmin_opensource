@@ -7,9 +7,8 @@
 #   3. bearer-authenticated discovery works
 #   4. shell execute round-trip returns output
 #
-# Reads PUBLIC_ORIGIN, TENANT_ORIGIN, GPTADMIN_CUSTOM_MCP_BEARER and
-# GPTADMIN_CANARY_TARGET from the system env file (root-only). Every failed
-# check is delivered to the owner's Telegram through NoticePlace
+# Reads public origins from the system env file and a dedicated canary bearer
+# from the systemd credential directory. Failed checks go through NoticePlace
 # (notify.event.v1 via /v1/events); alerting outages never mask the canary
 # result. A non-zero exit leaves the systemd unit failed so admin-health-check
 # and `systemctl --failed` surface it too.
@@ -31,7 +30,13 @@ if [ -z "$MAIN_ORIGIN" ] && [ -z "$TENANT_ORIGIN" ]; then
 	echo "FAIL no public canary origin configured" >&2
 	exit 1
 fi
-BEARER="$(env_val GPTADMIN_CUSTOM_MCP_BEARER)"
+BEARER=''
+if [[ -n "${CREDENTIALS_DIRECTORY:-}" && -r "$CREDENTIALS_DIRECTORY/canary-bearer" ]]; then
+	BEARER="$(head -c 16386 -- "$CREDENTIALS_DIRECTORY/canary-bearer")"
+fi
+if [[ ! "$BEARER" =~ ^[A-Za-z0-9._~+/-]+=*$ || "${#BEARER}" -gt 16384 ]]; then
+	BEARER=''
+fi
 TARGET="${GPTADMIN_CANARY_TARGET:-shell:admin-node-100}"
 NATIVE_HELPER="${GPTADMIN_NATIVE_CANARY_HELPER:-/opt/gptadmin/bin/gptadmin-live-canary-native.py}"
 
@@ -92,12 +97,21 @@ secret_input_status() {
 }
 
 discover_status() {
-	curl -sS -o /dev/null -w '%{http_code}' -m 20 \
-		-H "Authorization: Bearer $BEARER" "$1/mcp-relay/servers" 2>/dev/null
+	if [ -z "$BEARER" ]; then
+		echo 'canary credential missing or invalid'
+		return 1
+	fi
+	printf 'Authorization: Bearer %s\n' "$BEARER" |
+		curl -sS -o /dev/null -w '%{http_code}' -m 20 \
+			--header @- "$1/mcp-relay/servers" 2>/dev/null
 }
 
 execute_stdout() {
     local origin="$1"
+    if [ -z "$BEARER" ]; then
+        echo 'canary credential missing or invalid' >&2
+        return 1
+    fi
     if [ ! -r "$NATIVE_HELPER" ]; then
         echo "native MCP helper missing" >&2
         return 1

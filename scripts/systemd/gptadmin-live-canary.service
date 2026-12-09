@@ -5,4 +5,5 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+LoadCredential=canary-bearer:/etc/gptadmin/live-canary.bearer
 ExecStart=/opt/gptadmin/bin/gptadmin-live-canary.sh

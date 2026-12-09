@@ -93,6 +93,8 @@ def test_pending_submission_is_never_resubmitted():
 @pytest.mark.parametrize("value", [
     {"stdout": "context unavailable", "returncode": 0},
     {"stdout": "right", "returncode": 1},
+    {"stdout": "right"},
+    {"stdout": "right", "returncode": False},
     {"response": {"stdout": "wrong", "returncode": 0}},
 ])
 def test_structured_stdout_is_the_only_success_evidence(value):
@@ -109,7 +111,8 @@ def test_fixed_target_endpoint_and_transport():
 
 
 def fake_canary_shell(tmp_path: Path, output: str, exit_code: int, *,
-                      public_origin: str = "", legacy_origin: str = "https://canary.example"):
+                      public_origin: str = "", legacy_origin: str = "https://canary.example",
+                      credential: str | None = "dedicated-canary-fixture"):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     (bindir / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
@@ -118,7 +121,11 @@ def fake_canary_shell(tmp_path: Path, output: str, exit_code: int, *,
         'for item in "$@"; do\n'
         ' case "$item" in\n'
         '  */actions/openapi.yaml) printf \'servers:\\n  - url: "https://canary.example"\\n\'; exit 0;;\n'
-        '  */secret-input/livecanary|*/mcp-relay/servers) printf 200; exit 0;;\n'
+        '  */secret-input/livecanary) printf 200; exit 0;;\n'
+        '  */mcp-relay/servers)\n'
+        '    IFS= read -r header\n'
+        '    if [ "$header" = "Authorization: Bearer dedicated-canary-fixture" ]; then printf 200; else printf 401; fi\n'
+        '    exit 0;;\n'
         ' esac\n'
         'done\nexit 1\n'
     )
@@ -132,7 +139,11 @@ def fake_canary_shell(tmp_path: Path, output: str, exit_code: int, *,
         'GPTADMIN_CUSTOM_MCP_BEARER=dummy-bearer\n'
     )
     stub = tmp_path / "stub.py"
-    stub.write_text(f"import sys\nprint({output!r})\nsys.exit({exit_code})\n")
+    stub.write_text(f"import sys\nassert sys.stdin.read() == 'dedicated-canary-fixture'\nprint({output!r})\nsys.exit({exit_code})\n")
+    credentials = tmp_path / "credentials"
+    credentials.mkdir()
+    if credential is not None:
+        (credentials / "canary-bearer").write_text(credential)
     notify = tmp_path / "notify.env"
     notify.write_text("")
     env = {
@@ -141,6 +152,7 @@ def fake_canary_shell(tmp_path: Path, output: str, exit_code: int, *,
         "GPTADMIN_ENV_FILE": str(envfile),
         "GPTADMIN_NOTIFY_ENV_FILE": str(notify),
         "GPTADMIN_NATIVE_CANARY_HELPER": str(stub),
+        "CREDENTIALS_DIRECTORY": str(credentials),
     }
     return subprocess.run(
         ["bash", str(ROOT / "scripts/live_canary.sh")],
@@ -178,3 +190,13 @@ def test_bash_canary_cannot_pass_without_a_public_origin(tmp_path):
     run = fake_canary_shell(tmp_path, "", 0, legacy_origin="")
     assert run.returncode != 0
     assert "no public canary origin configured" in run.stderr
+
+
+@pytest.mark.parametrize("credential", [None, "fixture\r\nAuthorization: forged", "x" * 16385],
+                         ids=["missing", "newline", "oversized"])
+def test_bash_canary_requires_valid_dedicated_credential(tmp_path, credential):
+    run = fake_canary_shell(tmp_path, "unused", 0, credential=credential)
+    assert run.returncode == 1
+    assert "canary credential missing or invalid" in run.stdout
+    assert "PASS discover" not in run.stdout
+    assert "PASS native-execute" not in run.stdout

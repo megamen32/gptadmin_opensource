@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
@@ -31,6 +32,12 @@ func filesystemScopeFromContext(ctx context.Context) (*fsacl.Policy, bool) {
 
 func sameFilesystemACL(a, b *hub.FilesystemACL) bool {
 	return a != nil && b != nil && reflect.DeepEqual(a, b)
+}
+
+func validFilesystemACLVersion(policy *hub.FilesystemACL) bool {
+	return policy.Version == 1 || (policy.Version == hub.FullInspectionACLVersion && (runtime.GOOS == "linux" || runtime.GOOS == "darwin") &&
+		policy.Tool == "system_inspect" && policy.ExecutorIdentity != "" && policy.ReadRoots != nil &&
+		len(*policy.ReadRoots) == 1 && (*policy.ReadRoots)[0] == "/" && policy.WriteRoots == nil)
 }
 
 func filesystemACLTargetsExecutor(target, executor string) bool {

@@ -25,6 +25,21 @@ durable, available in the canonical private store, current, and bound to a
 profile with non-empty read roots. Missing bindings, revoked or expired tokens,
 and unavailable profiles fail closed. Configuration does not grant new rights.
 
+For Linux Node installations, the installer loads an optional
+`/etc/gptadmin-node/<instance>/grepmesh-browser.env` before the instance's
+`gptadmin.env`. On migration, the authorized operator provisions only the
+three settings above, using the existing SSO origin and current managed-client
+bindings, in the intended instance's root-owned `0600` file. Explicit settings
+in `gptadmin.env` still take precedence. An instance without this configuration
+has no browser authority. Ordinary updates leave the file in place; there is no
+automatic import of the legacy Hub environment.
+
+For an existing Node whose installed unit lacks the optional file, an
+instance-only `EnvironmentFile=` drop-in can reference it. Use this only after
+the authorized operator confirms there are no existing explicit values to
+override. Load it through the Node's approved lifecycle; reloading the systemd
+unit definition alone does not apply the environment to its running process.
+
 The verifier URL is a fixed literal loopback HTTP address with path `/check`.
 The Hub sends the configured origin host as `X-Forwarded-Host` and reads the
 verified response `X-GPTAdmin-User`. Legacy `X-Auth-User` responses are accepted

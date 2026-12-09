@@ -17,6 +17,7 @@ type taskCaller struct {
 	Subject        string           `json:"subject,omitempty"`
 	ProfileID      string           `json:"profile_id,omitempty"`
 	ProfileVersion int64            `json:"profile_version,omitempty"`
+	FullInspection bool             `json:"full_inspection,omitempty"`
 }
 
 func taskCallerFromRequest(r *http.Request) *taskCaller {
@@ -66,6 +67,9 @@ func (s *Server) authorizeTaskReceipt(r *http.Request, owner *taskCaller, filesy
 	claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
 	if len(claims) == 0 {
 		return nil
+	}
+	if ((owner != nil && owner.FullInspection) || (filesystemACL != nil && filesystemACL.Version == fullInspectionACLVersion)) && requestAccessMode(r) != accessModeFull {
+		return errors.New("full inspection task receipt requires full access")
 	}
 	authority := s
 	if view, ok := r.Context().Value(ownerReadAuthorityKey{}).(*Server); ok {

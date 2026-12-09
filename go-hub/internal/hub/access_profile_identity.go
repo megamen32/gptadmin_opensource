@@ -1,6 +1,9 @@
 package hub
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 func approvedTargetIdentity(target string, agents map[string]Agent) string {
 	parentID := target
@@ -62,7 +65,7 @@ func (s *Server) pinAccessProfileTargets(profile, previous AccessProfile) Access
 // old names and replacement keys cannot inherit identity-bound permissions.
 func (s *Server) resolveAccessProfileTargets(profile AccessProfile) AccessProfile {
 	profile = cloneAccessProfile(profile)
-	if len(profile.TargetIdentities) == 0 {
+	if len(profile.TargetIdentities) == 0 && !profile.ApprovedFleet {
 		return profile
 	}
 	s.mu.Lock()
@@ -94,6 +97,16 @@ func (s *Server) resolveAccessProfileTargets(profile AccessProfile) AccessProfil
 		if current := resolve(target); current != "" {
 			allowed = append(allowed, current)
 		}
+	}
+	if profile.ApprovedFleet {
+		for target, agent := range agents {
+			if (strings.HasPrefix(target, "file:") || strings.HasPrefix(target, "shell:")) &&
+				agent.Status != "awaiting_approval" && agent.Status != "disabled" && approvedTargetIdentity(target, agents) != "" {
+				allowed = append(allowed, target)
+			}
+		}
+		slices.Sort(allowed)
+		allowed = slices.Compact(allowed)
 	}
 	profile.AllowedTargets = allowed
 	for i := range profile.ToolRules {

@@ -35,13 +35,20 @@ func (s *Server) requestHasAdminRole(r *http.Request) bool {
 		role = record.Role
 	}
 	if role == "" {
-		role = s.oauthClients[firstString(claims, "client_id")].Role
+		client := s.oauthClients[firstString(claims, "client_id")]
+		if client.Onboarded || client.Revoked {
+			return false
+		}
+		role = client.Role
 	}
 	return role == "admin" || role == "owner"
 }
 func (s *Server) clientHTTPPathAllowed(r *http.Request) bool {
 	if mcpClientHTTPPathAllowed(r.URL.Path, r.Method) {
 		return true
+	}
+	if _, grant := s.oauthDelegate(r); grant != nil {
+		return oauthDelegationPathAllowed(r)
 	}
 	if !s.requestHasAdminRole(r) {
 		return false
@@ -104,10 +111,20 @@ func (s *Server) adminClientRole(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	if record, ok := s.managedMCP[id]; ok {
+		if record.ProfileVersion != 0 && role != "client" {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "a delegated credential must remain an ordinary client"})
+			return
+		}
 		record.Role = role
 		s.managedMCP[id] = record
 		err = s.saveManagedMCPStateLocked()
 	} else if record, ok := s.oauthClients[id]; ok {
+		if record.Onboarded && role != "client" {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "this OAuth connection uses scoped permissions, not legacy administrative roles"})
+			return
+		}
 		record.Role = role
 		s.oauthClients[id] = record
 		err = s.saveOAuthClientsStateLocked()

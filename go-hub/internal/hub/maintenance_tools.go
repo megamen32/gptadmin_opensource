@@ -193,6 +193,7 @@ func (s *Server) diagnoseHub() map[string]any {
 	tombstoneCount := len(s.tombstones)
 	candidates := s.cleanupCandidatesLocked()
 	shellObs := map[string]map[string]any{}
+	shellIdentity := map[string]any{}
 	desiredBuild := s.hubSettingIntLocked("fleet_desired_build_version")
 	if desiredBuild <= 0 {
 		desiredBuild = intFromAny(BuildVersion)
@@ -205,6 +206,7 @@ func (s *Server) diagnoseHub() map[string]any {
 		if a == nil || a.Kind != "virtual_shell" || a.Meta == nil {
 			continue
 		}
+		shellIdentity[id] = shellIdentityView(a.Meta)
 		item := map[string]any{}
 		for _, key := range []string{"storage_bytes", "spool_bytes", "outbox_depth", "outbox_retry_attempts", "queue_poll_count", "queue_poll_errors", "queue_poll_latency_ms", "outbox_retry_failures", "outbox_delivered"} {
 			if v, ok := a.Meta[key]; ok {
@@ -259,6 +261,7 @@ func (s *Server) diagnoseHub() map[string]any {
 		"settings":            map[string]any{"revision": revision, "history_count": historyCount, "values": settings},
 		"registry":            map[string]any{"cleanup_candidates": len(candidates), "cleanup_eligible": candidateEligible, "tombstones": tombstoneCount},
 		"shell_observability": map[string]any{"totals": totals, "by_agent": shellObs},
+		"shell_identity":      shellIdentity,
 		"self_repair":         map[string]any{"enabled": selfRepairEnabled, "desired_build": desiredBuild, "release_repo": "megamen32/gptadmin_opensource", "outdated_agents": outdatedAgents, "failed_agents": failedRepairAgents},
 		"warnings":            warnings,
 		"checked_at":          s.now().Format(time.RFC3339),

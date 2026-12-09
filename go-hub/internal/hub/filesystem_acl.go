@@ -12,11 +12,14 @@ import (
 	"strings"
 )
 
+const fullInspectionACLVersion = 2
+
 // filesystemACLPolicy travels only in a Hub-owned queue envelope, outside MCP
 // tool arguments. The authenticated executor checks it against the job and
 // asks the Hub to revalidate it immediately before running the callback.
 type filesystemACLPolicy struct {
 	FullClient       bool      `json:"full_client,omitempty"`
+	ExecutorIdentity string    `json:"executor_identity,omitempty"`
 	CredentialExpiry int64     `json:"credential_expiry,omitempty"`
 	Version          int       `json:"version"`
 	ProfileID        string    `json:"profile_id"`
@@ -101,6 +104,35 @@ func fullClientReadProfile(caller *taskCaller) AccessProfile {
 	return AccessProfile{ID: "full-client:" + hex.EncodeToString(digest[:]), Version: 1, AccessMode: accessModeFull}
 }
 
+func fullInspectionProfile(profile AccessProfile) AccessProfile {
+	profile.ReadRoots = &[]string{"/"}
+	return profile
+}
+
+func filesystemACLForToolRequest(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
+	if tool != "system_inspect" {
+		return filesystemACLForRequest(r, target, tool, args)
+	}
+	profile, bound := AccessProfileFromRequest(r)
+	_, executorTarget := filesystemACLTargetServer(target)
+	if !bound || !profile.InspectAllFiles || !executorTarget || requestAccessMode(r) != accessModeFull {
+		return filesystemACLForRequest(r, target, tool, args)
+	}
+	caller := taskCallerFromRequest(r)
+	if caller == nil || caller.ClientID == "" {
+		return nil, errors.New("full inspection requires an authenticated client binding")
+	}
+	policy, err := filesystemACLForRequest(requestWithAccessProfile(r, fullInspectionProfile(profile)), target, tool, args)
+	if err != nil {
+		return nil, err
+	}
+	claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+	// An older executor refuses the new queue envelope even if its capability is stale.
+	policy.Version = fullInspectionACLVersion
+	policy.CredentialExpiry = int64FromAnyValue(claims["exp"])
+	return policy, nil
+}
+
 func filesystemACLForRequest(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
 	profile, bound := AccessProfileFromRequest(r)
 	var expiry int64
@@ -167,9 +199,55 @@ func (s *Server) filesystemACLExecutorCapableLocked(server string) bool {
 	return agent != nil && intFromAny(agent.Meta["filesystem_acl_version"]) >= 1 && truthyAny(agent.Meta["approved"])
 }
 
+// Pin each opt-in request to the actual approved executor, even for wildcard profiles.
+func (s *Server) inspectionExecutorIdentityLocked(server, target string) string {
+	name := "shell:" + server
+	agent := s.agents[name]
+	if agent == nil || agent.Status == "awaiting_approval" || agent.Status == "disabled" || intFromAny(agent.Meta["filesystem_acl_version"]) < fullInspectionACLVersion {
+		return ""
+	}
+	return approvedTargetIdentity(target, map[string]Agent{name: *agent})
+}
+
+// executorOwnsReceiptLocked already verified the credential. Do not extend
+// this grant to legacy queues authenticated only by the fleet-wide shell key.
+func (s *Server) inspectionExecutorCredentialBoundLocked(r *http.Request, server string) bool {
+	target := "shell:" + server
+	if r.Context().Value(memberExecutorKey{}) == target || r.Context().Value(attestedVoterKey{}) == target || s.localExecutorTokens[target] != "" {
+		return true
+	}
+	agent := s.agents[target]
+	return agent != nil && firstString(agent.Meta, shellTokenHashMetaKey) != ""
+}
+
+func (s *Server) validateFullInspectionLocked(job *shellJob, profile AccessProfile) error {
+	policy := job.FilesystemACL
+	if policy.Tool != "system_inspect" || !profile.InspectAllFiles || profile.AccessMode != accessModeFull || profile.ApprovalMode == approvalModeReadOnly || filesystemACLActive(profile) {
+		return errors.New("full inspection is no longer allowed by this profile")
+	}
+	if policy.ExecutorIdentity == "" || policy.ExecutorIdentity != s.inspectionExecutorIdentityLocked(job.Server, policy.Target) {
+		return errors.New("full inspection executor approval, capability or identity changed")
+	}
+	caller, now := job.Caller, s.now().Unix()
+	if caller == nil || caller.ClientID == "" || caller.ProfileID != profile.ID || caller.ProfileVersion != profile.Version ||
+		(policy.CredentialExpiry != 0 && policy.CredentialExpiry <= now) {
+		return errors.New("full inspection caller binding or expiry changed")
+	}
+	if caller.TokenID != "" {
+		record, ok := s.managedMCP[caller.TokenID]
+		if ok && record.ClientID == caller.ClientID && record.ProfileID == profile.ID && record.RevokedAt == 0 &&
+			record.AccessMode == accessModeFull && (record.ExpiresAt == 0 || record.ExpiresAt > now) {
+			return nil
+		}
+	} else if policy.CredentialExpiry > now && s.oauthClients[caller.ClientID].ProfileID == profile.ID {
+		return nil
+	}
+	return errors.New("full inspection client is no longer eligible or bound")
+}
+
 func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string) error {
 	policy := job.FilesystemACL
-	if policy == nil || policy.Version != 1 || policy.JobID != job.ID || policy.Tool != job.ToolName ||
+	if policy == nil || (policy.Version != 1 && policy.Version != fullInspectionACLVersion) || policy.JobID != job.ID || policy.Tool != job.ToolName ||
 		policy.Target == "" || policy.ProfileID == "" || policy.ProfileVersion < 1 || policy.RootsDigest == "" ||
 		policy.ArgumentsSHA256 != argsDigest {
 		return errors.New("invalid filesystem ACL job binding")
@@ -208,6 +286,12 @@ func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string
 	}
 	if !ok || profile.Version != policy.ProfileVersion {
 		return errors.New("filesystem ACL profile changed after enqueue")
+	}
+	if policy.Version == fullInspectionACLVersion {
+		if err := s.validateFullInspectionLocked(job, profile); err != nil {
+			return err
+		}
+		profile = fullInspectionProfile(profile)
 	}
 	profile, err := effectiveChildReadProfile(profile, policy.FullClient, policy.Target, job.ToolName, job.Arguments)
 	if err != nil {

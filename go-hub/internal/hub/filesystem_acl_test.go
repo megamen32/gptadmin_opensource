@@ -4,8 +4,126 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestFullProfileInspectionOwnerOptIn(t *testing.T) {
+	s := New(Config{CtlToken: "fixture-owner", ConfigDir: t.TempDir()})
+	t.Cleanup(func() { _ = s.Close() })
+	body := `{"access_mode":"full","approval_mode":"unrestricted","allowed_targets":["*"],"allowed_tools":["*"],"inspect_all_files":true}`
+	put := func(token, id, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/admin/api/access-profiles/"+id, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("If-Match", "*")
+		out := httptest.NewRecorder()
+		s.requireCtl(s.adminAccessProfile)(out, req)
+		return out
+	}
+	if got := put("fixture-owner", "inspect", body); got.Code != 200 || !strings.Contains(got.Body.String(), `"inspect_all_files":true`) {
+		t.Fatalf("owner did not save opt-in: %d %s", got.Code, got.Body)
+	}
+	for i, invalid := range []string{
+		strings.Replace(body, `"full"`, `"readonly"`, 1),
+		strings.Replace(body, `"unrestricted"`, `"read_only"`, 1),
+		strings.Replace(body, `"inspect_all_files":true`, `"inspect_all_files":true,"write_roots":[]`, 1),
+	} {
+		if got := put("fixture-owner", "invalid"+string(rune('a'+i)), invalid); got.Code != 400 {
+			t.Fatalf("invalid profile accepted: %d", got.Code)
+		}
+	}
+	profiles, err := s.accessProfilesSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := profiles["inspect"]
+	claims := map[string]any{"client_id": "fixture", "sub": "admin", "scope": "gptadmin.exec", "exp": time.Now().Add(time.Hour).Unix()}
+	req := requestWithAccessProfile(requestWithAuthClaims(httptest.NewRequest("POST", "/mcp", nil), claims), profile)
+	args := map[string]any{"action": "read_file", "path": "/outside/fixture"}
+	policy, err := filesystemACLForToolRequest(req, "file:fixture", "system_inspect", args)
+	if err != nil || policy == nil || policy.ReadRoots == nil || len(*policy.ReadRoots) != 1 || (*policy.ReadRoots)[0] != "/" || policy.WriteRoots != nil || profile.ReadRoots != nil || profile.WriteRoots != nil {
+		t.Fatalf("inspection did not get a transient read-only ACL: %+v, %v", policy, err)
+	}
+	for _, tool := range []string{"shell_exec", "file_editor", "access_clients"} {
+		if policy, err := filesystemACLForToolRequest(req, "shell:fixture", tool, args); policy != nil || err != nil {
+			t.Fatalf("inspection flag affected %s: %+v %v", tool, policy, err)
+		}
+	}
+	owner := taskCallerFromRequest(req)
+	owner.FullInspection = true
+	claims["scope"] = "gptadmin.read"
+	if policy, err := filesystemACLForToolRequest(req, "file:fixture", "system_inspect", args); policy != nil || err != nil {
+		t.Fatalf("readonly client inherited opt-in: %+v %v", policy, err)
+	}
+	if err := s.authorizeTaskReceipt(req, owner, nil); err == nil {
+		t.Fatal("readonly access for the same OAuth client inherited a persisted full inspection receipt")
+	}
+}
+
+func TestFullProfileInspectionRevalidatesQueuedGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Server, *shellJob)
+	}{
+		{"valid", nil},
+		{"edited arguments", func(_ *Server, j *shellJob) { j.FilesystemACL.ArgumentsSHA256 = "other" }},
+		{"downgraded envelope", func(_ *Server, j *shellJob) { j.FilesystemACL.Version = 1 }},
+		{"injected roots", func(_ *Server, j *shellJob) { j.FilesystemACL.WriteRoots = &[]string{"/"} }},
+		{"different tool", func(_ *Server, j *shellJob) { j.ToolName = "file_editor"; j.FilesystemACL.Tool = j.ToolName }},
+		{"expired OAuth", func(_ *Server, j *shellJob) { j.FilesystemACL.CredentialExpiry = time.Now().Add(-time.Minute).Unix() }},
+		{"unbound OAuth", func(s *Server, _ *shellJob) { delete(s.oauthClients, "client") }},
+		{"valid managed", func(s *Server, j *shellJob) {
+			j.Caller.TokenID = "managed"
+			j.FilesystemACL.CredentialExpiry = 0
+			s.managedMCP["managed"] = managedMCPToken{ClientID: "client", ProfileID: "full", AccessMode: accessModeFull}
+		}},
+		{"revoked managed", func(s *Server, j *shellJob) {
+			j.Caller.TokenID = "managed"
+			s.managedMCP["managed"] = managedMCPToken{ClientID: "client", ProfileID: "full", AccessMode: accessModeFull, RevokedAt: 1}
+		}},
+		{"opted out", func(s *Server, _ *shellJob) {
+			profile := s.accessProfiles["full"]
+			profile.InspectAllFiles = false
+			s.accessProfiles["full"] = profile
+		}},
+		{"replacement key", func(s *Server, _ *shellJob) { s.agents["shell:fixture"].Meta["fingerprint"] = "different" }},
+		{"pending", func(s *Server, _ *shellJob) { s.agents["shell:fixture"].Status = "awaiting_approval" }},
+		{"unapproved", func(s *Server, _ *shellJob) { s.agents["shell:fixture"].Meta["approved"] = false }},
+		{"old executor", func(s *Server, _ *shellJob) { s.agents["shell:fixture"].Meta["filesystem_acl_version"] = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := AccessProfile{ID: "full", Version: 1, AccessMode: accessModeFull, InspectAllFiles: true}
+			s := &Server{
+				accessProfiles: map[string]AccessProfile{"full": profile},
+				oauthClients:   map[string]oauthClientMetadata{"client": {ProfileID: "full"}},
+				managedMCP:     map[string]managedMCPToken{},
+				agents: map[string]*Agent{"shell:fixture": {Status: "online", Meta: map[string]any{
+					"approved": true, "filesystem_acl_version": 2, "server_id": "executor", "fingerprint": "pinned-key",
+				}}},
+			}
+			r := requestWithAccessProfile(requestWithAuthClaims(httptest.NewRequest("POST", "/mcp", nil), map[string]any{
+				"client_id": "client", "scope": "gptadmin.exec", "exp": time.Now().Add(time.Hour).Unix(),
+			}), profile)
+			args := map[string]any{"action": "read_file", "path": "/outside.txt"}
+			policy, err := filesystemACLForToolRequest(r, "file:fixture", "system_inspect", args)
+			if err != nil || policy == nil {
+				t.Fatalf("no inspection policy: %v", err)
+			}
+			policy.ExecutorIdentity = s.inspectionExecutorIdentityLocked("fixture", policy.Target)
+			policy.JobID = "job"
+			job := &shellJob{ID: "job", Server: "fixture", ToolName: "system_inspect", FilesystemACL: policy, Caller: taskCallerFromRequest(r)}
+			digest := policy.ArgumentsSHA256
+			if tc.change != nil {
+				tc.change(s, job)
+			}
+			valid := tc.name == "valid" || tc.name == "valid managed"
+			if err := s.validateFilesystemACLJobLocked(job, digest); (err == nil) != valid {
+				t.Fatalf("valid=%v, got %v", valid, err)
+			}
+		})
+	}
+}
 
 func TestFilesystemProfilePreservesAbsentAndExplicitEmptyRoots(t *testing.T) {
 	legacy, err := normalizeAccessProfile(AccessProfile{ID: "legacy", AccessMode: accessModeFull, Version: 1})

@@ -10,6 +10,7 @@ import (
 
 type Info struct {
 	Host  string `json:"host"`
+	Arch  string `json:"arch"`
 	Cores int    `json:"cores"`
 	MemMB int64  `json:"mem_mb"`
 	OS    string `json:"os"`
@@ -17,7 +18,7 @@ type Info struct {
 
 func Get() Info {
 	host, _ := os.Hostname()
-	return Info{Host: host, Cores: runtime.NumCPU(), MemMB: memTotalMB(), OS: runtime.GOOS + " " + runtime.GOARCH}
+	return Info{Host: host, Arch: runtime.GOARCH, Cores: runtime.NumCPU(), MemMB: memTotalMB(), OS: runtime.GOOS + " " + runtime.GOARCH}
 }
 
 func memTotalMB() int64 {

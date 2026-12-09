@@ -167,6 +167,10 @@ func (s *Server) refreshManagedMCPStateLocked() error {
 	return nil
 }
 func (s *Server) saveManagedMCPStateLocked() error {
+	return s.saveManagedMCPStateCheckedLocked(nil)
+}
+
+func (s *Server) saveManagedMCPStateCheckedLocked(check func(map[string]managedMCPToken) error) error {
 	if err := s.authWriteErrorLocked(); err != nil {
 		s.managedMCP = cloneAccessRecords(s.managedMCPPersisted)
 		return err
@@ -184,6 +188,11 @@ func (s *Server) saveManagedMCPStateLocked() error {
 			return err
 		}
 		latest = cloneAccessRecords(state.Tokens)
+		if check != nil {
+			if err := check(latest); err != nil {
+				return err
+			}
+		}
 		merged, err := mergeAccessRecords(before, wanted, latest)
 		if err != nil {
 			return err
@@ -277,6 +286,10 @@ func (s *Server) saveOAuthClientsStateLocked() error {
 func (s *Server) refreshAccessState() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.refreshAccessStateLocked()
+}
+
+func (s *Server) refreshAccessStateLocked() error {
 	if err := s.refreshManagedMCPStateLocked(); err != nil {
 		return err
 	}

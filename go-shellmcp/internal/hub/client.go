@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -182,6 +184,7 @@ type Beat struct {
 	PublicKey            string           `json:"public_key"`
 	Fingerprint          string           `json:"fingerprint"`
 	BaseURL              string           `json:"base_url"`
+	Arch                 string           `json:"arch,omitempty"`
 	Cores                int              `json:"cores"`
 	MemMB                int64            `json:"mem_mb"`
 	Time                 int64            `json:"time"`
@@ -211,35 +214,39 @@ type Beat struct {
 }
 
 type QueueJob struct {
-	ReceiptRedaction *receiptredaction.Policy `json:"receipt_redaction,omitempty"`
-	ExecutionOrigin  map[string]any           `json:"execution_origin,omitempty"`
-	ID               string                   `json:"id"`
-	TraceID          string                   `json:"trace_id,omitempty"`
-	TraceParent      string                   `json:"traceparent,omitempty"`
-	ToolName         string                   `json:"tool_name,omitempty"`
-	Arguments        map[string]any           `json:"arguments,omitempty"`
-	Cmd              string                   `json:"cmd,omitempty"`
-	Cwd              string                   `json:"cwd,omitempty"`
-	Timeout          int                      `json:"timeout,omitempty"`
-	Env              map[string]string        `json:"env,omitempty"`
-	RuntimeSettings  map[string]any           `json:"runtime_settings,omitempty"`
-	FilesystemACL    *FilesystemACL           `json:"filesystem_acl,omitempty"`
+	IdentityChallenge string                   `json:"identity_challenge,omitempty"`
+	ReceiptRedaction  *receiptredaction.Policy `json:"receipt_redaction,omitempty"`
+	ExecutionOrigin   map[string]any           `json:"execution_origin,omitempty"`
+	ID                string                   `json:"id"`
+	TraceID           string                   `json:"trace_id,omitempty"`
+	TraceParent       string                   `json:"traceparent,omitempty"`
+	ToolName          string                   `json:"tool_name,omitempty"`
+	Arguments         map[string]any           `json:"arguments,omitempty"`
+	Cmd               string                   `json:"cmd,omitempty"`
+	Cwd               string                   `json:"cwd,omitempty"`
+	Timeout           int                      `json:"timeout,omitempty"`
+	Env               map[string]string        `json:"env,omitempty"`
+	RuntimeSettings   map[string]any           `json:"runtime_settings,omitempty"`
+	FilesystemACL     *FilesystemACL           `json:"filesystem_acl,omitempty"`
 }
 
 // FilesystemACL is trusted only when received in an authenticated Hub queue
 // response. MCP clients must never be able to supply this value in tool args.
 type FilesystemACL struct {
-	Version         int       `json:"version"`
-	ProfileID       string    `json:"profile_id"`
-	ProfileVersion  int64     `json:"profile_version"`
-	RootsDigest     string    `json:"roots_digest"`
-	JobID           string    `json:"job_id"`
-	Target          string    `json:"target"`
-	Tool            string    `json:"tool"`
-	ArgumentsSHA256 string    `json:"args_sha256"`
-	ReadRoots       *[]string `json:"read_roots,omitempty"`
-	WriteRoots      *[]string `json:"write_roots,omitempty"`
+	ExecutorIdentity string    `json:"executor_identity,omitempty"`
+	Version          int       `json:"version"`
+	ProfileID        string    `json:"profile_id"`
+	ProfileVersion   int64     `json:"profile_version"`
+	RootsDigest      string    `json:"roots_digest"`
+	JobID            string    `json:"job_id"`
+	Target           string    `json:"target"`
+	Tool             string    `json:"tool"`
+	ArgumentsSHA256  string    `json:"args_sha256"`
+	ReadRoots        *[]string `json:"read_roots,omitempty"`
+	WriteRoots       *[]string `json:"write_roots,omitempty"`
 }
+
+const FullInspectionACLVersion = 2
 
 type FilesystemACLCheck struct {
 	ID              string `json:"id"`
@@ -260,9 +267,23 @@ func (c *Client) Heartbeat(ctx context.Context, beat Beat) (*http.Response, []by
 	return c.doJSON(ctx, http.MethodPost, "/heartbeat", beat)
 }
 func (c *Client) PollQueue(ctx context.Context, beat Beat, timeout int) (QueueJob, bool, error) {
+	return c.pollQueue(ctx, beat, timeout, "")
+}
+
+func (c *Client) ReplyQueueIdentity(ctx context.Context, beat Beat, challenge string) error {
+	_, _, err := c.pollQueue(ctx, beat, 0, challenge)
+	return err
+}
+
+func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challenge string) (QueueJob, bool, error) {
 	name := beat.Name
 	p := "/queue/" + url.PathEscape(name)
 	q := url.Values{}
+	if challenge == "" {
+		q.Set("identity_refresh", "1")
+	} else {
+		q.Set("identity_reply", challenge)
+	}
 	q.Set("max_response_bytes", fmt.Sprint(queueResponseMaxBytes))
 	q.Set("receipt_redaction", fmt.Sprint(receiptredaction.Version))
 	if timeout > 0 {
@@ -270,6 +291,8 @@ func (c *Client) PollQueue(ctx context.Context, beat Beat, timeout int) (QueueJo
 	}
 	if beat.ServerID != "" {
 		q.Set("server_id", beat.ServerID)
+	}
+	if beat.Hostname != "" {
 		q.Set("hostname", beat.Hostname)
 	}
 	if beat.PublicKey != "" {
@@ -292,6 +315,9 @@ func (c *Client) PollQueue(ctx context.Context, beat Beat, timeout int) (QueueJo
 	}
 	if beat.OS != "" {
 		q.Set("os", beat.OS)
+	}
+	if beat.Arch != "" {
+		q.Set("arch", beat.Arch)
 	}
 	if beat.Cores > 0 {
 		q.Set("cores", fmt.Sprintf("%d", beat.Cores))
@@ -352,6 +378,10 @@ func (c *Client) PollQueue(ctx context.Context, beat Beat, timeout int) (QueueJo
 	}
 	if beat.SelfRepairState != "" {
 		q.Set("self_repair_state", beat.SelfRepairState)
+	}
+	if challenge != "" && c.Identity != nil {
+		sig := ed25519.Sign(c.Identity.PrivateKey, []byte("gptadmin-shell-identity-v1\n"+q.Encode()))
+		q.Set("identity_signature", base64.RawURLEncoding.EncodeToString(sig))
 	}
 	if enc := q.Encode(); enc != "" {
 		p += "?" + enc
@@ -454,7 +484,10 @@ func NewBeat(id *security.Identity, baseURL, mode string, build int) Beat {
 	if id != nil && id.Name != "" {
 		name = id.Name
 	}
-	b := Beat{Name: name, BaseURL: baseURL, Cores: info.Cores, MemMB: info.MemMB, Time: time.Now().Unix(), Mode: mode, TransportRole: "shellmcp_transport_layer", Backend: "local", OS: info.OS, BuildVersion: build, FilesystemACLVersion: 1, FileTransferVersion: 3, GitCommit: "go-shellmcp"}
+	b := Beat{Name: name, Hostname: info.Host, BaseURL: baseURL, Cores: info.Cores, MemMB: info.MemMB, Time: time.Now().Unix(), Mode: mode, TransportRole: "shellmcp_transport_layer", Backend: "local", OS: info.OS, Arch: info.Arch, BuildVersion: build, FilesystemACLVersion: 1, FileTransferVersion: 3, GitCommit: "go-shellmcp"}
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		b.FilesystemACLVersion = FullInspectionACLVersion
+	}
 	if id != nil {
 		b.ServerID = id.ServerID
 		b.PublicKey = id.PublicKey

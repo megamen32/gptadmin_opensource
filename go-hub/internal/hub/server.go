@@ -16,6 +16,7 @@ import (
 	"html"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -566,6 +568,8 @@ type oauthCode struct {
 	Resource    string
 	Scope       string
 	State       string
+	FirstGrant  bool
+	Onboarding  *oauthOnboardingGrant
 }
 
 // managedMCPToken is safe to marshal as inventory. TokenValue is serialized
@@ -586,6 +590,7 @@ type managedMCPToken struct {
 	Scope           string   `json:"scope"`
 	AccessMode      string   `json:"access_mode,omitempty"`
 	ProfileID       string   `json:"profile_id,omitempty"`
+	ProfileVersion  int64    `json:"profile_version,omitempty"`
 	IssuedAt        int64    `json:"issued_at"`
 	CreatedAt       int64    `json:"created_at,omitempty"`
 	ExpiresAt       int64    `json:"expires_at"`
@@ -711,6 +716,7 @@ type Server struct {
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock
 	shellControls                 map[string][]shellControl
+	pendingShellRefreshes         map[string]*pendingShellRefresh
 	shellJobs                     map[string]*shellJob
 	taskOwner                     *taskOwner
 	taskRuntimeClosed             bool
@@ -3901,6 +3907,8 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	delete(meta, shellTokenHashMetaKey)
 	delete(meta, "self_enrolled")
 	delete(meta, "file_stream_version")
+	delete(meta, "identity_unknown")
+	delete(meta, "identity_missing_reason")
 	mode := firstString(beat, "mode")
 	transport := mode
 	if transport == "" {
@@ -3941,6 +3949,18 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		status = "awaiting_approval"
 	}
 	newAgent := &Agent{AgentID: agentID, Name: "Shell: " + name, Kind: "virtual_shell", Transport: transport, Status: status, LastSeen: now, Capabilities: []string{"shell", "system", "tasks", "logs"}, Meta: meta}
+	if old := s.agents[agentID]; old != nil {
+		pin := pendingShellPin(newAgent)
+		if pin.id != "" && pin.fingerprint != "" && pin == pendingShellPin(old) {
+			mergeShellIdentity(meta, old.Meta)
+			if _, present := meta["executor_meta"]; !present && old.Meta["executor_meta"] != nil {
+				meta["executor_meta"] = old.Meta["executor_meta"]
+			}
+			if _, recorded := old.Meta["identity_unknown"]; recorded {
+				syncShellIdentityRecord(meta, old.Meta)
+			}
+		}
+	}
 	s.prepareAgentLocked(newAgent)
 	s.agents[agentID] = newAgent
 	auditName := "heartbeat"
@@ -4027,6 +4047,11 @@ func (s *Server) shellQueueFilesystemACLCheck(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "filesystem ACL job is not active"})
 		return
 	}
+	if job.FilesystemACL.Version == fullInspectionACLVersion && !s.inspectionExecutorCredentialBoundLocked(r, job.Server) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "full inspection requires an executor-bound queue credential"})
+		return
+	}
 	if err := s.validateFilesystemACLJobLocked(job, check.ArgumentsSHA256); err != nil {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": err.Error()})
@@ -4084,8 +4109,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	deadline := time.Now().Add(timeout)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if q := r.URL.Query(); q.Has("identity_reply") {
+		writeJSON(w, http.StatusOK, map[string]any{"identity_accepted": s.acceptShellIdentityReplyLocked(r, "shell:"+name, q.Get("identity_reply"))})
+		return
+	}
 	if !s.touchShellPollLocked(name, r) {
-		writeJSON(w, http.StatusOK, map[string]any{"server_id": "shell:" + name, "status": "awaiting_approval"})
+		writeJSON(w, http.StatusOK, s.pendingShellPollLocked(r, "shell:"+name, timeout))
 		return
 	}
 	if origins := s.quorumExecutorOrigins(); len(origins) > 0 {
@@ -4245,7 +4274,7 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 		"poll_heartbeat":        true,
 		"heartbeat_best_effort": true,
 	}
-	for _, key := range []string{"server_id", "public_key", "fingerprint", "hostname", "base_url", "os", "git_commit", "default_user", "default_home", "default_cwd", "self_repair_state"} {
+	for _, key := range []string{"server_id", "public_key", "fingerprint", "hostname", "base_url", "os", "arch", "git_commit", "default_user", "default_home", "default_cwd", "self_repair_state"} {
 		if v := strings.TrimSpace(r.URL.Query().Get(key)); v != "" {
 			meta[key] = v
 		}
@@ -4290,6 +4319,14 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 	meta["approved"] = approved
 	if a := s.agents[agentID]; a != nil {
 		previousStatus := a.Status
+		var previousIdentity map[string]any
+		if !approved || a.Meta["identity_unknown"] != nil {
+			previousIdentity = shellIdentityView(a.Meta)
+		}
+		var recordedIdentity map[string]any
+		if a.Meta["identity_unknown"] != nil {
+			recordedIdentity = cloneMap(a.Meta)
+		}
 		if !approved {
 			a.Status = "awaiting_approval"
 			a.LastSeen = now
@@ -4303,7 +4340,10 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 		for k, v := range meta {
 			a.Meta[k] = v
 		}
-		if a.Status != previousStatus {
+		if recordedIdentity != nil {
+			syncShellIdentityRecord(a.Meta, recordedIdentity)
+		}
+		if a.Status != previousStatus || previousIdentity != nil && !maps.Equal(previousIdentity, shellIdentityView(a.Meta)) {
 			// A transition (e.g. standalone auto-trust flipping an awaiting
 			// agent online) must reach disk; otherwise the restored registry
 			// state contradicts the live one until the next unrelated save.
@@ -5548,7 +5588,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		return response, http.StatusTooManyRequests
 	}
 	args = callArgs
-	filesystemACL, err := filesystemACLForRequest(r, target, toolName, args)
+	filesystemACL, err := filesystemACLForToolRequest(r, target, toolName, args)
 	if err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 	}
@@ -5556,7 +5596,13 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		server := strings.TrimPrefix(strings.TrimPrefix(target, "file:"), "shell:")
 		s.mu.Lock()
 		capable := s.filesystemACLExecutorCapableLocked(server)
+		if filesystemACL.Version == fullInspectionACLVersion {
+			filesystemACL.ExecutorIdentity = s.inspectionExecutorIdentityLocked(canonicalShellQueueName(server), target)
+		}
 		s.mu.Unlock()
+		if filesystemACL.Version == fullInspectionACLVersion && filesystemACL.ExecutorIdentity == "" {
+			return map[string]any{"status": "failed", "error": "full inspection requires an approved pinned executor with filesystem_acl_version 2"}, http.StatusForbidden
+		}
 		if !capable {
 			return map[string]any{"status": "failed", "error": "filesystem ACL requires an approved executor with filesystem_acl_version 1"}, http.StatusForbidden
 		}
@@ -6453,7 +6499,9 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		pending := make([]map[string]any, 0)
 		for _, agent := range s.agents {
 			if agent != nil && agent.Status == "awaiting_approval" {
-				pending = append(pending, agentAsServer(*agent))
+				entry := agentAsServer(*agent)
+				entry["identity"] = shellIdentityView(agent.Meta)
+				pending = append(pending, entry)
 			}
 		}
 		return map[string]any{"pending": pending, "count": len(pending)}, http.StatusOK
@@ -6469,8 +6517,26 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		if agent == nil || agent.Status != "awaiting_approval" {
 			return map[string]any{"error": "pending server not found", "server_id": target}, http.StatusNotFound
 		}
+		pin := pendingShellPin(agent)
+		var refreshed map[string]any
+		var reason string
+		if agent.Kind == "virtual_shell" && shellIdentityView(agent.Meta)["identity_unknown"] == true {
+			refreshed, reason = s.waitForShellIdentityLocked(r, target, pin)
+			agent = s.agents[target]
+			if agent == nil || agent.Status != "awaiting_approval" {
+				return map[string]any{"error": "pending server not found", "server_id": target}, http.StatusNotFound
+			}
+			if pendingShellPin(agent) != pin {
+				return map[string]any{"error": "pending server changed during identity refresh", "server_id": target}, http.StatusConflict
+			}
+		}
 		previous := *agent
 		agent.Meta = cloneMap(agent.Meta)
+		if agent.Kind == "virtual_shell" {
+			mergeShellIdentity(agent.Meta, refreshed)
+			mergeShellIdentity(agent.Meta, s.executorMetaForTargetLocked(target, pin))
+			recordShellIdentity(agent.Meta, reason)
+		}
 		// Relay agents stay pending until their signed enrollment proof collects
 		// the agent-bound credential. Shell agents become online immediately.
 		if _, relay := s.relayEnrollments[target]; !relay {
@@ -6486,7 +6552,11 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 			return map[string]any{"error": "executor approval could not be confirmed"}, http.StatusServiceUnavailable
 		}
 		s.addAuditLocked("approve_pending_server", map[string]any{"agent_id": target})
-		return map[string]any{"ok": true, "status": "approved", "server_id": target}, http.StatusOK
+		if probe := s.pendingShellRefreshes[target]; probe != nil && probe.challenge == "" {
+			delete(s.pendingShellRefreshes, target)
+			close(probe.wake)
+		}
+		return map[string]any{"ok": true, "status": "approved", "server_id": target, "identity": shellIdentityView(agent.Meta)}, http.StatusOK
 	case "settings_schema":
 		return map[string]any{"schema": hubSettingsSchema()}, http.StatusOK
 	case "settings_get":
@@ -6720,6 +6790,9 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
 		job.FilesystemACL.ArgumentsSHA256, _ = filesystemACLArgumentsDigest(job.Arguments)
+		if job.Caller != nil && job.FilesystemACL.Version == fullInspectionACLVersion {
+			job.Caller.FullInspection = true
+		}
 	}
 	if toolName == "shell_exec" {
 		if err := validateShellExecArguments(args); err != nil {
@@ -7157,12 +7230,22 @@ func (s *Server) adminClientDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid token id"})
 		return
 	}
+	if oauthOnboardedRequest(r) {
+		s.writeDelegatedConnectionChange(w, r, id, "", true)
+		return
+	}
 	s.mu.Lock()
 	record, ok := s.managedMCP[id]
 	if ok && record.RevokedAt == 0 {
 		record.RevokedAt = time.Now().Unix()
 		s.managedMCP[id] = record
 		err = s.saveManagedMCPStateLocked()
+	}
+	if client, registered := s.oauthClients[id]; !ok && registered && client.Onboarded {
+		ok = true
+		client.Revoked = true
+		s.oauthClients[id] = client
+		err = s.saveOAuthClientsStateLocked()
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -7374,8 +7457,13 @@ func (s *Server) adminTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminMCPIssueToken(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		return
+	}
+	if oauthOnboardedRequest(r) {
+		s.adminOAuthDelegateIssue(w, r)
 		return
 	}
 	var req struct {
@@ -7422,8 +7510,13 @@ func (s *Server) adminMCPIssueToken(w http.ResponseWriter, r *http.Request) {
 			writeAccessProfileError(w, err)
 			return
 		}
-		if _, ok := profiles[req.ProfileID]; !ok {
+		profile, ok := profiles[req.ProfileID]
+		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "access profile not found"})
+			return
+		}
+		if profile.InspectAllFiles && !s.ownerMayGrantFullInspection(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to issue an inspect_all_files connection"})
 			return
 		}
 	}
@@ -7432,18 +7525,22 @@ func (s *Server) adminMCPIssueToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": err.Error()})
 		return
 	}
+	writeManagedMCPTokenIssued(w, token, record, ttlDays)
+}
+
+func writeManagedMCPTokenIssued(w http.ResponseWriter, token string, record managedMCPToken, ttlDays int) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
-		"client_id":    clientID,
+		"client_id":    record.ClientID,
 		"access_mode":  record.AccessMode,
 		"token_id":     record.ID,
 		"role":         record.Role,
 		"access_token": token,
 		"token_type":   "Bearer",
 		"expires_in":   ttlDays * 24 * 3600,
-		"issuer":       origin,
-		"audience":     resource,
-		"mcp_url":      origin + "/mcp",
+		"issuer":       record.Issuer,
+		"audience":     record.Audience,
+		"mcp_url":      record.Issuer + "/mcp",
 	})
 }
 
@@ -7536,6 +7633,7 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 	token, replacement, err := newManagedMCPToken(record.ClientID, 0, s.origin(r), s.resource(r), record.AccessMode, record.ProfileID, record.Role, s.now().Unix())
 	if err == nil {
 		replacement.ExpiresAt = record.ExpiresAt
+		replacement.ProfileVersion = record.ProfileVersion
 		record.RevokedAt = s.now().Unix()
 		s.managedMCP[id] = record
 		s.managedMCP[replacement.ID] = replacement
@@ -7937,6 +8035,17 @@ func (s *Server) adminClients(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	clients := s.managedMCPClientsLocked()
+	if oauthOnboardedRequest(r) {
+		actor, delegation := s.oauthDelegateLocked(r)
+		if delegation == nil {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "connection management is not delegated"})
+			return
+		}
+		clients = slices.DeleteFunc(clients, func(record managedMCPToken) bool {
+			return !s.delegatedTargetAllowedLocked(actor, record.ID)
+		})
+	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"clients": clients, "client_count": len(clients)})
 }
@@ -8206,6 +8315,12 @@ func isSecureRequest(r *http.Request) bool {
 func safeAdminNext(v string) string {
 	if v == "" {
 		return "/admin/"
+	}
+	if strings.HasPrefix(v, "/oauth/authorize?") {
+		// Only return to the local consent form after the normal owner login.
+		if next, err := url.ParseRequestURI(v); err == nil && next.Host == "" && next.Path == "/oauth/authorize" {
+			return v
+		}
 	}
 	cloudOS := strings.HasPrefix(v, "/cloudos") && !strings.HasPrefix(v, "//")
 	if (!strings.HasPrefix(v, "/admin/") && !cloudOS) || strings.HasPrefix(v, "/admin/api/") {
@@ -8725,7 +8840,7 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable", "error_description": "OAuth client registry is full"})
 		return
 	}
-	s.oauthClients[clientID] = oauthClientMetadata{RedirectURIs: redirectURIs, CreatedAt: time.Now().Unix()}
+	s.oauthClients[clientID] = oauthClientMetadata{RedirectURIs: redirectURIs, CreatedAt: time.Now().Unix(), FirstGrant: true}
 	if err := s.saveOAuthClientsStateLocked(); err != nil {
 		delete(s.oauthClients, clientID)
 		s.mu.Unlock()
@@ -8792,16 +8907,25 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "gptadmin.read gptadmin.exec"
 	}
+	consentForm := q
+	if q.Get("resource") == "" {
+		consentForm = copyOAuthForm(q)
+		consentForm.Set("resource", resource)
+	}
 	// A signed-in admin (SSO cookie) only confirms: one click, no password.
 	// The POST then needs a token bound to these exact parameters, and the
 	// Lax cookie is not sent on a cross-site POST, so a foreign page cannot
 	// approve a connector on the admin's behalf.
 	credentialField := `<label>Admin password</label><input type="password" name="password" autofocus required autocomplete="current-password">`
 	if s.authenticatedAdminCookie(r) {
-		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(q)) + `"><p class="muted">Signed in as admin: confirm to connect.</p>`
+		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(consentForm)) + `"><p class="muted">Signed in to GPTAdmin: confirm to connect.</p>`
 	}
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}.hint code{color:#fff}input,button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;word-break:break-all}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><p>Scopes: ` + html.EscapeString(scope) + `</p><div class="hint">Эта страница выпускает Bearer JWT для MCP/Custom GPT. Используйте OAuth или готовый Bearer JWT, выпущенный через Hub; credential values никогда не показываются на этой странице.</div><form method="POST" action="/oauth/authorize">` + hidden + credentialField + `<button type="submit">Authorize</button></form></main></body></html>`
+	summary, controls := s.oauthConsentAccess(r, consentForm, scope)
+	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">Authorize</button></form></main></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "strict-origin")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	_, _ = w.Write([]byte(page))
 }
 
@@ -8853,8 +8977,13 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "gptadmin.read gptadmin.exec"
 	}
+	firstGrant, grant, err := s.oauthOnboardingConsent(r, sessionConsent, scope)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
+		return
+	}
 	s.mu.Lock()
-	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state")}
+	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant}
 	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
@@ -8911,6 +9040,14 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	if s.effectiveBearerSecurityProfile().RequirePKCE && data.Challenge != "" && !pkceOK(r.Form.Get("code_verifier"), data.Challenge) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "PKCE verification failed", "client_id": data.ClientID, "resource": resource, "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
+		return
+	}
+	if data.Onboarding != nil && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
+		return
+	}
+	if err := s.completeOAuthOnboarding(data); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
 		return
 	}
 	token, err := s.issueOAuthAccessToken(data.ClientID, resource, data.Scope)
@@ -9010,8 +9147,18 @@ func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string
 	if claims["iss"] == "" {
 		claims["iss"] = resource
 	}
-	if profileID := s.oauthClientProfileID(clientID); profileID != "" {
-		claims["profile_id"] = profileID
+	s.mu.Lock()
+	stateErr := s.refreshOAuthClientsStateLocked()
+	client := s.oauthClients[clientID]
+	s.mu.Unlock()
+	if stateErr != nil || client.Revoked || client.FirstGrant {
+		return "", errors.New("OAuth connection is not active")
+	}
+	if client.ProfileID != "" {
+		claims["profile_id"] = client.ProfileID
+	}
+	if client.Onboarded {
+		claims["oauth_onboarded"] = true
 	}
 	return s.signJWT(claims)
 }
@@ -9054,6 +9201,9 @@ func (s *Server) oauthRefreshTokenRecord(token, clientID, resource string) (mana
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refreshManagedMCPStateLocked(); err != nil {
+		return managedMCPToken{}, false
+	}
+	if err := s.refreshOAuthClientsStateLocked(); err != nil || s.oauthClients[clientID].Revoked || s.oauthClients[clientID].FirstGrant {
 		return managedMCPToken{}, false
 	}
 	record, ok := s.managedMCP[parts[1]]
@@ -11983,6 +12133,13 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		if err != nil {
 			return nil, err
 		}
+		s.mu.Lock()
+		stateErr := s.refreshOAuthClientsStateLocked()
+		client := s.oauthClients[firstString(claims, "client_id")]
+		s.mu.Unlock()
+		if stateErr != nil || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
+			return nil, errors.New("OAuth connection is unavailable or revoked")
+		}
 	}
 	profile := s.effectiveBearerSecurityProfile()
 	expectedIssuer := normalizePublicURL(s.origin(r))
@@ -12055,7 +12212,7 @@ func (s *Server) verifyManagedMCPToken(token string) (map[string]any, bool) {
 	}
 	// Bootstrap grants always expire and remain profile-bound, including when
 	// ordinary bearer lifecycle checks are relaxed for compatibility.
-	if record.BootstrapDigest != "" {
+	if record.BootstrapDigest != "" || record.ProfileVersion != 0 {
 		if record.ExpiresAt <= s.now().Unix() || record.ProfileID == "" {
 			return nil, false
 		}
@@ -12063,7 +12220,7 @@ func (s *Server) verifyManagedMCPToken(token string) (map[string]any, bool) {
 		if err != nil {
 			return nil, false
 		}
-		if _, exists := profiles[record.ProfileID]; !exists {
+		if p, exists := profiles[record.ProfileID]; !exists || (record.ProfileVersion != 0 && !record.matchesDelegatedRevision(p)) {
 			return nil, false
 		}
 	}

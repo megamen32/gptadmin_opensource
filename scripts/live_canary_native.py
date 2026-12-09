@@ -103,7 +103,7 @@ def exact_stdout(payload, *, depth: int = 0) -> str | None:
         stdout = payload.get("stdout")
         if isinstance(stdout, str):
             rc = payload.get("returncode", payload.get("exit_code"))
-            if rc is None or rc == 0:
+            if type(rc) is int and rc == 0:
                 return stdout
             return None
         for key in ("result", "structuredContent", "response", "content", "output"):

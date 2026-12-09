@@ -66,6 +66,29 @@ cannot infer the intended binding; leave it unresolved and investigate through
 the normal administration process. Do not directly edit the registry,
 auth-continuity state, or generated identity bindings to perform this upgrade.
 
+## Full-profile typed inspection
+
+An authenticated owner can set `inspect_all_files: true` via the profile PUT
+API or `access_profiles` MCP tool. Use a dedicated `full` profile without
+`read_roots` or `write_roots`, then bind the exact intended connections from
+the owner session. An omitted flag preserves the current setting on update;
+set `false` with the current ETag to roll back to executor inspection roots.
+Delegated MCP administrators can use an authorized grant and still manage
+ordinary profiles; granting this opt-in requires the owner browser or CTL
+control session.
+
+The grant applies only to `system_inspect` on admitted shell/file targets of
+approved, identity-pinned executors that advertise `filesystem_acl_version: 2`
+and have an executor-bound queue credential. The executor continues to apply
+its file type checks, credential-directory denial, symlink checks, output
+bounds and redaction. Its own OS permissions still apply. The grant neither
+adds write roots nor changes the access rules for shell, file editing,
+transfers or MCP management. Read-only credentials keep the node's ordinary
+inspection behavior, even when bound to the same profile. Linux and macOS
+executors advertise version 2; Windows and legacy shared-key queues do not
+support this grant. A wildcard target list includes newly approved, compatible
+hosts and cannot pre-queue a full inspection on a pending host.
+
 ## Fine-grained tool rules
 
 A profile may narrow its `allowed_targets` and `allowed_tools` further with

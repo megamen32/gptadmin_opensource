@@ -1348,6 +1348,11 @@ func (s *Server) queueLoop(ctx context.Context) {
 		pollStarted := time.Now()
 		s.queueLoopBeat.Store(pollStarted.Unix())
 		q, ok, err := s.hub.PollQueue(ctx, s.newBeat(), s.queueTimeout())
+		if err == nil && q.IdentityChallenge != "" && q.ID == "" && len(q.IdentityChallenge) <= 64 {
+			replyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			err = s.hub.ReplyQueueIdentity(replyCtx, s.newBeat(), q.IdentityChallenge)
+			cancel()
+		}
 		s.queuePollCount.Add(1)
 		s.queuePollLatencyMS.Store(time.Since(pollStarted).Milliseconds())
 		if err != nil {
@@ -1442,7 +1447,7 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 	var result map[string]any
 	var err error
 	if queueACL != nil {
-		if queueACL.Version != 1 || queueACL.JobID != jobID || queueACL.Tool != name || !filesystemACLTargetsExecutor(queueACL.Target, s.cfg.Name) || queueACL.ProfileID == "" || queueACL.ProfileVersion < 1 {
+		if !validFilesystemACLVersion(queueACL) || queueACL.JobID != jobID || queueACL.Tool != name || !filesystemACLTargetsExecutor(queueACL.Target, s.cfg.Name) || queueACL.ProfileID == "" || queueACL.ProfileVersion < 1 {
 			err = errors.New("invalid filesystem ACL queue binding")
 		} else {
 			encoded, encodeErr := json.Marshal(args)

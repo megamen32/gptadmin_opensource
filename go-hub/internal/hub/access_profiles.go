@@ -53,11 +53,13 @@ type AccessProfile struct {
 	ApprovalMode     string             `json:"approval_mode"`
 	AllowedTargets   []string           `json:"allowed_targets"`
 	TargetIdentities map[string]string  `json:"target_identities,omitempty"`
+	ApprovedFleet    bool               `json:"approved_fleet,omitempty"`
 	TargetGroup      *accessTargetGroup `json:"target_group,omitempty"`
 	AllowedTools     []string           `json:"allowed_tools"`
 	ToolRules        []AccessToolRule   `json:"tool_rules,omitempty"`
 	ReadRoots        *[]string          `json:"read_roots,omitempty"`
 	WriteRoots       *[]string          `json:"write_roots,omitempty"`
+	InspectAllFiles  bool               `json:"inspect_all_files,omitempty"`
 	WorkspaceRefs    []WorkspaceRef     `json:"workspace_refs"`
 	Version          int64              `json:"version"`
 	UpdatedAt        time.Time          `json:"updated_at"`
@@ -86,6 +88,7 @@ type accessProfileRequest struct {
 	ToolRules        []AccessToolRule `json:"tool_rules,omitempty"`
 	ReadRoots        *[]string        `json:"read_roots,omitempty"`
 	WriteRoots       *[]string        `json:"write_roots,omitempty"`
+	InspectAllFiles  *bool            `json:"inspect_all_files,omitempty"`
 	WorkspaceRefs    []WorkspaceRef   `json:"workspace_refs"`
 }
 
@@ -528,6 +531,9 @@ func normalizeWorkspaceRefs(refs []WorkspaceRef) ([]WorkspaceRef, error) {
 }
 
 func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
+	if profile.ApprovedFleet && (filesystemACLActive(profile) || containsString(profile.AllowedTargets, "*")) {
+		return AccessProfile{}, errors.New("approved fleet access requires server file rules and no wildcard targets")
+	}
 	id, err := normalizeAccessProfileString(profile.ID, "id", true)
 	if err != nil {
 		return AccessProfile{}, err
@@ -558,6 +564,9 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	}
 	if approvalMode != approvalModeReadOnly && approvalMode != approvalModeAskBeforeWrite && approvalMode != approvalModeBoundedAutonomous && approvalMode != approvalModeUnrestricted {
 		return AccessProfile{}, errors.New("approval_mode must be unrestricted, read_only, ask_before_write or bounded_autonomous")
+	}
+	if profile.InspectAllFiles && (profile.AccessMode != accessModeFull || approvalMode == approvalModeReadOnly || filesystemACLActive(profile)) {
+		return AccessProfile{}, errors.New("inspect_all_files requires an effective full profile without read_roots or write_roots")
 	}
 	if profile.Version < 1 {
 		return AccessProfile{}, errors.New("version must be positive")
@@ -663,6 +672,10 @@ func writeAccessProfileError(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": err.Error()})
 }
 
+func (s *Server) ownerMayGrantFullInspection(r *http.Request) bool {
+	return s.authenticatedAdminCookie(r) || (s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken) && s.legacyCtlTokenAllowed())
+}
+
 func (s *Server) adminAccessProfiles(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
@@ -718,6 +731,12 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "profile id does not match path"})
 			return
 		}
+		inspectAllFiles := req.InspectAllFiles != nil && *req.InspectAllFiles
+		owner := s.ownerMayGrantFullInspection(r)
+		if inspectAllFiles && !owner {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to enable inspect_all_files"})
+			return
+		}
 		candidate, err := normalizeAccessProfile(AccessProfile{
 			ID:               id,
 			Name:             req.Name,
@@ -729,6 +748,7 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			ToolRules:        req.ToolRules,
 			ReadRoots:        req.ReadRoots,
 			WriteRoots:       req.WriteRoots,
+			InspectAllFiles:  inspectAllFiles,
 			WorkspaceRefs:    req.WorkspaceRefs,
 			Version:          1,
 			UpdatedAt:        time.Now().UTC(),
@@ -756,6 +776,15 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			}
 			candidate.Version = 1
 			if exists {
+				if current.InspectAllFiles && !owner {
+					return &accessProfileHTTPError{http.StatusForbidden, "owner authentication is required to change an inspect_all_files profile"}
+				}
+				if current.InspectAllFiles && req.InspectAllFiles == nil {
+					candidate.InspectAllFiles = true
+					if _, err := normalizeAccessProfile(candidate); err != nil {
+						return &accessProfileHTTPError{http.StatusBadRequest, err.Error()}
+					}
+				}
 				if current.TargetGroup != nil && !slices.Equal(candidate.AllowedTargets, current.AllowedTargets) {
 					return &accessProfileHTTPError{http.StatusConflict, "targets of a grouped profile must be edited through its tree"}
 				}
@@ -812,6 +841,10 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
+		if oauthOnboardedRequest(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "delegation cannot remove a connection's profile"})
+			return
+		}
 		s.mu.Lock()
 		record, managed := s.managedMCP[id]
 		oauthClient, oauth := s.oauthClients[id]
@@ -828,6 +861,11 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		}
 		var saveErr error
 		if managed {
+			if record.ProfileVersion != 0 {
+				s.mu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]any{"detail": "a delegated credential cannot be unbound"})
+				return
+			}
 			record.ProfileID = ""
 			s.managedMCP[id] = record
 			saveErr = s.saveManagedMCPStateLocked()
@@ -860,15 +898,25 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "profile_id is required"})
 		return
 	}
+	if oauthOnboardedRequest(r) {
+		s.writeDelegatedConnectionChange(w, r, id, profileID, false)
+		return
+	}
 
 	if _, err := s.accessProfilesSnapshot(); err != nil {
 		writeAccessProfileError(w, err)
 		return
 	}
 	s.mu.Lock()
-	if _, ok := s.accessProfiles[profileID]; !ok {
+	profile, ok := s.accessProfiles[profileID]
+	if !ok {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "access profile not found"})
+		return
+	}
+	if profile.InspectAllFiles && !s.ownerMayGrantFullInspection(r) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to bind an inspect_all_files profile"})
 		return
 	}
 	record, managed := s.managedMCP[id]
@@ -880,6 +928,11 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	var saveErr error
 	if managed {
+		if record.ProfileVersion != 0 && !record.matchesDelegatedRevision(s.accessProfiles[profileID]) {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "a delegated credential is pinned to its approved profile revision"})
+			return
+		}
 		record.ProfileID = profileID
 		s.managedMCP[id] = record
 		saveErr = s.saveManagedMCPStateLocked()
@@ -932,10 +985,16 @@ func (s *Server) accessProfileBinding(claims map[string]any) (AccessProfile, str
 	if profileID == "" && clientID != "" {
 		profileID = oauthClient.ProfileID
 	}
+	if profileID == "" && !managed && oauthClient.Onboarded {
+		return AccessProfile{}, "missing-connection-profile", false
+	}
 	if profileID == "" && !managed && !registered {
 		profileID = firstString(claims, "profile_id")
 	}
 	profile, bound := s.accessProfiles[profileID]
+	if managed && record.ProfileVersion != 0 && !record.matchesDelegatedRevision(profile) {
+		return AccessProfile{}, "unavailable-delegated-profile", false
+	}
 	return profile, profileID, bound
 }
 

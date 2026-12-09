@@ -1572,6 +1572,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
+EnvironmentFile=-{layout.config_root}/%i/grepmesh-browser.env
 EnvironmentFile={layout.config_root}/%i/gptadmin.env
 Environment=CREDENTIALS_DIRECTORY={layout.config_root}/credentials
 ExecStart={layout.opt_root}/current/bin/gptadmin-node

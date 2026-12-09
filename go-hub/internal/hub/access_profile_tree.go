@@ -178,6 +178,9 @@ func (s *Server) adminAccessProfileTree(w http.ResponseWriter, r *http.Request) 
 				if sameTargetGroup(current.TargetGroup, p.TargetGroup) && slices.Equal(current.AllowedTargets, targets) {
 					continue
 				}
+				if current.InspectAllFiles && !s.ownerMayGrantFullInspection(r) {
+					return &accessProfileHTTPError{403, "owner authentication is required to change an inspect_all_files profile"}
+				}
 				changed = true
 				p.AllowedTargets = targets
 				p.Version++

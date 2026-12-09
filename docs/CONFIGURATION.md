@@ -119,6 +119,13 @@ GPT‑Админ has **three** auth mechanisms — they're different, don't mix 
   Review it with the Hub MCP `pending` tool and approve exactly one returned
   `server_id` with `approve_pending_server`; approval is not repeated for each
   poll or after a normal binary update.
+- `pending` and approval show the device's `identity`: `hostname`, `os`,
+  `arch`, `cores`, `mem_mb`, `build_version`, `git_commit`, `identity_unknown`
+  and `missing_reason`. If fields are missing and an authenticated ShellMCP
+  poll supports identity refresh, the Hub requests those details on that
+  connection without leasing a job. A device without a connected refresh
+  poll can still be approved immediately. `diagnose` reports the saved
+  identity under `shell_identity`, including any missing fields and reason.
 
 ## Legacy bearer migration
 

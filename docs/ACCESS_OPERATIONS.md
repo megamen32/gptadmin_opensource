@@ -217,6 +217,49 @@ The UI exposes role selection, role editing and "Показать сохранё
 Reloading the page or restarting Hub no longer loses a newly stored value.
 Bulk revocation of historical production connections was not part of this change.
 
+## First OAuth approval
+
+For new dynamically registered OAuth connections, the signed-in owner can
+open **Choose what this connection can do** before authorizing. Normal
+authorization keeps the usual OAuth execution defaults and cannot manage
+access. The controls use the existing login (including configured MFA), are
+bound to the browser session and exact authorization request, and are applied
+only at the first successful code exchange with the registered redirect and
+S256 verifier. Re-consent retains the saved connection permissions.
+
+- **Run commands** requires **Read + edit** and **Все доступные файлы**.
+  Unrestricted commands can use the executor's filesystem permissions. Its
+  normal OS and server rules still apply. `system_inspect` retains its own
+  server limits even with **Все доступные файлы**.
+- **Выбранные машины** binds verified machine identities. When using selected
+  folders, enter canonical absolute folder paths on every selected machine;
+  each needs a filesystem-ACL-capable executor. New or replacement machines
+  do not inherit those paths. **Весь флот, включая новые машины** requires
+  **Все доступные файлы** and only includes approved, identified executors.
+  A request to a pending machine is refused before a job is queued.
+- **Manage other connections and their permissions** lists and revokes
+  other ordinary connections. The owner can also select an existing,
+  identity-pinned, read-only folder profile to apply to them, or to issue a
+  token for a new ordinary read-only connection. Issue requests must omit the
+  role and name an unused connection ID. The issued credential is pinned to
+  the exact approved revision; if the profile changes, the credential stops
+  authenticating. The delegate can see a newly issued token in the issuance
+  response but cannot retrieve saved credentials, edit profiles or roles,
+  manage the caller or privileged connections, or open other administration
+  endpoints. The legacy Administrator and Owner roles keep their existing,
+  identical management powers; scoped OAuth connections use their saved permissions.
+
+Isolated canary: run `tests/e2e/node/oauth_onboarding_run.py` against the
+candidate `gptadmin-node` and `shellmcp-go` binaries with Chromium Playwright.
+It uses browser login and registered OAuth clients, native file and command
+tools, a pending executor admitted during the run, and a Node restart. Pass
+`--issuance-only` to check delegated issuance and profile revisions with a real
+executor. For live acceptance after an authorized release, use disposable registrations
+and an isolated canary executor: check `/version`, approve default and scoped
+connections, verify the permissions with harmless file and command probes,
+and verify delegation and revocation. Test pending/approved fleet transitions
+on a disposable isolated executor, never on a production pending host.
+
 ## Proof
 
 `access_management_test.go` checks owner MCP creation, connection binding,

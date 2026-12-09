@@ -440,6 +440,13 @@ class TestEnvFile(BaseTempCase):
         self.assertIn('TimeoutStopSec=120', text)
         self.assertIn('WantedBy=multi-user.target', text)
 
+    def test_browser_authority_has_an_optional_instance_file_without_overriding_node_env(self):
+        text = mgr.render_unit_template(self.layout)
+        browser_env = f'EnvironmentFile=-{self.layout.config_root}/%i/grepmesh-browser.env\n'
+        node_env = f'EnvironmentFile={self.layout.config_root}/%i/gptadmin.env\n'
+        self.assertIn(browser_env + node_env, text)
+        self.assertNotIn(str(mgr.PRIMARY_BASE_ENV_FILE), text)
+
 
 class TestDrainAndHealthHttp(BaseTempCase):
     def make_drain_server(self, ready_after=2, drain_supported=True):

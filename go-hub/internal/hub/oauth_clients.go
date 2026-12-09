@@ -22,10 +22,14 @@ const (
 // oauthClientMetadata contains only registration metadata. Client secrets and
 // issued bearer tokens deliberately have no field in this durable state.
 type oauthClientMetadata struct {
-	Role         string   `json:"role,omitempty"`
-	RedirectURIs []string `json:"redirect_uris,omitempty"`
-	ProfileID    string   `json:"profile_id,omitempty"`
-	CreatedAt    int64    `json:"created_at"`
+	Role         string           `json:"role,omitempty"`
+	RedirectURIs []string         `json:"redirect_uris,omitempty"`
+	ProfileID    string           `json:"profile_id,omitempty"`
+	CreatedAt    int64            `json:"created_at"`
+	FirstGrant   bool             `json:"first_grant,omitempty"`
+	Onboarded    bool             `json:"onboarded,omitempty"`
+	Delegate     *oauthDelegation `json:"delegate,omitempty"`
+	Revoked      bool             `json:"revoked,omitempty"`
 }
 
 type oauthClientsState struct {
@@ -123,19 +127,17 @@ func (s *Server) oauthClientRedirectPolicy(clientID, redirectURI string) (bool, 
 	return false, true
 }
 
-func (s *Server) oauthClientProfileID(clientID string) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.oauthClients[clientID].ProfileID
-}
-
 func oauthClientInventory(metadata oauthClientMetadata, clientID string) managedMCPToken {
+	status := "registered"
+	if metadata.Revoked {
+		status = "revoked"
+	}
 	return managedMCPToken{
 		ID:           clientID,
 		ClientID:     clientID,
 		TokenKind:    "oauth",
 		Role:         metadata.Role,
-		Status:       "registered",
+		Status:       status,
 		RedirectURIs: append([]string(nil), metadata.RedirectURIs...),
 		ProfileID:    metadata.ProfileID,
 		IssuedAt:     metadata.CreatedAt,

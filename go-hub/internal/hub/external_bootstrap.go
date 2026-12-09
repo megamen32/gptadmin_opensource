@@ -173,6 +173,10 @@ func (s *Server) adminBootstrapLinks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"detail": "access profile not found"})
 		return
 	}
+	if profile.InspectAllFiles && !s.ownerMayGrantFullInspection(r) {
+		writeJSON(w, 403, map[string]any{"detail": "owner authentication is required to issue an inspect_all_files connection"})
+		return
+	}
 	// Validate the exact documents before minting access, without running tools.
 	if _, _, err = s.bootstrapDocuments(r, profile); err != nil {
 		writeJSON(w, 503, map[string]any{"detail": err.Error()})
