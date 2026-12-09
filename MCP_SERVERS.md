@@ -1,6 +1,9 @@
-# Connect a child MCP server through GPTAdmin ShellMCP
+# Connect a child MCP server through GPTAdmin Node
 
 Use this onboarding guide to add a local stdio or remote HTTP/SSE MCP server.
+A unified Node already contains the native child supervisor; it does not need a
+second ShellMCP service. Standalone ShellMCP remains supported for executor-only
+installations. Both use the same child-management API.
 For connecting the AI client itself to GPTAdmin, see [Integrations](docs/INTEGRATIONS.md).
 
 ## Add from a terminal
@@ -9,25 +12,39 @@ Run `gptadmin mcp add` for the interactive wizard, or use a complete command:
 
 ```sh
 gptadmin mcp add https://example.com/mcp
-gptadmin mcp add https://example.com/mcp --bearer
-gptadmin mcp add https://example.com/mcp --oauth
+gptadmin mcp add https://example.com/mcp --bearer --owner-profile <existing-profile-id>
+gptadmin mcp add https://example.com/mcp --oauth --owner-profile <existing-profile-id>
+gptadmin mcp add https://example.com/mcp --header-file /private/headers --owner-profile <existing-profile-id>
 gptadmin mcp add -- npx -y package-name arg
 gptadmin mcp add --host node-100 -- npx -y package-name arg
+sudo gptadmin --system mcp add --url https://example.com/mcp --install my-remote
 ```
 
-`--bearer` prompts without echo. `--token TOKEN` and `--bearer TOKEN` are
-equivalent, but a value on the command line can be stored in shell history.
-The host must be approved and online. Local/private HTTP emits a warning;
-public HTTP with bearer credentials is rejected. The optional advanced
-`--transport streamable-http|sse|stdio` overrides source detection.
+`--bearer` prompts without echo; a pre-provisioned mode `0600` header file is
+suitable for unattended use. `--token TOKEN` and `--bearer TOKEN` remain
+equivalent, but values supplied in arguments can appear in process listings and
+shell history. The `--header-secret Header=REF` and `--bearer-secret REF` forms
+accept an existing owner-vault reference instead of a value. Credential-bearing
+and OAuth children require an existing `--owner-profile`; the interactive
+wizard can ask for its ID. It does not create a profile or widen its access.
 
-Bearer connections use `mcp-remote --header-file` internally: GPTAdmin sends
-the secret via its existing one-use secret ingress and writes an atomic,
-owner-only header file on the selected host. The regular supervisor registry
-contains the file path, not the credential. The selected host must have Node.js
-and `npx`; the ShellMCP runtime account must be able to read that file.
-Removing a server does not delete its protected header file; delete that file
-on the selected host when its credential is no longer needed.
+Guided setup uses the installed Node owner credential, its verified local
+executor identity, and the same conditional native writer as the named form.
+The host must be approved and online; `--host` selects another such host.
+Use the installation's normal `--system` or `--user` scope. Explicit `--url`
+selects the named form, so `mcp add --url URL NAME` remains supported.
+
+On unified Node, HTTP/SSE stays native: bearer input becomes a private child's
+HTTP header and does not create an `npx` bridge or a second ShellMCP service.
+Only a stdio package needs its corresponding executable/runtime. Local/private
+HTTP emits a warning; public HTTP with credentials is rejected. The optional
+`--transport streamable-http|sse|stdio` must match the source.
+
+Guided setup reads back the saved definition. A public child reports `ready`
+after tools/list; a private child reports `configured` and requires verification
+through its actual owner profile's managed connection. OAuth setup returns the
+authorization step. These states do not replace a harmless real tool call under
+the intended consumer profile.
 
 ## What ShellMCP does
 
@@ -153,7 +170,7 @@ source. Returned secret values may be redacted: never save a redaction marker
 back as a credential. If the complete configuration cannot be preserved, stop
 that update rather than replacing it with an incomplete definition.
 
-`upsert` saves persistent desired state and closes an existing child session.
+`upsert` saves persistent desired state and closes an existing child session when the definition changes. An identical definition preserves that session.
 Stdio starts lazily on discovery/call; `enable` alone does not prove it started.
 See the [native child-client contract](go-shellmcp/README.md#local-stdio-mcp).
 
@@ -231,24 +248,90 @@ target and let the Hub manage connection metadata; do not invent internal
 
 ## Local CLI alternative (operator on the target host)
 
-For the existing node-100 checkout, [mcp-add](mcp-add) is a local installer
-helper. It does not choose a remote ShellMCP target. Prefer the Hub tools above
-for AI-driven onboarding; use this alternative only for authorized local setup.
+The CLI detects the installed topology. On a unified GPTAdmin Node it uses the
+same owner-authenticated Hub control API as MCP, bound to the local executor
+reported by that Node. It does not create a second ShellMCP service, rewrite a
+legacy registry, or restart the Hub.
 
 ```bash
-./mcp-add my-server -- npx -y '<approved-package>@<version>'
-./mcp-add my-remote --url https://mcp.example.net/mcp
+sudo gptadmin --system mcp add --url https://mcp.example.net/mcp --install my-remote
+sudo gptadmin --system mcp status my-remote
+sudo gptadmin --system mcp cat my-remote
+sudo gptadmin --system mcp install my-remote
+sudo gptadmin --system mcp remove my-remote
 ```
 
-The CLI's `--url` shortcut launches `mcp-remote` as a stdio bridge; it is distinct
-from native `transport: "streamable-http"`. The helper writes the system
-registry (`/etc/gptadmin/mcp.json` by default), generates the aggregate Go ShellMCP supervisor config (`/etc/gptadmin/mcp-supervisor.json`), restarts it and prints config status. It does not create one systemd unit per child. Use `--force` only for an intentional replacement. A service restart can affect other children.
+On unified Node, `--url` registers native Streamable HTTP. A local stdio child
+uses `mcp add NAME -- /absolute/server ARG...`. Native framing is negotiated by the child client; the legacy `--stdio-format` option is rejected. Registration saves desired state;
+`install NAME` enables an existing native definition, and stdio starts lazily.
+`status`, `cat`, and `render` read the native API and do not write configuration.
+`edit` refuses to open a separate registry on unified Node.
 
-CLI registry projection and native `mcp_manage` are separate configuration
-routes. Check the active `SHELLMCP_MCP_CONFIG` and its owner before mixing them;
-CLI regeneration must not overwrite definitions managed through the native API.
-Do not treat CLI `mcp status` output as a protocol or business-operation test;
-complete step 4 through GPTAdmin afterward.
+For an upstream that requires headers, use a protected file already provisioned
+by the operator, or a reference from the authenticated owner's secret vault.
+Do not place a token value in arguments or shell history.
+
+```bash
+sudo gptadmin --system mcp add --url https://mcp.example.net/mcp \
+  --header-file "$HOME/.config/private-mcp/headers" \
+  --owner-profile <existing-owner-profile-id> --install private-remote
+sudo gptadmin --system mcp add --url https://mcp.example.net/mcp \
+  --bearer-secret <opaque-secret-ref> \
+  --owner-profile <existing-owner-profile-id> --install private-remote
+```
+
+The header file uses one `Header: value` line per header. It must be a regular
+file, owned by the invoking operator (or the user invoking sudo), mode `0600`,
+with no final symlink or additional hard links. Values stay out of CLI output.
+`--header-secret Header=REF` supplies the exact secret value; `--bearer-secret REF`
+adds the `Bearer ` prefix through the vault's structured secret contract.
+The reference must belong to the same authenticated owner as the CLI's Node
+credential. A pending, expired, unknown or differently owned reference fails
+closed. Do not copy secret values between profiles to work around that failure.
+
+Credential-bearing remote definitions require an explicit existing
+`--owner-profile`, or retain the existing child's owner during replacement.
+This prevents a new private upstream from becoming a shared child by default.
+Definition maintenance does not grant tool execution: verify the child using
+its actual owner profile and managed connection as described above.
+
+Native conditional `mcp add` and `mcp remove` require the installed Node's
+`mcp_manage` schema to expose `expected_revision` as a string. If the CLI
+reports missing conditional-write capability, update the installed Node runtime
+and CLI together before changing child definitions. Read-only `status` and
+`cat` remain available on older runtimes. The CLI does not fall back to an
+unconditional write.
+
+The CLI obtains a child `config_revision` before replacement/removal and sends
+`expected_revision` to the canonical writer. Creation uses `absent`, so a
+concurrent create cannot overwrite another operator's definition. `--force`
+permits an intentional replacement at the observed revision; it does not skip
+CAS. Existing settings such as the tool allowlist are preserved, and redacted
+literal credentials must be resupplied from a protected source. A child created
+through protected-header management exposes only `has_protected_headers`;
+same-URL metadata changes preserve its hidden credential. Ordinary CLI header
+replacement, URL changes, or a switch to OAuth for that child are refused: use
+its protected-header management flow. Moving any existing child to a different
+origin cannot inherit old headers or OAuth authorization; use explicit new
+authentication or a separately authorized child. An identical definition does
+not close the existing child session.
+
+The owner API connection stays on the installed loopback listener. It never
+follows redirects or falls back to another credential/registry. A rejected or
+unconfirmed operation is reported as a failure; an accepted pending operation
+retains its task receipt instead of being resubmitted. Upstream transport and
+redirect protections are enforced by the native child client. Prefer HTTPS, or
+an explicitly protected private network path, for upstream bearer credentials.
+
+Standalone ShellMCP keeps its existing CLI behavior: the helper writes
+`/etc/gptadmin/mcp.json`, generates the aggregate Go ShellMCP supervisor config
+at `/etc/gptadmin/mcp-supervisor.json`, and `mcp install` restarts that standalone
+supervisor. Its legacy `--url` shortcut still uses the stdio bridge.
+Do not mix standalone registry generation with definitions owned by a different
+native writer. The new private HTTP flags require unified Node.
+
+Registration and `status` do not prove upstream acceptance. Complete discovery,
+tools/list and a harmless real operation under the intended consumer profile.
 
 ## Source references
 

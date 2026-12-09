@@ -150,6 +150,8 @@ func (s *Server) mcpAgentsForCapabilities() []map[string]any {
 		}
 		descriptor := map[string]any{
 			"ref":                       a.Ref,
+			"config_revision":           supervisor.ConfigRevision(a),
+			"has_protected_headers":     a.HeaderCredential != "",
 			"name":                      a.Name,
 			"transport":                 a.Transport,
 			"command":                   safeAgent.Command,

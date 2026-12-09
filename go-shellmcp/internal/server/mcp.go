@@ -254,13 +254,14 @@ func (s *Server) mcpTools() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"action":       map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}},
-					"ref":          map[string]any{"type": []string{"string", "null"}, "description": "Child ref. For upsert it is also used when config.ref is empty."},
-					"config":       mcpManageConfigSchema(),
-					"redirect_uri": map[string]any{"type": "string", "description": "oauth_start only: public HTTPS callback (GPTAdmin Hub fills it in)."},
-					"state":        map[string]any{"type": "string", "description": "oauth_complete only."},
-					"code":         map[string]any{"type": "string", "description": "oauth_complete only."},
-					"error":        map[string]any{"type": "string", "description": "oauth_complete only: provider error, cancels the flow."},
+					"action":            map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}},
+					"ref":               map[string]any{"type": []string{"string", "null"}, "description": "Child ref. For upsert it is also used when config.ref is empty."},
+					"config":            mcpManageConfigSchema(),
+					"expected_revision": map[string]any{"type": "string", "pattern": "^(absent|[0-9a-f]{64})$", "description": "upsert/remove only: absent requires a missing ref; otherwise use config_revision from list/config/status. Omit for an unconditional legacy write."},
+					"redirect_uri":      map[string]any{"type": "string", "description": "oauth_start only: public HTTPS callback (GPTAdmin Hub fills it in)."},
+					"state":             map[string]any{"type": "string", "description": "oauth_complete only."},
+					"code":              map[string]any{"type": "string", "description": "oauth_complete only."},
+					"error":             map[string]any{"type": "string", "description": "oauth_complete only: provider error, cancels the flow."},
 				},
 				"required":             []string{"action"},
 				"additionalProperties": false,
@@ -532,8 +533,19 @@ func (s *Server) mcpManage(args map[string]any) (map[string]any, error) {
 func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map[string]any, error) {
 	action, _ := args["action"].(string)
 	ref, _ := args["ref"].(string)
+	var expectedRevision *string
+	if raw, supplied := args["expected_revision"]; supplied {
+		if action != "upsert" && action != "remove" {
+			return nil, errors.New("mcp_manage expected_revision is supported only for upsert and remove")
+		}
+		value, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("mcp_manage expected_revision must be a string")
+		}
+		expectedRevision = &value
+	}
 	if action == "list" {
-		return mcpText("MCP supervisors", map[string]any{"agents": s.mcpAgentsForCapabilities(), "admin_attach": true}), nil
+		return mcpText("MCP supervisors", map[string]any{"agents": s.mcpAgentsForCapabilities(), "admin_attach": true, "conditional_updates": true}), nil
 	}
 	if action == "upsert" {
 		config, ok := args["config"].(map[string]any)
@@ -551,35 +563,52 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		agent = normalizeUpsertAgent(agent, ref, config)
 		s.mcpManageMu.Lock()
 		defer s.mcpManageMu.Unlock()
-		previous, err := s.supervisor.Agent(agent.Ref)
-		if agent.AdminAttached && err == nil && (!previous.AdminAttached || previous.OwnerProfileID != "" || previous.User != "" || len(previous.ToolAllowlist) != 0) {
+		previous, previousErr := s.supervisor.Agent(agent.Ref)
+		if previousErr != nil && !errors.Is(previousErr, supervisor.ErrUnknownRef) {
+			return nil, previousErr
+		}
+		// Preserve the original form guard before recovering an omitted flag
+		// for a native client roundtrip of a redacted definition.
+		if agent.AdminAttached && previousErr == nil && (!previous.AdminAttached || previous.OwnerProfileID != "" || previous.User != "" || len(previous.ToolAllowlist) != 0) {
 			return nil, errors.New("MCP ref is already managed outside the attachment form")
 		}
-		agent.HeaderCredential = ""
-		if input, ok := config["protected_headers"]; ok {
-			if !agent.AdminAttached || agent.URL == "" {
-				return nil, errors.New("protected headers require an attached remote MCP server")
-			}
-			encoded, _ := json.Marshal(input)
-			var headers map[string]string
-			if json.Unmarshal(encoded, &headers) != nil || len(headers) == 0 {
-				return nil, errors.New("invalid protected MCP headers")
-			}
-			id, err := s.oauthManager.StoreHeaders(agent.Ref, agent.URL, headers)
-			if err != nil {
-				return nil, errors.New("could not store protected MCP headers")
-			}
-			agent.HeaderCredential = id
+		if _, supplied := config["admin_attached"]; !supplied && previousErr == nil {
+			agent.AdminAttached = previous.AdminAttached
 		}
-		if err := s.supervisor.Upsert(agent); err != nil {
-			_ = s.oauthManager.RemoveHeaders(agent.HeaderCredential)
+		input, err := parseProtectedMCPHeaderInput(config)
+		if err != nil {
 			return nil, err
 		}
-		_ = s.oauthManager.RemoveHeaders(previous.HeaderCredential)
-		if err := s.childMCP.Close(agent.Ref); err != nil {
-			return nil, err
+		if input.Present && (!agent.AdminAttached || agent.URL == "") {
+			return nil, errors.New("protected headers require an attached remote MCP server")
 		}
-		saved := map[string]any{"action": action, "ref": agent.Ref, "transport": agent.Transport, "enabled": agent.Enabled}
+		var previousIdentity *protectedMCPHeaderIdentity
+		if previousErr == nil {
+			previousIdentity = &protectedMCPHeaderIdentity{Ref: previous.Ref, URL: previous.URL, CredentialID: previous.HeaderCredential}
+		}
+		if (input.Present || previous.HeaderCredential != "") && s.oauthManager == nil {
+			return nil, errors.New("protected MCP headers are unavailable")
+		}
+		var revision string
+		outcome, updateErr := applyProtectedMCPHeaderUpdate(s.oauthManager, previousIdentity,
+			protectedMCPHeaderIdentity{Ref: agent.Ref, URL: agent.URL}, input,
+			func(credentialID string) (bool, error) {
+				agent.HeaderCredential = credentialID
+				var changed bool
+				var err error
+				revision, changed, err = s.supervisor.UpsertWithRevision(agent, expectedRevision)
+				return changed, err
+			}, func() error { return s.childMCP.Close(agent.Ref) })
+		if updateErr != nil && !outcome.Committed {
+			return nil, updateErr
+		}
+		saved := map[string]any{"action": action, "ref": agent.Ref, "transport": agent.Transport, "enabled": agent.Enabled, "config_revision": revision, "unchanged": !outcome.Changed, "has_protected_headers": outcome.HasProtectedHeaders}
+		if updateErr != nil {
+			// The conditional write was accepted. Do not describe a cleanup
+			// failure as a rejected configuration or expose its header context.
+			saved["cleanup_pending"] = true
+			saved["warning"] = "MCP definition saved; previous connection credential cleanup is incomplete"
+		}
 		if agent.OAuth != nil && agent.OAuth.Enabled {
 			saved["next_action"] = map[string]any{"action": "oauth_start", "ref": agent.Ref}
 		} else {
@@ -657,9 +686,16 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		s.mcpManageMu.Lock()
 		defer s.mcpManageMu.Unlock()
 		previous, _ := s.supervisor.Agent(ref)
-		err = s.supervisor.Remove(ref)
+		var changed bool
+		changed, err = s.supervisor.RemoveWithRevision(ref, expectedRevision)
+		if err == nil && changed {
+			err = s.childMCP.Close(ref)
+			if err == nil && previous.HeaderCredential != "" && s.oauthManager != nil {
+				err = s.oauthManager.RemoveHeaders(previous.HeaderCredential)
+			}
+		}
 		if err == nil {
-			err = errors.Join(s.childMCP.Close(ref), s.oauthManager.RemoveHeaders(previous.HeaderCredential))
+			return mcpText("MCP definition removed", map[string]any{"action": action, "ref": ref, "config_revision": supervisor.ConfigRevisionAbsent, "unchanged": !changed}), nil
 		}
 	case "status":
 		agent, agentErr := s.supervisor.Agent(ref)
@@ -667,13 +703,13 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 			return nil, agentErr
 		}
 		status := s.childMCP.Status(ref)
-		return mcpText("MCP status", map[string]any{"agent": redactMCPAgent(agent), "status": status}), nil
+		return mcpText("MCP status", map[string]any{"agent": redactMCPAgent(agent), "status": status, "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != ""}), nil
 	case "config":
 		agent, agentErr := s.supervisor.Agent(ref)
 		if agentErr != nil {
 			return nil, agentErr
 		}
-		return mcpText("MCP config", map[string]any{"agent": redactMCPAgent(agent)}), nil
+		return mcpText("MCP config", map[string]any{"agent": redactMCPAgent(agent), "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != ""}), nil
 	default:
 		return nil, fmt.Errorf("unknown mcp_manage action %s", action)
 	}

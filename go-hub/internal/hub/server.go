@@ -5632,6 +5632,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		args = resolvedArgs
 		secretValues = resolvedSecrets
 	}
+	var attachedValues []string
+	if r != nil {
+		attachedValues, _ = r.Context().Value(adminMCPAttachKey{}).([]string)
+	}
+	secretValues = mergeMCPSecretValues(secretValues, mcpConfigHeaderSecretValues(toolName, args), attachedValues)
 	if target != "hub" {
 		releaseAuthAdmission(r)
 	}
@@ -5667,11 +5672,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			if toolName == "control_catalog" {
 				return map[string]any{"server_id": target, "status": "completed", "response": s.controlCatalog(r, target, firstString(args, "section"))}, http.StatusOK
 			}
-			var protectedValues []string
-			if r != nil {
-				protectedValues, _ = r.Context().Value(adminMCPAttachKey{}).([]string)
-			}
-			return s.callShellToolWithFilesystemACLForRequest(r, target, toolName, s.shellConnectionArguments(r, backing, toolName, args), background, timeout, requestTraceID(r), requestTraceParent(r), protectedValues, nil, durableRequestKey), http.StatusOK
+			return s.callShellToolWithFilesystemACLForRequest(r, target, toolName, s.shellConnectionArguments(r, backing, toolName, args), background, timeout, requestTraceID(r), requestTraceParent(r), secretValues, nil, durableRequestKey), http.StatusOK
 		}
 		if target == "hub" {
 			resp, status := s.callHubToolForRequest(r, toolName, args)
@@ -6967,7 +6968,7 @@ func shellTools() []map[string]any {
 // guessing a second routing convention.
 func childMCPToolDefinitions() []map[string]any {
 	return []map[string]any{
-		{"name": "mcp_manage", "description": "Add, inspect or remove child MCP servers on this host. Add stdio: {action:'upsert', config:{ref, command, args}}. Add remote: {action:'upsert', config:{ref, url}} plus oauth:true for an OAuth server, then {action:'oauth_start', ref} returns authorization_url that a human can open on any device (the callback returns through this Hub); {action:'oauth_state', ref} shows progress. Use the child with mcp_tools {ref} / mcp_call {ref,name,arguments} here or target mcp:shell:<host>:<ref>.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true, "description": "upsert: stdio {ref, command, args?, env?} or remote {ref, url, oauth?:true, headers?}; transport is inferred"}, "redirect_uri": map[string]any{"type": "string"}, "state": map[string]any{"type": "string"}, "code": map[string]any{"type": "string"}, "error": map[string]any{"type": "string"}}, "required": []string{"action"}, "additionalProperties": false}},
+		{"name": "mcp_manage", "description": "Add, inspect or remove child MCP servers on this host. Add stdio: {action:'upsert', config:{ref, command, args}}. Add remote: {action:'upsert', config:{ref, url}} plus oauth:true for an OAuth server, then {action:'oauth_start', ref} returns authorization_url that a human can open on any device (the callback returns through this Hub); {action:'oauth_state', ref} shows progress. Use the child with mcp_tools {ref} / mcp_call {ref,name,arguments} here or target mcp:shell:<host>:<ref>.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"expected_revision": map[string]any{"type": "string", "pattern": "^(absent|[0-9a-f]{64})$", "description": "upsert/remove only: absent requires a missing ref; otherwise use config_revision from list/config/status. Omit for an unconditional legacy write."}, "action": map[string]any{"type": "string", "enum": []string{"list", "upsert", "remove", "enable", "disable", "restart", "status", "config", "oauth_start", "oauth_state", "oauth_complete"}}, "ref": map[string]any{"type": []string{"string", "null"}}, "config": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true, "description": "upsert: stdio {ref, command, args?, env?} or remote {ref, url, oauth?:true, headers?}; transport is inferred"}, "redirect_uri": map[string]any{"type": "string"}, "state": map[string]any{"type": "string"}, "code": map[string]any{"type": "string"}, "error": map[string]any{"type": "string"}}, "required": []string{"action"}, "additionalProperties": false}},
 		{"name": "mcp_tools", "description": "Read tools/list for one configured child MCP. Use the ref returned by mcp_manage.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref"}, "additionalProperties": false}},
 		{"name": "mcp_call", "description": "Call a named tool on a child MCP hosted by this node.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object", "additionalProperties": true}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "name"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one owned child MCP connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},

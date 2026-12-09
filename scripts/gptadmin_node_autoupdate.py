@@ -429,7 +429,11 @@ def refresh_installed_helpers(verified_root):
         fd = os.open(temp, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o644)
         try:
             with os.fdopen(fd,'w',encoding='utf-8') as stream:
-                stream.write(data);stream.flush();os.fsync(stream.fileno())
+                stream.write(data)
+                stream.flush()
+                # Keep verified helper code readable despite this service's umask 0077.
+                os.fchmod(stream.fileno(), 0o644)
+                os.fsync(stream.fileno())
             os.replace(temp,target)
             directory=os.open(destination,os.O_RDONLY|os.O_DIRECTORY)
             try:os.fsync(directory)

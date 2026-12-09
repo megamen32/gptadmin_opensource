@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +38,7 @@ type streamableSession struct {
 	nextID          atomic.Int64
 	initialized     atomic.Bool
 	frozenHeaders   bool
+	protectedValues []string
 	oauthResolver   OAuthResolver
 	generation      uint64 // guarded by mu, including across reused session IDs
 	closed          bool   // prevents an admitted waiter from reopening an evicted session
@@ -77,17 +77,18 @@ func (s *streamableSession) protocolVersionString() string {
 }
 
 type legacySSESession struct {
-	mu            sync.Mutex
-	httpClient    *http.Client
-	agent         supervisor.Agent
-	cancel        context.CancelFunc
-	body          io.ReadCloser
-	scanner       *bufio.Scanner
-	postURL       string
-	nextID        int64
-	initialized   bool
-	frozenHeaders bool
-	oauthResolver OAuthResolver
+	mu              sync.Mutex
+	httpClient      *http.Client
+	agent           supervisor.Agent
+	cancel          context.CancelFunc
+	body            io.ReadCloser
+	scanner         *bufio.Scanner
+	postURL         string
+	nextID          int64
+	initialized     bool
+	frozenHeaders   bool
+	protectedValues []string
+	oauthResolver   OAuthResolver
 }
 
 type httpStatusError struct {
@@ -110,6 +111,7 @@ func IsAuthorizationRequired(err error) bool {
 // HTTP bound otherwise. Copy the client so other calls and sessions keep their
 // limits, transport, headers policy and cancellation behavior.
 func executionHTTPClient(client *http.Client, ctx context.Context, method string) *http.Client {
+	client = remoteHTTPClient(client)
 	if method == "tools/call" {
 		if deadline, ok := ctx.Deadline(); ok {
 			if remaining := time.Until(deadline); remaining > 0 {
@@ -125,7 +127,7 @@ func executionHTTPClient(client *http.Client, ctx context.Context, method string
 func (e *httpStatusError) Error() string { return e.err.Error() }
 func (e *httpStatusError) Unwrap() error { return e.err }
 
-func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, method string, params any) (map[string]any, error) {
+func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, method string, params any) (result map[string]any, err error) {
 	c.mu.Lock()
 	if c.remoteClosing[agent.Ref] {
 		c.mu.Unlock()
@@ -134,38 +136,53 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 	session := c.remote[agent.Ref]
 	if session == nil {
 		resolver := c.oauthResolver
-		client, frozen := c.HTTP, c.frozenHeaders
+		client, frozen := c.HTTP, c.frozenHeaders || agent.AdminAttached
+		var protectedValues []string
+		ordinary, resolveErr := resolvedRemoteHeaders(agent, frozen)
+		if resolveErr != nil {
+			c.mu.Unlock()
+			return nil, resolveErr
+		}
 		if agent.AdminAttached {
-			// These headers are literal and bound to the configured endpoint.
+			// Preserve the attachment form's stricter no-redirect policy.
 			noRedirect := *client
 			noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			client, frozen = &noRedirect, true
+			client = &noRedirect
 		}
 		if agent.HeaderCredential != "" {
 			if c.protectedHeaders == nil {
 				c.mu.Unlock()
 				return nil, errors.New("protected MCP headers are unavailable")
 			}
-			headers, err := c.protectedHeaders(agent)
-			if err != nil {
+			protected, resolveErr := c.protectedHeaders(agent)
+			if resolveErr != nil {
 				c.mu.Unlock()
 				return nil, errors.New("protected MCP headers are unavailable")
 			}
-			for key, value := range agent.Headers {
-				headers[key] = value
+			protectedValues = remoteHeaderSecrets(protected)
+			// Copy the resolver's map and merge case-insensitively. Ordinary
+			// headers retain upstream's explicit override precedence. Both maps
+			// now contain effective values; protected values are always literal.
+			headers := make(map[string]string, len(protected)+len(ordinary))
+			for key, value := range protected {
+				headers[http.CanonicalHeaderKey(key)] = value
+			}
+			for key, value := range ordinary {
+				headers[http.CanonicalHeaderKey(key)] = value
 			}
 			agent.Headers = headers
+			frozen = true
 		}
 		if agent.ProtocolAdapter == "agentmemory-rest-v1" {
-			session = &agentMemoryRESTSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders}
+			session = &agentMemoryRESTSession{httpClient: client, agent: agent, frozenHeaders: frozen, protectedValues: protectedValues}
 		} else {
 			switch agent.Transport {
 			case "streamable-http":
-				streamable := &streamableSession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver}
+				streamable := &streamableSession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues}
 				streamable.protocolVersion.Store(remoteProtocolVersion(agent))
 				session = streamable
 			case "sse":
-				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver}
+				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues}
 			default:
 				c.mu.Unlock()
 				return nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
@@ -173,8 +190,13 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 		}
 		c.remote[agent.Ref] = session
 	}
+	secretValues, resolveErr := remoteSessionSecretValues(session, agent, c.frozenHeaders)
 	c.mu.Unlock()
-	result, err := session.call(ctx, method, params)
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	defer func() { result, err = redactRemoteOutput(result, err, secretValues) }()
+	result, err = session.call(ctx, method, params)
 	if err != nil {
 		closeSession := session.close
 		var failed *streamableCallError
@@ -351,7 +373,14 @@ func (s *streamableSession) close() error {
 	return s.closeLocked()
 }
 
-func (s *streamableSession) closeLocked() error {
+func (s *streamableSession) closeLocked() (err error) {
+	headers, resolveErr := resolvedRemoteHeaders(s.agent, s.frozenHeaders)
+	if resolveErr != nil {
+		return resolveErr
+	}
+	defer func() {
+		_, err = redactRemoteOutput(nil, err, append(remoteHeaderSecrets(headers), s.protectedValues...))
+	}()
 	s.closed = true
 	if s.sessionIDString() == "" {
 		return nil
@@ -370,7 +399,7 @@ func (s *streamableSession) closeLocked() error {
 		return err
 	}
 	req.Header.Set("Mcp-Session-Id", s.sessionIDString())
-	resp, err := s.httpClient.Do(req)
+	resp, err := remoteHTTPClient(s.httpClient).Do(req)
 	if err != nil {
 		return err
 	}
@@ -425,7 +454,7 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		cancel()
 		return err
 	}
-	streamClient := *s.httpClient
+	streamClient := *remoteHTTPClient(s.httpClient)
 	streamClient.Timeout = 0
 	resp, err := streamClient.Do(req)
 	if err != nil {
@@ -470,16 +499,16 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		cancel()
 		return err
 	}
-	post := base.ResolveReference(relative)
-	if s.agent.AdminAttached && (post.Scheme != base.Scheme || !strings.EqualFold(post.Host, base.Host) || post.User != nil) {
+	endpointURL := base.ResolveReference(relative)
+	if !sameRemoteOrigin(base, endpointURL) {
 		resp.Body.Close()
 		cancel()
-		return errors.New("MCP SSE endpoint must use the configured origin")
+		return errors.New("remote MCP SSE endpoint must remain on its configured origin")
 	}
 	s.cancel = cancel
 	s.body = resp.Body
 	s.scanner = scanner
-	s.postURL = post.String()
+	s.postURL = endpointURL.String()
 	_ = ctx
 	return nil
 }
@@ -597,20 +626,24 @@ func setRemoteHeaders(req *http.Request, agent supervisor.Agent, version string)
 	setRemoteHeadersResolved(req, agent, version, false)
 }
 
-func setRemoteHeadersResolved(req *http.Request, agent supervisor.Agent, version string, frozen bool) {
+func setRemoteHeadersResolved(req *http.Request, agent supervisor.Agent, version string, frozen bool) error {
+	headers, err := resolvedRemoteHeaders(agent, frozen)
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("MCP-Protocol-Version", version)
-	for key, value := range agent.Headers {
-		if !frozen {
-			value = os.ExpandEnv(value)
-		}
+	for key, value := range headers {
 		req.Header.Set(key, value)
 	}
+	return nil
 }
 
 func setRemoteHeadersForRequest(ctx context.Context, req *http.Request, agent supervisor.Agent, version string, frozen bool, resolver OAuthResolver) error {
-	setRemoteHeadersResolved(req, agent, version, frozen)
+	if err := setRemoteHeadersResolved(req, agent, version, frozen); err != nil {
+		return err
+	}
 	if agent.OAuth == nil || !agent.OAuth.Enabled {
 		return nil
 	}

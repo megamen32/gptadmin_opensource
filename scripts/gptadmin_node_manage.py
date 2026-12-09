@@ -801,6 +801,8 @@ def refresh_installed_helpers(verified_root, destination=None):
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 stream.write(data)
                 stream.flush()
+                # The updater runs with umask 0077; these verified scripts are public code.
+                os.fchmod(stream.fileno(), mode)
                 os.fsync(stream.fileno())
             os.replace(temp, target)
             directory = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)

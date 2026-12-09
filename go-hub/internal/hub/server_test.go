@@ -1455,7 +1455,8 @@ func TestAuthPagesUseApprovedAuthenticationLanguage(t *testing.T) {
 		t.Fatalf("authorize page status=%d body=%s", w.Code, w.Body.String())
 	}
 	authorizePage := w.Body.String()
-	for _, want := range []string{"Admin password", "OAuth", "JWT"} {
+	// The consent page explains the granted abilities, not internal token formats.
+	for _, want := range []string{"Admin password", "Can run commands and edit allowed files.", "Cannot manage access.", "No profile is assigned."} {
 		if !strings.Contains(authorizePage, want) {
 			t.Fatalf("authorize page missing %q: %s", want, authorizePage)
 		}

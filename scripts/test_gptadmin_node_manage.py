@@ -992,6 +992,29 @@ class RefreshInstalledHelpersTest(unittest.TestCase):
             for name in ('gptadmin_node_manage.py', 'gptadmin_node_probe.py', 'gptadmin_node_autoupdate.py', 'gptadmin_dns_sweb.py'):
                 self.assertEqual((destination / name).read_text(encoding='utf-8'), '# %s\n' % name)
 
+    def test_helper_modes_and_help_survive_restrictive_umask(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            verified = self._verified_root(root / 'verified')
+            (verified / 'scripts' / 'gptadmin_node_manage.py').write_bytes(
+                Path(mgr.__file__).read_bytes())
+            destination = root / 'helpers'
+            destination.mkdir()
+            previous_umask = os.umask(0o077)
+            try:
+                mgr.refresh_installed_helpers(verified, destination=destination)
+            finally:
+                os.umask(previous_umask)
+            for path in destination.iterdir():
+                expected = 0o755 if path.name == 'gptadmin_dns_sweb.py' else 0o644
+                with self.subTest(helper=path.name):
+                    self.assertEqual(path.stat().st_mode & 0o777, expected)
+            result = mgr.subprocess.run(
+                [sys.executable, str(destination / 'gptadmin_node_manage.py'), '--help'],
+                text=True, capture_output=True, timeout=5, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('usage: gptadmin node', result.stdout)
+
     def test_missing_helper_in_package_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -93,14 +93,26 @@ func (s *Server) handleAdminMCPAttach(w http.ResponseWriter, r *http.Request, ac
 	r = nonAgentWorkflow(r)
 	// Older executors accept unknown config fields. Check before sending a
 	// definition so they cannot ignore protection or overwrite an unmanaged ref.
-	capabilities, _ := s.executeMCPTool(r, control, "mcp_manage", map[string]any{"action": "list"}, false, 8*time.Second, "")
+	capabilities, capabilityStatus := s.executeMCPTool(r, control, "mcp_manage", map[string]any{"action": "list"}, false, 8*time.Second, "")
 	supported, _ := findMCPManagePayload(capabilities, "admin_attach", 0)
-	if supported != true {
+	if capabilityStatus != http.StatusOK || supported != true {
 		fail(http.StatusConflict, "MCP attachment is unavailable on this machine")
 		return
 	}
+	// Bind a replacement to the same snapshot used for capability admission.
+	agents, listErr := extractMCPManageAgents(capabilities)
+	conditional, capabilityErr := findMCPManagePayload(capabilities, "conditional_updates", 0)
+	if listErr != nil || capabilityErr != nil {
+		fail(http.StatusBadGateway, "MCP configuration snapshot is unavailable")
+		return
+	}
+	writeArgs, err := mcpAttachConditionalArgs(config, agents, conditional == true)
+	if err != nil {
+		fail(http.StatusConflict, err.Error())
+		return
+	}
 	r = r.WithContext(context.WithValue(r.Context(), adminMCPAttachKey{}, secrets))
-	result, status := s.executeMCPTool(r, control, "mcp_manage", map[string]any{"action": "upsert", "config": config}, false, 12*time.Second, "")
+	result, status := s.executeMCPTool(r, control, "mcp_manage", writeArgs, false, 12*time.Second, "")
 	savedRef, resultErr := findMCPManagePayload(result, "ref", 0)
 	if status != http.StatusOK || resultErr != nil || savedRef != req.Ref {
 		if status < 400 {

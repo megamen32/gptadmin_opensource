@@ -202,6 +202,21 @@ jobs:
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
         python3 tests/e2e/node/mcp_release_run.py "$fixture/bin/gptadmin-node"
+    - name: Validate named and guided CLI against the exact Node package
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 12
+      run: |
+        fixture="$(mktemp -d)"
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        python3 tests/e2e/node/unified_mcp_cli_real.py \
+          --node-binary "$fixture/bin/gptadmin-node" \
+          --cli "$fixture/cli.py" \
+          --output .tmp/unified-mcp-cli-acceptance.json
+        python3 tests/e2e/node/unified_mcp_cli_real.py \
+          --node-binary "$fixture/bin/gptadmin-node" \
+          --cli "$fixture/cli.py" \
+          --guided \
+          --output .tmp/unified-mcp-cli-guided-acceptance.json
     - name: Exercise peer receipts and delegated executor access with the packaged binaries
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       run: |

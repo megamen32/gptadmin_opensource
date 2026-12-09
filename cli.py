@@ -3107,6 +3107,380 @@ def _mcp_save(cfg: dict):
     _json_write(MCP_CONFIG_FILE, cfg)
 
 
+class _MCPNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _mcp_node_payload(value, depth=0):
+    """Unwrap only documented MCP envelopes; never echo an untrusted error body."""
+    if depth > 10 or not isinstance(value, dict):
+        return None
+    if value.get('isError') or value.get('error') or value.get('status') in ('failed', 'cancelled', 'rejected'):
+        die('Node rejected the MCP operation; check owner permissions, child revision and node status')
+    if any(key in value for key in ('agents', 'agent', 'action', 'tools')):
+        return value
+    for key in ('response', 'structuredContent', 'result', 'data'):
+        result = _mcp_node_payload(value.get(key), depth + 1)
+        if result is not None:
+            return result
+    for item in value.get('content', []):
+        if not isinstance(item, dict) or item.get('type') != 'text':
+            continue
+        try:
+            decoded = json.loads(item.get('text', ''))
+        except (ValueError, TypeError):
+            continue
+        result = _mcp_node_payload(decoded, depth + 1)
+        if result is not None:
+            return result
+    return None
+
+
+class _MCPNodeClient:
+    """Owner-authenticated adapter to the installed node's canonical writer."""
+
+    def __init__(self, origin, token, target):
+        self.origin, self.token, self.target = origin, token, target
+        self.context = None
+        self._mcp_manage_schema = None
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _MCPNoRedirect())
+
+    def request(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {'Accept': 'application/json', 'Authorization': 'Bearer ' + self.token}
+        if data is not None:
+            headers['Content-Type'] = 'application/json'
+        request = urllib.request.Request(self.origin + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                raw = response.read(2 * 1024 * 1024 + 1)
+                if len(raw) > 2 * 1024 * 1024:
+                    die('Node response exceeds the CLI size limit')
+        except urllib.error.HTTPError as error:
+            status = error.code
+            error.close()
+            die(f'Node API returned HTTP {status}; no redirect or fallback was attempted')
+        except (OSError, urllib.error.URLError, ValueError):
+            die('Node API request failed; inspect child status before retrying a change')
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            die('Node API returned invalid JSON')
+        if not isinstance(result, dict):
+            die('Node API returned an invalid response')
+        return result
+
+    def call(self, tool, arguments):
+        if self.context is None:
+            schema = self.request('POST', '/mcp-relay/tools', {'target': self.target, 'detail': 'full'})
+            tools = (schema.get('response') or {}).get('tools', [])
+            if not any(item.get('name') == tool for item in tools if isinstance(item, dict)):
+                die('Installed Node does not expose the requested canonical MCP tool')
+            self._mcp_manage_schema = next((item.get('inputSchema') for item in tools
+                                            if isinstance(item, dict) and item.get('name') == 'mcp_manage'), None)
+            self.context = schema.get('context') or ''
+        if tool == 'mcp_manage' and 'expected_revision' in arguments:
+            properties = (self._mcp_manage_schema.get('properties')
+                          if isinstance(self._mcp_manage_schema, dict) else None)
+            revision = properties.get('expected_revision') if isinstance(properties, dict) else None
+            if not isinstance(revision, dict) or revision.get('type') != 'string':
+                die('Installed Node lacks conditional MCP writes (expected_revision); update Node before changing child definitions')
+        payload = {'target': self.target, 'tool': tool, 'arguments': arguments, 'detail': 'full'}
+        if self.context:
+            payload['context'] = self.context
+        if tool == 'mcp_manage' and arguments.get('action') not in ('list', 'config', 'status'):
+            payload['idempotency_key'] = 'mcp-cli-' + secrets.token_hex(16)
+        response = self.request('POST', '/mcp-relay/call', payload)
+        deadline = time.monotonic() + 20
+        while response.get('status') in ('queued', 'running', 'pending'):
+            job = response.get('job_id') or response.get('task_id')
+            if not isinstance(job, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', job):
+                die('Node accepted the operation without a readable task receipt; inspect child status')
+            if time.monotonic() >= deadline:
+                die(f'Node operation is pending (task {job}); inspect its receipt before retrying')
+            time.sleep(0.25)
+            response = self.request('GET', '/mcp-relay/job/' + urllib.parse.quote(job, safe='') + '?detail=full')
+        result = _mcp_node_payload(response)
+        if result is None:
+            die('Node did not return a completed MCP result; inspect child status before retrying')
+        return result
+
+
+def _mcp_unified_client():
+    if not _local_unified_node_enabled():
+        return None
+    # These are the same installed primary overrides used by the native updater.
+    # No credential or routing value is copied into the legacy MCP registry.
+    def unquote(value):
+        value = value.strip()
+        return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'") else value
+    env = {key: unquote(value) for key, value in env_read().items()}
+    primary = ENV_FILE.parent / 'nodes' / 'primary.env'
+    if primary.exists():
+        try:
+            text = primary.read_text()
+        except OSError:
+            die('Cannot read the installed Node settings; use the installation owner or sudo --system')
+        for raw in text.splitlines():
+            key, separator, value = raw.strip().partition('=')
+            if separator and not key.startswith('#'):
+                env[key.strip()] = unquote(value)
+    token = env.get('CTL_TOKEN') or env.get('GPTADMIN_CTL_TOKEN')
+    if not token:
+        credential = (Path('/etc/gptadmin-node/primary/owner.credential')
+                      if ENV_FILE == Path('/etc/gptadmin/gptadmin.env') else ENV_FILE.parent / 'owner.credential')
+        try:
+            token = credential.read_text().strip()
+        except OSError:
+            die('Installed Node owner credential is unavailable; configure its owner authentication')
+    if not token or '\r' in token or '\n' in token:
+        die('Installed Node owner credential is invalid')
+    host = next((env[key].strip() for key in ('GPTADMIN_HUB_HOST', 'HUB_HOST', 'HUB_BIND') if env.get(key)), '127.0.0.1')
+    host = {'0.0.0.0': '127.0.0.1', '::': '::1', '[::]': '::1'}.get(host, host).strip('[]')
+    if host not in ('127.0.0.1', 'localhost', '::1'):
+        die('Native MCP CLI requires the installed Node owner API on loopback')
+    port = next((env[key].strip() for key in ('GPTADMIN_HUB_PORT', 'HUB_PORT', 'PORT') if env.get(key)), '9001')
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
+        die('Installed Node listener port is invalid')
+    origin = f'http://{"[" + host + "]" if ":" in host else host}:{port}'
+    client = _MCPNodeClient(origin, token, '')
+    overview = client.request('GET', '/admin/api/overview?limit=1')
+    configured = env.get('SHELL_NAME') or env.get('SHELLMCP_NAME')
+    identity = {}
+    identity_dir = env.get('SHELL_IDENTITY_DIR') or env.get('SHELLMCP_IDENTITY_DIR')
+    if not identity_dir and not IS_USER_INSTALL:
+        identity_dir = '/etc/gptadmin'
+    if identity_dir:
+        identity_path = Path(identity_dir) / 'shellmcp_identity.json'
+        try:
+            with identity_path.open() as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                die('Installed public executor identity exceeds the size limit')
+            identity = json.loads(raw)
+            if not isinstance(identity, dict) or not all(identity.get(key) for key in ('name', 'server_id', 'public_key', 'fingerprint')):
+                die('Installed public executor identity is incomplete')
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            die('Cannot read the installed public executor identity; no MCP change was made')
+    configured = identity.get('name') or configured
+    local = []
+    for row in overview.get('servers', []):
+        if not isinstance(row, dict):
+            continue
+        target, metadata = row.get('server_id', ''), row.get('meta')
+        if not isinstance(target, str) or not target.startswith('shell:') or not isinstance(metadata, dict):
+            continue
+        # The heartbeat replaces runtime metadata on older nodes. Pin to the
+        # installed public identity instead of relying only on local_executor.
+        matching = (all(metadata.get(key) == identity[key] for key in ('server_id', 'public_key', 'fingerprint'))
+                    if identity else metadata.get('local_executor') is True)
+        if matching and (not configured or target == 'shell:' + configured):
+            local.append(target)
+    if len(local) != 1:
+        die('Node did not identify one matching installed local executor; no MCP change was made')
+    client.target = 'control:' + local[0][len('shell:'):]
+    return client
+
+
+def _mcp_node_agents(client):
+    result = client.call('mcp_manage', {'action': 'list'})
+    agents = result.get('agents')
+    if not isinstance(agents, list) or not all(isinstance(item, dict) and item.get('ref') for item in agents):
+        die('Node returned an incomplete child inventory; no MCP change was made')
+    if len({item['ref'] for item in agents}) != len(agents):
+        die('Node returned duplicate child references; no MCP change was made')
+    return {item['ref']: item for item in agents}
+
+
+def _mcp_node_revision(agent):
+    revision = agent.get('config_revision')
+    if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
+        die('Installed Node does not expose a child config revision; update Node before changing this child')
+    return revision
+
+
+def _mcp_header_file(path):
+    """Read an owner-only file without following a final symlink or printing data."""
+    fd = None
+    try:
+        source = Path(path).expanduser()
+        before = source.lstat()
+        fd = os.open(source, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        meta = os.fstat(fd)
+        owners = {os.geteuid()}
+        if os.geteuid() == 0 and os.environ.get('SUDO_USER'):
+            owners.add(pwd.getpwnam(os.environ['SUDO_USER']).pw_uid)
+        if (not stat.S_ISREG(meta.st_mode) or stat.S_ISLNK(before.st_mode) or
+                (before.st_dev, before.st_ino) != (meta.st_dev, meta.st_ino) or
+                meta.st_uid not in owners or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1 or
+                meta.st_size > 65536):
+            die('--header-file must be a regular, non-symlink, owner-owned 0600 file no larger than 64 KiB')
+        with os.fdopen(fd, 'rb') as stream:
+            fd = None
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            die('--header-file exceeds 64 KiB')
+        text = raw.decode('utf-8')
+    except (OSError, UnicodeDecodeError, KeyError):
+        die('Cannot read the private header file; check its owner, mode and UTF-8 encoding')
+    finally:
+        if fd is not None:
+            os.close(fd)
+    headers = {}
+    seen = set()
+    for line in text.split('\n'):
+        if not line.strip():
+            continue
+        key, separator, value = line.partition(':')
+        key, value = key.strip(), value.lstrip(' ')
+        _mcp_validate_header(key, value)
+        if not separator or key.lower() in seen or len(headers) >= 64:
+            die('Header file contains an invalid or duplicate header')
+        headers[key] = value
+        seen.add(key.lower())
+    if not headers:
+        die('Header file is empty')
+    return headers
+
+
+def _mcp_validate_header(key, value):
+    if (not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key) or
+            key.lower() in {'host', 'content-length', 'connection', 'transfer-encoding', 'proxy-authorization'} or
+            not value or len(value) > 8192 or any(ord(char) < 32 or ord(char) == 127 for char in value)):
+        die('Invalid HTTP header; values are not printed')
+
+
+def _mcp_node_headers(args):
+    headers = _mcp_header_file(args.header_file) if getattr(args, 'header_file', None) else {}
+    for specification in getattr(args, 'header_secret', None) or []:
+        key, separator, ref = specification.partition('=')
+        if not separator:
+            die('--header-secret requires Header=SECRET_REF')
+        _mcp_validate_header(key, ref)
+        if key.lower() in {item.lower() for item in headers}:
+            die('Duplicate HTTP header input')
+        headers[key] = {'$secret': ref}
+    if getattr(args, 'bearer_secret', None):
+        _mcp_validate_header('Authorization', args.bearer_secret)
+        if 'authorization' in {item.lower() for item in headers}:
+            die('Duplicate Authorization header input')
+        headers['Authorization'] = {'$secret': args.bearer_secret, 'prefix': 'Bearer '}
+    return headers
+
+
+def _mcp_node_public_result(value):
+    """Defense in depth for CLI output, beyond the server's own config redaction."""
+    if isinstance(value, dict):
+        return {key: ({str(name): '<redacted>' for name in item} if key in ('headers', 'env') and isinstance(item, dict)
+                      else _mcp_node_public_result(item)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_mcp_node_public_result(item) for item in value]
+    return value
+
+
+def _mcp_node_print(value):
+    print(json.dumps(_mcp_node_public_result(value), ensure_ascii=False, indent=2))
+
+
+def _mcp_node_add(client, args):
+    if getattr(args, 'stdio_format', None):
+        die('--stdio-format is not supported by native Node; omit it and use the native MCP transport')
+    if getattr(args, 'hub_url', None) or getattr(args, 'run_as_user', None):
+        die('--hub-url and --run-as-user are legacy standalone options; native children use the installed Node')
+    if getattr(args, 'agent_id', None) and args.agent_id != args.name:
+        die('For unified Node the child ref is NAME; omit --agent-id')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', args.name):
+        die('MCP child NAME must contain only letters, digits, dot, underscore and dash')
+    headers = _mcp_node_headers(args)
+    oauth_requested = bool(getattr(args, 'oauth', False))
+    agents = _mcp_node_agents(client)
+    previous = agents.get(args.name)
+    if previous and not args.force:
+        die(f'MCP server already exists: {args.name}; use --force to replace its observed revision')
+    revision = _mcp_node_revision(previous) if previous else 'absent'
+    config = {}
+    protected_headers = bool(previous and previous.get('has_protected_headers') is True)
+    if previous:
+        current = client.call('mcp_manage', {'action': 'config', 'ref': args.name})
+        if current.get('config_revision') != revision or not isinstance(current.get('agent'), dict):
+            die('MCP child changed during inspection; refresh its config before retrying')
+        config = dict(current['agent'])
+        config.pop('config_revision', None)
+        protected_headers = protected_headers or current.get('has_protected_headers') is True
+    existing_oauth = config.get('oauth')
+    oauth_enabled = existing_oauth is True or isinstance(existing_oauth, dict) and existing_oauth.get('enabled') is True
+    if protected_headers and (args.url != config.get('url') or not args.url or headers or
+                              oauth_requested and not oauth_enabled):
+        die('Existing child uses protected headers; change its URL or authentication through protected-header management')
+    owner = getattr(args, 'owner_profile', None) or config.get('owner_profile_id') or (previous or {}).get('owner_profile_id')
+    if (headers or oauth_requested) and not owner:
+        die('Credential-bearing remote MCP requires --owner-profile PROFILE_ID to keep it private')
+    config.update(ref=args.name, name=config.get('name') or args.name, enabled=not args.disabled)
+    if owner:
+        if not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', owner):
+            die('Invalid owner profile ID')
+        config['owner_profile_id'] = owner
+    if args.url:
+        if args.command or args.args or args.env or args.cwd:
+            die('Native --url cannot be combined with a stdio command, args, env or cwd')
+        try:
+            _mcp_validate_remote_url(args.url, bool(headers or oauth_requested or config.get('headers') or config.get('oauth') or protected_headers))
+        except ValueError as error:
+            die(str(error))
+        if config.get('url'):
+            def authority(value):
+                try:
+                    url = urllib.parse.urlsplit(value)
+                    return (url.scheme.lower(), url.hostname, url.port or (443 if url.scheme == 'https' else 80))
+                except ValueError:
+                    die('Invalid MCP origin; no credentials were sent')
+            if authority(config['url']) != authority(args.url):
+                if config.get('oauth') or (config.get('headers') and not headers):
+                    die('A different MCP origin requires new explicit authentication; inherited headers/OAuth were not reused')
+        if config.get('transport') == 'stdio':
+            config.pop('transport', None)
+            for key in ('command', 'args', 'env', 'cwd', 'stdio_format'):
+                config.pop(key, None)
+        transport = getattr(args, 'transport', None) or config.get('transport') or 'streamable-http'
+        if transport not in ('streamable-http', 'sse'):
+            die('Native URL transport must be streamable-http or sse')
+        config.update(url=args.url, transport=transport)
+        if oauth_requested and not oauth_enabled:
+            config['oauth'] = True
+        if headers:
+            config['headers'] = headers
+    else:
+        if headers or oauth_requested:
+            die('HTTP authentication options require --url')
+        if getattr(args, 'transport', None) not in (None, 'stdio'):
+            die('A local command requires stdio transport')
+        if config.get('transport') in ('streamable-http', 'sse'):
+            for key in ('url', 'headers', 'oauth'):
+                config.pop(key, None)
+        config.update(command=args.command, args=list(args.args or []), transport='stdio')
+        env = {}
+        for item in args.env or []:
+            key, separator, value = item.partition('=')
+            if not separator or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', key):
+                die('--env requires a valid NAME=VALUE; values are not printed')
+            env[key] = value
+        if env:
+            config['env'] = env
+        if args.cwd:
+            config['cwd'] = args.cwd
+    if '<redacted' in json.dumps(config).lower():
+        die('Existing protected configuration is redacted; resupply its headers/env from a protected source')
+    result = client.call('mcp_manage', {'action': 'upsert', 'config': config, 'expected_revision': revision})
+    if result.get('action') != 'upsert' or result.get('ref') != args.name:
+        die('Node did not confirm the requested child definition')
+    print(f'Saved MCP server {args.name} through {client.target}')
+    if args.status:
+        _mcp_node_print(client.call('mcp_manage', {'action': 'status', 'ref': args.name}))
+
+
 def _mcp_go_supervisor_enabled() -> bool:
     """Return whether the installed ShellMCP service owns MCP relay children."""
     env = env_read()
@@ -3566,6 +3940,33 @@ def cmd_mcp_extension_validate(args):
 
 
 
+def _mcp_guided_add_args(argv):
+    """Select shorthand without stealing named/native forms or command flags."""
+    tokens = list(argv)
+    while tokens and tokens[0] in ('--system', '--user'):
+        tokens.pop(0)
+    if tokens[:2] != ['mcp', 'add']:
+        return None
+    rest = tokens[2:]
+    before = rest[:rest.index('--')] if '--' in rest else rest
+    if any(item.split('=', 1)[0] == '--url' for item in before):
+        return None
+    if not rest or rest[0] in ('--', '--help', '-h'):
+        return rest
+    guided = {'--host', '--name', '--token', '--bearer', '--oauth', '--transport'}
+    shared_values = {'--owner-profile', '--header-file', '--header-secret', '--bearer-secret'}
+    index = 0
+    while index < len(before):
+        item = before[index]
+        option = item.split('=', 1)[0]
+        if option in guided or item.startswith(('http://', 'https://')):
+            return rest
+        if option not in shared_values:
+            return None
+        index += 1 if '=' in item else 2
+    return rest
+
+
 def _parse_simple_mcp_add(argv):
     class SafeArgumentParser(argparse.ArgumentParser):
         def error(self, message):
@@ -3577,6 +3978,10 @@ def _parse_simple_mcp_add(argv):
     parser.add_argument('--bearer', nargs='?', const='', dest='bearer')
     parser.add_argument('--oauth', action='store_true')
     parser.add_argument('--transport', choices=['streamable-http', 'sse', 'stdio'])
+    parser.add_argument('--owner-profile', help='Existing owner profile for a private child')
+    parser.add_argument('--header-file', help='Owner-only 0600 HTTP header file')
+    parser.add_argument('--header-secret', action='append', default=[], metavar='HEADER=REF')
+    parser.add_argument('--bearer-secret', metavar='REF')
     parser.add_argument('url', nargs='?')
     before, separator, after = list(argv), False, []
     if '--' in before:
@@ -3588,9 +3993,11 @@ def _parse_simple_mcp_add(argv):
         parser.error('a command is required after --')
     if result.url and result.command:
         parser.error('URL and command cannot be combined')
-    if result.oauth and result.bearer is not None:
-        parser.error('choose OAuth or bearer authentication')
-    if result.command and (result.oauth or result.bearer is not None):
+    private_headers = result.header_file or result.header_secret or result.bearer_secret
+    if (result.oauth and (result.bearer is not None or private_headers) or
+            result.bearer is not None and private_headers):
+        parser.error('choose one authentication input')
+    if result.command and (result.oauth or result.bearer is not None or private_headers):
         parser.error('authentication options require a URL')
     if result.transport and ((result.command and result.transport != 'stdio') or
                              (result.url and result.transport == 'stdio')):
@@ -3620,67 +4027,29 @@ def _mcp_validate_remote_url(url, has_bearer):
 
 
 class _MCPAddControl:
+    """Guided input adapter using the same installed owner and native writer."""
+
     def __init__(self):
-        env = env_read()
-        self.base = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}"
-        self.token = env.get('CTL_TOKEN') or make_mcp_bearer_token(env, 'gptadmin-mcp-add', ttl_days=1)
-        self.context = ''
+        self.client = _mcp_unified_client()
+        if self.client is None:
+            raise RuntimeError('guided MCP setup requires an installed unified Node; standalone installs keep the named MCP commands')
+        self.local_target = self.client.target
+        self._clients = {self.local_target: self.client}
 
     def hosts(self):
-        data = _candidate_http(self.base, 'GET', '/mcp-relay/servers?detail=full', token=self.token, timeout=10)
-        self.context = data.get('context', '')
-        return data.get('servers', [])
+        data = self.client.request('GET', '/mcp-relay/servers?detail=full')
+        hosts = data.get('servers')
+        if not isinstance(hosts, list):
+            raise RuntimeError('Node returned an incomplete machine inventory')
+        return hosts
+
+    def client_for_target(self, target):
+        if target not in self._clients:
+            self._clients[target] = _MCPNodeClient(self.client.origin, self.client.token, target)
+        return self._clients[target]
 
     def call(self, target, tool, args):
-        payload = {'target': target, 'tool': tool, 'arguments': args}
-        if self.context:
-            payload['context'] = self.context
-        data = _candidate_http(self.base, 'POST', '/mcp-relay/call', token=self.token, payload=payload, timeout=60)
-        if data.get('status') == 'running' and data.get('job_id'):
-            path = '/mcp-relay/job/' + urllib.parse.quote(data['job_id'], safe='')
-            deadline = time.monotonic() + 60
-            while data.get('status') == 'running' and time.monotonic() < deadline:
-                time.sleep(.25)
-                data = _candidate_http(self.base, 'GET', path, token=self.token, timeout=10)
-        if tool == 'shell_exec':
-            result = data.get('result', data)
-            if isinstance(result, dict):
-                result = result.get('structuredContent', result)
-                result = result.get('result', result)
-                if isinstance(result, dict) and result.get('returncode') == 0 and 'stdout' in result:
-                    return {'result': result}
-        if data.get('status') != 'completed':
-            raise RuntimeError(f'{tool} failed on selected machine; check the source and authentication')
-        result = data.get('result', data.get('response'))
-        if not isinstance(result, dict) or result.get('isError') or result.get('error'):
-            raise RuntimeError(f'{tool} failed on selected machine')
-        result = result.get('structuredContent', result)
-        if result.get('error') or result.get('status') == 'failed':
-            raise RuntimeError(f'{tool} failed on selected machine')
-        return result
-
-    def save_bearer(self, host, ref, token):
-        request = self.call('hub', 'secret_request', {'label': 'MCP connection', 'single_use': True})
-        url = urllib.parse.urlsplit(request['input_url'])
-        if not url.path.startswith('/secret-input/'):
-            raise RuntimeError('invalid secret input address')
-        data = urllib.parse.urlencode({'value': token}).encode()
-        req = urllib.request.Request(self.base + url.path, data=data, method='POST')
-        with urllib.request.urlopen(req, timeout=10) as response:
-            if response.status != 200:
-                raise RuntimeError('secret input failed')
-        path = '.local/share/gptadmin/mcp-headers/' + ref + '.headers'
-        # secret_env keeps the token out of command arguments and audit receipts.
-        cmd = ('umask 077; mkdir -p "$HOME/.local/share/gptadmin/mcp-headers" && '
-               'tmp=$(mktemp "$HOME/.local/share/gptadmin/mcp-headers/.tmp.XXXXXXXX") && '
-               'printf "Authorization: Bearer %s\\n" "$GPTADMIN_MCP_SECRET" > "$tmp" && '
-               'mv -f "$tmp" "$HOME/' + path + '" && printf "%s" "$HOME/' + path + '"')
-        receipt = self.call('shell:' + host, 'shell_exec', {'cmd': cmd, 'secret_env': {'GPTADMIN_MCP_SECRET': request['secret_ref']}})
-        result = receipt.get('result', {})
-        absolute = result.get('stdout', '')
-        if result.get('returncode') != 0 or not absolute.startswith('/') or '\n' in absolute:
-            raise RuntimeError('could not save protected bearer header')
-        return absolute
+        return self.client_for_target(target).call(tool, args)
 
 
 def _simple_mcp_add(args):
@@ -3695,7 +4064,7 @@ def _simple_mcp_add(args):
         elif str(row.get('server_id', '')).startswith('shell:') and (row.get('meta', {}).get('approved') is True or row.get('paired') is True):
             hosts.append(row)
     online = [x for x in hosts if x.get('status') == 'online']
-    local = socket.gethostname()
+    local = control.local_target.removeprefix('control:').removeprefix('shell:')
     if interactive:
         for n, host in enumerate(online, 1):
             print(f"{n}. {host.get('name') or host['server_id']}")
@@ -3742,9 +4111,21 @@ def _simple_mcp_add(args):
         raise RuntimeError('do not include the bearer token in the URL')
     if args.transport and ((args.command and args.transport != 'stdio') or (args.url and args.transport == 'stdio')):
         raise RuntimeError('transport does not match the source')
+    private_headers = args.header_file or args.header_secret or args.bearer_secret
+    if (args.oauth and (args.bearer is not None or private_headers) or
+            args.bearer is not None and private_headers):
+        raise RuntimeError('choose one authentication input')
+    credentialed = args.bearer is not None or args.oauth or private_headers
+    if credentialed and not args.url:
+        raise RuntimeError('authentication inputs require a URL')
+    if credentialed and not args.owner_profile:
+        if sys.stdin.isatty():
+            args.owner_profile = input('Existing owner profile ID (required): ').strip()
+        if not args.owner_profile:
+            raise RuntimeError('credential-bearing MCP requires --owner-profile with an existing profile')
     if args.url:
         try:
-            if _mcp_validate_remote_url(args.url, args.bearer is not None):
+            if _mcp_validate_remote_url(args.url, bool(credentialed)):
                 print_warn('HTTP connection is not encrypted')
         except ValueError as error:
             raise RuntimeError(str(error)) from None
@@ -3759,29 +4140,30 @@ def _simple_mcp_add(args):
                 source = '[URL hidden]'
         else:
             source = os.path.basename(args.command[0]) + ' (arguments hidden)'
-        print(f"Machine: {host}; name: {ref}; source: {source}; authentication: {'bearer (hidden)' if args.bearer is not None else 'OAuth' if args.oauth else 'none'}")
+        print(f"Machine: {host}; name: {ref}; source: {source}; authentication: {'bearer (hidden)' if args.bearer is not None else 'OAuth' if args.oauth else 'protected headers' if private_headers else 'none'}")
         if input('Add this server? [y/N]: ').strip().lower() not in ('y', 'yes'):
             print('Cancelled')
             return
     target = 'control:' + host
-    existing = control.call(target, 'mcp_manage', {'action': 'list'})
-    if not isinstance(existing.get('agents'), list):
-        raise RuntimeError('could not read existing MCP servers')
-    if any(agent.get('ref') == ref for agent in existing['agents'] if isinstance(agent, dict)):
-        raise RuntimeError('a server with that name already exists')
-    config = {'ref': ref, 'enabled': True}
+    native_args = argparse.Namespace(
+        name=ref, url=args.url, command=args.command[0] if args.command else None,
+        args=list(args.command[1:]), env=[], cwd=None, disabled=False, force=False,
+        status=False, install=True, stdio_format=None, agent_id=None,
+        hub_url=None, run_as_user=None, owner_profile=args.owner_profile,
+        header_file=args.header_file, header_secret=args.header_secret,
+        bearer_secret=args.bearer_secret, transport=args.transport, oauth=args.oauth,
+    )
+    client = control.client_for_target(target)
     if args.bearer is not None:
-        header_file = control.save_bearer(host, ref, args.bearer)
-        config.update({'command': 'npx', 'args': ['-y', 'mcp-remote', args.url, '--header-file', header_file, '--silent']})
-        if args.url.startswith('http://'): config['args'].append('--allow-http')
-        if args.transport: config['args'].extend(['--transport', 'sse-only' if args.transport == 'sse' else 'http-only'])
-    elif args.url:
-        config['url'] = args.url
-        if args.oauth: config['oauth'] = True
-        if args.transport: config['transport'] = args.transport
+        # The value never becomes a child argv argument. A private temporary
+        # file enters the same validated native header path as --header-file.
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='gptadmin-mcp-header-') as header:
+            header.write('Authorization: Bearer ' + args.bearer + '\n')
+            header.flush()
+            native_args.header_file = header.name
+            _mcp_node_add(client, native_args)
     else:
-        config.update({'command': args.command[0], 'args': args.command[1:]})
-    control.call(target, 'mcp_manage', {'action': 'upsert', 'config': config})
+        _mcp_node_add(client, native_args)
     try:
         status = control.call(target, 'mcp_manage', {'action': 'status', 'ref': ref})
         if not isinstance(status.get('agent'), dict) or status['agent'].get('ref') != ref:
@@ -3789,6 +4171,8 @@ def _simple_mcp_add(args):
         if args.oauth:
             started = control.call(target, 'mcp_manage', {'action': 'oauth_start', 'ref': ref})
             print(f'{ref}: waiting for OAuth (mcp:shell:{host}:{ref}) — {started.get("oauth", {}).get("authorization_url", "open the OAuth authorization link using mcp_manage") }')
+        elif args.owner_profile:
+            print(f'{ref}: configured (mcp:shell:{host}:{ref}); verify tools using its owner profile and managed connection')
         else:
             tools = control.call(target, 'mcp_tools', {'ref': ref})
             if not isinstance(tools.get('tools'), list):
@@ -3817,12 +4201,16 @@ def _mcp_extract_tail_options(args):
     i = 0
     known_value_opts = {
         '--url': 'url',
+        '--transport': 'transport',
         '--stdio-format': 'stdio_format',
         '--cwd': 'cwd',
         '--agent-id': 'agent_id',
         '--run-as-user': 'run_as_user',
         '--hub-url': 'hub_url',
         '--catalog-id': 'catalog_id',
+        '--header-file': 'header_file',
+        '--owner-profile': 'owner_profile',
+        '--bearer-secret': 'bearer_secret',
     }
     while i < len(tail):
         item = tail[i]
@@ -3830,11 +4218,19 @@ def _mcp_extract_tail_options(args):
             setattr(args, known_value_opts[item], tail[i + 1])
             i += 2
             continue
+        if item == '--header-secret' and i + 1 < len(tail):
+            args.header_secret = (getattr(args, 'header_secret', None) or []) + [tail[i + 1]]
+            i += 2
+            continue
         if item == '--env' and i + 1 < len(tail):
             cur = getattr(args, 'env', None) or []
             cur.append(tail[i + 1])
             args.env = cur
             i += 2
+            continue
+        if item == '--oauth':
+            args.oauth = True
+            i += 1
             continue
         if item == '--disabled':
             args.disabled = True
@@ -3883,8 +4279,13 @@ def cmd_mcp_add(args):
                 f'For Chrome DevTools use: gptadmin mcp add chrome-devtools npx -y '
                 f'chrome-devtools-mcp@latest --browser-url=http://127.0.0.1:9223'
             )
+    client = _mcp_unified_client()
+    if client is not None:
+        return _mcp_node_add(client, args)
+    if any(getattr(args, key, None) for key in ('header_file', 'header_secret', 'bearer_secret', 'owner_profile', 'oauth', 'transport')):
+        die('Native HTTP/transport options require an installed unified Node')
     if getattr(args, 'install', False) and not getattr(args, 'disabled', False) and not _mcp_go_supervisor_enabled():
-        die('Native ShellMCP is required for MCP servers. Install/update ShellMCP, then run `gptadmin mcp install`.')
+        die('No native MCP supervisor is configured in this installation scope. For a system unified Node use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
     cfg = _mcp_config()
     servers = cfg.setdefault('mcpServers', {})
@@ -3937,6 +4338,14 @@ def cmd_mcp_add(args):
 
 def cmd_mcp_remove(args):
     need_root()
+    client = _mcp_unified_client()
+    if client is not None:
+        previous = _mcp_node_agents(client).get(args.name)
+        if previous is None:
+            die(f'MCP server not found: {args.name}')
+        result = client.call('mcp_manage', {'action': 'remove', 'ref': args.name,
+                                          'expected_revision': _mcp_node_revision(previous)})
+        return _mcp_node_print(result)
     cfg = _mcp_config()
     servers = cfg.get('mcpServers') or {}
     if args.name not in servers:
@@ -3949,6 +4358,8 @@ def cmd_mcp_remove(args):
 
 def cmd_mcp_edit(args):
     need_root()
+    if _local_unified_node_enabled():
+        die('Unified Node config is managed by its API; use mcp add --force or the MCP control tools')
     cfg = _mcp_config()
     _mcp_save(cfg)
     editor = os.environ.get('EDITOR') or ('nano' if have('nano') else 'vi')
@@ -3961,6 +4372,9 @@ def cmd_mcp_edit(args):
 
 
 def cmd_mcp_render(args):
+    client = _mcp_unified_client()
+    if client is not None:
+        return _mcp_node_print(client.call('mcp_manage', {'action': 'list'}))
     cfg = _mcp_config()
     _mcp_sync_go_supervisor_config(cfg)
     print(MCP_SUPERVISOR_CONFIG)
@@ -3968,6 +4382,15 @@ def cmd_mcp_render(args):
 
 def cmd_mcp_install(args):
     need_root()
+    client = _mcp_unified_client()
+    if client is not None:
+        agents = _mcp_node_agents(client)
+        names = [args.name] if args.name else [ref for ref, agent in agents.items() if agent.get('enabled')]
+        if not names or any(ref not in agents for ref in names):
+            die('No matching native MCP children; register one with mcp add first')
+        for ref in names:
+            _mcp_node_print(client.call('mcp_manage', {'action': 'enable', 'ref': ref}))
+        return
     cfg = _mcp_config()
     names = _mcp_names_from_arg(args, cfg)
     if not names:
@@ -3986,16 +4409,24 @@ def cmd_mcp_install(args):
         svc_restart(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
         print('ShellMCP Go supervisor owns MCP servers; legacy relay services removed')
         return
-    die('Native ShellMCP is required for MCP servers. Install/update ShellMCP, then run `gptadmin mcp install`.')
+    die('No native MCP supervisor is configured in this installation scope. For a system unified Node use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
 
 def cmd_mcp_status(args):
+    client = _mcp_unified_client()
+    if client is not None:
+        request = {'action': 'status', 'ref': args.name} if args.name else {'action': 'list'}
+        return _mcp_node_print(client.call('mcp_manage', request))
     cfg = _mcp_config()
     _mcp_sync_go_supervisor_config(cfg)
     print(f'Native ShellMCP supervisor config: {MCP_SUPERVISOR_CONFIG}')
 
 
 def cmd_mcp_cat(args):
+    client = _mcp_unified_client()
+    if client is not None:
+        request = {'action': 'config', 'ref': args.name} if args.name else {'action': 'list'}
+        return _mcp_node_print(client.call('mcp_manage', request))
     cfg = _mcp_config()
     if args.name:
         print(json.dumps((cfg.get('mcpServers') or {}).get(args.name, {}), ensure_ascii=False, indent=2))
@@ -8434,20 +8865,18 @@ def _node_manager(cli_entry: Path):
 
 
 def main():
-    # Keep NAME COMMAND and NAME --url as legacy entry points.
-    if sys.argv[1:3] == ['mcp', 'add']:
-        rest = sys.argv[3:]
-        simple = not rest or rest[0].startswith('-') or rest[0].startswith(('http://', 'https://'))
-        if simple:
-            try:
-                _simple_mcp_add(_parse_simple_mcp_add(rest))
-            except RuntimeError as error:
-                print(f'MCP add failed: {error}', file=sys.stderr)
-                raise SystemExit(1) from None
-            except (ValueError, OSError, KeyError):
-                print('MCP add failed; check the selected machine, source and access.', file=sys.stderr)
-                raise SystemExit(1) from None
-            return
+    # Installation scope was selected from argv during module bootstrap.
+    guided = _mcp_guided_add_args(sys.argv[1:])
+    if guided is not None:
+        try:
+            _simple_mcp_add(_parse_simple_mcp_add(guided))
+        except RuntimeError as error:
+            print(f'MCP add failed: {error}', file=sys.stderr)
+            raise SystemExit(1) from None
+        except (ValueError, OSError, KeyError):
+            print('MCP add failed; check the selected machine, source and access.', file=sys.stderr)
+            raise SystemExit(1) from None
+        return
     # The portable Node lifecycle owns its instance paths and service transaction.
     # Dispatch before legacy parsing/update hints, including `node --help`.
     if len(sys.argv) > 1 and sys.argv[1] == 'node':
@@ -8686,7 +9115,13 @@ def main():
     ap_mcp_add.add_argument('name')
     ap_mcp_add.add_argument('command', nargs='?', help='Command, e.g. npx')
     ap_mcp_add.add_argument('args', nargs=argparse.REMAINDER, help='Command args, e.g. -y mcp-remote https://...')
-    ap_mcp_add.add_argument('--url', help='Shortcut for: npx -y mcp-remote URL')
+    ap_mcp_add.add_argument('--url', help='Remote MCP URL (native HTTP on unified Node)')
+    ap_mcp_add.add_argument('--transport', choices=['streamable-http', 'sse', 'stdio'], help='Native MCP transport')
+    ap_mcp_add.add_argument('--oauth', action='store_true', help='Native OAuth setup; requires --owner-profile')
+    ap_mcp_add.add_argument('--header-file', help='Private owner-owned 0600 file of HTTP headers (unified Node)')
+    ap_mcp_add.add_argument('--header-secret', action='append', help='Header=SECRET_REF from the authenticated owner vault')
+    ap_mcp_add.add_argument('--bearer-secret', help='Secret reference used as an Authorization Bearer token')
+    ap_mcp_add.add_argument('--owner-profile', help='Exact profile ID allowed to use this private child MCP')
     ap_mcp_add.add_argument('--stdio-format', choices=['auto', 'framed', 'ndjson', 'jsonl', 'content-length'])
     ap_mcp_add.add_argument('--cwd')
     ap_mcp_add.add_argument('--env', action='append', help='KEY=VALUE, repeatable')
@@ -8698,8 +9133,8 @@ def main():
     ap_mcp_add.add_argument('--accept-capability', action='store_true', help='Acknowledge the displayed catalog scope/risk before install')
     ap_mcp_add.add_argument('--disabled', action='store_true')
     ap_mcp_add.add_argument('--force', action='store_true')
-    ap_mcp_add.add_argument('--install', action='store_true', help='Сразу установить и запустить relay service')
-    ap_mcp_add.add_argument('--status', action='store_true', help='После добавления показать статус relay service')
+    ap_mcp_add.add_argument('--install', action='store_true', help='Register with the installed native supervisor')
+    ap_mcp_add.add_argument('--status', action='store_true', help='Show the actual child status after registration')
     ap_mcp_add.set_defaults(func=cmd_mcp_add)
 
     ap_mcp_rm = mcp_sub.add_parser('remove', aliases=['rm'], help='Удалить MCP-сервер из конфига')

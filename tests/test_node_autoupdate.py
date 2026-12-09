@@ -2,6 +2,7 @@
 import json
 import hashlib
 import io
+import os
 from pathlib import Path
 import stat
 import tarfile
@@ -1115,6 +1116,26 @@ class NodeAutoupdateTests(unittest.TestCase):
                 update.refresh_installed_helpers(source_dir)
             for name in names:
                 self.assertEqual((Path(install_dir)/name).read_text(),'verified:'+name)
+
+    def test_refresh_helper_modes_survive_restrictive_updater_umask(self):
+        with tempfile.TemporaryDirectory() as source_dir, tempfile.TemporaryDirectory() as install_dir:
+            source = Path(source_dir) / 'scripts'
+            source.mkdir()
+            names = ('gptadmin_node_manage.py', 'gptadmin_node_probe.py',
+                     'gptadmin_node_autoupdate.py')
+            for name in names:
+                (source / name).write_text('verified:' + name)
+            previous_umask = os.umask(0o077)
+            try:
+                with patch.object(update, 'HELPER_INSTALL_DIR', Path(install_dir)):
+                    update.refresh_installed_helpers(source_dir)
+            finally:
+                os.umask(previous_umask)
+            for name in names:
+                with self.subTest(helper=name):
+                    installed = Path(install_dir) / name
+                    self.assertEqual(installed.read_text(), 'verified:' + name)
+                    self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o644)
 
     def test_primary_is_enrolled_only_when_live_service_and_version_identify_unified_node(self):
         class PrimaryRunner:

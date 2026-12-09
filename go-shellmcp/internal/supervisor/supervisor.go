@@ -16,6 +16,8 @@
 package supervisor
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -142,6 +144,40 @@ type tracked struct {
 // in the agent registry. Callers (e.g. an HTTP handler) can map this to a 404.
 var ErrUnknownRef = errors.New("supervisor: unknown agent ref")
 
+// ErrConfigRevisionConflict means a conditional registry mutation lost its read snapshot.
+var ErrConfigRevisionConflict = errors.New("supervisor: config revision conflict; read the current definition before retrying")
+
+// ConfigRevisionAbsent is the create-only precondition for a missing child ref.
+const ConfigRevisionAbsent = "absent"
+
+// ConfigRevision hashes only the configured definition, never its resolved runtime environment.
+func ConfigRevision(agent Agent) string {
+	data, _ := json.Marshal(agent)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *Manager) checkRevisionLocked(ref string, expected *string) error {
+	if expected == nil {
+		return nil
+	}
+	if *expected != ConfigRevisionAbsent {
+		decoded, err := hex.DecodeString(*expected)
+		if err != nil || len(decoded) != sha256.Size || strings.ToLower(*expected) != *expected {
+			return errors.New("supervisor: expected_revision must be absent or a current config_revision")
+		}
+	}
+	agent, exists := m.agents[ref]
+	if *expected == ConfigRevisionAbsent {
+		if !exists {
+			return nil
+		}
+	} else if exists && ConfigRevision(agent) == *expected {
+		return nil
+	}
+	return ErrConfigRevisionConflict
+}
+
 // New returns a Manager pre-loaded with the supplied agents. Stored agents
 // are copied so caller-side mutation does not affect the registry.
 func New(agents []Agent) *Manager {
@@ -164,6 +200,7 @@ func NewPersistent(agents []Agent, configPath string) *Manager {
 		// caller do not bleed into Manager state.
 		cp := a
 		cp.Args = append([]string(nil), a.Args...)
+		cp.ToolAllowlist = append([]string(nil), a.ToolAllowlist...)
 		if a.Env != nil {
 			cp.Env = make(map[string]string, len(a.Env))
 			for k, v := range a.Env {
@@ -176,6 +213,10 @@ func NewPersistent(agents []Agent, configPath string) *Manager {
 				cp.Headers[k] = v
 			}
 		}
+		if a.OAuth != nil {
+			copy := *a.OAuth
+			cp.OAuth = &copy
+		}
 		m.agents[cp.Ref] = cp
 	}
 	return m
@@ -183,13 +224,27 @@ func NewPersistent(agents []Agent, configPath string) *Manager {
 
 // Upsert validates and persists a local or remote MCP server definition.
 func (m *Manager) Upsert(agent Agent) error {
+	_, _, err := m.UpsertWithRevision(agent, nil)
+	return err
+}
+
+// UpsertWithRevision compares and mutates under the registry mutex. An unchanged
+// definition is neither persisted again nor reported as requiring a child reload.
+func (m *Manager) UpsertWithRevision(agent Agent, expected *string) (revision string, changed bool, err error) {
 	agent = normalizeAgent(agent)
 	if err := validateAgent(agent); err != nil {
-		return err
+		return "", false, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkRevisionLocked(agent.Ref, expected); err != nil {
+		return "", false, err
+	}
 	previous, existed := m.agents[agent.Ref]
+	revision = ConfigRevision(agent)
+	if existed && ConfigRevision(previous) == revision {
+		return revision, false, nil
+	}
 	m.agents[agent.Ref] = cloneAgent(agent)
 	if err := m.persistLocked(); err != nil {
 		if existed {
@@ -197,28 +252,40 @@ func (m *Manager) Upsert(agent Agent) error {
 		} else {
 			delete(m.agents, agent.Ref)
 		}
-		return err
+		return "", false, err
 	}
-	return nil
+	return revision, true, nil
 }
 
 // Remove deletes a stopped MCP server definition and persists the registry.
 func (m *Manager) Remove(ref string) error {
+	_, err := m.RemoveWithRevision(ref, nil)
+	return err
+}
+
+// RemoveWithRevision refuses stale snapshots before touching registry or child state.
+func (m *Manager) RemoveWithRevision(ref string, expected *string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.checkRevisionLocked(ref, expected); err != nil {
+		return false, err
+	}
 	previous, ok := m.agents[ref]
 	if !ok {
-		return ErrUnknownRef
+		if expected != nil && *expected == ConfigRevisionAbsent {
+			return false, nil
+		}
+		return false, ErrUnknownRef
 	}
 	if running := m.process[ref]; running != nil && running.cmd != nil {
-		return fmt.Errorf("supervisor: cannot remove running agent %q", ref)
+		return false, fmt.Errorf("supervisor: cannot remove running agent %q", ref)
 	}
 	delete(m.agents, ref)
 	if err := m.persistLocked(); err != nil {
 		m.agents[ref] = previous
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 // SetEnabled changes the desired persistent state. Process lifecycle remains
@@ -342,6 +409,7 @@ func validateAgent(agent Agent) error {
 
 func cloneAgent(agent Agent) Agent {
 	agent.Args = append([]string(nil), agent.Args...)
+	agent.ToolAllowlist = append([]string(nil), agent.ToolAllowlist...)
 	if agent.Env != nil {
 		agent.Env = cloneStringMap(agent.Env)
 	}
@@ -373,6 +441,7 @@ func (m *Manager) Agents() []Agent {
 		// Defensive copy of slices/maps on the way out.
 		cp := a
 		cp.Args = append([]string(nil), a.Args...)
+		cp.ToolAllowlist = append([]string(nil), a.ToolAllowlist...)
 		if a.Env != nil {
 			cp.Env = make(map[string]string, len(a.Env))
 			for k, v := range a.Env {

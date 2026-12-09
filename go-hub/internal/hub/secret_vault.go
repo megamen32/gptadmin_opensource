@@ -241,19 +241,35 @@ func (s *SecretStore) PeekRequestByToken(rawToken string) (SecretMeta, bool) {
 }
 
 // substituteSecretPlaceholders replaces every {"$secret": "<ref or name>"} object
-// in value with the resolved secret, returning the new value and the plaintexts
+// in value with the resolved secret. An optional prefix (for example "Bearer ")
+// is validated before resolution. Return the new value and the plaintexts
 // used, so the caller can redact them from results. value is not modified.
 func substituteSecretPlaceholders(value any, resolve func(string) (string, error)) (any, []string, error) {
 	switch typed := value.(type) {
 	case map[string]any:
-		if raw, ok := typed["$secret"]; ok && len(typed) == 1 {
+		_, hasPrefix := typed["prefix"]
+		if raw, ok := typed["$secret"]; ok && (len(typed) == 1 || hasPrefix) {
 			ref, ok := raw.(string)
 			if !ok || strings.TrimSpace(ref) == "" {
 				return nil, nil, ErrSecretNotFound
 			}
+			prefix := ""
+			if hasPrefix {
+				value, valid := typed["prefix"].(string)
+				if !valid || len(typed) != 2 || strings.ContainsAny(value, "\r\n") {
+					return nil, nil, errors.New("secret placeholder prefix must be a single-line string with no extra fields")
+				}
+				prefix = value
+			}
 			secret, err := resolve(ref)
 			if err != nil {
 				return nil, nil, err
+			}
+			if hasPrefix && (strings.TrimSpace(secret) == "" || strings.ContainsAny(secret, "\r\n")) {
+				return nil, nil, errors.New("prefixed secret must be a non-empty single-line value")
+			}
+			if prefix != "" {
+				return prefix + secret, []string{prefix + secret, secret}, nil
 			}
 			return secret, []string{secret}, nil
 		}
@@ -288,7 +304,8 @@ func substituteSecretPlaceholders(value any, resolve func(string) (string, error
 func containsSecretPlaceholder(value any) bool {
 	switch typed := value.(type) {
 	case map[string]any:
-		if _, ok := typed["$secret"]; ok && len(typed) == 1 {
+		_, hasPrefix := typed["prefix"]
+		if _, ok := typed["$secret"]; ok && (len(typed) == 1 || hasPrefix) {
 			return true
 		}
 		for _, item := range typed {

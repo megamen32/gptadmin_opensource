@@ -28,11 +28,12 @@ import (
 // Only the backend HTTP API is used: no stdio, process, implicit project or
 // caller credential is created. Each scoped Client owns this immutable binding.
 type agentMemoryRESTSession struct {
-	mu            sync.Mutex
-	httpClient    *http.Client
-	agent         supervisor.Agent
-	frozenHeaders bool
-	closed        bool
+	mu              sync.Mutex
+	httpClient      *http.Client
+	agent           supervisor.Agent
+	frozenHeaders   bool
+	protectedValues []string
+	closed          bool
 }
 
 func (s *agentMemoryRESTSession) close() error {

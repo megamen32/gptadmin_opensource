@@ -36,49 +36,68 @@ def test_http_policy():
         cli._mcp_validate_remote_url('http://example.com/mcp', True)
 
 
-def test_add_uses_native_management_and_reads_back(monkeypatch, capsys):
-    calls = []
-
-    class Control:
-        def __init__(self): pass
-        def hosts(self): return [{'server_id': 'shell:local', 'name': 'local', 'status': 'online', 'paired': True}]
-        def call(self, target, tool, args):
-            calls.append((target, tool, args))
-            if args.get('action') == 'list':
-                return {'agents': []}
-            if args.get('action') == 'status':
-                return {'agent': {'ref': args['ref']}}
-            if tool == 'mcp_tools':
-                return {'tools': [{'name': 'demo'}]}
-            return {'ref': args.get('ref', args.get('config', {}).get('ref'))}
-
-    monkeypatch.setattr(cli, '_MCPAddControl', Control)
-    monkeypatch.setattr(cli.socket, 'gethostname', lambda: 'local')
+def test_add_uses_native_management_and_reads_back(fake_control, capsys):
     cli._simple_mcp_add(cli._parse_simple_mcp_add(['https://example.com/mcp']))
-    assert calls[0][0] == 'control:local'
-    assert calls[1][2]['config']['url'] == 'https://example.com/mcp'
-    assert calls[-1][1] == 'mcp_tools'
+    assert fake_control[0][0] == 'control:local'
+    assert fake_control[1][2]['config']['url'] == 'https://example.com/mcp'
+    assert fake_control[1][2]['expected_revision'] == 'absent'
+    assert fake_control[-1][1] == 'mcp_tools'
     assert 'ready' in capsys.readouterr().out
 
 
 @pytest.fixture
 def fake_control(monkeypatch):
     calls = []
+    agents = {}
+
+    class Client(cli._MCPNodeClient):
+        def request(self, method, path, body=None):
+            if path == '/mcp-relay/tools':
+                # This fixture models a current native Node. Older schemas are
+                # exercised separately by the pre-CAS refusal regressions.
+                return {'context': 'test-context', 'response': {'tools': [
+                    {'name': 'mcp_manage', 'inputSchema': {'type': 'object', 'properties': {
+                        'expected_revision': {'type': 'string'},
+                    }}},
+                    {'name': 'mcp_tools', 'inputSchema': {'type': 'object'}},
+                ]}}
+            assert path == '/mcp-relay/call'
+            target, tool, args = body['target'], body['tool'], body['arguments']
+            calls.append((target, tool, args))
+            if args.get('action') == 'oauth_start':
+                return {'action': 'oauth_start', 'oauth': {'authorization_url': 'https://auth.example/'}}
+            if args.get('action') == 'list':
+                return {'agents': list(agents.values())}
+            if args.get('action') == 'upsert':
+                assert args['expected_revision'] == 'absent'
+                config = args['config']
+                assert config['ref'] not in agents
+                agents[config['ref']] = dict(config, config_revision='a' * 64)
+                return {'action': 'upsert', 'ref': config['ref'], 'config_revision': 'a' * 64}
+            if args.get('action') == 'status':
+                return {'agent': agents[args['ref']], 'config_revision': 'a' * 64}
+            assert tool == 'mcp_tools'
+            assert not agents[args['ref']].get('owner_profile_id'), 'private children require their managed connection'
+            return {'tools': [{'name': 'demo'}]}
+
     class Control:
+        local_target = 'control:local'
+
+        def __init__(self):
+            self.clients = {}
+
         def hosts(self):
             return [{'server_id': 'shell:local', 'name': 'local', 'status': 'online', 'paired': True},
                     {'server_id': 'shell:other', 'name': 'other', 'status': 'online', 'paired': True},
                     {'server_id': 'shell:down', 'name': 'down', 'status': 'offline', 'paired': True},
                     {'server_id': 'shell:unapproved', 'name': 'unapproved', 'status': 'online', 'meta': {'approved': False}}]
         def call(self, target, tool, args):
-            calls.append((target, tool, args))
-            if args.get('action') == 'oauth_start': return {'oauth': {'authorization_url': 'https://auth.example/'}}
-            if args.get('action') == 'list': return {'agents': []}
-            if args.get('action') == 'status': return {'agent': {'ref': args['ref']}}
-            return {'tools': []}
-        def save_bearer(self, host, ref, token):
-            calls.append(('secret', host, ref))
-            return '/private/' + ref
+            return self.client_for_target(target).call(tool, args)
+
+        def client_for_target(self, target):
+            if target not in self.clients:
+                self.clients[target] = Client('http://127.0.0.1:19001', 'test-owner', target)
+            return self.clients[target]
     monkeypatch.setattr(cli, '_MCPAddControl', Control)
     monkeypatch.setattr(cli.socket, 'gethostname', lambda: 'local')
     return calls
@@ -86,13 +105,22 @@ def fake_control(monkeypatch):
 
 @pytest.mark.parametrize('auth', [[], ['--oauth'], ['--token', 'secret-marker'], ['--bearer', 'secret-marker']])
 def test_url_modes_are_read_back_and_do_not_print_secret(fake_control, capsys, auth):
-    cli._simple_mcp_add(cli._parse_simple_mcp_add(['--host', 'other', 'https://example.com/mcp', *auth]))
+    private = ['--owner-profile', 'existing-owner'] if auth else []
+    cli._simple_mcp_add(cli._parse_simple_mcp_add(['--host', 'other', 'https://example.com/mcp', *auth, *private]))
     output = capsys.readouterr()
     assert 'secret-marker' not in output.out + output.err
     assert any(c[0] == 'control:other' and c[2].get('action') == 'status' for c in fake_control if c[0] != 'secret')
     config = next(c[2]['config'] for c in fake_control if c[0] != 'secret' and c[2].get('action') == 'upsert')
-    assert 'secret-marker' not in str(config)
-    assert ('waiting for OAuth' if '--oauth' in auth else 'ready') in output.out
+    assert config['url'] == 'https://example.com/mcp'
+    assert config['transport'] == 'streamable-http'
+    assert not config.get('command') and not config.get('args')
+    if auth:
+        assert config['owner_profile_id'] == 'existing-owner'
+        assert not any(c[1] == 'mcp_tools' for c in fake_control)
+    if '--token' in auth or '--bearer' in auth:
+        assert config['headers'] == {'Authorization': 'Bearer secret-marker'}
+    expected = 'waiting for OAuth' if '--oauth' in auth else 'configured' if auth else 'ready'
+    assert expected in output.out
 
 
 def test_stdio_preserves_argv(fake_control):
@@ -133,15 +161,17 @@ def test_private_http_warning_and_public_bearer_rejected(fake_control, capsys):
     cli._simple_mcp_add(cli._parse_simple_mcp_add(['http://127.0.0.1/mcp']))
     assert 'not encrypted' in capsys.readouterr().err
     with pytest.raises(RuntimeError, match='require HTTPS'):
-        cli._simple_mcp_add(cli._parse_simple_mcp_add(['http://example.com', '--token', 'secret-marker']))
+        cli._simple_mcp_add(cli._parse_simple_mcp_add(['http://example.com', '--token', 'secret-marker', '--owner-profile', 'existing-owner']))
 
 
 def test_hidden_bearer_prompt(fake_control, monkeypatch, capsys):
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr(cli.getpass, 'getpass', lambda _: 'secret-marker')
-    cli._simple_mcp_add(cli._parse_simple_mcp_add(['https://example.com/mcp', '--bearer']))
+    cli._simple_mcp_add(cli._parse_simple_mcp_add(['https://example.com/mcp', '--bearer', '--owner-profile', 'existing-owner']))
     assert 'secret-marker' not in capsys.readouterr().out
-    assert any(call[0] == 'secret' for call in fake_control)
+    config = next(call[2]['config'] for call in fake_control if call[2].get('action') == 'upsert')
+    assert config['headers'] == {'Authorization': 'Bearer secret-marker'}
+    assert config['owner_profile_id'] == 'existing-owner'
 
 
 def test_missing_bearer_without_tty_fails(fake_control, monkeypatch):
@@ -160,3 +190,28 @@ def test_secret_never_appears_in_parser_errors(capsys):
     with pytest.raises(SystemExit):
         cli._parse_simple_mcp_add(['https://example.com', '--token', '--secret-marker'])
     assert '--secret-marker' not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('auth', ['bearer', 'oauth'])
+def test_wizard_rejects_mixed_auth_before_registration(fake_control, monkeypatch, tmp_path, auth):
+    headers = tmp_path / 'headers'
+    headers.write_text('Authorization: Bearer supplied-header-marker\n')
+    headers.chmod(0o600)
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    monkeypatch.setattr(cli.getpass, 'getpass', lambda _: 'prompted-bearer-marker')
+    answers = iter(['', 'url', 'https://example.com/mcp', auth, '', 'y'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    args = cli._parse_simple_mcp_add(['--header-file', str(headers), '--owner-profile', 'existing-owner'])
+    with pytest.raises(RuntimeError, match='one authentication input'):
+        cli._simple_mcp_add(args)
+    assert not fake_control
+
+
+def test_wizard_confirmation_identifies_supplied_headers(fake_control, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
+    answers = iter(['', 'url', 'https://example.com/mcp', '', '', 'n'])
+    monkeypatch.setattr('builtins.input', lambda _: next(answers))
+    args = cli._parse_simple_mcp_add(['--header-file', '/private/headers', '--owner-profile', 'existing-owner'])
+    cli._simple_mcp_add(args)
+    assert 'authentication: protected headers' in capsys.readouterr().out
+    assert not fake_control

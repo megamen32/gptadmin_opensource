@@ -104,6 +104,11 @@ func (c *Client) acquireScope(agent supervisor.Agent, scope string, contexts ...
 	if !agent.Enabled {
 		return nil, agent, fmt.Errorf("mcp child %q is disabled", agent.Ref)
 	}
+	if agent.Transport != "stdio" {
+		if _, err := resolvedRemoteHeaders(agent, false); err != nil {
+			return nil, agent, err
+		}
+	}
 	scope = strings.ToLower(scope)
 	effective, environment, fingerprint := effectiveDefinition(agent)
 	key := agent.Ref + "\x00" + scope + "\x00" + fingerprint
@@ -189,6 +194,7 @@ func (c *Client) acquireScope(agent supervisor.Agent, scope string, contexts ...
 	child.HTTP = &httpClient
 	child.frozenEnv = environment
 	child.frozenHeaders = true
+	child.oauthResolver = c.oauthResolver
 	child.protectedHeaders = c.protectedHeaders
 	child.SetAgentValidator(func(_ supervisor.Agent) bool {
 		c.mu.Lock()

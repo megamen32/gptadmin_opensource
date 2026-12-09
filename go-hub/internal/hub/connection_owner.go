@@ -42,6 +42,11 @@ func agentOwnerProfileAllowed(r *http.Request, agent Agent) bool {
 // The parent ShellMCP facade is a separate route to the same child. Resolve
 // its authoritative descriptor before a caller can create any execution job.
 func (s *Server) authorizeMCPConnectionOwner(r *http.Request, target, tool string, args map[string]any) error {
+	// Control and shell facades reach the same child registry and must apply
+	// the same private-owner fence before any executor job is created.
+	if strings.HasPrefix(target, "control:") && target != "control:hub" {
+		target = "shell:" + strings.TrimPrefix(target, "control:")
+	}
 	// Definition maintenance is an explicit administrative operation, never
 	// authority to execute a personal user's tools with a different profile.
 	if tool == "mcp_manage" && r != nil {
@@ -59,9 +64,11 @@ func (s *Server) authorizeMCPConnectionOwner(r *http.Request, target, tool strin
 		default:
 			return nil
 		}
-		ref := firstString(args, "ref")
+		ref := strings.TrimSpace(firstString(args, "ref"))
 		if tool == "mcp_manage" && firstString(args, "action") == "upsert" {
-			ref = firstString(mapValue(args["config"]), "ref")
+			if configuredRef := strings.TrimSpace(firstString(mapValue(args["config"]), "ref")); configuredRef != "" {
+				ref = configuredRef
+			}
 		}
 		parent := s.agents[target]
 		if parent == nil || ref == "" {

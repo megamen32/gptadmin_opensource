@@ -371,3 +371,66 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 	}
 	return resolved.(map[string]any), values, nil
 }
+
+// mcpConfigHeaderSecretValues protects literal credentials supplied by the
+// operator's private header file as well as values resolved from the vault.
+// Only the authorized queued payload retains them; history and receipts use
+// the same redaction dictionary as other secret-bearing calls.
+func mcpConfigHeaderSecretValues(tool string, args map[string]any) []string {
+	action, _ := args["action"].(string)
+	if tool != "mcp_manage" || action != "upsert" {
+		return nil
+	}
+	config, _ := args["config"].(map[string]any)
+	return mergeMCPSecretValues(
+		mcpHeaderMapSecretValues(config["headers"]),
+		mcpHeaderMapSecretValues(config["protected_headers"]),
+	)
+}
+
+// The admin HTTP form builds map[string]string, while decoded MCP arguments use
+// map[string]any. Both must receive the same history and receipt protection.
+func mcpHeaderMapSecretValues(raw any) []string {
+	var values []string
+	add := func(name, value string) {
+		if value == "" {
+			return
+		}
+		values = append(values, value)
+		if strings.EqualFold(name, "Authorization") || strings.EqualFold(name, "Proxy-Authorization") {
+			trimmed := strings.TrimSpace(value)
+			if at := strings.IndexAny(trimmed, " \t"); at >= 0 {
+				if credential := strings.TrimSpace(trimmed[at+1:]); credential != "" {
+					values = append(values, credential)
+				}
+			}
+		}
+	}
+	switch headers := raw.(type) {
+	case map[string]string:
+		for name, value := range headers {
+			add(name, value)
+		}
+	case map[string]any:
+		for name, rawValue := range headers {
+			if value, ok := rawValue.(string); ok {
+				add(name, value)
+			}
+		}
+	}
+	return values
+}
+
+func mergeMCPSecretValues(groups ...[]string) []string {
+	var merged []string
+	seen := make(map[string]bool)
+	for _, group := range groups {
+		for _, value := range group {
+			if value != "" && !seen[value] {
+				seen[value] = true
+				merged = append(merged, value)
+			}
+		}
+	}
+	return merged
+}

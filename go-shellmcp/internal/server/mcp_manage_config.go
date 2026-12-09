@@ -39,7 +39,8 @@ func mcpManageConfigSchema() map[string]any {
 // the ref from the top-level argument, the transport from command/url,
 // common transport spellings, and oauth:true.
 func normalizeUpsertAgent(agent supervisor.Agent, ref string, raw map[string]any) supervisor.Agent {
-	if strings.TrimSpace(agent.Ref) == "" {
+	agent.Ref = strings.TrimSpace(agent.Ref)
+	if agent.Ref == "" {
 		agent.Ref = strings.TrimSpace(ref)
 	}
 	if strings.TrimSpace(agent.Name) == "" {

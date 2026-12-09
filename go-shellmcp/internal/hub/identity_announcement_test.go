@@ -45,10 +45,15 @@ func TestPollQueueAnnouncesHostIdentity(t *testing.T) {
 
 	client := New(hubServer.URL, nil, "token", "", "")
 	beat := NewBeat(nil, hubServer.URL, "long_poll", 1083)
+	// Memory discovery can be unavailable; preserve the heartbeat's explicit zero.
+	beat.MemMB = 0
 	if _, _, err := client.PollQueue(context.Background(), beat, 0); err != nil {
 		t.Fatal(err)
 	}
 	raw := <-query
+	if !strings.Contains(raw, "mem_mb=0") {
+		t.Fatalf("queue poll omitted unknown memory value: %s", raw)
+	}
 	for _, key := range []string{"hostname=", "arch=", "os=", "cores=", "mem_mb=", "build_version="} {
 		if !strings.Contains(raw, key) {
 			t.Fatalf("queue poll omitted %s: %s", key, raw)

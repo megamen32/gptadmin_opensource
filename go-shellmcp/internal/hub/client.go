@@ -322,9 +322,8 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	if beat.Cores > 0 {
 		q.Set("cores", fmt.Sprintf("%d", beat.Cores))
 	}
-	if beat.MemMB > 0 {
-		q.Set("mem_mb", fmt.Sprintf("%d", beat.MemMB))
-	}
+	// Match the JSON heartbeat: zero explicitly means memory discovery is unavailable.
+	q.Set("mem_mb", fmt.Sprintf("%d", beat.MemMB))
 	if beat.BuildVersion > 0 {
 		q.Set("build_version", fmt.Sprintf("%d", beat.BuildVersion))
 	}
