@@ -63,6 +63,11 @@ func (s *Server) callAccessClientTool(r *http.Request, name string, args map[str
 			path = "/admin/api/client-bindings/" + url.PathEscape(id)
 			handler = s.adminClientBinding
 			body["profile_id"] = firstString(args, "profile_id")
+			for _, key := range []string{"profile_version", "binding_revision", "confirm"} {
+				if value, ok := args[key]; ok {
+					body[key] = value
+				}
+			}
 			if action == "unbind" {
 				method = http.MethodDelete
 			}
@@ -113,7 +118,7 @@ func (s *Server) callAccessClientTool(r *http.Request, name string, args map[str
 func accessClientTools() []map[string]any {
 	str := map[string]any{"type": "string"}
 	return []map[string]any{
-		{"name": "access_clients", "description": "Manage named MCP connections: list, issue, bind/unbind, revoke, set_role, or read an exact saved token. An OAuth delegate can list and revoke other ordinary connections or apply its owner-approved profile. For delegated issue, provide an unused client_id and that profile_id, and omit role; the new credential is read-only. Full execution alone grants no management authority.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "issue", "bind", "unbind", "revoke", "token", "set_role", "whoami"}}, "id": str, "client_id": str, "profile_id": str, "role": map[string]any{"type": "string", "enum": []string{"client", "admin", "owner"}}, "ttl_days": map[string]any{"type": "integer", "minimum": 0, "maximum": 3650}, "access_mode": map[string]any{"type": "string", "enum": []string{"full", "readonly"}}}, "required": []string{"action"}, "additionalProperties": false}},
+		{"name": "access_clients", "description": "Manage named MCP connections. Binding or unbinding requires owner authentication, explicit confirm=true, and the connection's binding_revision from inventory; binding also requires the selected profile_version. Reload and review after a conflict. Full execution alone grants no management authority.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"list", "issue", "bind", "unbind", "revoke", "token", "set_role", "whoami"}}, "id": str, "client_id": str, "profile_id": str, "profile_version": map[string]any{"type": "integer", "minimum": 1}, "binding_revision": map[string]any{"type": "integer", "minimum": 0}, "confirm": map[string]any{"type": "boolean"}, "role": map[string]any{"type": "string", "enum": []string{"client", "admin", "owner"}}, "ttl_days": map[string]any{"type": "integer", "minimum": 0, "maximum": 3650}, "access_mode": map[string]any{"type": "string", "enum": []string{"full", "readonly"}}}, "required": []string{"action"}, "additionalProperties": false}},
 		{"name": "operations", "description": "Owner API: persisted access-operation history. A started operation without completion was interrupted; inspect rather than blindly repeat.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200}, "offset": map[string]any{"type": "integer", "minimum": 0}}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false}},
 	}
 }

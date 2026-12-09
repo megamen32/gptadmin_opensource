@@ -304,7 +304,7 @@ func (s *Server) subscriptionCatalog(r *http.Request, tools, resources bool, uri
 	if tools || resources {
 		mounts, _ := s.appMountsForRequest(r, refresh)
 		if tools {
-			fingerprint("notifications/tools/list_changed", rootMCPTools(r, mounts, false))
+			fingerprint("notifications/tools/list_changed", s.rootMCPTools(r, mounts, false))
 		}
 		if resources {
 			rows := searchChildToolMaps(s.rootMCPResources(r, mounts)["resources"])

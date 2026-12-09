@@ -25,10 +25,10 @@ def test_candidate_gate_rejects_retired_native_mcp_catalog() -> None:
 
 
 def test_candidate_gate_reads_native_exec_result_envelope() -> None:
-    cli._require_candidate_demo({
+    cli._require_candidate_status({
         "status": "completed",
         "calls": 1,
-        "result": {"status": "ok", "capabilities": ["mcp", "read_only_demo"]},
+        "result": {"ok": True},
     })
 
 

@@ -67,19 +67,19 @@ func TestInstructionContextRequiredBeforePureCode(t *testing.T) {
 }
 func TestInstructionContextSearchThenCodeExec(t *testing.T) {
 	s, r, _ := instructionFixture(t)
-	search := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "demo", "target": "hub"}))
+	search := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "status", "target": "hub"}))
 	if firstString(search, "context") == "" || firstString(search, "instructions") == "" {
 		t.Fatalf("search did not bootstrap instructions: %v", search)
 	}
-	code := map[string]any{"code": "return await mcp.call('hub','demo',{});", "context": search["context"]}
+	code := map[string]any{"code": "return await mcp.call('hub','status',{});", "context": search["context"]}
 	issued := mapValue(s.appsSDKCallForRequest(r, "exec", code))
-	if firstString(mapValue(issued["result"]), "status") != "ok" {
+	if mapValue(issued["result"])["ok"] != true {
 		t.Fatalf("exec failed after search bootstrap: %v", issued)
 	}
 }
 func TestInstructionContextRefreshAndInspection(t *testing.T) {
 	s, r, path := instructionFixture(t)
-	search := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "demo", "target": "hub"}))
+	search := mapValue(s.appsSDKCallForRequest(r, "search", map[string]any{"query": "status", "target": "hub"}))
 	if err := os.WriteFile(path, []byte("Fixture instructions version two."), 0600); err != nil {
 		t.Fatal(err)
 	}

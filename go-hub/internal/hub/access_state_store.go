@@ -124,14 +124,15 @@ func writeAccessStateJSON(path string, value any, limit int) error {
 // diagnostic JSON and audit encoding of managedMCPToken cannot emit it.
 type storedManagedMCPToken struct {
 	managedMCPToken
-	Value           string `json:"token_value,omitempty"`
-	BootstrapDigest string `json:"bootstrap_digest,omitempty"`
+	Value               string `json:"token_value,omitempty"`
+	BootstrapDigest     string `json:"bootstrap_digest,omitempty"`
+	OAuthRedirectDigest string `json:"oauth_redirect_digest,omitempty"`
 }
 
 func (s managedMCPTokenState) MarshalJSON() ([]byte, error) {
 	tokens := make(map[string]storedManagedMCPToken, len(s.Tokens))
 	for id, record := range s.Tokens {
-		tokens[id] = storedManagedMCPToken{managedMCPToken: record, Value: record.TokenValue, BootstrapDigest: record.BootstrapDigest}
+		tokens[id] = storedManagedMCPToken{managedMCPToken: record, Value: record.TokenValue, BootstrapDigest: record.BootstrapDigest, OAuthRedirectDigest: record.OAuthRedirectDigest}
 	}
 	return json.Marshal(struct {
 		Tokens map[string]storedManagedMCPToken `json:"tokens"`
@@ -148,6 +149,7 @@ func (s *managedMCPTokenState) UnmarshalJSON(data []byte) error {
 	for id, record := range stored.Tokens {
 		record.managedMCPToken.TokenValue = record.Value
 		record.managedMCPToken.BootstrapDigest = record.BootstrapDigest
+		record.managedMCPToken.OAuthRedirectDigest = record.OAuthRedirectDigest
 		s.Tokens[id] = record.managedMCPToken
 	}
 	return nil
@@ -175,8 +177,26 @@ func (s *Server) saveManagedMCPStateCheckedLocked(check func(map[string]managedM
 		s.managedMCP = cloneAccessRecords(s.managedMCPPersisted)
 		return err
 	}
+	for id, next := range s.managedMCP {
+		before, exists := s.managedMCPPersisted[id]
+		if exists && next.TokenKind != "oauth_refresh" {
+			beforeRevision := before.BindingRevision
+			before.BindingRevision, next.BindingRevision = 0, 0
+			if !reflect.DeepEqual(before, next) {
+				if beforeRevision == ^uint64(0) {
+					s.managedMCP = cloneAccessRecords(s.managedMCPPersisted)
+					return errors.New("binding revision exhausted")
+				}
+				next.BindingRevision = beforeRevision + 1
+			} else {
+				next.BindingRevision = beforeRevision
+			}
+			s.managedMCP[id] = next
+		}
+	}
 	path := s.managedMCPStatePath()
 	if path == "" {
+		s.managedMCPPersisted = cloneAccessRecords(s.managedMCP)
 		return nil
 	}
 	before := cloneAccessRecords(s.managedMCPPersisted)
@@ -238,12 +258,33 @@ func (s *Server) refreshOAuthClientsStateLocked() error {
 	return nil
 }
 func (s *Server) saveOAuthClientsStateLocked() error {
+	return s.saveOAuthClientsStateCheckedLocked(nil)
+}
+func (s *Server) saveOAuthClientsStateCheckedLocked(check func(map[string]oauthClientMetadata) error) error {
 	if err := s.authWriteErrorLocked(); err != nil {
 		s.oauthClients = cloneAccessRecords(s.oauthClientsPersisted)
 		return err
 	}
+	for id, next := range s.oauthClients {
+		before, exists := s.oauthClientsPersisted[id]
+		if exists {
+			beforeRevision := before.BindingRevision
+			before.BindingRevision, next.BindingRevision = 0, 0
+			if !reflect.DeepEqual(before, next) {
+				if beforeRevision == ^uint64(0) {
+					s.oauthClients = cloneAccessRecords(s.oauthClientsPersisted)
+					return errors.New("binding revision exhausted")
+				}
+				next.BindingRevision = beforeRevision + 1
+			} else {
+				next.BindingRevision = beforeRevision
+			}
+			s.oauthClients[id] = next
+		}
+	}
 	path := s.oauthClientsStatePath()
 	if path == "" {
+		s.oauthClientsPersisted = cloneAccessRecords(s.oauthClients)
 		return nil
 	}
 	before := cloneAccessRecords(s.oauthClientsPersisted)
@@ -255,6 +296,11 @@ func (s *Server) saveOAuthClientsStateLocked() error {
 			return err
 		}
 		latest = cloneAccessRecords(state.Clients)
+		if check != nil {
+			if err := check(latest); err != nil {
+				return err
+			}
+		}
 		merged, err := mergeAccessRecords(before, wanted, latest)
 		if err != nil {
 			return err

@@ -16,11 +16,14 @@ import McpManageScreen from "./McpManageScreen";
 import ProxyRouteScreen from "./ProxyRouteScreen";
 import FailoverScreen from "./FailoverScreen";
 import SecurityScreen from "./SecurityScreen";
+import { ProfileToolTree } from "./ProfileToolTree";
+import { accessState, changeAccess, changeSelection, rootSelection, selectionState } from "./profileToolSelection";
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   byteLength,
   getAccessProfiles,
+  getProfileToolCatalog,
   getClients,
   getStoredMcpToken,
   setClientRole,
@@ -54,6 +57,7 @@ import {
   type TokenResponse,
   type AccessMode,
   type AccessProfile,
+  type ProfileToolCatalog,
   type ExternalWorkspaceRef,
   type InstructionSet,
 	type VirtualMCP,
@@ -370,8 +374,17 @@ function ProfileForm({
   onAddWorkspace: () => void;
   onRemoveWorkspace: (index: number) => void;
 }) {
+  const [catalog, setCatalog] = useState<ProfileToolCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState(false);
+  const [treeError, setTreeError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    getProfileToolCatalog().then((value) => { if (active) setCatalog(value); }).catch(() => { if (active) setCatalogError(true); });
+    return () => { active = false; };
+  }, []);
   const dirty = saved === null || JSON.stringify(draft) !== JSON.stringify(saved);
   const canSave = Boolean(draft.id.trim() && draft.name.trim()) && dirty && state !== "loading" && state !== "stale";
+  const root = catalog ? rootSelection(draft.root_tools, catalog.default_root_tools, catalog.eligible_default_root_tools) : [];
   return (
     <div className="card profile-editor-card">
       <div className="card-heading"><div><p className="section-kicker">{creating ? "NEW PROFILE" : "ACCESS PROFILE"}</p><h3>{creating ? "Новый профиль" : draft.name || draft.id}</h3></div><span className={`chip ${dirty ? "chip-dirty" : ""}`}>{dirty ? "Есть изменения" : "Синхронизировано"}</span></div>
@@ -387,6 +400,32 @@ function ProfileForm({
         </div>
         <p className="field-help">Звёздочка (*) разрешает все цели или инструменты. Пустой список не разрешает ничего.</p><label>Разрешённые цели<textarea className="short-textarea" value={listValue(draft.allowed_targets)} onChange={(event) => onChange({ ...draft, allowed_targets: parseList(event.target.value) })} placeholder="hub, shell:machine-a" /></label>
         <label>Разрешённые инструменты<textarea className="short-textarea" value={listValue(draft.allowed_tools)} onChange={(event) => onChange({ ...draft, allowed_tools: parseList(event.target.value) })} placeholder="discover, system_inspect" /></label>
+        {catalogError && <p className="warning-text">Каталог инструментов недоступен; прежние права сохранены.</p>}
+        {catalog?.truncated && <p className="warning-text">Каталог инструментов неполный.</p>}
+        {treeError && <p className="warning-text" role="alert">{treeError}</p>}
+        {catalog && <ProfileToolTree sources={catalog.sources.map((source) => {
+          const targetAllowed = draft.allowed_targets.includes("*") || draft.allowed_targets.includes(source.target);
+          const all = targetAllowed && (draft.allowed_tools.includes("*") || draft.allowed_tools.includes(`${source.target}/*`));
+          const partial = targetAllowed && (selectionState(draft.allowed_tools, source.target) !== "none" || source.tools.some((tool) => accessState(draft.allowed_targets, draft.allowed_tools, source.target, tool.name)));
+          return { target: source.target, online: source.status === "online", allowed: all ? "all" : partial ? "partial" : "none", root: selectionState(root, source.target),
+            tools: source.tools.map((tool) => ({ name: tool.name, allowed: accessState(draft.allowed_targets, draft.allowed_tools, source.target, tool.name), root: root.includes(`${source.target}/*`) || root.includes(`${source.target}/${tool.name}`) })) };
+        })} onSource={(target, kind, checked) => {
+          const tools = catalog.sources.find((source) => source.target === target)?.tools.map((tool) => tool.name) ?? [];
+          setTreeError(null);
+          if (kind === "root") onChange({ ...draft, root_tools: changeSelection(root, target, tools, null, checked) });
+          else {
+            try { onChange(changeAccess(draft, target, null, checked, tools)); }
+            catch (error) { setTreeError(error instanceof Error ? error.message : "Не удалось изменить доступ."); }
+          }
+        }} onTool={(target, tool, kind, checked) => {
+          const tools = catalog.sources.find((source) => source.target === target)?.tools.map((item) => item.name) ?? [];
+          setTreeError(null);
+          if (kind === "root") onChange({ ...draft, root_tools: changeSelection(root, target, tools, tool, checked) });
+          else {
+            try { onChange(changeAccess(draft, target, tool, checked, tools)); }
+            catch (error) { setTreeError(error instanceof Error ? error.message : "Не удалось изменить доступ."); }
+          }
+        }} />}
         <fieldset className="workspace-fieldset"><legend>Доступ к папкам</legend><label><input aria-label="Ограничить доступ к папкам" type="checkbox" checked={draft.read_roots !== undefined || draft.write_roots !== undefined} onChange={(event) => onChange(setFolderAclEnabled(draft, event.target.checked))} /> Ограничить файловый доступ</label><p className="field-help">Без ограничения действуют прежние права профиля. При включении укажите отдельные корни чтения и записи; пустой список запрещает эту операцию.</p>{(draft.read_roots !== undefined || draft.write_roots !== undefined) && <><label>Папки для чтения<textarea aria-label="Папки для чтения" className="short-textarea" rows={4} value={draft.read_roots?.join("\n") ?? ""} onChange={(event) => onChange({ ...draft, read_roots: parseRootList(event.target.value) })} placeholder="/srv/shared/read" /></label><label>Папки для записи<textarea aria-label="Папки для записи" className="short-textarea" rows={4} value={draft.write_roots?.join("\n") ?? ""} onChange={(event) => onChange({ ...draft, write_roots: parseRootList(event.target.value) })} placeholder="/srv/shared/write" /></label></>}</fieldset>
         <fieldset className="workspace-fieldset"><legend>Внешние рабочие пространства</legend><p className="field-help">Ссылки сохраняются как метаданные. Содержимое workspace не копируется в Hub.</p>{draft.external_workspace_refs.map((workspace, index) => <div className="workspace-ref" key={`${index}-${workspace.machine_id}`}><div className="workspace-ref-heading"><strong>Рабочее пространство {index + 1}</strong>{draft.external_workspace_refs.length > 1 && <button className="text-button danger-text" type="button" onClick={() => onRemoveWorkspace(index)}>Удалить</button>}</div><div className="form-grid workspace-grid"><label>Machine ID<input aria-label={`Рабочее пространство ${index + 1}: machine id`} value={workspace.machine_id} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "machine_id", event.target.value) })} /></label><label>Путь<input aria-label={`Рабочее пространство ${index + 1}: путь`} value={workspace.workspace_path} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "workspace_path", event.target.value) })} /></label><label>Startup document<input aria-label={`Рабочее пространство ${index + 1}: startup document`} value={workspace.startup_document} onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "startup_document", event.target.value) })} /></label><label>Shell target (обязательно)<input aria-label={`Рабочее пространство ${index + 1}: shell target`} value={workspace.shell_target} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "shell_target", event.target.value) })} /></label></div></div>)}<button className="button secondary add-workspace" type="button" onClick={onAddWorkspace}>Добавить рабочее пространство</button></fieldset>
         <div className="action-row profile-actions"><div className="publish-status" aria-live="polite">{message && <span role={message === "Профиль сохранён" ? undefined : "alert"} className={message === "Профиль сохранён" ? "success-text" : "warning-text"}>{message}</span>}</div><div className="button-row">{creating && <button className="button secondary" type="button" onClick={onCancel}>Отмена</button>}<button className="button primary" type="submit" disabled={!canSave}>{creating ? "Создать профиль" : "Сохранить профиль"}</button></div></div>
@@ -668,14 +707,16 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
   const connections = logicalConnections(clients);
   const visibleClients = connections.filter((client) => (showInactive || client.id === selectedClientId || !["revoked", "expired"].includes(client.status)) && `${client.label} ${client.client_id} ${client.id}`.toLowerCase().includes(filter.toLowerCase()));
   const selectedClient = connections.find((client) => client.id === selectedClientId) ?? null;
-  const canManage = Boolean(selectedClient?.registered && selectedClient.token_kind !== "legacy_ctl" && !["revoked", "expired"].includes(selectedClient.status));
+  const canOperate = Boolean(selectedClient?.registered && selectedClient.token_kind !== "legacy_ctl" && !["revoked", "expired"].includes(selectedClient.status));
+  const canManage = canOperate;
+  const canBind = canManage && selectedClient?.binding_revision !== undefined;
   const canReveal = Boolean(selectedClient && !["oauth", "legacy_ctl"].includes(selectedClient.token_kind));
   useEffect(() => {
     const selected = logicalConnections(clients).find((client) => client.id === selectedClientId);
     setSelectedRole(selected?.role ?? "client");
     setSelectedProfileId(selected?.profile_id ?? "");
-  }, [clients, selectedClientId]);
-  const supportsManagedActions = canManage && ["managed_jwt", "durable"].includes(selectedClient?.token_kind ?? "");
+  }, [selectedClientId]);
+  const supportsManagedActions = canOperate && ["managed_jwt", "durable"].includes(selectedClient?.token_kind ?? "");
 
   const issuedForToken = issued && token && issued.tokenId === token.token_id ? issued : null;
   const issuedClientRecord = token ? clients.find((client) => client.id === token.token_id) ?? null : null;
@@ -699,7 +740,7 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
   }
 
   async function revealToken(): Promise<void> {
-    if (!selectedClient || !canManage || mutating) return;
+    if (!selectedClient || !canReveal || mutating) return;
     setMutating(true); setMessage(null);
     try { setToken(await getStoredMcpToken(selectedClient.id)); }
     catch (error) { setMessage(error instanceof Error ? error.message : "Значение токена не было сохранено. Нужна явная ротация."); }
@@ -710,19 +751,30 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
     setMutating(true); setMessage(null);
     try {
       await setClientRole(selectedClient.id, selectedRole);
-      setClients((items) => items.map((item) => item.id === selectedClient.id ? { ...item, role: selectedRole } : item));
+      const readback = await getClients();
+      setClients(readback);
+      if (logicalConnections(readback).find((client) => client.id === selectedClient.id)?.role !== selectedRole) {
+        throw new Error("Сервер не подтвердил сохранённую роль. Обновите список перед повторной попыткой.");
+      }
       setMessage("Роль сохранена на обоих Hub");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Не удалось сохранить роль."); }
     finally { setMutating(false); }
   }
 
   async function bindProfile(): Promise<void> {
-    if (!selectedClient || !selectedProfileId || mutating) return;
+    if (!selectedClient || !selectedProfileId || mutating || !canBind) return;
+    const profile = profiles.find((item) => item.id === selectedProfileId);
+    if (!profile) { setMessage("Выбранный профиль больше недоступен. Обновите список."); return; }
+    if (!window.confirm(`Изменить профиль подключения «${selectedClient.label}» с «${profileName(selectedClient.profile_id)}» на «${profile.name || profile.id}»? Это может расширить доступ. Роль не изменится.`)) return;
     setMutating(true);
     setMessage(null);
     try {
-      await putClientBinding(selectedClient.id, selectedProfileId);
-      setClients((current) => current.map((client) => client.id === selectedClient.id ? { ...client, profile_id: selectedProfileId } : client));
+      await putClientBinding(selectedClient.id, selectedProfileId, profile.version, selectedClient.binding_revision ?? 0);
+      const readback = await getClients();
+      setClients(readback);
+      if (logicalConnections(readback).find((client) => client.id === selectedClient.id)?.profile_id !== selectedProfileId) {
+        throw new Error("Сервер не подтвердил сохранённую привязку. Обновите список перед повторной попыткой.");
+      }
       setMessage("Профиль привязан");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Не удалось привязать профиль.");
@@ -732,12 +784,16 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
   }
 
   async function unbindProfile(): Promise<void> {
-    if (!selectedClient || !selectedClient.profile_id || mutating || selectedClient.token_kind === "legacy_ctl") return;
+    if (!selectedClient || !selectedClient.profile_id || mutating || !canBind) return;
+    if (!window.confirm(`Снять профиль «${profileName(selectedClient.profile_id)}» с подключения «${selectedClient.label}»? Это может расширить доступ.`)) return;
     setMutating(true);
     setMessage(null);
     try {
-      await deleteClientBinding(selectedClient.id);
-      setClients((current) => current.map((client) => client.id === selectedClient.id ? { ...client, profile_id: null } : client));
+      await deleteClientBinding(selectedClient.id, selectedClient.binding_revision ?? 0);
+      const readback = await getClients();
+      setClients(readback);
+      const saved = logicalConnections(readback).find((client) => client.id === selectedClient.id);
+      if (!saved || saved.profile_id) throw new Error("Сервер не подтвердил снятие привязки. Обновите список перед повторной попыткой.");
       setSelectedProfileId("");
       setMessage("Профиль отвязан");
     } catch (error) {
@@ -785,6 +841,8 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
         {loadState === "loading" && <div className="state-panel card standalone-state" role="status"><span className="loader" aria-hidden="true" />Загрузка клиентов</div>}
         {loadState === "error" && <div className="state-panel card standalone-state state-error" role="alert"><strong>Не удалось загрузить клиентов</strong><button className="button secondary" type="button" onClick={() => void load()}>Повторить</button></div>}
         {loadState === "empty" && <div className="empty-card card"><span className="empty-mark" aria-hidden="true">+</span><h3>Клиентов пока нет</h3><p>Выпустите токен в блоке «Новый клиент» ниже — без OAuth и без браузера.</p></div>}
+        {selectedClient?.registered && <p className="field-help">Сохранённая роль: {selectedClient.role === "owner" ? "Владелец" : selectedClient.role === "admin" ? "Администратор" : selectedClient.role === "client" ? "Клиент" : "Не указана"} · Сохранённый профиль: {profileName(selectedClient.profile_id)}. Профиль не повышает роль и не отменяет ограничения токена.</p>}
+        {selectedClient && !canBind && <p className="field-help" role="status">{!selectedClient.registered ? "Регистрация этого подключения не найдена: история токенов не позволяет изменить профиль." : selectedClient.token_kind === "legacy_ctl" ? "Профиль служебного ключа изменить нельзя." : ["revoked", "expired"].includes(selectedClient.status) ? "Профиль отозванного или истёкшего подключения изменить нельзя." : "Сервер не поддерживает проверку версии привязки. Обновите сервер перед изменением профиля."}</p>}
         {(loadState === "ready" || loadState === "empty") && <div className="clients-grid"><section className="card client-inventory" aria-labelledby="client-inventory-title"><div className="card-heading"><div><p className="section-kicker">INVENTORY</p><h3 id="client-inventory-title">Зарегистрированные клиенты</h3></div><span className="chip">{connections.length} подключений</span></div><div className="connection-filters"><label>Найти подключение<input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Название или точный ID" /></label><label className="inline-check"><input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />Показывать отозванные и истёкшие</label></div>
           {linkedConnection && <p className="connection-notice">Подключение выбрано по точному ID из ссылки. Роль назначается ему, а не отдельным записям истории.</p>}
           <div className="client-list">{visibleClients.map((client) => <article className={`client-row ${selectedClientId === client.id ? "selected" : ""}`} key={client.id} data-connection-id={client.id}>
@@ -792,7 +850,7 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
             <button className="text-button" type="button" onClick={() => selectClient(client)} aria-label={`Выбрать ${client.client_id}`}>{selectedClientId === client.id ? "Выбрано" : "Выбрать"}</button>
             <dl><div><dt>Роль</dt><dd>{client.role === "owner" ? "Владелец" : client.role === "admin" ? "Администратор" : "Клиент"}</dd></div><div><dt>Профиль</dt><dd>{profileName(client.profile_id)}</dd></div><div><dt>Режим доступа</dt><dd>{accessModeLabel(client.access_mode)}</dd></div><div><dt>Истекает</dt><dd>{client.expires_at ? formatTimestamp(client.expires_at) : "не задано"}</dd></div></dl>
             {client.credentials.length > 0 && <details className="connection-history"><summary>История OAuth: {client.credentials.length} записей</summary><p>Это обновления токена одного подключения, не отдельные пользователи. История сохранена, права здесь не назначаются.</p>{client.credentials.map((credential) => <div className="credential-history-row" key={credential.id}><code title={credential.id}>{shortId(credential.id)}</code><span>{clientStatusLabel(credential.status)}</span><time>{credential.issued_at ? new Date(credential.issued_at * 1000).toLocaleString("ru-RU") : "Дата не сохранена"}</time></div>)}</details>}
-          </article>)}{!visibleClients.length && <p className="muted">Подключений с таким фильтром нет.</p>}</div></section><section className="card client-controls" aria-labelledby="client-controls-title"><p className="section-kicker">SELECTED CLIENT</p><h3 id="client-controls-title">Доступ и токен</h3>{selectedClient ? <><p className="selected-connection-name">{selectedClient.label} · {clientKindLabel(selectedClient.token_kind)}</p><code className="connection-full-id">{selectedClient.id}</code>{selectedClient.token_kind === "oauth" && <p className="field-help">Это регистрация подключения. Выбранная роль действует после следующего запроса, без перевыпуска его токенов.</p>}<label>Роль выбранного подключения<select aria-label="Роль выбранного подключения" value={selectedRole} onChange={(event) => setSelectedRole(event.target.value)}><option value="client">Клиент — выполнение по профилю</option><option value="admin">Администратор — управление и токены</option><option value="owner">Владелец — полное управление</option></select></label><div className="button-row"><button className="button secondary" type="button" onClick={() => void saveRole()} disabled={mutating || !canManage}>Сохранить роль</button><button className="button secondary" type="button" onClick={() => void revealToken()} disabled={mutating || !canReveal}>Показать сохранённый токен</button></div><label>Профиль для выбранного клиента<select value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)}><option value="">Без профиля</option>{profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.name || profile.id}</option>)}</select></label><div className="button-row"><button className="button secondary" type="button" onClick={() => void bindProfile()} disabled={!selectedProfileId || mutating || !canManage}>Привязать профиль</button><button className="button secondary" type="button" onClick={() => void unbindProfile()} disabled={!selectedClient.profile_id || mutating || !canManage}>Снять привязку</button></div><div className="button-row"><button className="button secondary" type="button" onClick={() => void rotateToken()} disabled={!supportsManagedActions || mutating}>Ротировать токен</button><button className="button danger" type="button" onClick={() => void revokeToken()} disabled={!supportsManagedActions || mutating}>Отозвать токен</button></div>{!supportsManagedActions && <p className="field-help">OAuth сам обновляет свои токены: роль и профиль меняются здесь, без ротации. Для служебных ключей недоступны неподдерживаемые действия.</p>}</> : <p className="muted">Выберите клиента из инвентаря.</p>}</section></div>}<section className="card token-issue-card" aria-labelledby="issue-title"><div className="card-heading"><div><p className="section-kicker">НОВЫЙ КЛИЕНТ</p><h3 id="issue-title">Новый клиент: выпустить токен</h3></div>{issueFormOpen && <button className="button secondary" type="button" onClick={() => setIssueFormOpen(false)}>Отмена</button>}</div>{issueFormOpen ? <><p className="muted">Регистрирует клиента и сразу выдаёт готовый Bearer-токен — без OAuth и без браузера.</p><label>Профиль нового подключения<select aria-label="Профиль нового подключения" value={issueProfileId} onChange={(event) => setIssueProfileId(event.target.value)}><option value="">Без профиля, права из токена</option>{profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.name || profile.id}</option>)}</select></label><label>Роль нового подключения<select aria-label="Роль нового подключения" value={issueRole} onChange={(event) => { setIssueRole(event.target.value); if (event.target.value !== "client") setAccessMode("full"); }}><option value="client">Клиент</option><option value="admin">Администратор</option><option value="owner">Владелец</option></select></label><p className="field-help">Роль администратора разрешает управление через ИИ и просмотр токенов. Профиль может дополнительно ограничить её; полный режим выполнения сам по себе не даёт роль администратора.</p><label>Идентификатор клиента<input ref={issueInputRef} value={clientId} onChange={(event) => setClientId(event.target.value)} /></label><label>Срок действия, дней<input type="number" min="1" max="3650" value={ttlDays} onChange={(event) => setTtlDays(event.target.value)} /></label><label>Режим доступа<select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}><option value="readonly">Только чтение</option><option value="full">Полный доступ</option></select></label><button className="button primary" type="button" onClick={() => void issueToken()} disabled={!clientId.trim() || issuing}>{issuing ? "Выдаём…" : "Выпустить токен"}</button><p className="field-help">Выдаются scopes <code>{scopeForAccessMode(accessMode)}</code>. Скопируйте заголовок <code>Authorization: Bearer &lt;токен&gt;</code> и вставьте его в файл <code>mcp.json</code> в поле <code>headers</code> нужного сервера.</p></> : <p className="muted">Форма закрыта — токен не выпускался.</p>}{!issueFormOpen && <button className="button secondary" type="button" onClick={focusIssueForm}>Показать форму</button>}</section>
+          </article>)}{!visibleClients.length && <p className="muted">Подключений с таким фильтром нет.</p>}</div></section><section className="card client-controls" aria-labelledby="client-controls-title"><p className="section-kicker">SELECTED CLIENT</p><h3 id="client-controls-title">Доступ и токен</h3>{selectedClient ? <><p className="selected-connection-name">{selectedClient.label} · {clientKindLabel(selectedClient.token_kind)}</p><code className="connection-full-id">{selectedClient.id}</code>{selectedClient.token_kind === "oauth" && <p className="field-help">Это регистрация подключения. Выбранная роль действует после следующего запроса, без перевыпуска его токенов.</p>}<label>Роль выбранного подключения<select aria-label="Роль выбранного подключения" value={selectedRole} onChange={(event) => setSelectedRole(event.target.value)}><option value="client">Клиент — выполнение по профилю</option><option value="admin">Администратор — управление и токены</option><option value="owner">Владелец — полное управление</option></select></label><div className="button-row"><button className="button secondary" type="button" onClick={() => void saveRole()} disabled={mutating || !canManage}>Сохранить роль</button><button className="button secondary" type="button" onClick={() => void revealToken()} disabled={mutating || !canReveal}>Показать сохранённый токен</button></div><label>Профиль для выбранного клиента<select value={selectedProfileId} onChange={(event) => setSelectedProfileId(event.target.value)}><option value="">Без профиля</option>{profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.name || profile.id}</option>)}</select></label><div className="button-row"><button className="button secondary" type="button" onClick={() => void bindProfile()} disabled={!selectedProfileId || mutating || !canBind}>Привязать профиль</button><button className="button secondary" type="button" onClick={() => void unbindProfile()} disabled={!selectedClient.profile_id || mutating || !canBind}>Снять привязку</button></div><div className="button-row"><button className="button secondary" type="button" onClick={() => void rotateToken()} disabled={!supportsManagedActions || mutating}>Ротировать токен</button><button className="button danger" type="button" onClick={() => void revokeToken()} disabled={!supportsManagedActions || mutating}>Отозвать токен</button></div>{!supportsManagedActions && <p className="field-help">OAuth сам обновляет свои токены: роль и профиль меняются здесь, без ротации. Для служебных ключей недоступны неподдерживаемые действия.</p>}</> : <p className="muted">Выберите клиента из инвентаря.</p>}</section></div>}<section className="card token-issue-card" aria-labelledby="issue-title"><div className="card-heading"><div><p className="section-kicker">НОВЫЙ КЛИЕНТ</p><h3 id="issue-title">Новый клиент: выпустить токен</h3></div>{issueFormOpen && <button className="button secondary" type="button" onClick={() => setIssueFormOpen(false)}>Отмена</button>}</div>{issueFormOpen ? <><p className="muted">Регистрирует клиента и сразу выдаёт готовый Bearer-токен — без OAuth и без браузера.</p><label>Профиль нового подключения<select aria-label="Профиль нового подключения" value={issueProfileId} onChange={(event) => setIssueProfileId(event.target.value)}><option value="">Без профиля, права из токена</option>{profiles.map((profile) => <option value={profile.id} key={profile.id}>{profile.name || profile.id}</option>)}</select></label><label>Роль нового подключения<select aria-label="Роль нового подключения" value={issueRole} onChange={(event) => { setIssueRole(event.target.value); if (event.target.value !== "client") setAccessMode("full"); }}><option value="client">Клиент</option><option value="admin">Администратор</option><option value="owner">Владелец</option></select></label><p className="field-help">Роль администратора разрешает управление через ИИ и просмотр токенов. Профиль может дополнительно ограничить её; полный режим выполнения сам по себе не даёт роль администратора.</p><label>Идентификатор клиента<input ref={issueInputRef} value={clientId} onChange={(event) => setClientId(event.target.value)} /></label><label>Срок действия, дней<input type="number" min="1" max="3650" value={ttlDays} onChange={(event) => setTtlDays(event.target.value)} /></label><label>Режим доступа<select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}><option value="readonly">Только чтение</option><option value="full">Полный доступ</option></select></label><button className="button primary" type="button" onClick={() => void issueToken()} disabled={!clientId.trim() || issuing}>{issuing ? "Выдаём…" : "Выпустить токен"}</button><p className="field-help">Выдаются scopes <code>{scopeForAccessMode(accessMode)}</code>. Скопируйте заголовок <code>Authorization: Bearer &lt;токен&gt;</code> и вставьте его в файл <code>mcp.json</code> в поле <code>headers</code> нужного сервера.</p></> : <p className="muted">Форма закрыта — токен не выпускался.</p>}{!issueFormOpen && <button className="button secondary" type="button" onClick={focusIssueForm}>Показать форму</button>}</section>
         {token && <div className="token-callout" role="alert" ref={tokenCalloutRef}><strong>Токен подключения</strong><span>Только что выпущенный токен. Значение показывается один раз, копия хранится на Hub.</span><code>{token.access_token}</code><p className="field-help">Режим доступа: <code>{accessModeLabel(shownAccessMode)}</code></p><p className="field-help">Выданы scopes: <code>{shownScope ?? "неизвестны"}</code></p><p className="field-help">{expiryIsExpected ? "Ожидаемое истечение (рассчитано из запрошенного срока)" : "Истекает"}: <code>{expirySeconds ? formatTimestamp(expirySeconds) : "неизвестно"}</code></p><p className="field-help">Адрес Hub для этого токена: <code>{hubUrl}</code></p><p className="field-help">Готовая строка для сервера в mcp.json, поле headers:</p><code>{`Authorization: Bearer ${token.access_token}`}</code><p className="field-help">Готовая конфигурация mcp.json — скопируйте целиком:</p><code>{mcpConfig}</code><div className="button-row"><button className="button primary" type="button" onClick={() => void copyToken()}>Скопировать bearer</button><button className="button secondary" type="button" onClick={() => void copyAuthorizationHeader()}>Скопировать Authorization</button><button className="button secondary" type="button" onClick={() => void copyServerConfig()}>Скопировать mcp.json</button><button className="text-button" type="button" onClick={() => setToken(null)}>Скрыть</button></div></div>}
       </div>
     </>

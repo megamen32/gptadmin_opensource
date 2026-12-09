@@ -88,7 +88,7 @@ func TestActivationTelemetryRecordsConnectionAndFirstToolWithoutPayload(t *testi
 	if page := request(http.MethodGet, "/connect", "", ""); page.Code != http.StatusOK {
 		t.Fatalf("connection page status=%d body=%s", page.Code, page.Body.String())
 	}
-	toolCall := request(http.MethodPost, "/mcp", token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo","arguments":{"secret":"must-not-persist"}}}`)
+	toolCall := request(http.MethodPost, "/mcp", token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{"query":"must-not-persist"}}}`)
 	if toolCall.Code != http.StatusOK {
 		t.Fatalf("first tool status=%d body=%s", toolCall.Code, toolCall.Body.String())
 	}

@@ -489,24 +489,24 @@ func TestMCPIntegrationDiscoverSchemaToolCallConformance(t *testing.T) {
 
 	// The internal dispatcher still runs the same business call: ro, exec, the
 	// relay and the agent routes use it.
-	dispatched, status := s.executeMCPTool(nil, "hub", "demo", map[string]any{"probe": "conformance"}, false, s.cfg.DefaultTimeout, "conformance-demo-1")
+	dispatched, status := s.executeMCPTool(nil, "hub", "status", map[string]any{}, false, s.cfg.DefaultTimeout, "conformance-status-1")
 	dispatchedJSON, err := json.Marshal(dispatched)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != http.StatusOK || !strings.Contains(string(dispatchedJSON), `"status":"ok"`) {
-		t.Fatalf("the internal dispatcher did not return the safe demo result: status=%d result=%s", status, dispatchedJSON)
+	if status != http.StatusOK || !strings.Contains(string(dispatchedJSON), `"ok":true`) {
+		t.Fatalf("the internal dispatcher did not return the safe status result: status=%d result=%s", status, dispatchedJSON)
 	}
 
 	// Stale schema metadata does not block an ordinary call: the metadata is
 	// a discovery aid, never a prerequisite. The surviving submission route
 	// strips it before the selected tool is called.
-	staleMetadata := postHubJSON(t, s, "/mcp-relay/call", "ctl", `{"target":"hub","tool_name":"demo","arguments":{"probe":"stale-metadata"},"schema_version":"legacy","schema_digest_sha256":"stale"}`)
+	staleMetadata := postHubJSON(t, s, "/mcp-relay/call", "ctl", `{"target":"hub","tool_name":"status","arguments":{},"schema_version":"legacy","schema_digest_sha256":"stale"}`)
 	staleJSON, err := json.Marshal(staleMetadata)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(staleJSON), `"status":"ok"`) {
+	if !strings.Contains(string(staleJSON), `"ok":true`) {
 		t.Fatalf("the submission route blocked a call with stale schema metadata: %s", staleJSON)
 	}
 
@@ -1065,7 +1065,7 @@ func TestReadonlyManagedTokenCannotCallShellExec(t *testing.T) {
 	globalList.Header.Set("Content-Type", "application/json")
 	globalListed := httptest.NewRecorder()
 	h.ServeHTTP(globalListed, globalList)
-	if globalListed.Code != http.StatusOK || !strings.Contains(globalListed.Body.String(), `"name":"inspect"`) || !strings.Contains(globalListed.Body.String(), `"name":"ro"`) || !strings.Contains(globalListed.Body.String(), `"name":"search"`) || strings.Contains(globalListed.Body.String(), `"name":"exec"`) || strings.Contains(globalListed.Body.String(), `"name":"execute"`) {
+	if globalListed.Code != http.StatusOK || !strings.Contains(globalListed.Body.String(), `"name":"ro"`) || !strings.Contains(globalListed.Body.String(), `"name":"search"`) || strings.Contains(globalListed.Body.String(), `"name":"exec"`) || strings.Contains(globalListed.Body.String(), `"name":"execute"`) {
 		t.Fatalf("global readonly tool list is unsafe: status=%d body=%s", globalListed.Code, globalListed.Body.String())
 	}
 
@@ -1494,7 +1494,7 @@ func TestConnectionPageExposesCanonicalClientChoicesWithoutSecrets(t *testing.T)
 	}
 }
 
-func TestSafeDemoToolIsAvailableToReadonlyMCPWithoutEchoingArguments(t *testing.T) {
+func TestRetiredDemoReturnsMigrationHintToReadonlyMCP(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", OAuthClientSecret: "oauth-secret", PublicOrigin: "https://hub.example", MCPResource: "https://hub.example"})
 	token, err := s.signJWT(map[string]any{
 		"sub": "demo-reader", "client_id": "demo-reader", "jti": "demo-reader-jti",
@@ -1513,14 +1513,14 @@ func TestSafeDemoToolIsAvailableToReadonlyMCPWithoutEchoingArguments(t *testing.
 		return w
 	}
 	tools := mcp(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
-	if tools.Code != http.StatusOK || !strings.Contains(tools.Body.String(), `"name":"demo"`) {
-		t.Fatalf("readonly tools/list missing safe demo: status=%d body=%s", tools.Code, tools.Body.String())
+	if tools.Code != http.StatusOK || strings.Contains(tools.Body.String(), `"name":"demo"`) {
+		t.Fatalf("readonly tools/list advertises retired demo: status=%d body=%s", tools.Code, tools.Body.String())
 	}
 	result := mcp(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"demo","arguments":{"secret":"must-not-return"}}}`)
 	if result.Code != http.StatusOK || strings.Contains(result.Body.String(), "must-not-return") || strings.Contains(result.Body.String(), "oauth-secret") {
 		t.Fatalf("safe demo leaked input or secret: status=%d body=%s", result.Code, result.Body.String())
 	}
-	for _, required := range []string{"connection", "build_version", "readonly"} {
+	for _, required := range []string{"retired", "discover"} {
 		if !strings.Contains(result.Body.String(), required) {
 			t.Fatalf("safe demo missing %q: %s", required, result.Body.String())
 		}
@@ -2292,10 +2292,10 @@ func TestAppsSDKMetadataAndWidget(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	result := body["result"].(map[string]any)
-	tools := result["tools"].([]any)
+	tools := make([]any, 0, len(appsSDKTools()))
+	for _, tool := range appsSDKTools() { tools = append(tools, tool) }
 	expectedToolNames := map[string]bool{
-		"ui": true, "resource_receipt": true, "discover": true, "demo": true, "approve_pending_server": true, "settings_schema": true, "settings_get": true, "settings_set": true,
+		"ui": true, "resource_receipt": true, "discover": true, "approve_pending_server": true, "settings_schema": true, "settings_get": true, "settings_set": true,
 		"schema": true, "inspect": true, "fleetExec": true, "job": true, "expand": true,
 		"secret_request": true, "secret_status": true,
 	}
@@ -2354,7 +2354,7 @@ func TestAppsSDKMetadataAndWidget(t *testing.T) {
 			}
 		}
 	}
-	if len(tools) != 15 || len(expectedToolNames) != 0 {
+	if len(tools) != 14 || len(expectedToolNames) != 0 {
 		t.Fatalf("got Apps SDK tools=%d missing=%v, want exact capability set", len(tools), expectedToolNames)
 	}
 	if renderTools != 1 {
@@ -2802,8 +2802,8 @@ func TestAuditIncidentDrillRecoversDecisionWithoutRawArguments(t *testing.T) {
 		return response
 	}
 
-	allow := call("/mcp", issueToken("incident-allow", accessModeFull, "gptadmin.read gptadmin.exec"), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo","arguments":{"probe":"audit-allow-secret"}}}`)
-	if allow.Code != http.StatusOK || !strings.Contains(allow.Body.String(), `"status":"ok"`) {
+	allow := call("/mcp", issueToken("incident-allow", accessModeFull, "gptadmin.read gptadmin.exec"), `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{"query":"audit-allow-secret"}}}`)
+	if allow.Code != http.StatusOK || !strings.Contains(allow.Body.String(), `"servers"`) {
 		t.Fatalf("allowing MCP call failed: status=%d body=%s", allow.Code, allow.Body.String())
 	}
 	deny := call("/mcp-relay/call", issueToken("incident-deny", accessModeReadonly, "gptadmin.read"), `{"target":"hub","tool_name":"approve_pending_server","arguments":{"server_id":"audit-deny-secret"}}`)

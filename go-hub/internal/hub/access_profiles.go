@@ -56,6 +56,7 @@ type AccessProfile struct {
 	ApprovedFleet    bool                `json:"approved_fleet,omitempty"`
 	TargetGroup      *accessTargetGroup  `json:"target_group,omitempty"`
 	AllowedTools     []string            `json:"allowed_tools"`
+	RootTools        *[]string           `json:"root_tools,omitempty"`
 	ToolRules        []AccessToolRule    `json:"tool_rules,omitempty"`
 	ReadRoots        *[]string           `json:"read_roots,omitempty"`
 	WriteRoots       *[]string           `json:"write_roots,omitempty"`
@@ -86,6 +87,7 @@ type accessProfileRequest struct {
 	ApprovalMode     string           `json:"approval_mode"`
 	AllowedTargets   []string         `json:"allowed_targets"`
 	AllowedTools     []string         `json:"allowed_tools"`
+	RootTools        json.RawMessage  `json:"root_tools"`
 	ToolRules        []AccessToolRule `json:"tool_rules,omitempty"`
 	ReadRoots        *[]string        `json:"read_roots,omitempty"`
 	WriteRoots       *[]string        `json:"write_roots,omitempty"`
@@ -138,6 +140,7 @@ func cloneAccessProfile(profile AccessProfile) AccessProfile {
 	}
 	profile.AllowedTargets = append([]string(nil), profile.AllowedTargets...)
 	profile.AllowedTools = append([]string(nil), profile.AllowedTools...)
+	profile.RootTools = cloneStringSlicePointer(profile.RootTools)
 	profile.WorkspaceRefs = append([]WorkspaceRef(nil), profile.WorkspaceRefs...)
 	profile.ToolRules = append([]AccessToolRule(nil), profile.ToolRules...)
 	profile.ReadRoots = cloneStringSlicePointer(profile.ReadRoots)
@@ -494,6 +497,49 @@ func normalizeAccessProfileList(values []string, field string) ([]string, error)
 	return result, nil
 }
 
+// rootToolSelected checks presentation only; authorization remains separate.
+func rootToolSelected(profile AccessProfile, target, tool string) bool {
+	if profile.RootTools == nil {
+		return false
+	}
+	return slices.Contains(*profile.RootTools, target+"/"+tool) || slices.Contains(*profile.RootTools, target+"/*")
+}
+
+func normalizeRootTools(roots *[]string) (*[]string, error) {
+	if roots == nil {
+		return nil, nil
+	}
+	values, err := normalizeAccessProfileList(*roots, "root_tools")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	validPart := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, c := range s {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+				return false
+			}
+		}
+		return true
+	}
+	for _, entry := range values {
+		parts := strings.Split(entry, "/")
+		if len(parts) != 2 || !(parts[1] == "*" || validPart(parts[1])) {
+			return nil, errors.New("root_tools must contain canonical target/tool or target/* entries")
+		}
+		target := strings.Split(parts[0], ":")
+		valid := len(target) == 1 && target[0] == "hub" || len(target) == 2 && (target[0] == "shell" || target[0] == "file" || target[0] == "control") && validPart(target[1]) || len(target) == 4 && target[0] == "mcp" && target[1] == "shell" && validPart(target[2]) && validPart(target[3])
+		if !valid || seen[entry] {
+			return nil, errors.New("root_tools contains invalid or duplicate canonical entry")
+		}
+		seen[entry] = true
+	}
+	return &values, nil
+}
+
 func normalizeAccessProfileString(value, field string, required bool) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -591,6 +637,10 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	if err != nil {
 		return AccessProfile{}, err
 	}
+	rootTools, err := normalizeRootTools(profile.RootTools)
+	if err != nil {
+		return AccessProfile{}, err
+	}
 	readRoots, err := normalizeFilesystemRoots(profile.ReadRoots, "read_roots")
 	if err != nil {
 		return AccessProfile{}, err
@@ -633,6 +683,7 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	profile.AllowedTools = allowedTools
 	profile.WorkspaceRefs = workspaceRefs
 	profile.ToolRules = toolRules
+	profile.RootTools = rootTools
 	profile.ReadRoots = readRoots
 	profile.WriteRoots = writeRoots
 	return profile, nil
@@ -713,6 +764,14 @@ func (s *Server) adminAccessProfiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 		return
 	}
+	if r.URL.Query().Get("tool_tree") == "1" {
+		if !s.ownerMayGrantFullInspection(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication required"})
+			return
+		}
+		s.writeAccessToolTree(w, r)
+		return
+	}
 	profiles, err := s.accessProfilesSnapshot()
 	if err != nil {
 		writeAccessProfileError(w, err)
@@ -724,6 +783,76 @@ func (s *Server) adminAccessProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": items})
+}
+
+func (s *Server) writeAccessToolTree(w http.ResponseWriter, r *http.Request) {
+	const limit = 4096
+	sources := []map[string]any{}
+	count := 0
+	truncated := false
+	add := func(target, name, status, cacheStatus string, defs []map[string]any) {
+		if len(sources) >= limit {
+			truncated = true
+			return
+		}
+		tools := []map[string]any{}
+		seen := map[string]bool{}
+		for _, tool := range toolsForRequest(r, target, defs) {
+			name := firstString(tool, "name")
+			if name == "" || seen[name] {
+				continue
+			}
+			if count >= limit {
+				truncated = true
+				break
+			}
+			seen[name] = true
+			tools = append(tools, map[string]any{"name": name})
+			count++
+		}
+		sort.Slice(tools, func(i, j int) bool { return firstString(tools[i], "name") < firstString(tools[j], "name") })
+		sources = append(sources, map[string]any{"target": target, "name": name, "status": status, "cache_status": cacheStatus, "tools": tools})
+	}
+	add("hub", "GPTAdmin Hub", "online", "built_in", hubTools())
+	add("control:hub", "GPTAdmin Hub control", "online", "built_in", controlTools("control:hub"))
+	cache := s.childSearchCache()
+	s.mu.Lock()
+	agents := s.publicAgentsLocked(r)
+	s.mu.Unlock()
+	sort.Slice(agents, func(i, j int) bool { return agents[i].AgentID < agents[j].AgentID })
+	for _, agent := range agents {
+		id := agent.AgentID
+		if !profileAllowsTarget(r, id) || !agentOwnerConnectionAllowed(r, agent) {
+			continue
+		}
+		status := "offline"
+		if agent.Status == "online" {
+			status = "online"
+		}
+		switch {
+		case strings.HasPrefix(id, "shell:"):
+			add(id, agent.Name, status, "built_in", shellTools())
+		case strings.HasPrefix(id, "file:"):
+			add(id, agent.Name, status, "built_in", fileToolsForAgent(agent))
+		case strings.HasPrefix(id, "control:"):
+			if id != "control:hub" {
+				add(id, agent.Name, status, "built_in", controlTools(id))
+			}
+		case isChildMCPAgent(agent) && strings.HasPrefix(id, "mcp:shell:"):
+			cacheStatus := "empty"
+			cache.mu.Lock()
+			for _, entry := range cache.entries {
+				if entry.childID == id && entry.fingerprint != "" && !entry.loadedAt.IsZero() {
+					cacheStatus = "last_known"
+					break
+				}
+			}
+			cache.mu.Unlock()
+			add(id, agent.Name, status, cacheStatus, childSearchToolDefinitions(s, id))
+		}
+	}
+	defaults := []string{"hub/discover", "hub/search", "hub/schema", "hub/exec", "hub/ro", "hub/job", "hub/expand", "hub/secret_request", "hub/file_share", "hub/fleet_transfer"}
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources, "truncated": truncated, "default_root_tools": defaults, "eligible_default_root_tools": []string{"hub/expose_service"}})
 }
 
 func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
@@ -762,6 +891,13 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		inspectAllFiles := req.InspectAllFiles != nil && *req.InspectAllFiles
+		var rootTools *[]string
+		if len(req.RootTools) > 0 {
+			if err := json.Unmarshal(req.RootTools, &rootTools); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "root_tools must be an array or null"})
+				return
+			}
+		}
 		owner := s.ownerMayGrantFullInspection(r)
 		if inspectAllFiles && !owner {
 			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to enable inspect_all_files"})
@@ -775,6 +911,7 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			ApprovalMode:     strings.ToLower(strings.TrimSpace(req.ApprovalMode)),
 			AllowedTargets:   req.AllowedTargets,
 			AllowedTools:     req.AllowedTools,
+			RootTools:        rootTools,
 			ToolRules:        req.ToolRules,
 			ReadRoots:        req.ReadRoots,
 			WriteRoots:       req.WriteRoots,
@@ -806,6 +943,9 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			}
 			candidate.Version = 1
 			if exists {
+				if len(req.RootTools) == 0 {
+					candidate.RootTools = cloneStringSlicePointer(current.RootTools)
+				}
 				if len(current.TargetFolders) != 0 {
 					return &accessProfileHTTPError{http.StatusConflict, "per-machine OAuth folders cannot be replaced by a global profile edit"}
 				}
@@ -873,14 +1013,48 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
 		return
 	}
+	ownerCookie := s.ownerMayGrantFullInspection(r)
+	ownerLocked := func() bool {
+		if ownerCookie {
+			return true
+		}
+		if requestAccessMode(r) == accessModeReadonly {
+			return false
+		}
+		claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+		if record, ok := s.managedMCP[firstString(claims, "jti")]; ok {
+			return record.Role == "owner" && record.RevokedAt == 0
+		}
+		client, ok := s.oauthClients[firstString(claims, "client_id")]
+		return ok && client.Role == "owner" && !client.Revoked && !client.Onboarded
+	}
 	if r.Method == http.MethodDelete {
 		if oauthOnboardedRequest(r) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "delegation cannot remove a connection's profile"})
 			return
 		}
+		var req struct {
+			BindingRevision *uint64 `json:"binding_revision"`
+			Confirm         bool    `json:"confirm"`
+		}
+		if err := readBoundedJSON(r, &req); err != nil || req.BindingRevision == nil || !req.Confirm {
+			writeJSON(w, http.StatusPreconditionRequired, map[string]any{"detail": "read the connection binding_revision from inventory, review removal, then retry with binding_revision and confirm=true"})
+			return
+		}
 		s.mu.Lock()
+		if !ownerLocked() {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to change a binding"})
+			return
+		}
+		owner := s.bindingOwnerLocked(r, ownerCookie)
 		record, managed := s.managedMCP[id]
 		oauthClient, oauth := s.oauthClients[id]
+		if managed && oauth {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "ambiguous connection identity"})
+			return
+		}
 		if managed && record.ProfileID == "" {
 			managed = false
 		}
@@ -892,6 +1066,21 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "client binding not found"})
 			return
 		}
+		if managed && (record.TokenKind == "oauth_refresh" || record.TokenKind == "legacy_ctl") {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "credential history and legacy control keys are not editable connections"})
+			return
+		}
+		if (managed && record.BindingRevision != *req.BindingRevision) || (oauth && oauthClient.BindingRevision != *req.BindingRevision) {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "connection changed; reload and review it again"})
+			return
+		}
+		if (managed && (record.RevokedAt != 0 || record.Status == "revoked" || record.Status == "expired" || (record.ExpiresAt != 0 && record.ExpiresAt <= s.now().Unix()))) || (oauth && oauthClient.Revoked) {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "revoked or expired connection cannot be unbound"})
+			return
+		}
 		var saveErr error
 		if managed {
 			if record.ProfileVersion != 0 {
@@ -901,17 +1090,43 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 			}
 			record.ProfileID = ""
 			s.managedMCP[id] = record
-			saveErr = s.saveManagedMCPStateLocked()
+			saveErr = s.withBindingOwnerFenceLocked(owner, "managed", func() error {
+				return s.saveManagedMCPStateCheckedLocked(func(latest map[string]managedMCPToken) error {
+					current, ok := latest[id]
+					if !ok || current.BindingRevision != *req.BindingRevision || !s.validManagedBindingOwner(owner, latest) {
+						return errAccessStateConflict
+					}
+					return nil
+				})
+			})
 		} else {
 			oauthClient.ProfileID = ""
 			s.oauthClients[id] = oauthClient
-			saveErr = s.saveOAuthClientsStateLocked()
+			saveErr = s.withBindingOwnerFenceLocked(owner, "oauth", func() error {
+				return s.saveOAuthClientsStateCheckedLocked(func(latest map[string]oauthClientMetadata) error {
+					current, ok := latest[id]
+					if !ok || current.BindingRevision != *req.BindingRevision || !s.validOAuthBindingOwner(owner, latest) {
+						return errAccessStateConflict
+					}
+					return nil
+				})
+			})
 		}
-		s.mu.Unlock()
 		if saveErr != nil {
+			if managed {
+				s.managedMCP = cloneAccessRecords(s.managedMCPPersisted)
+			} else {
+				s.oauthClients = cloneAccessRecords(s.oauthClientsPersisted)
+			}
+			s.mu.Unlock()
+			if errors.Is(saveErr, errAccessStateConflict) {
+				writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "connection changed; reload and review it again"})
+				return
+			}
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": saveErr.Error()})
 			return
 		}
+		s.mu.Unlock()
 		response := map[string]any{"ok": true}
 		if managed {
 			response["token_id"] = id
@@ -921,7 +1136,12 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
-	var req clientBindingRequest
+	var req struct {
+		ProfileID       string  `json:"profile_id"`
+		ProfileVersion  *int64  `json:"profile_version"`
+		BindingRevision *uint64 `json:"binding_revision"`
+		Confirm         bool    `json:"confirm"`
+	}
 	if err := readBoundedJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
 		return
@@ -932,15 +1152,40 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if oauthOnboardedRequest(r) {
-		s.writeDelegatedConnectionChange(w, r, id, profileID, false)
+		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner confirmation is required to change a binding"})
 		return
 	}
-
-	if _, err := s.accessProfilesSnapshot(); err != nil {
-		writeAccessProfileError(w, err)
+	if req.ProfileVersion == nil || req.BindingRevision == nil || !req.Confirm {
+		writeJSON(w, http.StatusPreconditionRequired, map[string]any{"detail": "read the connection binding_revision and target profile_version, review the profile, then retry with both and confirm=true"})
 		return
+	}
+	accessProfilesProcessMu.Lock()
+	defer accessProfilesProcessMu.Unlock()
+	profilePath := s.accessProfilesStatePath()
+	var profiles map[string]AccessProfile
+	if profilePath != "" {
+		lock, err := acquireAccessProfilesFileLock(profilePath)
+		if err != nil {
+			writeAccessProfileError(w, err)
+			return
+		}
+		defer ReleaseUpdateLock(lock)
+		profiles, err = s.readControlProfiles(profilePath)
+		if err != nil {
+			writeAccessProfileError(w, err)
+			return
+		}
 	}
 	s.mu.Lock()
+	if !ownerLocked() {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to change a binding"})
+		return
+	}
+	owner := s.bindingOwnerLocked(r, ownerCookie)
+	if profiles != nil {
+		s.accessProfiles = profiles
+	}
 	profile, ok := s.accessProfiles[profileID]
 	if !ok {
 		s.mu.Unlock()
@@ -952,11 +1197,41 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "owner authentication is required to bind an inspect_all_files profile"})
 		return
 	}
+	if profile.Version != *req.ProfileVersion {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "profile changed; reload and review it again"})
+		return
+	}
 	record, managed := s.managedMCP[id]
 	oauthClient, oauth := s.oauthClients[id]
+	if managed && oauth {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "ambiguous connection identity"})
+		return
+	}
 	if !managed && !oauth {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "MCP token or OAuth client not found"})
+		return
+	}
+	if managed && (record.TokenKind == "oauth_refresh" || record.TokenKind == "legacy_ctl") {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "credential history and legacy control keys are not editable connections"})
+		return
+	}
+	if (managed && (record.RevokedAt != 0 || record.Status == "revoked" || record.Status == "expired" || (record.ExpiresAt != 0 && record.ExpiresAt <= s.now().Unix()))) || (oauth && oauthClient.Revoked) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "revoked or expired connection cannot be rebound"})
+		return
+	}
+	if (managed && record.BindingRevision != *req.BindingRevision) || (oauth && oauthClient.BindingRevision != *req.BindingRevision) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "connection changed; reload and review it again"})
+		return
+	}
+	if (managed && record.ProfileID == profileID) || (oauth && oauthClient.ProfileID == profileID) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "connection already has this profile"})
 		return
 	}
 	var saveErr error
@@ -968,14 +1243,39 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		}
 		record.ProfileID = profileID
 		s.managedMCP[id] = record
-		saveErr = s.saveManagedMCPStateLocked()
+		saveErr = s.withBindingOwnerFenceLocked(owner, "managed", func() error {
+			return s.saveManagedMCPStateCheckedLocked(func(latest map[string]managedMCPToken) error {
+				current, ok := latest[id]
+				if !ok || current.BindingRevision != *req.BindingRevision || !s.validManagedBindingOwner(owner, latest) {
+					return errAccessStateConflict
+				}
+				return nil
+			})
+		})
 	} else {
 		oauthClient.ProfileID = profileID
 		s.oauthClients[id] = oauthClient
-		saveErr = s.saveOAuthClientsStateLocked()
+		saveErr = s.withBindingOwnerFenceLocked(owner, "oauth", func() error {
+			return s.saveOAuthClientsStateCheckedLocked(func(latest map[string]oauthClientMetadata) error {
+				current, ok := latest[id]
+				if !ok || current.BindingRevision != *req.BindingRevision || !s.validOAuthBindingOwner(owner, latest) {
+					return errAccessStateConflict
+				}
+				return nil
+			})
+		})
 	}
 	if saveErr != nil {
+		if managed {
+			s.managedMCP = cloneAccessRecords(s.managedMCPPersisted)
+		} else {
+			s.oauthClients = cloneAccessRecords(s.oauthClientsPersisted)
+		}
 		s.mu.Unlock()
+		if errors.Is(saveErr, errAccessStateConflict) {
+			writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": "connection changed; reload and review it again"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": saveErr.Error()})
 		return
 	}

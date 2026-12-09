@@ -51,16 +51,27 @@ func (s *Server) oauthOnboardingToken(r *http.Request, form url.Values) string {
 	return base64.RawURLEncoding.EncodeToString(s.adminSessionMAC("oauth-onboarding\x00" + string(payload)))
 }
 
-func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope string) (string, string) {
-	if s.refreshAccessState() != nil {
+type oauthConsentSnapshot struct {
+	client   oauthClientMetadata
+	profiles map[string]AccessProfile
+	agents   map[string]Agent
+}
+
+func (s *Server) snapshotOAuthConsent(clientID string) *oauthConsentSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshAccessStateLocked() != nil {
+		return nil
+	}
+	return &oauthConsentSnapshot{s.oauthClients[clientID], cloneAccessProfiles(s.accessProfiles), targetAgentMap(s.publicAgentsLocked(nil))}
+}
+
+func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope string, snapshot *oauthConsentSnapshot) (string, string) {
+	if snapshot == nil {
 		return "The assigned access could not be verified.", ""
 	}
-	s.mu.Lock()
-	client := s.oauthClients[form.Get("client_id")]
-	profile, bound := s.accessProfiles[client.ProfileID]
-	agents := targetAgentMap(s.publicAgentsLocked(nil))
-	profiles := cloneAccessProfiles(s.accessProfiles)
-	s.mu.Unlock()
+	client := snapshot.client
+	profile, bound := snapshot.profiles[client.ProfileID]
 	owner := s.authenticatedAdminCookie(r)
 	if client.Revoked {
 		return "This connection has been revoked.", ""
@@ -99,7 +110,7 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	management := "Cannot manage access."
 	if client.Delegate != nil {
 		management = "Can list and revoke other ordinary connections."
-		p := profiles[client.Delegate.ProfileID]
+		p := snapshot.profiles[client.Delegate.ProfileID]
 		if p.Version == client.Delegate.ProfileVersion && oauthDelegableProfile(p) {
 			management += " Can apply the owner-approved profile and issue new read-only connections under that exact revision."
 		}
@@ -114,6 +125,10 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 		loginQuery := url.Values{"next": {"/oauth/authorize?" + form.Encode()}}
 		return summary, `<p><a href="/admin/login?` + html.EscapeString(loginQuery.Encode()) + `">Sign in to choose permissions</a></p>`
 	}
+	return summary, s.renderOAuthOnboardingControls(r, form, mode, snapshot.agents, snapshot.profiles)
+}
+
+func (s *Server) renderOAuthOnboardingControls(r *http.Request, form url.Values, mode string, agents map[string]Agent, profiles map[string]AccessProfile) string {
 	var machines, options strings.Builder
 	for _, target := range sortedOAuthKeys(agents) {
 		if identity := oauthMachineIdentity(target, agents); identity != "" {
@@ -129,8 +144,7 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 			fmt.Fprintf(&options, `<option value="%s:%d">%s</option>`, html.EscapeString(id), p.Version, html.EscapeString(p.Name))
 		}
 	}
-	controls := fmt.Sprintf(oauthOnboardingControls, s.oauthOnboardingToken(r, form), mode == accessModeFull, machines.String(), options.String())
-	return summary, controls
+	return fmt.Sprintf(oauthOnboardingControls, s.oauthOnboardingToken(r, form), mode == accessModeFull, machines.String(), options.String())
 }
 
 func sortedOAuthKeys[V any](values map[string]V) []string {
@@ -160,15 +174,7 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 	const denied = "connection access can only be chosen by the signed-in owner for this exact new registration"
 	if custom {
 		csrf := s.oauthOnboardingToken(r, r.PostForm)
-		origin := s.cfg.PublicOrigin
-		if origin == "" && (r.TLS != nil || localOAuthBrowserHost(r.Host)) {
-			scheme := "http://"
-			if r.TLS != nil {
-				scheme = "https://"
-			}
-			origin = scheme + r.Host
-		}
-		if !sessionConsent || csrf == "" || !hmac.Equal([]byte(csrf), []byte(r.PostForm.Get("onboarding_token"))) || origin == "" || r.Header.Get("Origin") != origin || !oauthOnboardingPKCE(r.PostForm) || r.URL.RawQuery != "" {
+		if !sessionConsent || csrf == "" || !hmac.Equal([]byte(csrf), []byte(r.PostForm.Get("onboarding_token"))) || !s.oauthConsentSameOrigin(r) || !oauthOnboardingPKCE(r.PostForm) || r.URL.RawQuery != "" {
 			return false, nil, errors.New(denied)
 		}
 	}
@@ -190,6 +196,18 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 	}
 	grant, err := s.oauthOnboardingProfile(r, scope)
 	return true, grant, err
+}
+
+func (s *Server) oauthConsentSameOrigin(r *http.Request) bool {
+	origin := s.cfg.PublicOrigin
+	if origin == "" && (r.TLS != nil || localOAuthBrowserHost(r.Host)) {
+		scheme := "http://"
+		if r.TLS != nil {
+			scheme = "https://"
+		}
+		origin = scheme + r.Host
+	}
+	return origin != "" && r.Header.Get("Origin") == origin
 }
 
 func localOAuthBrowserHost(host string) bool {
@@ -396,6 +414,7 @@ func (s *Server) completeOAuthOnboarding(code oauthCode) (result error) {
 	record.FirstGrant = false
 	if grant != nil {
 		record.ProfileID, record.Delegate, record.Onboarded = grant.Profile.ID, grant.Delegate, true
+		record.ConsentProfileID = grant.Profile.ID
 	}
 	s.oauthClients[code.ClientID] = record
 	err = s.saveOAuthClientsStateLocked()

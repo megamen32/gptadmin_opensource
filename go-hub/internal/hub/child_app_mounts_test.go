@@ -52,12 +52,16 @@ func TestPlanAppMountsMountsOnlyAppChildrenAndAppTools(t *testing.T) {
 	for _, tool := range plan.Tools {
 		names = append(names, firstString(tool, "name"))
 	}
-	want := []string{"browser_open", "browser_snapshot", "browser_action"}
+	want := []string{"browser_open", "browser_snapshot", "browser_action", "app_only_but_no_view"}
 	if len(names) != len(want) {
 		t.Fatalf("mounted %v, want %v", names, want)
 	}
 	for i := range want {
-		if names[i] != want[i] || plan.ToolChild[want[i]] != "mcp:shell:a:dom" {
+		child := "mcp:shell:a:dom"
+		if want[i] == "app_only_but_no_view" {
+			child = "mcp:shell:b:plain"
+		}
+		if names[i] != want[i] || plan.ToolChild[want[i]] != child {
 			t.Fatalf("mounted %v -> %v, want %v on the dom child", names, plan.ToolChild, want)
 		}
 	}
@@ -69,6 +73,43 @@ func TestPlanAppMountsMountsOnlyAppChildrenAndAppTools(t *testing.T) {
 	}
 	if toolUIResource(map[string]any{"_meta": map[string]any{"ui/resourceUri": view}}) != view {
 		t.Fatal("deprecated flat resourceUri key ignored")
+	}
+}
+
+func TestPlanAppMountsDoesNotPromoteUnmarkedSibling(t *testing.T) {
+	plan := planAppMounts([]childAppTools{{ID: "child", Tools: []map[string]any{
+		appTool("open", uiMeta("ui://example/view")),
+		appTool("unmarked", nil),
+		appTool("empty_ui", uiMeta("")),
+		appTool("flat_only", map[string]any{"ui/resourceUri": "ui://example/old"}),
+		appTool("app_action", uiMeta("", "app")),
+	}}}, nil, nil)
+	if plan.ToolChild["open"] != "child" || plan.ToolChild["app_action"] != "child" {
+		t.Fatalf("eligible tools missing: %v", plan.ToolChild)
+	}
+	if plan.ToolChild["unmarked"] != "" || plan.ToolChild["empty_ui"] != "" || plan.ToolChild["flat_only"] != "" {
+		t.Fatalf("unmarked sibling promoted: %v", plan.ToolChild)
+	}
+}
+
+func TestAppRootSelectionIsScoped(t *testing.T) {
+	const target = "mcp:shell:host:child"
+	for _, tc := range []struct {
+		selection []string
+		target    string
+		tool      string
+		want      bool
+	}{
+		{nil, target, "open", false},
+		{[]string{"open", "*"}, target, "open", false},
+		{[]string{target + "/open"}, target, "open", true},
+		{[]string{target + "/*"}, target, "open", true},
+		{[]string{target + "/open"}, target, "other", false},
+		{[]string{target + "/*"}, target + "-other", "open", false},
+	} {
+		if got := rootToolSelected(AccessProfile{RootTools: &tc.selection}, tc.target, tc.tool); got != tc.want {
+			t.Errorf("selection %v target %q tool %q: got %v", tc.selection, tc.target, tc.tool, got)
+		}
 	}
 }
 
@@ -85,9 +126,17 @@ func (appMountReader) DirectChildTools(context.Context, map[string]any) (map[str
 }
 
 func rootRPC(t *testing.T, s *Server, method string, params map[string]any) map[string]any {
+	selection := []string{"mcp:shell:dom:dombrowser/*"}
+	profile := AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}, RootTools: &selection}
+	return rootRPCProfile(t, s, method, params, &profile)
+}
+func rootRPCProfile(t *testing.T, s *Server, method string, params map[string]any, profile *AccessProfile) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	r := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	if profile != nil {
+		r = requestWithAccessProfile(r, *profile)
+	}
 	r.Header.Set("Authorization", "Bearer mount-owner")
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json")
@@ -119,6 +168,36 @@ func TestRootConnectorMountsChildAppTools(t *testing.T) {
 	s.nodeRuntime = appMountReader{}
 	s.mu.Unlock()
 	s.UpdateLocalChildCatalog("dom", []map[string]any{mapValue(sliceValue(parent.Meta["mcp_agents"])[0])})
+	defaultTools := sliceValue(mapValue(rootRPCProfile(t, s, "tools/list", map[string]any{}, nil)["result"])["tools"])
+	for _, item := range defaultTools {
+		if firstString(mapValue(item), "name") == "browser_open" {
+			t.Fatal("child App mounted without profile opt-in")
+		}
+	}
+	selection := []string{"mcp:shell:dom:dombrowser/browser_open"}
+	for _, tc := range []struct {
+		name         string
+		profile      AccessProfile
+		wantOpen     bool
+		unknownScope bool
+	}{
+		{"scoped", AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"mcp:shell:dom:dombrowser"}, AllowedTools: []string{"browser_open"}, RootTools: &selection}, true, false},
+		{"target denied", AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"mcp:shell:other:dombrowser"}, AllowedTools: []string{"*"}, RootTools: &selection}, false, false},
+		{"tool denied", AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"*"}, AllowedTools: []string{"browser_action"}, RootTools: &selection}, false, false},
+		{"read only", AccessProfile{AccessMode: accessModeReadonly, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}, RootTools: &selection}, false, false},
+		{"unknown scope", AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}, RootTools: &selection}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := requestWithAccessProfile(httptest.NewRequest(http.MethodPost, "/mcp", nil), tc.profile)
+			if tc.unknownScope {
+				r = requestWithAuthClaims(r, map[string]any{"scope": "unknown"})
+			}
+			plan, _ := s.appMountsForRequest(r, true)
+			if got := plan.ToolChild["browser_open"] != ""; got != tc.wantOpen || plan.ToolChild["browser_action"] != "" {
+				t.Fatalf("unexpected mounted tools: %v", plan.ToolChild)
+			}
+		})
+	}
 
 	listed := sliceValue(mapValue(rootRPC(t, s, "tools/list", map[string]any{})["result"])["tools"])
 	found := map[string]bool{}

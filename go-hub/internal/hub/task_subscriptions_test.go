@@ -126,7 +126,12 @@ func TestMCPTaskSubscriptionRejectsForeignReceipt(t *testing.T) {
 func TestMCPSubscriptionRootCatalogChanges(t *testing.T) {
 	s := New(Config{ConfigDir: t.TempDir(), CtlToken: "mount-owner", DefaultTimeout: 50 * time.Millisecond})
 	t.Cleanup(func() { _ = s.Close() })
-	server := httptest.NewServer(s.Handler())
+	handler := s.Handler()
+	selection := []string{"mcp:shell:fixture:fixture/browser_open"}
+	profile := AccessProfile{AccessMode: accessModeFull, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}, RootTools: &selection}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, requestWithAccessProfile(r, profile))
+	}))
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()

@@ -44,7 +44,7 @@ func TestLegacySchemaContractValidationExplicitOptIn(t *testing.T) {
 	// stale metadata for every business call, whoever submits it.
 	gate := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	blocked, isBlocked := s.validateSchemaContract(gate, "hub", map[string]any{
-		"target": "hub", "tool": "demo",
+		"target": "hub", "tool": "status",
 		"schema_version": version, "schema_digest_sha256": staleDigest,
 	})
 	if !isBlocked || firstString(mapValue(blocked["error"]), "code") != "schema_mismatch" {
@@ -52,7 +52,7 @@ func TestLegacySchemaContractValidationExplicitOptIn(t *testing.T) {
 	}
 	// The public surface refuses it as well: the exec facade forwards the
 	// stale metadata to the same gate and the business tool never runs.
-	code := fmt.Sprintf("return await mcp.call({target:'hub',tool:'demo',args:{probe:'stale'},schema_version:%q,schema_digest_sha256:%q});", version, staleDigest)
+	code := fmt.Sprintf("return await mcp.call({target:'hub',tool:'status',args:{},schema_version:%q,schema_digest_sha256:%q});", version, staleDigest)
 	arguments, err := json.Marshal(map[string]any{"code": code})
 	if err != nil {
 		t.Fatal(err)

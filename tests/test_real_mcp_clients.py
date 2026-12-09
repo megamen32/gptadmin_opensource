@@ -146,7 +146,7 @@ def test_installed_mcp_clients_connect_to_canonical_hub(disposable_hub: str, tmp
 
     request = urllib.request.Request(
         mcp_url,
-        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "demo", "arguments": {}}}).encode(),
+        data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "discover", "arguments": {}}}).encode(),
         headers={"Authorization": "Bearer ctl", "Content-Type": "application/json"},
         method="POST",
     )
@@ -154,4 +154,4 @@ def test_installed_mcp_clients_connect_to_canonical_hub(disposable_hub: str, tmp
         payload = json.loads(response.read().decode("utf-8"))
     assert response.status == 200
     assert payload.get("error") is None
-    assert "demo" in json.dumps(payload)
+    assert "servers" in json.dumps(payload)

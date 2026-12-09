@@ -46,12 +46,9 @@ func toolUIResource(tool map[string]any) string {
 	return ""
 }
 
-// toolUIVisibility is the spec default ["model","app"] unless the tool narrows it.
+// toolUIVisibility returns only explicit visibility, not the protocol default.
 func toolUIVisibility(tool map[string]any) []string {
 	raw := sliceValue(toolUIMeta(tool)["visibility"])
-	if len(raw) == 0 {
-		return []string{"model", "app"}
-	}
 	out := make([]string, 0, len(raw))
 	for _, item := range raw {
 		if s, ok := item.(string); ok {
@@ -65,7 +62,7 @@ func toolUIVisibility(tool map[string]any) []string {
 // or a view may call it. Model-only tools stay behind exec to keep the root
 // catalog small.
 func isAppTool(tool map[string]any) bool {
-	if toolUIResource(tool) != "" {
+	if strings.HasPrefix(firstString(toolUIMeta(tool), "resourceUri"), "ui://") {
 		return true
 	}
 	return containsString(toolUIVisibility(tool), "app")
@@ -85,19 +82,9 @@ func planAppMounts(children []childAppTools, reservedNames, reservedURIs map[str
 	sorted := append([]childAppTools(nil), children...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 	for _, child := range sorted {
-		isApp := false
-		for _, tool := range child.Tools {
-			if toolUIResource(tool) != "" && mountableTool(tool) {
-				isApp = true
-				break
-			}
-		}
-		if !isApp {
-			continue
-		}
 		for _, tool := range child.Tools {
 			name := firstString(tool, "name")
-			if !isAppTool(tool) || !mountableTool(tool) || reservedNames[name] || plan.ToolChild[name] != "" {
+			if !isAppTool(tool) || !mountableTool(tool) || reservedNames[name] || retiredRootTool(name) != nil || plan.ToolChild[name] != "" {
 				continue
 			}
 			uri := toolUIResource(tool)
@@ -150,6 +137,10 @@ func rootReservedURIs(*Server, *http.Request) map[string]bool {
 // appMountChildren reads the caller-scoped child schema cache. Cold entries
 // get a bounded refresh and a short wait, like the search catalog.
 func (s *Server) appMountChildren(r *http.Request, refresh bool) ([]childAppTools, map[string]Agent) {
+	profile, bound := AccessProfileFromRequest(r)
+	if !bound || profile.RootTools == nil || len(*profile.RootTools) == 0 {
+		return nil, nil
+	}
 	s.mu.Lock()
 	visible := s.publicAgentsLocked(r)
 	s.mu.Unlock()
@@ -204,7 +195,8 @@ func (s *Server) appMountChildren(r *http.Request, refresh bool) ([]childAppTool
 		cache.mu.Unlock()
 		allowed := make([]map[string]any, 0, len(tools))
 		for _, tool := range tools {
-			if authorizeToolCall(r, child.AgentID, firstString(tool, "name")) == nil {
+			name := firstString(tool, "name")
+			if rootToolSelected(profile, child.AgentID, name) && authorizeToolCall(r, child.AgentID, name) == nil {
 				allowed = append(allowed, tool)
 			}
 		}
@@ -220,8 +212,12 @@ func (s *Server) appMountsForRequest(r *http.Request, refresh bool) (appMountPla
 	return planAppMounts(children, rootReservedNames(r), rootReservedURIs(s, r)), agents
 }
 
-func rootMCPTools(r *http.Request, mounts appMountPlan, full bool) []map[string]any {
-	return append(nativeFacadeTools(r, compactFacadeTools(r, full)), mounts.Tools...)
+func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) []map[string]any {
+	facade := nativeFacadeTools(r, compactFacadeTools(r, full))
+	if s.requestHasAdminRole(r) && authorizeFacadeCall(r, exposeToolName, nil) == nil {
+		facade = append(facade, nativeWriteTool(exposeToolDefinition()))
+	}
+	return append(facade, mounts.Tools...)
 }
 
 func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[string]any {

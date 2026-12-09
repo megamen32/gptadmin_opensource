@@ -22,14 +22,17 @@ const (
 // oauthClientMetadata contains only registration metadata. Client secrets and
 // issued bearer tokens deliberately have no field in this durable state.
 type oauthClientMetadata struct {
-	Role         string           `json:"role,omitempty"`
-	RedirectURIs []string         `json:"redirect_uris,omitempty"`
-	ProfileID    string           `json:"profile_id,omitempty"`
-	CreatedAt    int64            `json:"created_at"`
-	FirstGrant   bool             `json:"first_grant,omitempty"`
-	Onboarded    bool             `json:"onboarded,omitempty"`
-	Delegate     *oauthDelegation `json:"delegate,omitempty"`
-	Revoked      bool             `json:"revoked,omitempty"`
+	Role             string           `json:"role,omitempty"`
+	RedirectURIs     []string         `json:"redirect_uris,omitempty"`
+	ProfileID        string           `json:"profile_id,omitempty"`
+	BindingRevision  uint64           `json:"binding_revision,omitempty"`
+	CreatedAt        int64            `json:"created_at"`
+	FirstGrant       bool             `json:"first_grant,omitempty"`
+	Onboarded        bool             `json:"onboarded,omitempty"`
+	Delegate         *oauthDelegation `json:"delegate,omitempty"`
+	Revoked          bool             `json:"revoked,omitempty"`
+	ConsentRevision  string           `json:"consent_revision,omitempty"`
+	ConsentProfileID string           `json:"consent_profile_id,omitempty"`
 }
 
 type oauthClientsState struct {
@@ -133,15 +136,16 @@ func oauthClientInventory(metadata oauthClientMetadata, clientID string) managed
 		status = "revoked"
 	}
 	return managedMCPToken{
-		ID:           clientID,
-		ClientID:     clientID,
-		TokenKind:    "oauth",
-		Role:         metadata.Role,
-		Status:       status,
-		RedirectURIs: append([]string(nil), metadata.RedirectURIs...),
-		ProfileID:    metadata.ProfileID,
-		IssuedAt:     metadata.CreatedAt,
-		CreatedAt:    metadata.CreatedAt,
+		ID:              clientID,
+		ClientID:        clientID,
+		TokenKind:       "oauth",
+		Role:            metadata.Role,
+		Status:          status,
+		RedirectURIs:    append([]string(nil), metadata.RedirectURIs...),
+		ProfileID:       metadata.ProfileID,
+		BindingRevision: metadata.BindingRevision,
+		IssuedAt:        metadata.CreatedAt,
+		CreatedAt:       metadata.CreatedAt,
 	}
 }
 

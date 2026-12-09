@@ -102,7 +102,7 @@ func TestManagedClientAccessProfilePersistsBindsAndEnforcesPolicy(t *testing.T) 
 	}
 
 	bindingPath := "/admin/api/client-bindings/" + url.PathEscape(issuedBody.TokenID)
-	bindingPut := request(s, http.MethodPut, bindingPath, "ctl", map[string]string{"profile_id": "ops"}, nil)
+	bindingPut := request(s, http.MethodPut, bindingPath, "ctl", map[string]any{"profile_id": "ops", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil)
 	if bindingPut.Code != http.StatusOK {
 		t.Fatalf("PUT %s status=%d body=%s", bindingPath, bindingPut.Code, bindingPut.Body.String())
 	}
@@ -212,7 +212,7 @@ func TestManagedClientAccessProfilePersistsBindsAndEnforcesPolicy(t *testing.T) 
 		if err := json.Unmarshal(readerIssued.Body.Bytes(), &readerBody); err != nil {
 			t.Fatal(err)
 		}
-		if binding := accessProfileTestRequest(t, reader, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(readerBody.TokenID), map[string]string{"profile_id": "reader"}, nil); binding.Code != http.StatusOK {
+		if binding := accessProfileTestRequest(t, reader, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(readerBody.TokenID), map[string]any{"profile_id": "reader", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil); binding.Code != http.StatusOK {
 			t.Fatalf("bind read-only token status=%d body=%s", binding.Code, binding.Body.String())
 		}
 		readerList := mcp(reader, readerBody.AccessToken, `{"jsonrpc":"2.0","id":6,"method":"tools/list","params":{}}`)
@@ -293,7 +293,7 @@ func TestAccessProfileCASInventoryAndAuthContext(t *testing.T) {
 	if err := json.Unmarshal(issued.Body.Bytes(), &issuedBody); err != nil {
 		t.Fatal(err)
 	}
-	binding := request(http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(issuedBody.TokenID), "ctl", map[string]string{"profile_id": "ops"}, nil)
+	binding := request(http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(issuedBody.TokenID), "ctl", map[string]any{"profile_id": "ops", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil)
 	if binding.Code != http.StatusOK {
 		t.Fatalf("binding status=%d body=%s", binding.Code, binding.Body.String())
 	}
@@ -455,22 +455,22 @@ func TestClientBindingDeleteUnbindsManagedTokenAndOAuthClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{token.TokenID, oauth.ClientID} {
-		binding := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(id), map[string]string{"profile_id": "ops"}, nil)
+		binding := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(id), map[string]any{"profile_id": "ops", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil)
 		if binding.Code != http.StatusOK {
 			t.Fatalf("bind %q status=%d body=%s", id, binding.Code, binding.Body.String())
 		}
 	}
 
 	deletePath := "/admin/api/client-bindings/" + url.PathEscape(token.TokenID)
-	deleted := accessProfileTestRequest(t, s, http.MethodDelete, deletePath, nil, nil)
+	deleted := accessProfileTestRequest(t, s, http.MethodDelete, deletePath, map[string]any{"binding_revision": 1, "confirm": true}, nil)
 	if deleted.Code != http.StatusOK || deleted.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("delete status=%d cache=%q body=%s", deleted.Code, deleted.Header().Get("Cache-Control"), deleted.Body.String())
 	}
-	secondDelete := accessProfileTestRequest(t, s, http.MethodDelete, deletePath, nil, nil)
+	secondDelete := accessProfileTestRequest(t, s, http.MethodDelete, deletePath, map[string]any{"binding_revision": 2, "confirm": true}, nil)
 	if secondDelete.Code != http.StatusNotFound {
 		t.Fatalf("second delete status=%d body=%s", secondDelete.Code, secondDelete.Body.String())
 	}
-	unknown := accessProfileTestRequest(t, s, http.MethodDelete, "/admin/api/client-bindings/unknown", nil, nil)
+	unknown := accessProfileTestRequest(t, s, http.MethodDelete, "/admin/api/client-bindings/unknown", map[string]any{"binding_revision": 0, "confirm": true}, nil)
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("unknown delete status=%d body=%s", unknown.Code, unknown.Body.String())
 	}
@@ -496,11 +496,11 @@ func TestClientBindingDeleteUnbindsManagedTokenAndOAuthClient(t *testing.T) {
 		t.Fatalf("OAuth profile binding was unexpectedly removed: %s", clients.Body.String())
 	}
 
-	oauthDelete := accessProfileTestRequest(t, restarted, http.MethodDelete, "/admin/api/client-bindings/"+url.PathEscape(oauth.ClientID), nil, nil)
+	oauthDelete := accessProfileTestRequest(t, restarted, http.MethodDelete, "/admin/api/client-bindings/"+url.PathEscape(oauth.ClientID), map[string]any{"binding_revision": 1, "confirm": true}, nil)
 	if oauthDelete.Code != http.StatusOK || oauthDelete.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("OAuth delete status=%d cache=%q body=%s", oauthDelete.Code, oauthDelete.Header().Get("Cache-Control"), oauthDelete.Body.String())
 	}
-	if second := accessProfileTestRequest(t, restarted, http.MethodDelete, "/admin/api/client-bindings/"+url.PathEscape(oauth.ClientID), nil, nil); second.Code != http.StatusNotFound {
+	if second := accessProfileTestRequest(t, restarted, http.MethodDelete, "/admin/api/client-bindings/"+url.PathEscape(oauth.ClientID), map[string]any{"binding_revision": 2, "confirm": true}, nil); second.Code != http.StatusNotFound {
 		t.Fatalf("second OAuth delete status=%d body=%s", second.Code, second.Body.String())
 	}
 	finalInventory := accessProfileTestRequest(t, restarted, http.MethodGet, "/admin/api/clients", nil, nil)
@@ -543,7 +543,7 @@ func TestManagedMCPTokenRotationPreservesAccessProfileBinding(t *testing.T) {
 		t.Fatal("issued token ID is empty")
 	}
 
-	bound := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(issuedBody.TokenID), map[string]string{"profile_id": "profile-a"}, nil)
+	bound := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+url.PathEscape(issuedBody.TokenID), map[string]any{"profile_id": "profile-a", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil)
 	if bound.Code != http.StatusOK {
 		t.Fatalf("bind token status=%d", bound.Code)
 	}

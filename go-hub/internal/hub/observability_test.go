@@ -29,7 +29,7 @@ func TestLivezReportsProcessLivenessSeparatelyFromReadiness(t *testing.T) {
 
 func TestRequestTraceIDIsReturnedAndCorrelatesMCPAudit(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", DefaultTimeout: 1, PollMaxTimeout: 1})
-	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo","arguments":{}}}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{}}}`))
 	req.Header.Set("Authorization", "Bearer ctl")
 	req.Header.Set("X-Request-ID", "trace-demo-123")
 	w := httptest.NewRecorder()

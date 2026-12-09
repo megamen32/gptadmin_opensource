@@ -10,12 +10,7 @@ import (
 )
 
 func TestHandoverStatusRuntimeAndLegacyScope(t *testing.T) {
-	s := New(Config{ConfigDir: t.TempDir()})
-	defer s.Close()
-	result, status := s.callHubTool("handover_status", map[string]any{})
-	if status != http.StatusOK {
-		t.Fatalf("status = %d", status)
-	}
+	result := hubHandoverStatus()
 	state, ok := result["state"].(hubHandoverState)
 	if !ok || state.Status == "" {
 		t.Fatalf("legacy state missing: %#v", result["state"])
@@ -62,20 +57,10 @@ func TestHandoverStatusSeparatesInspectionsFromActions(t *testing.T) {
 	}
 }
 
-func TestHandoverStatusToolDescriptionExplainsScope(t *testing.T) {
+func TestHandoverStatusNotAdvertised(t *testing.T) {
 	for _, tool := range hubTools() {
-		if tool["name"] != "handover_status" {
-			continue
-		}
-		description := tool["description"].(string)
-		for _, text := range []string{"legacy local", "executable/build/SHA", "read-only", "HAOS", "does not run updates"} {
-			if !strings.Contains(description, text) {
-				t.Fatalf("description missing %q: %s", text, description)
-			}
-		}
-		return
+		if tool["name"] == "handover_status" { t.Fatal("retired tool advertised") }
 	}
-	t.Fatal("handover_status tool missing")
 }
 
 func TestDiagnoseHubOrderedProbesConfiguredListener(t *testing.T) {

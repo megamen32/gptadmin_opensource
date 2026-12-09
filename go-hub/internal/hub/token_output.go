@@ -299,6 +299,9 @@ func (s *Server) expandOperation(r *http.Request, args map[string]any) map[strin
 }
 
 func (s *Server) appsSDKCallForRequest(r *http.Request, name string, args map[string]any) any {
+	if retired := retiredRootTool(name); retired != nil {
+		return retired
+	}
 	args = cloneMap(args)
 	if err := s.normalizePublicTargetArgs(args); err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}
@@ -851,21 +854,7 @@ func outputRows(value any) []any {
 // Daily native sessions load only the routing primitives. Administrative and
 // specialized tools remain callable, with exact schemas under schema(target=hub).
 func compactFacadeTools(r *http.Request, full bool) []map[string]any {
-	tools := appsSDKToolsForRequest(r)
-	if requestAccessMode(r) == accessModeReadonly {
-		return withProfileFilteredNativeFacades(r, withoutExecuteFacade(r, tools))
-	}
-	if full {
-		tools = withoutExecuteFacade(r, tools)
-		if _, bound := AccessProfileFromRequest(r); bound {
-			return withProfileFilteredNativeFacades(r, tools)
-		}
-		return withReadOnlyExecTool(r, tools)
-	}
-	if profile, ok := AccessProfileFromRequest(r); ok && !containsString(profile.AllowedTools, "*") {
-		return withProfileFilteredNativeFacades(r, withoutExecuteFacade(r, tools))
-	}
-	return nativeShortCatalogTools(r, tools)
+	return nativeShortCatalogTools(r, appsSDKToolsForRequest(r))
 }
 
 // withProfileFilteredNativeFacades adds the native short-catalog facades that

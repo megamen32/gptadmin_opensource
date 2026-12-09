@@ -63,7 +63,7 @@ function mockInstructionFetch(options: MockOptions = {}) {
   });
 }
 
-beforeEach(() => { window.history.replaceState(null, "", "#instructions"); });
+beforeEach(() => { window.history.replaceState(null, "", "#instructions"); vi.spyOn(window, "confirm").mockReturnValue(true); });
 
 afterEach(() => {
   cleanup();
@@ -209,6 +209,12 @@ function mockProfileFetch(options: ProfileFetchOptions = {}) {
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (path === "/admin/api/access-profiles?tool_tree=1") {
+      return new Response(JSON.stringify({ sources: [
+        { target: "hub", name: "Hub", status: "online", cache_status: "built_in", tools: [{ name: "discover" }, { name: "search" }] },
+        { target: "mcp:shell:host:child", name: "Child", status: "offline", cache_status: "last_known", tools: [{ name: "open" }] },
+      ], truncated: false, default_root_tools: ["hub/discover"], eligible_default_root_tools: [] }), { status: 200 });
+    }
     if (path === "/admin/api/access-profiles/ops" && !init?.method) {
       return new Response(JSON.stringify(options.profile ?? profileFixture), {
         status: 200,
@@ -231,6 +237,54 @@ function mockProfileFetch(options: ProfileFetchOptions = {}) {
 }
 
 describe("Profiles", () => {
+  it("shows partial access, searches tools and saves an exact grant without changing restrictions", async () => {
+    const restricted = { ...profileFixture, tool_rules: [{ target: "hub", tool: "search", actions: ["read"] }], root_tools: [] };
+    const fetchMock = mockProfileFetch({ profile: restricted, profiles: [restricted] });
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Текст инструкций" });
+    await userEvent.click(screen.getByRole("link", { name: "Доступ" }));
+    await userEvent.click(screen.getByRole("link", { name: "Профили" }));
+    const source = await screen.findByRole("checkbox", { name: "Доступ: hub" }) as HTMLInputElement;
+    expect(source.indeterminate).toBe(true);
+    expect(screen.getByRole("checkbox", { name: "Доступ: hub/discover" })).toBeChecked();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Поиск инструментов" }), "search");
+    expect(screen.queryByRole("checkbox", { name: "Доступ: hub/discover" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Доступ: hub/search" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    await screen.findByText("Профиль сохранён");
+    const body = JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.body));
+    expect(body.allowed_tools).toEqual(["discover", "hub/search"]);
+    expect(body.tool_rules).toEqual(restricted.tool_rules);
+    expect(body.root_tools).toEqual([]);
+  });
+  it("grants a whole offline source with a target-scoped wildcard and leaves root display unchanged", async () => {
+    const fetchMock = mockProfileFetch();
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Текст инструкций" });
+    await userEvent.click(screen.getByRole("link", { name: "Доступ" }));
+    await userEvent.click(screen.getByRole("link", { name: "Профили" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Доступ: mcp:shell:host:child" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    await screen.findByText("Профиль сохранён");
+    const body = JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.body));
+    expect(body.allowed_targets).toEqual(["hub", "mcp:shell:host:child"]);
+    expect(body.allowed_tools).toEqual(["discover", "mcp:shell:host:child/*"]);
+    expect(body).not.toHaveProperty("root_tools");
+  });
+  it("edits root presentation without changing the existing grant or ETag", async () => {
+    const fetchMock = mockProfileFetch();
+    render(<App />);
+    await screen.findByRole("textbox", { name: "Текст инструкций" });
+    await userEvent.click(screen.getByRole("link", { name: "Доступ" }));
+    await userEvent.click(screen.getByRole("link", { name: "Профили" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "В корне: mcp:shell:host:child/open" }));
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    await screen.findByText("Профиль сохранён");
+    const body = JSON.parse(String(fetchMock.mock.calls.find(([, init]) => init?.method === "PUT")?.[1]?.body));
+    expect(body.root_tools).toEqual(["hub/discover", "mcp:shell:host:child/open"]);
+    expect(body.allowed_targets).toEqual(profileFixture.allowed_targets);
+    expect(body.allowed_tools).toEqual(profileFixture.allowed_tools);
+  });
   it("lists, selects, and updates a profile with its ETag", async () => {
     const fetchMock = mockProfileFetch();
     render(<App />);
@@ -381,11 +435,122 @@ describe("Profiles", () => {
 });
 
 describe("Clients / Auth", () => {
+  it("fails closed when the server does not expose a binding revision", async () => {
+    window.history.replaceState(null, "", "#clients");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/admin/api/clients") return new Response(JSON.stringify({ clients: [{ id: "old", client_id: "old", token_kind: "managed_jwt", status: "active", profile_id: "ops" }] }), { status: 200 });
+      if (String(input) === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Клиенты" });
+    await userEvent.selectOptions(screen.getByLabelText("Профиль для выбранного клиента"), "ops");
+    expect(screen.getByRole("button", { name: "Привязать профиль" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Снять привязку" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Сохранить роль" })).toBeEnabled();
+    expect(screen.getByText(/Сервер не поддерживает проверку версии привязки/)).toBeInTheDocument();
+  });
+  it("does not bind when confirmation is declined", async () => {
+    window.history.replaceState(null, "", "#clients");
+    vi.mocked(window.confirm).mockReturnValue(false);
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/admin/api/clients") return new Response(JSON.stringify({ clients: [{ id: "jwt-1", client_id: "qa", token_kind: "managed_jwt", status: "active", binding_revision: 0 }] }), { status: 200 });
+      if (String(input) === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Клиенты" });
+    await userEvent.selectOptions(screen.getByLabelText("Профиль для выбранного клиента"), "ops");
+    await userEvent.click(screen.getByRole("button", { name: "Привязать профиль" }));
+    expect(window.confirm).toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/client-bindings/"))).toBe(false);
+  });
+  it("does not claim a profile binding was saved when inventory readback disagrees", async () => {
+    window.history.replaceState(null, "", "#clients");
+    const clients = [{ id: "jwt-readback", client_id: "qa-client", token_kind: "managed_jwt", role: "client", status: "active", profile_id: null, binding_revision: 0 }];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/admin/api/clients") return new Response(JSON.stringify({ clients }), { status: 200 });
+      if (path === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      if (path === "/admin/api/client-bindings/jwt-readback" && init?.method === "PUT") return new Response(JSON.stringify({ token_id: "jwt-readback", profile_id: "ops" }), { status: 200 });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Клиенты" });
+    await userEvent.selectOptions(screen.getByLabelText("Профиль для выбранного клиента"), "ops");
+    await userEvent.click(screen.getByRole("button", { name: "Привязать профиль" }));
+    expect(await screen.findByText(/Сервер не подтвердил сохранённую привязку/)).toBeInTheDocument();
+    expect(screen.queryByText("Профиль привязан")).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/admin/api/clients")).toHaveLength(2);
+  });
+  it("shows the registration's saved role and profile with two active OAuth history entries", async () => {
+    const id = "oauth-fixture";
+    window.history.replaceState(null, "", `#clients?connection=${id}`);
+    const clients = [
+      { id, client_id: id, token_kind: "oauth", role: "client", status: "registered", profile_id: null, binding_revision: 0 },
+      { id: "refresh-a", client_id: id, token_kind: "oauth_refresh", status: "active", role: "owner", profile_id: "ops" },
+      { id: "refresh-b", client_id: id, token_kind: "oauth_refresh", status: "active", role: "admin", profile_id: "ops" },
+    ];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input) === "/admin/api/clients") return new Response(JSON.stringify({ clients }), { status: 200 });
+      if (String(input) === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      if (String(input) === `/admin/api/client-bindings/${id}` && init?.method === "PUT") {
+        clients[0].profile_id = "ops";
+        return new Response(JSON.stringify({ client_id: id, profile_id: "ops" }), { status: 200 });
+      }
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    render(<App />);
+    await screen.findByText("История OAuth: 2 записей");
+    expect(document.querySelectorAll("[data-connection-id]")).toHaveLength(1);
+    expect(document.querySelector("[data-connection-id].selected")).toHaveAttribute("data-connection-id", id);
+    expect(screen.getByText(/Сохранённая роль: Клиент · Сохранённый профиль: Не привязан/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Роль выбранного подключения")).toHaveValue("client");
+    expect(screen.getByLabelText("Профиль для выбранного клиента")).toHaveValue("");
+    await userEvent.selectOptions(screen.getByLabelText("Профиль для выбранного клиента"), "ops");
+    await userEvent.click(screen.getByRole("button", { name: "Привязать профиль" }));
+    expect(await screen.findByText("Профиль привязан")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(`/admin/api/client-bindings/${id}`, expect.objectContaining({ method: "PUT" }));
+    expect(screen.getByLabelText("Роль выбранного подключения")).toHaveValue("client");
+  });
+  it("explains why an unregistered OAuth connection cannot be bound", async () => {
+    window.history.replaceState(null, "", "#clients");
+    const clients = [{ id: "refresh-1", client_id: "orphan", token_kind: "oauth_refresh", status: "active", profile_id: null }];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input) === "/admin/api/clients") return new Response(JSON.stringify({ clients }), { status: 200 });
+      if (String(input) === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      throw new Error(`Unexpected request: ${String(input)}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Клиенты" });
+    await userEvent.selectOptions(screen.getByLabelText("Профиль для выбранного клиента"), "ops");
+    expect(screen.getByRole("button", { name: "Привязать профиль" })).toBeDisabled();
+    expect(screen.getByText(/Регистрация этого подключения не найдена/)).toBeInTheDocument();
+  });
+  it("keeps an unsaved profile selection when the selected client's role is saved", async () => {
+    window.history.replaceState(null, "", "#clients");
+    const clients = [{ id: "jwt-1", client_id: "qa-client", token_kind: "managed_jwt", role: "client", status: "active", profile_id: null, binding_revision: 0 }];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path === "/admin/api/clients") return new Response(JSON.stringify({ clients }), { status: 200 });
+      if (path === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200 });
+      if (path === "/admin/api/client-roles/jwt-1" && init?.method === "PUT") return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Клиенты" });
+    const profile = screen.getByLabelText("Профиль для выбранного клиента");
+    await userEvent.selectOptions(profile, "ops");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить роль" }));
+    await screen.findByText("Роль сохранена на обоих Hub");
+    expect(profile).toHaveValue("ops");
+    expect(screen.getByRole("button", { name: "Привязать профиль" })).toBeEnabled();
+  });
   it("keeps a stored client token out of ordinary views until the operator explicitly reveals it", async () => {
     window.history.replaceState(null, "", "#clients");
     const tokenValue = "stored-token-fixture";
     const clients = [
-      { id: "jwt-existing", client_id: "qa-client", token_kind: "managed_jwt", status: "active", access_mode: "readonly", profile_id: null, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
+      { id: "jwt-existing", client_id: "qa-client", token_kind: "managed_jwt", status: "active", access_mode: "readonly", profile_id: null, binding_revision: 0, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
     ];
     const writeText = vi.fn().mockResolvedValue(undefined);
     const previousClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
@@ -463,15 +628,15 @@ describe("Clients / Auth", () => {
   it("binds and unbinds the selected profile, rotates and revokes managed tokens, and gates unsupported actions", async () => {
     window.history.replaceState(null, "", "#clients");
     const clients = [
-      { id: "jwt-1", client_id: "codex", token_kind: "managed_jwt", status: "active", access_mode: "readonly", profile_id: null, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
-      { id: "oauth-1", client_id: "oauth-app", token_kind: "oauth", status: "active", access_mode: null, profile_id: null, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
+      { id: "jwt-1", client_id: "codex", token_kind: "managed_jwt", status: "active", access_mode: "readonly", profile_id: null as string | null, binding_revision: 0, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
+      { id: "oauth-1", client_id: "oauth-app", token_kind: "oauth", status: "active", access_mode: null, profile_id: null, binding_revision: 0, scope: "mcp", redirect_uris: [], issued_at: null, created_at: null, expires_at: null, revoked_at: null },
     ];
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const path = String(input);
       if (path === "/admin/api/clients") return new Response(JSON.stringify({ clients }), { status: 200, headers: { "Content-Type": "application/json" } });
       if (path === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [profileFixture] }), { status: 200, headers: { "Content-Type": "application/json" } });
-      if (path === "/admin/api/client-bindings/jwt-1" && init?.method === "PUT") return new Response(JSON.stringify({ client_id: "jwt-1", profile_id: "ops" }), { status: 200, headers: { "Content-Type": "application/json" } });
-      if (path === "/admin/api/client-bindings/jwt-1" && init?.method === "DELETE") return new Response(JSON.stringify({ ok: true, unbound: true, client_id: "jwt-1" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (path === "/admin/api/client-bindings/jwt-1" && init?.method === "PUT") { clients[0].profile_id = "ops"; clients[0].binding_revision++; return new Response(JSON.stringify({ client_id: "jwt-1", profile_id: "ops" }), { status: 200, headers: { "Content-Type": "application/json" } }); }
+      if (path === "/admin/api/client-bindings/jwt-1" && init?.method === "DELETE") { clients[0].profile_id = null; clients[0].binding_revision++; return new Response(JSON.stringify({ ok: true, unbound: true, client_id: "jwt-1" }), { status: 200, headers: { "Content-Type": "application/json" } }); }
       if (path === "/admin/api/mcp/tokens/jwt-1/rotate" && init?.method === "POST") return new Response(JSON.stringify({ token_id: "jwt-2", access_token: "rotated-once", token_type: "Bearer" }), { status: 200, headers: { "Content-Type": "application/json" } });
       if (path === "/admin/api/clients/jwt-1" && init?.method === "DELETE") return new Response(JSON.stringify({ ok: true, revoked: true, token_id: "jwt-1" }), { status: 200, headers: { "Content-Type": "application/json" } });
       throw new Error(`Unexpected request: ${path} ${init?.method ?? "GET"}`);
@@ -915,7 +1080,7 @@ it("does not erase a new profile draft when the initial list arrives late", asyn
 it("selects the stable OAuth connection from a link and edits no refresh record", async () => {
   const id = "gptadmin-741d3194016e5b84199e3b12936e6aa9";
   window.history.replaceState(null, "", `#clients?connection=${id}`);
-  const registration = { id, client_id: id, token_kind: "oauth", role: "client", status: "registered", redirect_uris: ["https://chatgpt.com/connector_platform/oauth/callback"] };
+  const registration = { id, client_id: id, token_kind: "oauth", role: "client", status: "registered", binding_revision: 0, redirect_uris: ["https://chatgpt.com/connector_platform/oauth/callback"] };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/admin/api/clients") return new Response(JSON.stringify({ clients: [
@@ -924,6 +1089,8 @@ it("selects the stable OAuth connection from a link and edits no refresh record"
     if (path === "/admin/api/access-profiles") return new Response(JSON.stringify({ profiles: [] }), { status: 200 });
     if (path === `/admin/api/client-roles/${id}` && init?.method === "PUT") {
       expect(JSON.parse(String(init.body))).toEqual({ role: "admin" });
+      registration.role = "admin";
+      registration.binding_revision++;
       return new Response(JSON.stringify({ ok: true, id, role: "admin" }), { status: 200 });
     }
     throw new Error(`Unexpected request ${path}`);

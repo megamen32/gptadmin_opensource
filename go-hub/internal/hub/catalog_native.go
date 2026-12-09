@@ -4,6 +4,25 @@ import (
 	"net/http"
 )
 
+func retiredRootTool(name string) map[string]any {
+	switch name {
+	case "demo":
+		return map[string]any{"status": "failed", "error": "demo is retired; use discover for a harmless connection check"}
+	case "handover_start", "handover_status":
+		return map[string]any{"status": "failed", "error": name + " is retired; use the Node maintenance controller and node status instead"}
+	}
+	return nil
+}
+
+func nativeWriteTool(tool map[string]any) map[string]any {
+	security := []map[string]any{{"type": "oauth2", "scopes": []string{"gptadmin.read", "gptadmin.exec"}}}
+	tool["outputSchema"] = map[string]any{"type": "object", "additionalProperties": true}
+	tool["securitySchemes"] = security
+	tool["_meta"] = map[string]any{"securitySchemes": security}
+	tool["annotations"] = map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+	return tool
+}
+
 // The public tool catalog of GPTAdmin is deliberately short:
 //
 //	search: find the capability that is needed.
@@ -20,12 +39,12 @@ import (
 // able to read the result of a task it started.
 
 // publicCatalogNames is the routing set of the public catalog.
-var publicCatalogNames = []string{"discover", "search", "schema", "exec", "ro", "job", "expand"}
+var publicCatalogNames = []string{"discover", "search", "schema", "exec", "ro", "job", "expand", "secret_request", "file_share", "fleet_transfer"}
 
 // readOnlyCatalogNames is the routing set of a read-only caller. It carries the
 // read primitives, the task readers and the read-only code facade, and never
 // the write-capable exec facade.
-var readOnlyCatalogNames = []string{"ui", "discover", "search", "schema", "ro", "job", "expand"}
+var readOnlyCatalogNames = []string{"discover", "search", "schema", "ro", "job", "expand"}
 
 // nativeShortCatalogTools builds the short routing catalog. The code-mode and
 // search facades are published separately, because the Apps SDK catalog keeps
@@ -44,12 +63,17 @@ func nativeShortCatalogTools(r *http.Request, tools []map[string]any) []map[stri
 		byName[firstString(tool, "name")] = tool
 	}
 	extra := map[string]map[string]any{
-		"search": searchCatalogTool(),
-		"exec":   codeModeCatalogTool("exec"),
-		"ro":     codeModeCatalogTool("ro"),
+		"search":         searchCatalogTool(),
+		"exec":           codeModeCatalogTool("exec"),
+		"ro":             codeModeCatalogTool("ro"),
+		"file_share":     nativeWriteTool(fileShareToolDefinition()),
+		"fleet_transfer": nativeWriteTool(fleetTransferToolDefinition()),
 	}
 	selected := make([]map[string]any, 0, len(names))
 	for _, name := range names {
+		if authorizeFacadeCall(r, name, nil) != nil {
+			continue
+		}
 		if tool, ok := byName[name]; ok {
 			selected = append(selected, tool)
 			continue

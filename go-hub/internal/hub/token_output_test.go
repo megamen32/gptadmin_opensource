@@ -234,13 +234,13 @@ func TestTokenNativeCatalogStillRoutesAllCapabilities(t *testing.T) {
 	// The public catalog stays short and still routes every capability: find
 	// (search), read (ro), write (exec), inspect (schema, discover) and the
 	// two task readers (job, expand).
-	wantCompact := []string{"discover", "search", "schema", "exec", "ro", "job", "expand"}
+	wantCompact := []string{"discover", "search", "schema", "exec", "ro", "job", "expand", "secret_request", "file_share", "fleet_transfer"}
 	if got := nativeCatalogToolNames(compact); !reflect.DeepEqual(got, wantCompact) {
 		t.Fatalf("public catalog %v, want %v", got, wantCompact)
 	}
 	// The full Apps SDK catalog keeps every specialized tool. The direct
 	// execute facade is published to nobody.
-	wantFull := []string{"ui", "resource_receipt", "discover", "demo", "approve_pending_server", "settings_schema", "settings_get", "settings_set", "schema", "inspect", "fleetExec", "job", "expand", "secret_request", "secret_status"}
+	wantFull := wantCompact
 	if got := nativeCatalogToolNames(full); !reflect.DeepEqual(got, wantFull) {
 		t.Fatalf("full catalog %v, want %v", got, wantFull)
 	}

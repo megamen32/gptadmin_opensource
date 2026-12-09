@@ -84,7 +84,7 @@ func TestDynamicOAuthClientInventorySurvivesRestartAndBindsIssuedToken(t *testin
 
 	bindingPath := "/admin/api/client-bindings/" + url.PathEscape(registration.ClientID)
 	binding := oauthInventoryRequest(t, restarted, http.MethodPut, bindingPath, cfg.CtlToken, map[string]any{
-		"profile_id": "oauth-profile",
+		"profile_id": "oauth-profile", "profile_version": 1, "binding_revision": 0, "confirm": true,
 	})
 	if binding.Code != http.StatusOK {
 		t.Fatalf("client binding status=%d body=%s", binding.Code, binding.Body.String())

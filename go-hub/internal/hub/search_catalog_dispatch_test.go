@@ -105,7 +105,7 @@ func TestSearchBackgroundRejectsNewRestrictedBinding(t *testing.T) {
 	if profile.Code != 200 {
 		t.Fatalf("profile status=%d", profile.Code)
 	}
-	bound := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+token.ID, map[string]string{"profile_id": "restricted"}, nil)
+	bound := accessProfileTestRequest(t, s, http.MethodPut, "/admin/api/client-bindings/"+token.ID, map[string]any{"profile_id": "restricted", "profile_version": 1, "binding_revision": 0, "confirm": true}, nil)
 	if bound.Code != 200 {
 		t.Fatalf("bind status=%d", bound.Code)
 	}

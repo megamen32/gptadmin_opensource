@@ -127,16 +127,16 @@ func TestExecAliasesRootMCPAndOptInContentAcrossRuns(t *testing.T) {
 	path := filepath.Join(s.cfg.ConfigDir, "exec-content.sqlite")
 	first, status := codeModeRun(t, s, r, map[string]any{"code": `
 		const d=await mcp.discover('hub');
-		const schema=await mcp.schema('hub','demo');
-		const called=await call('hub','demo',{});
-		const found=await search('demo',{target:'hub'});
-		return {targets:d.servers.length, tool:schema.tool, status:called.status, hits:found.results.length};
+		const schema=await mcp.schema('hub','status');
+		const called=await call('hub','status',{});
+		const found=await search('status',{target:'hub'});
+		return {targets:d.servers.length, tool:schema.tool, ok:called.ok, hits:found.results.length};
 	`})
 	if status != http.StatusOK || firstString(first, "status") != "completed" {
 		t.Fatalf("root composition failed: %d %#v", status, first)
 	}
 	result := mapValue(first["result"])
-	if firstString(result, "tool") != "demo" || firstString(result, "status") != "ok" || intFromAny(result["hits"]) == 0 {
+	if firstString(result, "tool") != "status" || result["ok"] != true || intFromAny(result["hits"]) == 0 {
 		t.Fatalf("root MCP/facade aliases returned unexpected data: %#v", result)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -275,8 +275,8 @@ func TestCodeModeRetainedJSONSerializationSurvivesRepeatedHostCalls(t *testing.T
 		globalThis.JSON.stringify = () => "\\u0003";
 		const rows=[];
 		for(let i=0;i<24;i++) {
-			const result=await mcp.call('hub','demo',{iteration:i, locale:'Привет 🌍'});
-			rows.push({i,status:result.status,locale:'Привет 🌍'});
+			const result=await mcp.call('hub','status',{});
+			rows.push({i,status:result.ok,locale:'Привет 🌍'});
 		}
 		return {calls:rows.length,first:rows[0],last:rows[23]};
 	`})
@@ -285,7 +285,7 @@ func TestCodeModeRetainedJSONSerializationSurvivesRepeatedHostCalls(t *testing.T
 	}
 	result := mapValue(response["result"])
 	first, last := mapValue(result["first"]), mapValue(result["last"])
-	if intFromAny(result["calls"]) != 24 || firstString(first, "status") != "ok" || firstString(last, "status") != "ok" || firstString(last, "locale") != "Привет 🌍" {
+	if intFromAny(result["calls"]) != 24 || first["status"] != true || last["status"] != true || firstString(last, "locale") != "Привет 🌍" {
 		t.Fatalf("serialized host results were corrupted: %#v", result)
 	}
 }
@@ -648,7 +648,7 @@ func TestCodeModeIsolatesRuns(t *testing.T) {
 // reaches the caller.
 func TestCodeModeCallsHubToolThroughDispatch(t *testing.T) {
 	s, r := codeModeFixture(t)
-	response, status := s.callCodeModeTool(r, map[string]any{"code": "const res = await mcp.call('hub', 'demo', {});\nreturn { ok: res.status === 'ok', state: res.status };"})
+	response, status := s.callCodeModeTool(r, map[string]any{"code": "const res = await mcp.call('hub', 'status', {});\nreturn { ok: res.ok === true };"})
 	if status != http.StatusOK || response["status"] != "completed" {
 		t.Fatalf("nested hub call failed: status=%d body=%v", status, response)
 	}
@@ -664,16 +664,16 @@ func TestCodeModeCallsHubToolThroughDispatch(t *testing.T) {
 func TestCodeModeCallReturnsPromiseAndPromiseAllReturnsBothResults(t *testing.T) {
 	s, r := codeModeFixture(t)
 	response, status := codeModeRun(t, s, r, map[string]any{"code": `
-		const first = mcp.call('hub','demo',{});
+		const first = mcp.call('hub','status',{});
 		const second = mcp.call('hub','settings_schema',{});
 		const values = await Promise.all([first, second]);
-		return {first_has_catch: typeof first.catch === 'function', count: values.length, demo: values[0].status};
+		return {first_has_catch: typeof first.catch === 'function', count: values.length, ok: values[0].ok};
 	`})
 	if status != http.StatusOK || response["status"] != "completed" {
 		t.Fatalf("parallel nested calls failed: status=%d body=%v", status, response)
 	}
 	result := mapValue(response["result"])
-	if result["first_has_catch"] != true || intFromAny(result["count"]) != 2 || firstString(result, "demo") != "ok" {
+	if result["first_has_catch"] != true || intFromAny(result["count"]) != 2 || result["ok"] != true {
 		t.Fatalf("mcp.call did not return two Promise results: %#v", response)
 	}
 	if intFromAny(response["calls"]) != 2 {
@@ -773,7 +773,7 @@ func TestCodeModeRefusesCallsAfterFailure(t *testing.T) {
 	s, r := codeModeFixture(t)
 	response, status := codeModeRun(t, s, r, map[string]any{
 		"code": "try { await mcp.call('shell:missing', 'shell_exec', {cmd:'true'}); } catch (e) {}\n" +
-			"try { await mcp.call('hub','demo',{}); return 'second-call-allowed'; } catch (e) { return 'stopped'; }",
+			"try { await mcp.call('hub','status',{}); return 'second-call-allowed'; } catch (e) { return 'stopped'; }",
 	})
 	if status == http.StatusOK {
 		t.Fatalf("run continued past the first failure: %v", response)
@@ -803,14 +803,14 @@ func TestCodeModeBoundsIntermediatePayload(t *testing.T) {
 func TestCodeModeSchemaAdvertisesRefAndContract(t *testing.T) {
 	s, r := codeModeFixture(t)
 	response, status := codeModeRun(t, s, r, map[string]any{
-		"code": "const s = await mcp.schema('hub', 'handover_status');\n" +
+		"code": "const s = await mcp.schema('hub', 'status');\n" +
 			"return { hasTool: s.tool, hasRef: typeof s.ref, keys: Object.keys(s).sort() };",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("schema failed: %v", response)
 	}
 	result := mapValue(response["result"])
-	if firstString(result, "hasTool") != "handover_status" {
+	if firstString(result, "hasTool") != "status" {
 		t.Fatalf("schema did not return the requested tool: %v", response)
 	}
 	if result["hasRef"] != "string" && result["hasRef"] != "undefined" {
@@ -827,7 +827,7 @@ func TestCodeModeForwardsSchemaContractMetadata(t *testing.T) {
 	})
 	// A stale digest must block the nested call, proving the metadata arrives.
 	response, status := s.callCodeModeTool(r, map[string]any{
-		"code": "const res = mcp.call({ target: 'hub', tool: 'handover_status', schema_version: 'gptadmin.mcp-schema/v1', schema_digest_sha256: 'stale' });\n" +
+		"code": "const res = mcp.call({ target: 'hub', tool: 'status', schema_version: 'gptadmin.mcp-schema/v1', schema_digest_sha256: 'stale' });\n" +
 			"return { ok: res.ok, status: res.status };",
 	})
 	if status == http.StatusOK && response["status"] == "completed" {
@@ -860,7 +860,7 @@ func TestCodeModeReleasesBudgetOnCancel(t *testing.T) {
 func TestCodeModeFailurePreservesCompletedReceipts(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
-	response, status := codeModeRun(t, s, r, map[string]any{"code": "await mcp.call('hub','demo',{}); await mcp.call('shell:missing','shell_exec',{cmd:'true'});", "include_partial_results": true})
+	response, status := codeModeRun(t, s, r, map[string]any{"code": "await mcp.call('hub','status',{}); await mcp.call('shell:missing','shell_exec',{cmd:'true'});", "include_partial_results": true})
 	if status == http.StatusOK || response["status"] != "failed" {
 		t.Fatalf("failure was hidden: %d %#v", status, response)
 	}
@@ -869,7 +869,7 @@ func TestCodeModeFailurePreservesCompletedReceipts(t *testing.T) {
 	if !ok || len(completed) != 1 {
 		t.Fatalf("completed result was lost: %#v", failure)
 	}
-	if firstString(completed[0], "target") != "hub" || firstString(completed[0], "tool") != "demo" {
+	if firstString(completed[0], "target") != "hub" || firstString(completed[0], "tool") != "status" {
 		t.Fatalf("wrong receipt: %#v", completed)
 	}
 	if completed[0]["result"] == nil {
@@ -880,7 +880,7 @@ func TestCodeModeFailurePreservesCompletedReceipts(t *testing.T) {
 func TestCodeModeFailureKeepsPartialResultsPrivateByDefault(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
-	response, status := codeModeRun(t, s, r, map[string]any{"code": "await mcp.call('hub','demo',{}); await mcp.call('shell:missing','shell_exec',{cmd:'true'});"})
+	response, status := codeModeRun(t, s, r, map[string]any{"code": "await mcp.call('hub','status',{}); await mcp.call('shell:missing','shell_exec',{cmd:'true'});"})
 	if status == http.StatusOK {
 		t.Fatal("failure hidden")
 	}

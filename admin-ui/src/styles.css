@@ -262,6 +262,10 @@ dd { display: flex; align-items: center; gap: 7px; margin: 0; color: #344441; fo
 .workspace-fieldset { display: grid; gap: 14px; min-width: 0; margin: 0; border: 1px solid #ddd7ca; border-radius: 9px; padding: 16px; }
 .workspace-fieldset legend { padding: 0 7px; color: #8f552e; font-size: 11px; font-weight: 800; letter-spacing: .08em; }
 .workspace-fieldset .field-help { margin: -6px 0 0; }
+.profile-tool-source { border-top: 1px solid #ddd7ca; padding-top: 10px; }
+.profile-tool-offline { color: #777; }
+.profile-tool-row { display: flex; flex-wrap: wrap; gap: 12px; padding: 5px 0 5px 18px; }
+.profile-tool-row > span { min-width: 180px; }
 .workspace-ref { display: grid; gap: 13px; border-top: 1px solid #e7e1d5; padding-top: 14px; }
 .workspace-ref-heading { display: flex; justify-content: space-between; gap: 12px; color: #344441; font-size: 12px; }
 .workspace-grid { gap: 13px; }

@@ -570,31 +570,34 @@ type oauthCode struct {
 	State       string
 	FirstGrant  bool
 	Onboarding  *oauthOnboardingGrant
+	Reconnect   *oauthReconnectChoice
 }
 
 // managedMCPToken is safe to marshal as inventory. TokenValue is serialized
 // only by the private on-disk state envelope and the explicit owner read API.
 type managedMCPToken struct {
-	TokenValue      string   `json:"-"`
-	BootstrapDigest string   `json:"-"`
-	BootstrapLabel  string   `json:"bootstrap_label,omitempty"`
-	Role            string   `json:"role,omitempty"`
-	ID              string   `json:"id"`
-	ClientID        string   `json:"client_id"`
-	TokenDigest     string   `json:"token_digest,omitempty"`
-	TokenKind       string   `json:"token_kind,omitempty"`
-	Issuer          string   `json:"issuer,omitempty"`
-	Audience        string   `json:"audience,omitempty"`
-	Status          string   `json:"status,omitempty"`
-	RedirectURIs    []string `json:"redirect_uris,omitempty"`
-	Scope           string   `json:"scope"`
-	AccessMode      string   `json:"access_mode,omitempty"`
-	ProfileID       string   `json:"profile_id,omitempty"`
-	ProfileVersion  int64    `json:"profile_version,omitempty"`
-	IssuedAt        int64    `json:"issued_at"`
-	CreatedAt       int64    `json:"created_at,omitempty"`
-	ExpiresAt       int64    `json:"expires_at"`
-	RevokedAt       int64    `json:"revoked_at,omitempty"`
+	TokenValue          string   `json:"-"`
+	OAuthRedirectDigest string   `json:"-"`
+	BootstrapDigest     string   `json:"-"`
+	BootstrapLabel      string   `json:"bootstrap_label,omitempty"`
+	Role                string   `json:"role,omitempty"`
+	ID                  string   `json:"id"`
+	ClientID            string   `json:"client_id"`
+	TokenDigest         string   `json:"token_digest,omitempty"`
+	TokenKind           string   `json:"token_kind,omitempty"`
+	Issuer              string   `json:"issuer,omitempty"`
+	Audience            string   `json:"audience,omitempty"`
+	Status              string   `json:"status,omitempty"`
+	RedirectURIs        []string `json:"redirect_uris,omitempty"`
+	Scope               string   `json:"scope"`
+	AccessMode          string   `json:"access_mode,omitempty"`
+	ProfileID           string   `json:"profile_id,omitempty"`
+	ProfileVersion      int64    `json:"profile_version,omitempty"`
+	BindingRevision     uint64   `json:"binding_revision,omitempty"`
+	IssuedAt            int64    `json:"issued_at"`
+	CreatedAt           int64    `json:"created_at,omitempty"`
+	ExpiresAt           int64    `json:"expires_at"`
+	RevokedAt           int64    `json:"revoked_at,omitempty"`
 }
 
 type managedMCPTokenState struct {
@@ -724,6 +727,8 @@ type Server struct {
 	taskRuntimeStop               chan struct{}
 	idempotency                   map[string]*idempotencyEntry
 	oauthCodes                    map[string]oauthCode
+	oauthReconnectUsed            map[string]int64
+	oauthGrantMu                  sync.Mutex
 	managedMCP                    map[string]managedMCPToken
 	oauthClients                  map[string]oauthClientMetadata
 	accessProfiles                map[string]AccessProfile
@@ -5571,6 +5576,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 	}
+	if target == "hub" || target == "control:hub" {
+		if retired := retiredRootTool(toolName); retired != nil {
+			return retired, http.StatusBadRequest
+		}
+	}
 	if failure := s.requireInstructionContext(r, target, toolName); failure != nil {
 		return failure, http.StatusPreconditionRequired
 	}
@@ -6437,6 +6447,7 @@ func (s *Server) callHubTool(name string, args map[string]any) (map[string]any, 
 }
 
 func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[string]any) (map[string]any, int) {
+	if retired := retiredRootTool(name); retired != nil { return retired, http.StatusBadRequest }
 	r = requestWithInstructionContext(r, args)
 	if failure := s.requireFacadeInstructionContext(r, name, args); failure != nil {
 		return failure, http.StatusPreconditionRequired
@@ -6493,6 +6504,9 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		return s.fileShareForRequest(r, args)
 	}
 	if name == exposeToolName {
+		if !s.requestHasAdminRole(r) {
+			return map[string]any{"status": "failed", "error": "expose_service requires an administrator or owner"}, http.StatusForbidden
+		}
 		return s.exposeForRequest(r, args)
 	}
 	if name == fleetTransferToolName {
@@ -6921,7 +6935,6 @@ func hubTools() []map[string]any {
 		{"name": "discover", "description": "Find hosts and children by name/ref. Query password, secret or API key for secret_request. Setup help: control:hub control_catalog(section=deployment).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
 		searchToolDefinition(),
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
-		{"name": "demo", "description": "Run a safe read-only connection check; optional probe, iteration and locale metadata are ignored", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"probe": map[string]any{"type": "string"}, "iteration": map[string]any{"type": "integer"}, "locale": map[string]any{"type": "string"}}, "additionalProperties": false}},
 		{
 			"name":         "resource_receipt",
 			"description":  "Read one GPTAdmin MCP resource and return a metadata-only URI, MIME, byte-size, SHA-256, content-count receipt.",
@@ -6946,8 +6959,6 @@ func hubTools() []map[string]any {
 		{"name": "agent_policy_get", "description": "Read cleanup protection/retention policy for one agent", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"agent_id": map[string]any{"type": "string"}}, "required": []string{"agent_id"}, "additionalProperties": false}},
 		{"name": "agent_policy_set", "description": "Set cleanup protection/retention policy for one agent", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"agent_id": map[string]any{"type": "string"}, "protected": map[string]any{"type": "boolean"}, "never_delete": map[string]any{"type": "boolean"}, "retention_days": map[string]any{"type": "integer", "minimum": 0, "maximum": 3650}}, "required": []string{"agent_id"}, "additionalProperties": false}},
 		{"name": "agent_tombstones", "description": "List safe tombstones for auto/manually removed MCP agents", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
-		{"name": "handover_status", "description": "Read legacy local Hub handover state and current process executable/build/SHA. Returns read-only Node status/autoupdate status commands and separate HAOS promotion-controller inspection hints; does not run updates or coordinate HAOS.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
-		{"name": "handover_start", "description": "Schedule zero-downtime primary Hub restart through standby and drain", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "diagnose", "description": "Return one bounded self-diagnostic snapshot for Hub, standby, agents, jobs, settings and cleanup", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{
 			"name":         "ro",
@@ -8093,7 +8104,17 @@ func (s *Server) adminClients(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"clients": clients, "client_count": len(clients)})
+	inventory := make([]struct {
+		managedMCPToken
+		BindingRevision uint64 `json:"binding_revision"`
+	}, 0, len(clients))
+	for _, client := range clients {
+		inventory = append(inventory, struct {
+			managedMCPToken
+			BindingRevision uint64 `json:"binding_revision"`
+		}{client, client.BindingRevision})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clients": inventory, "client_count": len(inventory)})
 }
 
 func (s *Server) managedMCPClientsLocked() []managedMCPToken {
@@ -8976,13 +8997,25 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	if s.authenticatedAdminCookie(r) {
 		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(consentForm)) + `"><p class="muted">Signed in to GPTAdmin: confirm to connect.</p>`
 	}
-	summary, controls := s.oauthConsentAccess(r, consentForm, scope)
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">OAuth connects this client using a scoped access JWT. Credential values are not shown on this page.</p><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">Authorize</button></form></main></body></html>`
+	snapshot := s.snapshotOAuthConsent(q.Get("client_id"))
+	summary, controls := s.oauthConsentAccess(r, consentForm, scope, snapshot)
+	button := "Authorize"
+	if reconnect, label, edit := s.oauthReconnectPage(r, consentForm, scope, snapshot); label != "" {
+		controls, button = reconnect, label
+		if edit {
+			credentialField = reconnectHidden("consent", s.oauthConsentToken(consentForm))
+		}
+	}
+	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">OAuth connects this client using a scoped access JWT. Credential values are not shown on this page.</p><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">` + button + `</button></form></main></body></html>`
+	setOAuthConsentHeaders(w)
+	_, _ = w.Write([]byte(page))
+}
+
+func setOAuthConsentHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-	_, _ = w.Write([]byte(page))
 }
 
 // oauthConsentToken binds a cookie-session consent to one authorize request.
@@ -9033,13 +9066,29 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	if scope == "" {
 		scope = "gptadmin.read gptadmin.exec"
 	}
-	firstGrant, grant, err := s.oauthOnboardingConsent(r, sessionConsent, scope)
+	var firstGrant bool
+	var grant *oauthOnboardingGrant
+	var reconnect *oauthReconnectChoice
+	var err error
+	if r.Form.Has("reconnect_action") {
+		reconnect, err = s.oauthReconnectPost(w, r, scope, sessionConsent)
+		if err == nil && reconnect == nil {
+			return // The reviewed permissions are displayed before issuing a code.
+		}
+	} else {
+		firstGrant, grant, err = s.oauthOnboardingConsent(r, sessionConsent, scope)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
 		return
 	}
 	s.mu.Lock()
-	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant}
+	if reconnect != nil && !s.useOAuthReconnectChoiceLocked(reconnect) {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
+		return
+	}
+	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
 	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
@@ -9065,12 +9114,29 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grantType := strings.TrimSpace(r.Form.Get("grant_type"))
-	if grantType == "refresh_token" {
-		s.oauthRefreshToken(w, r)
+	if grantType != "" && grantType != "authorization_code" && grantType != "refresh_token" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
 		return
 	}
-	if grantType != "" && grantType != "authorization_code" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+	if path := s.managedMCPStatePath(); path != "" {
+		// Reauthorization and rotation share a lock across Hubs using the same
+		// state directory, including the consent check before replacing a grant.
+		if err := withAccessStateLock(path+".oauth-grant", func() error {
+			s.oauthTokenGrant(w, r, grantType)
+			return nil
+		}); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
+		}
+		return
+	}
+	s.oauthGrantMu.Lock()
+	defer s.oauthGrantMu.Unlock()
+	s.oauthTokenGrant(w, r, grantType)
+}
+
+func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantType string) {
+	if grantType == "refresh_token" {
+		s.oauthRefreshToken(w, r)
 		return
 	}
 	code := r.Form.Get("code")
@@ -9098,11 +9164,24 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 		return
 	}
-	if data.Onboarding != nil && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
+	if (data.Onboarding != nil || data.Reconnect != nil) && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
 		return
 	}
-	if err := s.completeOAuthOnboarding(data); err != nil {
+	complete := s.completeOAuthOnboarding
+	var replacement *oauthRefreshReplacement
+	exactRedirect := data.RedirectURI == r.Form.Get("redirect_uri") && pkceOK(r.Form.Get("code_verifier"), data.Challenge)
+	if data.Reconnect != nil {
+		var err error
+		replacement, err = s.prepareOAuthRefreshReplacement(data, resource)
+		if err != nil {
+			s.authAudit("oauth_reconnect_refresh_denied", r, map[string]any{"client_id": data.ClientID, "reason": "refresh authorization could not be selected"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "previous OAuth grants could not be safely replaced; no consent change applied"})
+			return
+		}
+		complete = s.completeOAuthReconnect
+	}
+	if err := complete(data); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
 		return
 	}
@@ -9111,13 +9190,24 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	refreshToken, refreshRecord, err := s.issueOAuthRefreshToken(data.ClientID, resource, data.Scope)
+	redirect := ""
+	if exactRedirect {
+		redirect = data.RedirectURI
+	}
+	refreshToken, refreshRecord, err := s.issueOAuthRefreshGrant(data.ClientID, resource, data.Scope, redirect, replacement)
 	if err != nil {
+		if errors.Is(err, errOAuthRefreshAmbiguous) || errors.Is(err, errAccessStateConflict) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
+	if replacement != nil && replacement.previous != "" {
+		s.addAuditLocked("oauth_reconnect_refresh_superseded", map[string]any{"client_id": data.ClientID, "resource": resource, "scope": data.Scope})
+	}
 	s.mu.Unlock()
 	s.authAudit("oauth_token_ok", r, map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource, "access_token": s.secretForAudit(token), "jwt_claims": decodeJWTClaimsUnverified(token), "form": s.formForAudit(r)})
 	writeJSON(w, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
@@ -9220,13 +9310,19 @@ func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string
 }
 
 func (s *Server) issueOAuthRefreshToken(clientID, resource, scope string) (string, managedMCPToken, error) {
+	return s.issueOAuthRefreshGrant(clientID, resource, scope, "", nil)
+}
+
+func (s *Server) issueOAuthRefreshGrant(clientID, resource, scope, redirect string, replacement *oauthRefreshReplacement) (string, managedMCPToken, error) {
 	token, record, err := newOAuthRefreshToken(clientID, resource, scope, s.now())
 	if err != nil {
 		return "", managedMCPToken{}, err
 	}
 	s.mu.Lock()
-	s.managedMCP[record.ID] = record
-	err = s.saveManagedMCPStateLocked()
+	if redirect != "" && slices.Contains(s.oauthClients[clientID].RedirectURIs, redirect) {
+		record.OAuthRedirectDigest = oauthRefreshRedirectDigest(redirect)
+	}
+	err = s.saveOAuthRefreshGrantLocked(record, replacement)
 	s.mu.Unlock()
 	if err != nil {
 		return "", managedMCPToken{}, err
@@ -9282,6 +9378,7 @@ func (s *Server) rotateOAuthRefreshToken(token string, oldRecord, newRecord mana
 		return false
 	}
 	stored.RevokedAt = now
+	newRecord.OAuthRedirectDigest = stored.OAuthRedirectDigest
 	s.managedMCP[stored.ID] = stored
 	s.managedMCP[newRecord.ID] = newRecord
 	if err := s.saveManagedMCPStateLocked(); err != nil {
@@ -10631,10 +10728,14 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	case "tools/list":
 		mounts, _ := s.appMountsForRequest(r, true)
-		result = mcpCacheableResult(map[string]any{"tools": rootMCPTools(r, mounts, fullDetailRequested(params["detail"]))}, 30000, "private")
+		result = mcpCacheableResult(map[string]any{"tools": s.rootMCPTools(r, mounts, fullDetailRequested(params["detail"]))}, 30000, "private")
 	case "tools/call":
 		name := firstString(params, "name")
 		args := mapValue(params["arguments"])
+		if retired := retiredRootTool(name); retired != nil {
+			result = mcpToolResult(retired)
+			break
+		}
 		if child, mounted := s.rootAppToolTarget(r, name); mounted {
 			// A mounted MCP App tool runs exactly as on its child endpoint.
 			result, rpcErr, _ = s.agentMCPJSONRPC(r, child, body)
@@ -11911,16 +12012,6 @@ func appsSDKTools() []map[string]any {
 			"_meta":           readMeta,
 		},
 		{
-			"name":            "demo",
-			"title":           "Safe connection check",
-			"description":     "Run a read-only connection check without shell execution, file access or credentials.",
-			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
-			"outputSchema":    map[string]any{"type": "object", "additionalProperties": true},
-			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
-			"securitySchemes": readSecurity,
-			"_meta":           readMeta,
-		},
-		{
 			"name":            "approve_pending_server",
 			"title":           "Approve ShellMCP device",
 			"description":     "Approve a device waiting for enrollment. server_id: exact shell:<name> from pending_approvals or pending. Only on the user's explicit request.",
@@ -12440,7 +12531,7 @@ func (s *Server) secretForAudit(v string) string {
 
 func isSensitiveField(k string) bool {
 	k = strings.ToLower(k)
-	return strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "code") || strings.Contains(k, "verifier")
+	return k == "consent" || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "code") || strings.Contains(k, "verifier")
 }
 
 func queryForAudit(raw string) string {

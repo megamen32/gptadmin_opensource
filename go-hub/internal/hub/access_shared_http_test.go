@@ -94,13 +94,13 @@ func TestSharedAccessTwoProcessesHTTP(t *testing.T) {
 	if status != 200 || value["access_token"] != token {
 		t.Fatalf("saved token unavailable after fresh process: %d", status)
 	}
-	if _, status = call(b, "fixture-owner", "PUT", "/admin/api/client-bindings/"+id, map[string]any{"profile_id": "http-policy"}); status != 200 {
+	if _, status = call(b, "fixture-owner", "PUT", "/admin/api/client-bindings/"+id, map[string]any{"profile_id": "http-policy", "profile_version": 1, "binding_revision": 0, "confirm": true}); status != 200 {
 		t.Fatal(status)
 	}
 	if _, status = call(a, token, "GET", "/admin/api/clients", nil); status != 403 {
 		t.Fatalf("other process ignored read-only profile: %d", status)
 	}
-	if _, status = call(a, "fixture-owner", "DELETE", "/admin/api/client-bindings/"+id, nil); status != 200 {
+	if _, status = call(a, "fixture-owner", "DELETE", "/admin/api/client-bindings/"+id, map[string]any{"binding_revision": 1, "confirm": true}); status != 200 {
 		t.Fatal(status)
 	}
 	if _, status = call(b, token, "GET", "/admin/api/clients", nil); status != 200 {

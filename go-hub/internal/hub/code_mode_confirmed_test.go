@@ -571,7 +571,7 @@ func TestLargeResultUsesRaisedStorageEnvelope(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	got, status := codeModeRun(t, s, r, map[string]any{
-		"code": "await mcp.call('hub','demo',{}); return 'y'.repeat(3000000);", "max_output_bytes": 4096,
+		"code": "await mcp.call('hub','status',{}); return 'y'.repeat(3000000);", "max_output_bytes": 4096,
 	})
 	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(mapValue(got["result"])["saved"]) {
 		t.Fatalf("large result was not stored: %d %#v", status, got)
@@ -672,7 +672,7 @@ func TestLargeResultFastPathBudget(t *testing.T) {
 	s, r := codeModeFixture(t)
 	defer s.Close()
 	got, status := codeModeRun(t, s, r, map[string]any{
-		"code":             "await mcp.call('hub','demo',{}); return 'y'.repeat(3000000);",
+		"code":             "await mcp.call('hub','status',{}); return 'y'.repeat(3000000);",
 		"max_output_bytes": 4096, "timeout_ms": 5000,
 	})
 	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(mapValue(got["result"])["saved"]) {

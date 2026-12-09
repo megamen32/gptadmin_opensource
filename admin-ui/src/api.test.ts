@@ -4,6 +4,7 @@ import {
   deleteClientBinding,
   getAccessProfile,
   getAccessProfiles,
+  getProfileToolCatalog,
   getLatestJobForServer,
   loadProxyRoute,
   saveProxyRoute,
@@ -62,6 +63,12 @@ function jsonResponse(value: unknown, headers: HeadersInit = {}): Response {
 afterEach(() => vi.restoreAllMocks());
 
 describe("admin API contracts", () => {
+  it("loads the owner tool catalog without inventing online tools", async () => {
+    const catalog = { sources: [{ target: "hub", name: "Hub", status: "online", cache_status: "built_in", tools: [{ name: "discover" }] }, { target: "mcp:shell:h:child", name: "Child", status: "offline", cache_status: "empty", tools: [] }], truncated: false, default_root_tools: ["hub/discover"], eligible_default_root_tools: ["hub/expose_service"] };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(jsonResponse(catalog));
+    expect(await getProfileToolCatalog()).toEqual(catalog);
+    expect(fetchMock).toHaveBeenCalledWith("/admin/api/access-profiles?tool_tree=1", expect.objectContaining({ credentials: "same-origin" }));
+  });
   it("lists and gets profiles with the expected envelope and ETag", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(jsonResponse({ profiles: [profile] }))
@@ -118,6 +125,27 @@ describe("admin API contracts", () => {
     const putBody = JSON.parse(String(fetchMock.mock.calls[1][1]?.body)) as Record<string, unknown>;
     expect(putBody.read_roots).toEqual([]);
     expect(putBody).not.toHaveProperty("write_roots");
+  });
+
+  it("round-trips legacy grant restrictions and an explicit empty root tool override", async () => {
+    const restrictions = { root_tools: [], tool_rules: [{ target: "hub", tool: "discover" }], target_identities: { hub: "host" }, approved_fleet: true, target_group: { id: "group" }, target_folders: { hub: ["/safe"] }, inspect_all_files: true };
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ ...profile, ...restrictions }, { ETag: '"2"' }))
+      .mockResolvedValueOnce(jsonResponse({ ...profile, ...restrictions }, { ETag: '"3"' }));
+    const loaded = await getAccessProfile("ops");
+    await putAccessProfile(loaded.value, loaded.etag);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject(restrictions);
+    expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ "If-Match": '"2"' });
+  });
+
+  it("distinguishes inherited root presentation from an empty override", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(jsonResponse({ ...profile, root_tools: null }, { ETag: '"2"' }))
+      .mockResolvedValueOnce(jsonResponse({ ...profile, root_tools: null }, { ETag: '"3"' }));
+    const loaded = await getAccessProfile("ops");
+    expect(loaded.value.root_tools).toBeNull();
+    await putAccessProfile(loaded.value, loaded.etag);
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body)).root_tools).toBeNull();
   });
 
   it("samples one exact shell node and validates the resource summary envelope", async () => {
@@ -254,14 +282,14 @@ describe("admin API contracts", () => {
       .mockResolvedValueOnce(jsonResponse({ ok: true, unbound: true, client_id: "jwt-1" }))
       .mockResolvedValueOnce(jsonResponse({ ok: true, revoked: true, token_id: "jwt-1" }));
 
-    await expect(putClientBinding("jwt-1", "ops")).resolves.toEqual({ client_id: "jwt-1", profile_id: "ops" });
-    await expect(deleteClientBinding("jwt-1")).resolves.toEqual({ ok: true, unbound: true, client_id: "jwt-1" });
+    await expect(putClientBinding("jwt-1", "ops", 7, 3)).resolves.toEqual({ client_id: "jwt-1", profile_id: "ops" });
+    await expect(deleteClientBinding("jwt-1", 4)).resolves.toEqual({ ok: true, unbound: true, client_id: "jwt-1" });
     await expect(deleteClient("jwt-1")).resolves.toEqual({ ok: true, revoked: true, token_id: "jwt-1" });
     expect(fetchMock).toHaveBeenNthCalledWith(1, "/admin/api/client-bindings/jwt-1", expect.objectContaining({
       method: "PUT",
-      body: JSON.stringify({ profile_id: "ops" }),
+      body: JSON.stringify({ profile_id: "ops", profile_version: 7, binding_revision: 3, confirm: true }),
     }));
-    expect(fetchMock).toHaveBeenNthCalledWith(2, "/admin/api/client-bindings/jwt-1", expect.objectContaining({ method: "DELETE" }));
+    expect(fetchMock).toHaveBeenNthCalledWith(2, "/admin/api/client-bindings/jwt-1", expect.objectContaining({ method: "DELETE", body: JSON.stringify({ binding_revision: 4, confirm: true }) }));
     expect(fetchMock).toHaveBeenNthCalledWith(3, "/admin/api/clients/jwt-1", expect.objectContaining({ method: "DELETE" }));
   });
 

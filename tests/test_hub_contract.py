@@ -313,13 +313,13 @@ def test_cli_issued_bearer_is_accepted_by_a_real_hub_process(hub_contract: HubPr
 
 
 def test_connection_manifest_drives_safe_first_mcp_action(hub_contract: HubProcess) -> None:
-    """A generic client can consume the manifest and call the safe demo tool."""
+    """A generic client can consume the manifest and make a safe discovery call."""
     status, manifest, _ = hub_contract.request("GET", "/connect.json", token=None)
     assert status == 200, manifest
     config = manifest["client_configs"]["custom"]
     first_action = config["first_action"]
     assert config["url"] == f"{hub_contract.base_url}/mcp"
-    assert first_action == {"method": "tools/call", "tool": "demo", "arguments": {}}
+    assert first_action == {"method": "tools/call", "tool": "discover", "arguments": {}}
     result = hub_contract.rpc(
         "/mcp",
         first_action["method"],
@@ -327,8 +327,7 @@ def test_connection_manifest_drives_safe_first_mcp_action(hub_contract: HubProce
         request_id=17,
     )
     structured = _structured_content(result)
-    assert structured["status"] == "ok"
-    assert structured["access_mode"] == "full"
+    assert any(server.get("server_id") == "hub" for server in structured["servers"])
 
 
 def test_hub_contract_relay_and_openapi(hub_contract: HubProcess) -> None:
@@ -374,7 +373,7 @@ def test_hub_contract_relay_and_openapi(hub_contract: HubProcess) -> None:
         "/mcp-relay/call",
         payload={
             "target": "hub",
-            "tool_name": "demo",
+            "tool_name": "status",
             "arguments": {},
         },
     )
@@ -386,7 +385,7 @@ def test_hub_contract_relay_and_openapi(hub_contract: HubProcess) -> None:
         "/mcp-relay/call",
         payload={
             "target": "hub",
-            "tool_name": "demo",
+            "tool_name": "status",
             "arguments": {},
             "schema_version": "legacy",
             "schema_digest_sha256": "0" * 64,
@@ -450,7 +449,7 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
     tools = tools_result.get("tools")
     assert isinstance(tools, list)
     names = {tool.get("name") for tool in tools if isinstance(tool, dict)}
-    assert names == {"discover", "schema", "search", "exec", "ro", "job", "expand"}
+    assert names == {"discover", "schema", "search", "exec", "ro", "job", "expand", "secret_request", "file_share", "fleet_transfer"}
     discover_schema = next(tool for tool in tools if tool.get("name") == "discover")
     assert discover_schema["inputSchema"]["properties"]["detail"]["enum"] == ["compact", "full"]
 
@@ -474,7 +473,7 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
     reused = _structured_content(hub_contract.rpc(
         "/mcp", "tools/call", {
             "name": "exec",
-            "arguments": {"code": 'return await mcp.call("hub", "demo", {});'},
+            "arguments": {"code": 'return await mcp.call("hub", "status", {});'},
         }, 30,
     ))
     assert reused.get("status") == "completed", reused
@@ -497,12 +496,12 @@ def test_hub_contract_global_mcp(hub_contract: HubProcess) -> None:
     selected = _structured_content(hub_contract.rpc(
         "/mcp", "tools/call", {
             "name": "schema",
-            "arguments": {"target": "hub", "tool": "demo", "detail": "full"},
+            "arguments": {"target": "hub", "tool": "status", "detail": "full"},
         }, 32,
     ))
     definitions = selected.get("response", {}).get("tools")
     assert isinstance(definitions, list) and len(definitions) == 1
-    assert definitions[0]["name"] == "demo"
+    assert definitions[0]["name"] == "status"
     assert isinstance(definitions[0]["inputSchema"], dict)
     assert selected.get("call_ref")
     assert "operation_id" not in selected
@@ -632,7 +631,7 @@ def test_hub_contract_webhook_route_job_and_callback_through_process(hub_contrac
     route = {
         "id": "process-hook",
         "token": "process-hook-token",
-        "action": {"kind": "mcp", "target": "hub", "tool": "demo", "arguments": {}},
+        "action": {"kind": "mcp", "target": "hub", "tool": "status", "arguments": {}},
         "callback": {"url": f"http://127.0.0.1:{callback_server.server_port}", "token": "callback-token"},
     }
     try:
@@ -642,7 +641,7 @@ def test_hub_contract_webhook_route_job_and_callback_through_process(hub_contrac
             "id": "process-hook",
             "kind": "mcp",
             "target": "hub",
-            "tool": "demo",
+            "tool": "status",
             "auth_mode": "token",
             "callback_configured": True,
             "action_count": 1,

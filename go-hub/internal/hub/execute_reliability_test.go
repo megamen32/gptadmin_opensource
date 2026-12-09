@@ -97,7 +97,7 @@ func TestExecuteExportStableWithLargeInventoryAndReconnect(t *testing.T) {
 		// The compat catalog mode is the default: it publishes the routing
 		// primitives, the working code mode and the published task reader.
 		// The modern mode publishes the code-mode catalog instead.
-		if !reflect.DeepEqual(names, []string{"discover", "search", "schema", "exec", "ro", "job", "expand"}) {
+		if !reflect.DeepEqual(names, []string{"discover", "search", "schema", "exec", "ro", "job", "expand", "secret_request", "file_share", "fleet_transfer"}) {
 			t.Fatalf("routing catalog changed: %v", names)
 		}
 		return tools
@@ -145,16 +145,16 @@ func TestExecuteExportStableWithLargeInventoryAndReconnect(t *testing.T) {
 				t.Fatal("compact discovery leaked inventory diagnostics")
 			}
 		}
-		schema := executeReliabilityCall(t, s, "schema", map[string]any{"target": "hub", "tool": "demo", "detail": "compact"})
+		schema := executeReliabilityCall(t, s, "schema", map[string]any{"target": "hub", "tool": "status", "detail": "compact"})
 		selected := mapValue(mapValue(schema["result"])["structuredContent"])
 		definitions := outputRows(mapValue(selected["response"])["tools"])
-		if len(definitions) != 1 || firstString(mapValue(definitions[0]), "name") != "demo" || mapValue(definitions[0])["inputSchema"] == nil || firstString(selected, "context") == "" {
+		if len(definitions) != 1 || firstString(mapValue(definitions[0]), "name") != "status" || mapValue(definitions[0])["inputSchema"] == nil || firstString(selected, "context") == "" {
 			t.Fatalf("exact compact shell schema not callable: %v", schema)
 		}
 		// Use a real safe Hub operation; never fake a child execution result.
-		execution := executeReliabilityCall(t, s, "exec", map[string]any{"code": "return await mcp.call('hub','demo',{});", "context": firstString(mapValue(mapValue(schema["result"])["structuredContent"]), "context")})
+		execution := executeReliabilityCall(t, s, "exec", map[string]any{"code": "return await mcp.call('hub','status',{});", "context": firstString(mapValue(mapValue(schema["result"])["structuredContent"]), "context")})
 		payload := mapValue(mapValue(execution["result"])["structuredContent"])
-		if execution["error"] != nil || firstString(mapValue(payload["result"]), "status") != "ok" {
+		if execution["error"] != nil || mapValue(payload["result"])["ok"] != true {
 			t.Fatalf("execute unusable after discovery/reconnect: %v", execution)
 		}
 	}

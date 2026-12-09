@@ -77,7 +77,7 @@ func TestConfiguredBearerPreservesDurableProfile(t *testing.T) {
 	if status != 200 {
 		t.Fatal("fixture profile creation failed")
 	}
-	_, status = accessToolTest(t, s, "fixture-owner", "access_clients", map[string]any{"action": "bind", "id": record.ID, "profile_id": "original-reader"})
+	_, status = accessToolTest(t, s, "fixture-owner", "access_clients", map[string]any{"action": "bind", "id": record.ID, "profile_id": "original-reader", "profile_version": 1, "binding_revision": 0, "confirm": true})
 	if status != 200 {
 		t.Fatal("fixture profile binding failed")
 	}

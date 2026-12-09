@@ -28,12 +28,43 @@ export type AccessProfile = {
   access_mode: AccessMode;
   allowed_targets: string[];
   allowed_tools: string[];
+  root_tools?: string[] | null;
+  tool_rules?: unknown;
+  target_identities?: unknown;
+  approved_fleet?: unknown;
+  target_group?: unknown;
+  target_folders?: unknown;
+  inspect_all_files?: unknown;
   read_roots?: string[];
   write_roots?: string[];
   external_workspace_refs: ExternalWorkspaceRef[];
   version: number;
   updated_at: string | null;
 };
+
+export type ProfileToolCatalog = {
+  sources: { target: string; name: string; status: string; cache_status: string; tools: { name: string }[] }[];
+  truncated: boolean;
+  default_root_tools: string[];
+  eligible_default_root_tools: string[];
+};
+
+export async function getProfileToolCatalog(): Promise<ProfileToolCatalog> {
+  const response = await request(`${accessProfilesEndpoint}?tool_tree=1`);
+  const body = asRecord(await responseJSON(response), "Некорректный каталог инструментов.");
+  if (!Array.isArray(body.sources) || typeof body.truncated !== "boolean") throw new ApiError(502, "Некорректный каталог инструментов.");
+  const sources = body.sources.map((entry) => {
+    const source = asRecord(entry, "Некорректный источник инструментов.");
+    if (typeof source.target !== "string" || typeof source.name !== "string" || typeof source.status !== "string" || typeof source.cache_status !== "string" || !Array.isArray(source.tools)) throw new ApiError(502, "Некорректный источник инструментов.");
+    const tools = source.tools.map((entry: unknown) => {
+      const tool = asRecord(entry, "Некорректный инструмент.");
+      if (typeof tool.name !== "string") throw new ApiError(502, "Некорректный инструмент.");
+      return { name: tool.name };
+    });
+    return { target: source.target, name: source.name, status: source.status, cache_status: source.cache_status, tools };
+  });
+  return { sources, truncated: body.truncated, default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
+}
 
 export type ResourceState = "available" | "partial" | "unavailable";
 
@@ -132,6 +163,7 @@ export type ProxyRouteScreenProps = {
 
 export type ClientInventoryItem = {
   role?: string;
+  binding_revision?: number;
   id: string;
   client_id: string;
   token_kind: string;
@@ -475,6 +507,8 @@ function parseAccessProfile(body: unknown): AccessProfile {
     approval_mode: typeof value.approval_mode === "string" ? value.approval_mode : value.access_mode === "readonly" ? "read_only" : "bounded_autonomous",
     allowed_targets: parseStringList(value.allowed_targets, "allowed_targets"),
     allowed_tools: parseStringList(value.allowed_tools, "allowed_tools"),
+    ...(value.root_tools === undefined ? {} : { root_tools: value.root_tools === null ? null : parseStringList(value.root_tools, "root_tools") }),
+    ...Object.fromEntries(["tool_rules", "target_identities", "approved_fleet", "target_group", "target_folders", "inspect_all_files"].filter((key) => value[key] !== undefined).map((key) => [key, value[key]])),
     ...(value.read_roots === undefined ? {} : { read_roots: parseOptionalStringList(value.read_roots, "read_roots")! }),
     ...(value.write_roots === undefined ? {} : { write_roots: parseOptionalStringList(value.write_roots, "write_roots")! }),
     external_workspace_refs: parseExternalWorkspaceRefs(value.workspace_refs ?? value.external_workspace_refs),
@@ -526,12 +560,16 @@ function parseClient(body: unknown): ClientInventoryItem {
     return item;
   };
   const revokedAt = numeric("revoked_at");
+  if (value.binding_revision !== undefined && (typeof value.binding_revision !== "number" || !Number.isSafeInteger(value.binding_revision) || value.binding_revision < 0)) {
+    throw new ApiError(502, "Сервер вернул некорректную версию привязки.");
+  }
   const status = value.status === undefined
     ? !(revokedAt && revokedAt > 0) ? tokenKind === "oauth" ? "registered" : tokenKind === "legacy_ctl" ? "legacy" : "active" : "revoked"
     : value.status;
   if (typeof status !== "string") throw new ApiError(502, "Сервер вернул некорректный статус клиента.");
   return {
     ...(typeof value.role === "string" ? { role: value.role } : {}),
+    ...(value.binding_revision === undefined ? {} : { binding_revision: numeric("binding_revision") ?? undefined }),
     id: value.id,
     client_id: value.client_id,
     token_kind: tokenKind,
@@ -718,6 +756,8 @@ export async function putAccessProfile(profile: AccessProfile, etag: string): Pr
       access_mode: profile.access_mode,
       allowed_targets: profile.allowed_targets,
       allowed_tools: profile.allowed_tools,
+      ...(profile.root_tools === undefined ? {} : { root_tools: profile.root_tools }),
+      ...Object.fromEntries(["tool_rules", "target_identities", "approved_fleet", "target_group", "target_folders", "inspect_all_files"].filter((key) => profile[key as keyof AccessProfile] !== undefined).map((key) => [key, profile[key as keyof AccessProfile]])),
       ...(profile.read_roots === undefined ? {} : { read_roots: profile.read_roots }),
       ...(profile.write_roots === undefined ? {} : { write_roots: profile.write_roots }),
       workspace_refs: profile.external_workspace_refs.filter((ref) => ref.machine_id.trim() || ref.workspace_path.trim() || ref.shell_target.trim()),
@@ -733,17 +773,17 @@ export async function getClients(): Promise<ClientInventoryItem[]> {
   return parseClientEnvelope(await responseJSON(response));
 }
 
-export async function putClientBinding(id: string, profileId: string): Promise<BindingResponse> {
+export async function putClientBinding(id: string, profileId: string, profileVersion: number, bindingRevision: number): Promise<BindingResponse> {
   const response = await request(`/admin/api/client-bindings/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ profile_id: profileId }),
+    body: JSON.stringify({ profile_id: profileId, profile_version: profileVersion, binding_revision: bindingRevision, confirm: true }),
   });
   return parseBinding(await responseJSON(response));
 }
 
-export async function deleteClientBinding(id: string): Promise<ClientMutationResponse> {
-  const response = await request(`/admin/api/client-bindings/${encodeURIComponent(id)}`, { method: "DELETE" });
+export async function deleteClientBinding(id: string, bindingRevision: number): Promise<ClientMutationResponse> {
+  const response = await request(`/admin/api/client-bindings/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ binding_revision: bindingRevision, confirm: true }) });
   return parseClientMutation(await responseJSON(response));
 }
 

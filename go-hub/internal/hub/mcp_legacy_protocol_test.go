@@ -44,7 +44,7 @@ func TestMCPLegacyProtocolNegotiation(t *testing.T) {
 }
 
 // Fast unit: negotiated legacy requests must remain usable without modern
-// routing headers; success requires the real Hub read-only demo handler.
+// routing headers; success requires the real Hub discovery handler.
 func TestMCPLegacyProtocolToolJourney(t *testing.T) {
 	s := New(Config{CtlToken: "fixture-owner"})
 	defer s.Close()
@@ -57,7 +57,7 @@ func TestMCPLegacyProtocolToolJourney(t *testing.T) {
 					body["id"] = 456
 				}
 				if method == "tools/call" {
-					params["name"], params["arguments"] = "demo", map[string]any{}
+					params["name"], params["arguments"] = "discover", map[string]any{}
 				}
 				encoded, _ := json.Marshal(body)
 				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(encoded))

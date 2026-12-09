@@ -35,7 +35,7 @@ func TestOTLPExporterCorrelatesAuditWithoutSensitiveFields(t *testing.T) {
 	defer collector.Close()
 
 	s := New(Config{CtlToken: "ctl", TelemetryOTLPEndpoint: collector.URL + "/v1/logs", DefaultTimeout: time.Second, PollMaxTimeout: time.Second})
-	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"demo","arguments":{}}}`))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"discover","arguments":{}}}`))
 	req.Header.Set("Authorization", "Bearer ctl")
 	req.Header.Set("X-Request-ID", "trace-otlp-123")
 	w := httptest.NewRecorder()
@@ -57,7 +57,7 @@ func TestOTLPExporterCorrelatesAuditWithoutSensitiveFields(t *testing.T) {
 			}
 			body := string(encoded)
 			if strings.Contains(body, "tool_policy_decision") {
-				for _, marker := range []string{"trace-otlp-123", "demo", "tool_policy_decision"} {
+				for _, marker := range []string{"trace-otlp-123", "discover", "tool_policy_decision"} {
 					if !strings.Contains(body, marker) {
 						t.Fatalf("OTLP payload missing %q: %s", marker, body)
 					}

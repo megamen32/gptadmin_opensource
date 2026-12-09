@@ -91,7 +91,7 @@ func TestSharedAccessBindingAndProfileEditAreImmediate(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("profile status=%d", status)
 	}
-	_, status = accessToolTest(t, b, "fixture-owner", "access_clients", map[string]any{"action": "bind", "id": record.ID, "profile_id": "policy"})
+	_, status = accessToolTest(t, b, "fixture-owner", "access_clients", map[string]any{"action": "bind", "id": record.ID, "profile_id": "policy", "profile_version": 1, "binding_revision": 0, "confirm": true})
 	if status != 200 {
 		t.Fatalf("bind status=%d", status)
 	}

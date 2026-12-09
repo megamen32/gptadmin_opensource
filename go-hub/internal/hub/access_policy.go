@@ -141,8 +141,16 @@ func profileAllowsTool(r *http.Request, toolName string) bool {
 	return containsString(profile.AllowedTools, toolName) || containsString(profile.AllowedTools, "*")
 }
 
+func profileAllowsTargetTool(r *http.Request, target, toolName string) bool {
+	if profileAllowsTool(r, toolName) {
+		return true
+	}
+	profile, bound := AccessProfileFromRequest(r)
+	return bound && target != "" && toolName != "" && !strings.Contains(target, "/") && !strings.Contains(toolName, "/") && (containsString(profile.AllowedTools, target+"/"+toolName) || containsString(profile.AllowedTools, target+"/*"))
+}
+
 func authorizeToolCall(r *http.Request, target, toolName string) error {
-	if !profileAllowsTarget(r, target) || !profileAllowsTool(r, toolName) {
+	if !profileAllowsTarget(r, target) || !profileAllowsTargetTool(r, target, toolName) {
 		return errors.New("access profile denies this target or tool")
 	}
 	if target == "hub" && toolName == webhookJobGetTool {
@@ -668,7 +676,7 @@ func authorizeFacadeCall(r *http.Request, name string, args map[string]any) erro
 			return errors.New("filesystem-scoped profiles cannot manage webhook routes")
 		}
 	}
-	if !profileAllowsTool(r, name) {
+	if !profileAllowsTargetTool(r, "hub", name) {
 		return errors.New("access profile denies this facade")
 	}
 	if requestAccessMode(r) != accessModeReadonly {
@@ -698,7 +706,7 @@ func authorizeFacadeCall(r *http.Request, name string, args map[string]any) erro
 	case "exec":
 		return authorizeToolCall(r, "hub", codeModeTool)
 	case "ro":
-		if !profileAllowsTool(r, "ro") {
+		if !profileAllowsTargetTool(r, "hub", "ro") {
 			return errors.New("access profile denies this facade")
 		}
 		return nil
@@ -715,7 +723,7 @@ func authorizeFacadeCall(r *http.Request, name string, args map[string]any) erro
 func authorizeExecuteFacade(r *http.Request, args map[string]any) error {
 	allowed := false
 	for _, alias := range []string{"execute", "call_mcp_tool", "callMcpTool"} {
-		if profileAllowsTool(r, alias) {
+		if profileAllowsTargetTool(r, "hub", alias) {
 			allowed = true
 			break
 		}
@@ -746,7 +754,7 @@ func appsSDKToolsForRequest(r *http.Request) []map[string]any {
 	filtered := make([]map[string]any, 0, len(tools))
 	for _, tool := range tools {
 		name := firstString(tool, "name")
-		allowed := profileAllowsTool(r, name)
+		allowed := profileAllowsTargetTool(r, "hub", name)
 		if !bound {
 			allowed = authorizeFacadeCall(r, name, nil) == nil
 		}

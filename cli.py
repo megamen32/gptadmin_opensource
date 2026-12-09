@@ -6498,15 +6498,14 @@ def _candidate_mcp_content(result) -> dict:
     return payload
 
 
-def _require_candidate_demo(result) -> None:
+def _require_candidate_status(result) -> None:
     if not isinstance(result, dict) or result.get('error') or result.get('executed') is False:
-        raise RuntimeError('candidate gate: demo execution failed')
+        raise RuntimeError('candidate gate: status execution failed')
     # The Actions/legacy path returns `response`; native code-mode `exec`
     # wraps the mcp.call value under `result` alongside logs and call counts.
-    demo = result.get('response', result.get('result', result))
-    if (not isinstance(demo, dict) or demo.get('status') != 'ok'
-            or 'read_only_demo' not in demo.get('capabilities', [])):
-        raise RuntimeError('candidate gate: safe demo result is missing')
+    status = result.get('response', result.get('result', result))
+    if not isinstance(status, dict) or status.get('ok') is not True:
+        raise RuntimeError('candidate gate: safe status result is missing')
 
 
 def _candidate_tools(payload) -> list[dict]:
@@ -6672,25 +6671,25 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                        for server in _candidate_servers(mcp_discovered)):
                 raise RuntimeError('candidate gate: MCP discover omitted the hub target')
             mcp_searched = _candidate_mcp_content(_candidate_mcp_rpc(
-                local_base, 'tools/call', {'name': 'search', 'arguments': {'query': 'demo'}},
+                local_base, 'tools/call', {'name': 'search', 'arguments': {'query': 'status'}},
                 token=token, host=client_host, request_id=4,
             ))
             if mcp_searched.get('status') == 'failed':
                 raise RuntimeError('candidate gate: MCP search failed after instruction delivery')
             mcp_schema = _candidate_mcp_content(_candidate_mcp_rpc(
                 local_base, 'tools/call', {'name': 'schema', 'arguments': {
-                    'target': 'hub', 'tool': 'demo', 'detail': 'full',
+                    'target': 'hub', 'tool': 'status', 'detail': 'full',
                 }}, token=token, host=client_host, request_id=5,
             ))
             definitions = _candidate_tools(mcp_schema)
-            if len(definitions) != 1 or definitions[0].get('name') != 'demo':
-                raise RuntimeError('candidate gate: exact MCP demo schema is missing')
+            if len(definitions) != 1 or definitions[0].get('name') != 'status':
+                raise RuntimeError('candidate gate: exact MCP status schema is missing')
             mcp_called = _candidate_mcp_rpc(
                 local_base, 'tools/call', {'name': 'exec', 'arguments': {
-                    'code': "return await mcp.call('hub','demo',{});",
+                    'code': "return await mcp.call('hub','status',{});",
                 }}, token=token, host=client_host, request_id=6,
             )
-            _require_candidate_demo(_candidate_mcp_content(mcp_called))
+            _require_candidate_status(_candidate_mcp_content(mcp_called))
 
             # Custom GPT Actions contract, discovered from the candidate's own
             # OpenAPI artifact rather than hard-coded relay paths.
@@ -6712,20 +6711,20 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
             smethod, spath = ops['schema']
             schema_payload = _candidate_http(
                 local_base, smethod, spath, host=client_host, token=token,
-                payload={'target': selected_target, 'tool': 'demo', 'detail': 'full'}, timeout=8.0,
+                payload={'target': selected_target, 'tool': 'status', 'detail': 'full'}, timeout=8.0,
             )
             tools = _candidate_tools(schema_payload)
-            demo = next((item for item in tools if str(item.get('name') or '') == 'demo'), None)
-            if demo is None or len(tools) != 1:
-                raise RuntimeError('candidate gate: hub schema does not expose the safe demo tool')
-            input_schema = demo.get('inputSchema') if isinstance(demo.get('inputSchema'), dict) else {}
+            status_tool = next((item for item in tools if str(item.get('name') or '') == 'status'), None)
+            if status_tool is None or len(tools) != 1:
+                raise RuntimeError('candidate gate: hub schema does not expose the safe status tool')
+            input_schema = status_tool.get('inputSchema') if isinstance(status_tool.get('inputSchema'), dict) else {}
             if input_schema.get('required'):
-                raise RuntimeError('candidate gate: safe demo unexpectedly requires arguments')
+                raise RuntimeError('candidate gate: safe status unexpectedly requires arguments')
 
             emethod, epath = ops['execute']
             result = _candidate_http(
                 local_base, emethod, epath, host=client_host, token=token,
-                payload={'target': selected_target, 'tool_name': 'demo', 'arguments': {}},
+                payload={'target': selected_target, 'tool_name': 'status', 'arguments': {}},
                 timeout=12.0,
             )
             job_id = str(result.get('job_id') or '') if isinstance(result, dict) else ''
@@ -6747,7 +6746,7 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                 status = str(result.get('status') or '')
                 if status and status not in {'completed', 'success'}:
                     raise RuntimeError(f'candidate gate: execute returned status {status}')
-            _require_candidate_demo(result)
+            _require_candidate_status(result)
             return {'status': 'passed', 'client_origin': client_origin, 'target': selected_target, 'custom_gpt': 'passed', 'mcp': 'passed'}
         finally:
             if process.poll() is None:

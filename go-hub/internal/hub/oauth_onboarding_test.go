@@ -83,6 +83,83 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	if page := request(http.MethodGet, path, "", "", owner); !strings.Contains(page.Body.String(), "На каких машинах") {
 		t.Fatal("failed PKCE consumed onboarding")
 	}
+	authorized = request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)
+	callback, err = url.Parse(authorized.Header().Get("Location"))
+	if err != nil || authorized.Code != http.StatusFound {
+		t.Fatal("second authorization failed", authorized.Code, err)
+	}
+	form.Set("code", callback.Query().Get("code"))
+	form.Set("code_verifier", verifier)
+	initial := request(http.MethodPost, "/oauth/token", form.Encode(), "", nil)
+	var initialToken struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if initial.Code != http.StatusOK || json.Unmarshal(initial.Body.Bytes(), &initialToken) != nil || initialToken.RefreshToken == "" {
+		t.Fatal("token exchange failed", initial.Code)
+	}
+	page = request(http.MethodGet, path, "", "", owner)
+	if !strings.Contains(page.Body.String(), "Изменить доступ") || !strings.Contains(page.Body.String(), "Оставить текущий доступ") {
+		t.Fatal("existing connection lacks explicit reconnect choices")
+	}
+	editPath := path + "&gptadmin_edit=1"
+	if anonymous := request(http.MethodGet, editPath, "", "", nil); strings.Contains(anonymous.Body.String(), `name="reconnect_action" value="review"`) {
+		t.Fatal("anonymous browser can obtain an edit token")
+	}
+	edit := request(http.MethodGet, editPath, "", "", owner)
+	reconnectToken := regexp.MustCompile(`name="reconnect_token" value="([^"]+)"`)
+	match = reconnectToken.FindStringSubmatch(edit.Body.String())
+	if len(match) != 2 {
+		t.Fatal("owner edit token missing")
+	}
+	form.Del("manage_connections")
+	form.Del("code")
+	form.Del("code_verifier")
+	form.Set("reconnect_action", "review")
+	form.Set("reconnect_token", match[1])
+	if denied := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, nil); denied.Code != http.StatusForbidden {
+		t.Fatal("ordinary browser reviewed a change", denied.Code)
+	}
+	review := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)
+	match = reconnectToken.FindStringSubmatch(review.Body.String())
+	if review.Code != 200 || len(match) != 2 || !strings.Contains(review.Body.String(), "Проверьте новый доступ") {
+		t.Fatal("review missing", review.Code)
+	}
+	form.Set("reconnect_token", match[1])
+	form.Set("reconnect_action", "confirm")
+	if denied := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner); denied.Code != http.StatusForbidden {
+		t.Fatal("confirmed without fresh owner password", denied.Code)
+	}
+	form.Set("password", "pw")
+	form.Set("role", "owner") // The browser cannot provide its own administrative role.
+	approved := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)
+	if approved.Code != http.StatusFound {
+		t.Fatal("owner change not confirmed", approved.Code)
+	}
+	if replay := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner); replay.Code != http.StatusForbidden {
+		t.Fatal("confirmation replayed before exchange", replay.Code)
+	}
+	callback, err = url.Parse(approved.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	form.Set("code", callback.Query().Get("code"))
+	form.Set("code_verifier", verifier)
+	if token := request(http.MethodPost, "/oauth/token", form.Encode(), "", nil); token.Code != http.StatusOK {
+		t.Fatal("reconnect token exchange failed", token.Code, token.Body.String())
+	}
+	s.mu.Lock()
+	role := s.oauthClients[form.Get("client_id")].Role
+	s.mu.Unlock()
+	if role != "client" {
+		t.Fatal("a reconnect edit must leave an ordinary scoped client")
+	}
+	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {form.Get("client_id")}, "refresh_token": {initialToken.RefreshToken}, "resource": {origin}}
+	if old := request(http.MethodPost, "/oauth/token", refresh.Encode(), "", nil); old.Code != http.StatusBadRequest {
+		t.Fatal("superseded refresh credential remained valid", old.Code)
+	}
+	if replay := request(http.MethodPost, "/oauth/token", form.Encode(), "", nil); replay.Code != http.StatusBadRequest {
+		t.Fatal("reconnect code replayed", replay.Code)
+	}
 }
 
 func TestOAuthOnboardingUsesOnlyEachMachinesFolders(t *testing.T) {
@@ -149,6 +226,94 @@ func TestOAuthOnboardingUsesOnlyEachMachinesFolders(t *testing.T) {
 	r.PostForm.Set("future_machines_ack", "on")
 	if grant, err := s.oauthOnboardingProfile(r, "gptadmin.read"); err != nil || !grant.Profile.ApprovedFleet {
 		t.Fatalf("explicit all-files fleet was refused: %v", err)
+	}
+}
+
+func TestOAuthReconnectRejectsConcurrentCeilingChanges(t *testing.T) {
+	const clientID, redirect = "test-client", "https://app.example/callback"
+	for _, change := range []string{"revoked", "role", "current profile", "reviewed profile"} {
+		t.Run(change, func(t *testing.T) {
+			s := New(Config{ConfigDir: t.TempDir(), OAuthClientSecret: "fixture"})
+			current := AccessProfile{ID: "current", Name: "Current", Version: 1, AccessMode: accessModeFull}
+			reviewed := AccessProfile{ID: "reviewed", Name: "Reviewed", Version: 1, AccessMode: accessModeReadonly}
+			_, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+				profiles[current.ID], profiles[reviewed.ID] = current, reviewed
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := oauthClientMetadata{CreatedAt: 1, ProfileID: current.ID, Role: "client", RedirectURIs: []string{redirect}}
+			s.mu.Lock()
+			s.oauthClients[clientID] = client
+			err = s.saveOAuthClientsStateLocked()
+			s.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			profiles, err := s.accessProfilesSnapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			choice := &oauthReconnectChoice{Before: oauthReconnectBefore(client, profiles), Expires: time.Now().Add(time.Minute).Unix(), Existing: true,
+				Grant: &oauthOnboardingGrant{Profile: profiles[reviewed.ID]}}
+			if change == "revoked" || change == "role" {
+				if change == "role" {
+					client.Role = "admin"
+				} else {
+					client.Revoked = true
+				}
+				s.mu.Lock()
+				s.oauthClients[clientID] = client
+				err = s.saveOAuthClientsStateLocked()
+				s.mu.Unlock()
+			} else {
+				id := current.ID
+				if change == "reviewed profile" {
+					id = reviewed.ID
+				}
+				_, err = s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+					p := profiles[id]
+					p.Version++
+					profiles[id] = p
+					return nil
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := oauthCode{ClientID: clientID, RedirectURI: redirect, Reconnect: choice}
+			if err := s.completeOAuthReconnect(code); err != errOAuthReconnectChanged {
+				t.Fatalf("stale choice was not rejected: %v", err)
+			}
+			if got := s.oauthClients[clientID]; got.ProfileID != current.ID || got.ConsentRevision != "" || got.Role != client.Role || got.Revoked != client.Revoked {
+				t.Fatal("stale consent changed active client")
+			}
+		})
+	}
+}
+
+func TestOAuthReconnectKeepPreservesStoredRole(t *testing.T) {
+	const clientID, redirect = "test-client", "https://app.example/callback"
+	for _, role := range []string{"", "client", "admin", "owner"} {
+		t.Run("role="+role, func(t *testing.T) {
+			s := New(Config{OAuthClientSecret: "fixture"})
+			before := oauthClientMetadata{CreatedAt: 1, Role: role, RedirectURIs: []string{redirect}}
+			s.mu.Lock()
+			s.oauthClients[clientID] = before
+			s.mu.Unlock()
+			choice := &oauthReconnectChoice{Before: oauthReconnectBefore(before, nil), Expires: time.Now().Add(time.Minute).Unix()}
+			code := oauthCode{ClientID: clientID, RedirectURI: redirect, Reconnect: choice}
+			if err := s.completeOAuthReconnect(code); err != nil {
+				t.Fatal(err)
+			}
+			s.mu.Lock()
+			after := s.oauthClients[clientID]
+			s.mu.Unlock()
+			if oauthReconnectBefore(after, nil) != choice.Before {
+				t.Fatal("keep reconnect modified stored permissions or identity")
+			}
+		})
 	}
 }
 
