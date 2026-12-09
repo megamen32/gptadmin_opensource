@@ -46,13 +46,14 @@ func restoreRegistryEnrollments(path string, committed persistentRegistryState) 
 	for id, enrollment := range committed.Agents {
 		previous, present := local.Agents[id]
 		matches := present && previous.Kind == enrollment.Kind
-		for _, field := range enrollmentIdentityFields {
+		for _, field := range []string{"server_id", "public_key", "fingerprint"} {
 			matches = matches && firstString(previous.Meta, field) == firstString(enrollment.Meta, field)
 		}
 		if matches {
 			meta := cloneMap(previous.Meta)
 			delete(meta, "approved")
 			delete(meta, "self_enrolled")
+			delete(meta, shellTokenHashMetaKey)
 			delete(meta, "local_executor")
 			for key, value := range enrollment.Meta {
 				meta[key] = value

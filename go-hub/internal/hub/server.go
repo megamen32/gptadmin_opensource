@@ -654,6 +654,7 @@ type Server struct {
 	shellQueues                   map[string][]string
 	localExecutors                map[string]map[string]string
 	localExecutorTokens           map[string]string
+	shellExecutorRebinds          map[string]shellExecutorRebind
 	nodePeers                     map[string]nodePeerRoute
 	nodePeersErr                  error
 	remoteJobOwners               map[string]remoteJobOwner
@@ -2521,6 +2522,10 @@ func (s *Server) requireShell(next http.HandlerFunc) http.HandlerFunc {
 			name, _ := url.PathUnescape(parts[0])
 			name = canonicalShellQueueName(name)
 			target := "shell:" + name
+			if r.Method == http.MethodGet && len(parts) == 1 && parts[0] == name && s.handleShellExecutorRebindLocked(w, r, target) {
+				s.mu.Unlock()
+				return
+			}
 			if s.remoteMemberExecutorLocked(target) {
 				// A member poll comes through its enrolled queue or an attested voter.
 				expected = ""
@@ -4110,6 +4115,10 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	deadline := time.Now().Add(timeout)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.executorOwnsQueueCredentialLocked(r, name) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
+		return
+	}
 	if q := r.URL.Query(); q.Has("identity_reply") {
 		writeJSON(w, http.StatusOK, map[string]any{"identity_accepted": s.acceptShellIdentityReplyLocked(r, "shell:"+name, q.Get("identity_reply"))})
 		return
@@ -4128,6 +4137,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	}
 	for {
 		if r.Context().Err() != nil {
+			return
+		}
+		// A poll admitted before a credential change must not lease later work.
+		if !s.executorOwnsQueueCredentialLocked(r, name) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 			return
 		}
 		if !s.touchShellPollLocked(name, r) {
@@ -7173,6 +7187,9 @@ func (s *Server) adminRegistryMaintenance(w http.ResponseWriter, r *http.Request
 	action := firstString(req, "action")
 	var tool string
 	switch action {
+	case "stage_executor_rebind", "cancel_executor_rebind":
+		s.adminShellExecutorRebind(w, r, action, req)
+		return
 	case "cleanup":
 		tool = "stale_cleanup_run"
 	case "policy_get":

@@ -179,14 +179,8 @@ func (s *Server) acceptShellIdentityReplyLocked(r *http.Request, target, challen
 		return false
 	}
 	q := r.URL.Query()
-	if !s.boundShellRefreshCredentialLocked(r, target) {
-		publicKey, keyErr := base64.RawURLEncoding.DecodeString(probe.pin.key)
-		signature, sigErr := base64.RawURLEncoding.DecodeString(q.Get("identity_signature"))
-		q.Del("identity_signature")
-		if keyErr != nil || len(publicKey) != ed25519.PublicKeySize || sigErr != nil ||
-			!ed25519.Verify(publicKey, []byte("gptadmin-shell-identity-v1\n"+q.Encode()), signature) {
-			return false
-		}
+	if !s.boundShellRefreshCredentialLocked(r, target) && !verifyShellIdentitySignature(r, probe.pin.key) {
+		return false
 	}
 	values := make(map[string]any)
 	for _, key := range shellIdentityStringFields {
@@ -202,6 +196,15 @@ func (s *Server) acceptShellIdentityReplyLocked(r *http.Request, target, challen
 	probe.values = values
 	close(probe.done)
 	return true
+}
+
+func verifyShellIdentitySignature(r *http.Request, key string) bool {
+	q := r.URL.Query()
+	publicKey, keyErr := base64.RawURLEncoding.DecodeString(key)
+	signature, sigErr := base64.RawURLEncoding.DecodeString(q.Get("identity_signature"))
+	q.Del("identity_signature")
+	return keyErr == nil && len(publicKey) == ed25519.PublicKeySize && sigErr == nil &&
+		ed25519.Verify(publicKey, []byte("gptadmin-shell-identity-v1\n"+q.Encode()), signature)
 }
 
 func (s *Server) waitForShellIdentityLocked(r *http.Request, target string, pin shellRefreshPin) (map[string]any, string) {

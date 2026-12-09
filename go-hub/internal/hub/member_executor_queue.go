@@ -95,6 +95,11 @@ func (s *Server) executorOwnsReceiptLocked(r *http.Request, name string) bool {
 	if a := s.agents[target]; a != nil && (a.Status == "disabled" || a.Status == "awaiting_approval") {
 		return false
 	}
+	return s.executorOwnsQueueCredentialLocked(r, name)
+}
+
+func (s *Server) executorOwnsQueueCredentialLocked(r *http.Request, name string) bool {
+	target := "shell:" + name
 	if r.Context().Value(memberExecutorKey{}) == target || r.Context().Value(attestedVoterKey{}) == target {
 		return true
 	}

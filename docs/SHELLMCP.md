@@ -38,6 +38,27 @@ gptadmin setup --user --silent --role executor --hub-url https://hub.example
 
 Pair the device through the authorized Hub connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [unified Node package](NODE_PUBLIC_AUTOUPDATE.md).
 
+### Rebind the credential of an existing standalone executor
+
+For an approved `long_poll` executor with its original on-disk identity, use
+the owner-authenticated `POST /admin/api/registry-maintenance` on the active Hub
+(standalone or Ordered Mesh). Set `action` to `stage_executor_rebind`, `agent_id`
+to the existing `shell:<name>`, and provide its existing `fingerprint` plus
+`credential_sha256`, the lowercase SHA-256 of a newly generated, unpadded
+base64url encoding of 32 random bytes. Generate and store the raw credential on
+the executor in a protected service environment; send only its hash to the API.
+Keep the existing executor name, identity directory, and queue-only mode. Use
+the new value as `SHELL_TOKEN` (which takes precedence over `SHELLMCP_TOKEN`).
+
+The stage expires after ten minutes or a Hub restart. The first poll using the
+new credential can only retrieve a challenge. The executor must sign the reply
+with its existing device key before the Hub replaces the binding. The same queue,
+history, and receipts remain in place. Before proof, cancel the stage with
+`cancel_executor_rebind` and the same three fields; reinstall the original
+service settings if changed. After proof, use another staged credential to
+recover, rather than re-enabling the superseded credential. Verify a harmless
+command and retrieve its result through the existing client target.
+
 ### Safely update ShellMCP on macOS (Apple silicon or Intel)
 
 The tagged release pipeline publishes a separate client archive for each Mac
