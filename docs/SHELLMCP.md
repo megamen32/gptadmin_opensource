@@ -47,8 +47,9 @@ to the existing `shell:<name>`, and provide its existing `fingerprint` plus
 `credential_sha256`, the lowercase SHA-256 of a newly generated, unpadded
 base64url encoding of 32 random bytes. Generate and store the raw credential on
 the executor in a protected service environment; send only its hash to the API.
-Keep the existing executor name, identity directory, and queue-only mode. Use
-the new value as `SHELL_TOKEN` (which takes precedence over `SHELLMCP_TOKEN`).
+Keep the existing executor name, identity directory, and queue-only mode.
+Replace the active credential entry in the executor's protected service
+environment so an older entry cannot override it.
 
 The stage expires after ten minutes or a Hub restart. The first poll using the
 new credential can only retrieve a challenge. The executor must sign the reply
