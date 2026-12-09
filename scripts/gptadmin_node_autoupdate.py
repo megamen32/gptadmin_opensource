@@ -85,6 +85,10 @@ class PublicRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(request, response, code, message, headers, url)
 
 
+class PublicResponseTooLarge(ValueError):
+    """The public HTTP response exceeded its explicit byte budget."""
+
+
 def get(url, maximum, deadline, destination=None):
     public_url(url)
     remaining = deadline - time.monotonic()
@@ -107,7 +111,7 @@ def get(url, maximum, deadline, destination=None):
                     break
                 size += len(block)
                 if size > maximum:
-                    raise ValueError('public Node response exceeds byte budget')
+                    raise PublicResponseTooLarge('public Node response exceeds byte budget')
                 h.update(block)
                 if output is None: parts.append(block)
                 else: output.write(block)
@@ -264,6 +268,8 @@ def source_from_public_mirror(mirror_commit, prefix, deadline):
     patch_url = 'https://github.com/' + REPOSITORY + '/commit/' + mirror_commit + '.patch'
     try:
         patch = get(patch_url, 256 * 1024, deadline)
+    except PublicResponseTooLarge:
+        return _source_from_public_mirror_git(mirror_commit, prefix, deadline)
     except urllib.error.HTTPError as error:
         if error.code != 403:
             raise

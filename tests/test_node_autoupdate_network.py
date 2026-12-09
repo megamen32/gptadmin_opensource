@@ -1,9 +1,12 @@
 """Narrow unit checks for bounded release-index reads; no runtime update claims."""
 import http.client
 import json
+import subprocess
+import unittest
 import time
 import urllib.error
 from io import BytesIO
+from unittest import mock
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -132,3 +135,129 @@ def test_rate_limit_on_later_page_uses_verified_fallback_not_partial_index():
     assert selected == source
     assert fallback is True
     resolve.assert_not_called()
+
+
+class _PatchResponse(BytesIO):
+    status = 200
+
+    def __init__(self, value):
+        super().__init__(value)
+        self.bytes_read = 0
+
+    def read(self, size=-1):
+        value = super().read(size)
+        self.bytes_read += len(value)
+        return value
+
+
+class PublicMirrorResponseBudgetTests(unittest.TestCase):
+    mirror = '55dfb9ee2107d6433fd4fe01afd9451430bdf9d9'
+    source = 'ba125768c82b2ae200eb38e9e3493f3cc36c227a'
+    budget = 256 * 1024
+
+    def patch_bytes(self, total):
+        header = (
+            'From ' + self.mirror + ' Mon Sep 17 00:00:00 2001\n'
+            'Subject: public snapshot\n\n'
+            'Source-Commit: ' + self.source + '\n---\n'
+        ).encode()
+        return header + b'x' * (total - len(header))
+
+    def git_metadata(self, message=None):
+        if message is None:
+            message = 'public snapshot\n\nSource-Commit: ' + self.source + '\n'
+        return ('tree ' + '0' * 40 + '\n\n' + message).encode()
+
+    def git_result(self, metadata):
+        def result(argv, **kwargs):
+            if argv[1] == 'init':
+                return subprocess.CompletedProcess(argv, 0, b'', b'')
+            if 'fetch' in argv:
+                self.assertEqual(argv[-3:], ['--depth=1', updater.GIT_REPOSITORY, self.mirror])
+                self.assertEqual(kwargs['env']['GIT_ALLOW_PROTOCOL'], 'https')
+                return subprocess.CompletedProcess(argv, 0, b'', b'')
+            self.assertEqual(argv[-3:], ['cat-file', 'commit', self.mirror])
+            self.assertLessEqual(kwargs['timeout'], 20)
+            return subprocess.CompletedProcess(argv, 0, metadata, b'')
+        return result
+
+    def test_oversized_patch_uses_bounded_git_metadata(self):
+        response = _PatchResponse(self.patch_bytes(self.budget + 1))
+        opener = mock.Mock()
+        opener.open.return_value = response
+        deadline = time.monotonic() + 30
+        fallback = updater._source_from_public_mirror_git
+        with mock.patch.object(updater.urllib.request, 'build_opener', return_value=opener), \
+                mock.patch.object(updater.subprocess, 'run', side_effect=self.git_result(self.git_metadata())) as git, \
+                mock.patch.object(updater, '_source_from_public_mirror_git', wraps=fallback) as used:
+            self.assertEqual(
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], deadline),
+                self.mirror,
+            )
+        used.assert_called_once_with(self.mirror, self.mirror[:12], deadline)
+        self.assertEqual(git.call_count, 3)
+        self.assertEqual(response.bytes_read, self.budget + 1)
+
+    def test_exact_budget_patch_retains_http_validation(self):
+        response = _PatchResponse(self.patch_bytes(self.budget))
+        opener = mock.Mock()
+        opener.open.return_value = response
+        with mock.patch.object(updater.urllib.request, 'build_opener', return_value=opener), \
+                mock.patch.object(updater, '_source_from_public_mirror_git') as fallback:
+            self.assertEqual(
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30),
+                self.mirror,
+            )
+        fallback.assert_not_called()
+        self.assertEqual(response.bytes_read, self.budget)
+
+    def test_oversized_patch_still_requires_valid_git_provenance(self):
+        response = _PatchResponse(self.patch_bytes(self.budget + 1))
+        opener = mock.Mock()
+        opener.open.return_value = response
+        invalid = self.git_metadata('snapshot without a Source-Commit trailer\n')
+        with mock.patch.object(updater.urllib.request, 'build_opener', return_value=opener), \
+                mock.patch.object(updater.subprocess, 'run', side_effect=self.git_result(invalid)):
+            with self.assertRaisesRegex(ValueError, 'Source-Commit trailer'):
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30)
+
+    def test_unrelated_value_error_does_not_select_fallback(self):
+        # Matching text is not authority to replace another validation failure.
+        error = ValueError('public Node response exceeds byte budget')
+        with mock.patch.object(updater, 'get', side_effect=error), \
+                mock.patch.object(updater, '_source_from_public_mirror_git') as fallback:
+            with self.assertRaises(ValueError) as caught:
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30)
+        self.assertIs(caught.exception, error)
+        fallback.assert_not_called()
+
+    def test_invalid_small_patch_does_not_select_fallback(self):
+        with mock.patch.object(updater, 'get', return_value=b'invalid patch without a boundary'), \
+                mock.patch.object(updater, '_source_from_public_mirror_git') as fallback:
+            with self.assertRaisesRegex(ValueError, 'message boundary'):
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30)
+        fallback.assert_not_called()
+
+    def test_existing_http403_fallback_is_preserved(self):
+        error = urllib.error.HTTPError('https://github.com/', 403, 'Forbidden', {}, BytesIO())
+        with mock.patch.object(updater, 'get', side_effect=error), \
+                mock.patch.object(updater.subprocess, 'run', side_effect=self.git_result(self.git_metadata())):
+            self.assertEqual(
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30),
+                self.mirror,
+            )
+
+    def test_other_http_failure_remains_terminal(self):
+        error = urllib.error.HTTPError('https://github.com/', 404, 'Not found', {}, BytesIO())
+        with mock.patch.object(updater, 'get', side_effect=error), \
+                mock.patch.object(updater, '_source_from_public_mirror_git') as fallback:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() + 30)
+        self.assertIs(caught.exception, error)
+        fallback.assert_not_called()
+
+    def test_expired_deadline_does_not_select_fallback(self):
+        with mock.patch.object(updater, '_source_from_public_mirror_git') as fallback:
+            with self.assertRaisesRegex(RuntimeError, 'deadline'):
+                updater.source_from_public_mirror(self.mirror, self.mirror[:12], time.monotonic() - 1)
+        fallback.assert_not_called()
