@@ -54,8 +54,8 @@ const (
 	// An object envelope preserves primitive and array results across the
 	// QuickJS module boundary. Logs use the bounded host bridge so they cannot
 	// be silently clipped or dropped.
-	codeModeWrapperPrefix = "const __safeJSON=globalThis.__codeModeSafeJSON;globalThis.console=Object.freeze({log:(...a)=>globalThis.__codeModeLog('xh:'+globalThis.__codeModeStrBytes.hex(__safeJSON.stringify(a,(_,v)=>typeof v==='bigint'?v.toString():v)))});const file=target=>{if(!target.startsWith('file:'))target='file:'+target;const f=(kind,path,opts={})=>globalThis.__codeModeFileCall(kind,target,path,opts);for(const k of ['ls','read','create','replace','batchEdit','checkpoint'])f[k]=(path,opts={})=>f(k,path,opts);f.readMany=async(paths,opts={})=>{const rows=[];for(const p of paths)rows.push(await f('read',p,opts));return rows;};f.readAll=async(path,opts={})=>{const cap=opts.max_bytes??67108864;if(!Number.isInteger(cap)||cap<1||cap>67108864)throw Error('readAll max_bytes must be 1..67108864');const parts=[];let start=1,bytes=0,hash='',last;for(;;){const r=await f('read',path,{start_line:start,end_line:start+2499,max_bytes:1048576});if(!r.text_exact||!r.source_sha256)throw Error('Exact readAll requires an updated file node');if(r.file_bytes>cap)throw Error('File exceeds readAll byte budget');if(hash&&hash!==r.source_sha256)throw Error('File changed during readAll');hash=r.source_sha256;parts.push(r.text);bytes+=r.bytes;last=r;if(r.line_count===0||r.end_line>=r.line_count)break;if(r.end_line<start)throw Error('A line exceeds the bounded file read size');start=r.end_line+1;}if(bytes!==last.file_bytes)throw Error('Incomplete full-file read');return {path,text:parts.join(''),bytes,file_bytes:bytes,line_count:last.line_count,source_sha256:hash,text_exact:true,truncated:false};};f.index=async(path,opts={})=>{const r=await f.readAll(path,{max_bytes:opts.max_bytes??67108864});const d=await index(r.text,{name:opts.name??path,target,tool:'file_editor'});return {...d,source_sha256:r.source_sha256};};return Object.freeze(f);};export default {value: await (async () => {\n"
-	codeModeWrapperSuffix = "\n})()};\n"
+	codeModeWrapperPrefix = "const __codeModeErrorText=globalThis.String;const __safeJSON=globalThis.__codeModeSafeJSON;globalThis.console=Object.freeze({log:(...a)=>globalThis.__codeModeLog('xh:'+globalThis.__codeModeStrBytes.hex(__safeJSON.stringify(a,(_,v)=>typeof v==='bigint'?v.toString():v)))});const file=target=>{if(!target.startsWith('file:'))target='file:'+target;const f=(kind,path,opts={})=>globalThis.__codeModeFileCall(kind,target,path,opts);for(const k of ['ls','read','create','replace','batchEdit','checkpoint'])f[k]=(path,opts={})=>f(k,path,opts);f.readMany=async(paths,opts={})=>{const rows=[];for(const p of paths)rows.push(await f('read',p,opts));return rows;};f.readAll=async(path,opts={})=>{const cap=opts.max_bytes??67108864;if(!Number.isInteger(cap)||cap<1||cap>67108864)throw Error('readAll max_bytes must be 1..67108864');const parts=[];let start=1,bytes=0,hash='',last;for(;;){const r=await f('read',path,{start_line:start,end_line:start+2499,max_bytes:1048576});if(!r.text_exact||!r.source_sha256)throw Error('Exact readAll requires an updated file node');if(r.file_bytes>cap)throw Error('File exceeds readAll byte budget');if(hash&&hash!==r.source_sha256)throw Error('File changed during readAll');hash=r.source_sha256;parts.push(r.text);bytes+=r.bytes;last=r;if(r.line_count===0||r.end_line>=r.line_count)break;if(r.end_line<start)throw Error('A line exceeds the bounded file read size');start=r.end_line+1;}if(bytes!==last.file_bytes)throw Error('Incomplete full-file read');return {path,text:parts.join(''),bytes,file_bytes:bytes,line_count:last.line_count,source_sha256:hash,text_exact:true,truncated:false};};f.index=async(path,opts={})=>{const r=await f.readAll(path,{max_bytes:opts.max_bytes??67108864});const d=await index(r.text,{name:opts.name??path,target,tool:'file_editor'});return {...d,source_sha256:r.source_sha256};};return Object.freeze(f);};export default await (async () => {\n"
+	codeModeWrapperSuffix = "\n})().then(value => ({value}), error => {let message; try {message=__codeModeErrorText(error);} catch {message='script rejected with an unreadable error';} return {__codeModeError:message};});\n"
 )
 
 // codeModeLimits is the resolved, clamped budget for one run.
@@ -237,7 +237,9 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		rtCancel()
 	}()
 
-	bridge := newCodeModeBridge(s, r, runCtx, time.Now().Add(limits.timeout), limits)
+	// The caller may have an earlier deadline than this run's budget.
+	deadline, _ := runCtx.Deadline()
+	bridge := newCodeModeBridge(s, r, runCtx, deadline, limits)
 	if err := bridge.install(rt.Context()); err != nil {
 		return nil, codeModeFailure("runtime_unavailable", err.Error())
 	}
@@ -245,11 +247,21 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 	source := codeModeWrapperPrefix + code + codeModeWrapperSuffix
 	started := time.Now()
 	value, evalErr := evalCodeMode(rt, source)
+	// Classify the original evaluator failure before teardown cancels runCtx.
+	// A deadline or rejection is not evidence that the caller forgot await.
+	var evalFailure *codeModeError
+	if evalErr != nil {
+		evalFailure = bridge.uncaughtValidation(evalErr)
+		if evalFailure == nil {
+			evalFailure = bridge.classify(evalErr, time.Since(started))
+		}
+	}
 	// No script can call a bridge function after Eval returns. Cancel any
 	// unawaited nested work, then prevent its worker from resolving into a
 	// QuickJS context that is about to close.
 	cancel()
-	if !bridge.stopAsync() {
+	asyncStopped := bridge.stopAsync(evalErr == nil)
+	if !asyncStopped && evalFailure == nil {
 		bridge.fail("nested_calls_pending", "nested MCP calls did not stop before the Code Mode runtime closed", bridge.lastReceiptSnapshot())
 	}
 	elapsed := time.Since(started)
@@ -261,11 +273,17 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		completed, omitted := bridge.completedReceiptSnapshot()
 		return nil, bridge.annotate(&codeModeError{code: fatal.code, detail: fatal.message, call: bridge.calls(), receipt: fatal.receipt, completed: completed, completedOmitted: omitted, hintInput: fatal.hintInput})
 	}
-	if evalErr != nil {
-		if issue := bridge.uncaughtValidation(evalErr); issue != nil {
-			return nil, bridge.annotate(issue)
+	if evalFailure != nil {
+		evalFailure = bridge.annotate(evalFailure)
+		if !asyncStopped {
+			// Cleanup is secondary to the original evaluator failure. Preserve
+			// any accepted job receipt and make unfinished cleanup explicit.
+			if evalFailure.receipt == nil {
+				evalFailure.receipt = map[string]any{}
+			}
+			evalFailure.receipt["nested_calls_pending"] = true
 		}
-		return nil, bridge.annotate(bridge.classify(evalErr, elapsed))
+		return nil, evalFailure
 	}
 	// The envelope is decoded before the output budget is applied: an oversized
 	// result is stored in full and replaced by a small descriptor, instead of
@@ -514,6 +532,15 @@ func evalCodeMode(rt *qjs.Runtime, source string) (out string, err error) {
 	}
 	if value == nil || value.IsUndefined() {
 		return "", errors.New("sandbox did not return its result envelope")
+	}
+	// Settle script rejection explicitly: qjs can otherwise return an empty
+	// value without a Go error when other asynchronous calls are still pending.
+	failure := value.GetPropertyStr("__codeModeError")
+	if failure != nil {
+		defer failure.Free()
+		if failure.IsString() {
+			return "", errors.New(failure.String())
+		}
 	}
 	text, err := stringifyCodeModeValue(value)
 	if err != nil {

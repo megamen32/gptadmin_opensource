@@ -439,8 +439,8 @@ func (b *codeModeBridge) contentOrigins(extra ...string) string {
 	return contentOriginMerge(append(origins, extra...)...)
 }
 
-// lastReceiptSnapshot returns a copy of the receipt of the last completed
-// nested call.
+// lastReceiptSnapshot returns a copy of the last accepted nested operation
+// receipt, including a durable running handle.
 func (b *codeModeBridge) lastReceiptSnapshot() map[string]any {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1120,13 +1120,15 @@ func (b *codeModeBridge) yieldCall(this *qjs.This) (*qjs.Value, error) {
 	return this.Context().NewNull(), nil
 }
 
-func (b *codeModeBridge) stopAsync() bool {
+// reportUnawaited is true only when the evaluator returned normally.
+// An interrupted or rejected script can leave an awaited result unpolled.
+func (b *codeModeBridge) stopAsync(reportUnawaited bool) bool {
 	b.pendingMu.Lock()
 	b.pendingClosed = true
 	queued := len(b.pendingStart)
 	b.pendingStart = nil
 	b.pendingMu.Unlock()
-	if queued > 0 {
+	if reportUnawaited && queued > 0 {
 		b.fail("unawaited_calls", "Code Mode returned before awaiting all nested MCP calls; they were not started", map[string]any{"calls_not_started": queued})
 	}
 	done := make(chan struct{})
@@ -1136,7 +1138,7 @@ func (b *codeModeBridge) stopAsync() bool {
 		b.pendingMu.Lock()
 		unobserved := len(b.pendingCalls)
 		b.pendingMu.Unlock()
-		if unobserved > 0 {
+		if reportUnawaited && unobserved > 0 {
 			b.fail("unawaited_calls", "Code Mode returned before collecting nested MCP call results", map[string]any{"calls_unobserved": unobserved})
 		}
 		return true
@@ -1250,10 +1252,9 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	if !b.limits.timeoutExplicit {
 		callWait = min(callWait, codeModeDefaultCallWait)
 	}
-	if shellHelper {
-		// Leave time for QuickJS to return the durable handle before its deadline.
-		callWait = min(callWait, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
-	}
+	// Every dispatch can return a durable running handle. Reserve time for
+	// QuickJS to collect it before the actual caller/run deadline closes it.
+	callWait = min(callWait, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
 	callCtx, cancel := context.WithTimeout(b.ctx, callWait)
 	defer cancel()
 	callRequest := b.request.WithContext(callCtx)
@@ -1267,7 +1268,12 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	if codeModeCallHasRunningHandle(response, payload, status) {
 		b.recordOrigin(target, tool)
 		b.recordToolCall(target, tool, "running")
-		return codeModeRunningReceipt(response, target, tool), nil
+		receipt := codeModeRunningReceipt(response, target, tool)
+		// Retain the accepted job even if the caller cancels before JS polls it.
+		b.mu.Lock()
+		b.lastReceipt = receipt
+		b.mu.Unlock()
+		return receipt, nil
 	}
 	b.recordToolCall(target, tool, firstString(payload, "status"))
 	if payload["ok"] != true {
