@@ -117,7 +117,8 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	var machines, options strings.Builder
 	for _, target := range sortedOAuthKeys(agents) {
 		if identity := oauthMachineIdentity(target, agents); identity != "" {
-			fmt.Fprintf(&machines, `<label><input type="checkbox" name="machine" value="%s"> %s</label>`, identity, html.EscapeString(agents[target].Name))
+			fmt.Fprintf(&machines, `<div class="machine" data-folder-capable="%t"><label><input type="checkbox" name="machine" value="%s"> %s</label><label class="machine-folders" hidden>Абсолютные пути к папкам, по одному на строку<textarea name="folders_%s" rows="3" disabled></textarea></label></div>`,
+				intFromAny(agents[target].Meta["filesystem_acl_version"]) >= 1, identity, html.EscapeString(agents[target].Name), identity)
 		}
 	}
 	if machines.Len() == 0 {
@@ -215,6 +216,9 @@ func (s *Server) oauthOnboardingProfile(r *http.Request, scope string) (*oauthOn
 	if machines == "fleet" && (files == "none" || paths != "all") {
 		return nil, errors.New("the entire fleet is only available with Все доступные файлы; folder grants require selected machines")
 	}
+	if machines == "fleet" && form.Get("future_machines_ack") != "on" {
+		return nil, errors.New("confirm that the fleet grant also applies to newly approved machines")
+	}
 	profile := AccessProfile{
 		ID: "oauth-" + newID(), Name: "OAuth connection permissions", Version: 1, UpdatedAt: time.Now().UTC(),
 		AccessMode: accessModeFull, ApprovalMode: approvalModeUnrestricted,
@@ -232,25 +236,14 @@ func (s *Server) oauthOnboardingProfile(r *http.Request, scope string) (*oauthOn
 			s.mu.Lock()
 			agents := targetAgentMap(s.publicAgentsLocked(nil))
 			s.mu.Unlock()
-			if err := pinOAuthMachines(&profile, agents, form["machine"], paths == "folders"); err != nil {
+			if err := pinOAuthMachines(&profile, agents, form, paths == "folders"); err != nil {
 				return nil, err
 			}
 		}
 		if paths == "folders" {
-			roots := strings.FieldsFunc(form.Get("folders"), func(r rune) bool { return r == '\n' || r == '\r' })
-			if len(roots) == 0 {
-				return nil, errors.New("enter at least one absolute folder path")
-			}
-			for i, root := range roots {
-				root = strings.TrimSpace(root)
-				if !path.IsAbs(root) || path.Clean(root) != root || strings.ContainsRune(root, 0) {
-					return nil, errors.New("selected folders require canonical absolute paths, for example /srv/project")
-				}
-				roots[i] = root
-			}
-			profile.ReadRoots = &roots
+			profile.ReadRoots = &[]string{}
 			if files == "edit" {
-				profile.WriteRoots = &roots
+				profile.WriteRoots = &[]string{}
 			}
 		}
 	}
@@ -296,9 +289,13 @@ func (s *Server) oauthOnboardingProfile(r *http.Request, scope string) (*oauthOn
 	return &oauthOnboardingGrant{Profile: profile, Delegate: delegate}, nil
 }
 
-func pinOAuthMachines(profile *AccessProfile, agents map[string]Agent, selected []string, scoped bool) error {
+func pinOAuthMachines(profile *AccessProfile, agents map[string]Agent, form url.Values, scoped bool) error {
+	selected := form["machine"]
 	if len(selected) == 0 || len(selected) > accessProfileMaxListItems {
 		return errors.New("select at least one verified machine")
+	}
+	if scoped {
+		profile.TargetFolders = make(map[string][]string)
 	}
 	for _, identity := range selected {
 		target := ""
@@ -314,10 +311,29 @@ func pinOAuthMachines(profile *AccessProfile, agents map[string]Agent, selected 
 		if target == "" {
 			return errors.New("a selected machine is no longer verified or does not support selected-folder access")
 		}
+		var roots []string
+		if scoped {
+			for _, folder := range strings.Split(form.Get("folders_"+identity), "\n") {
+				folder = strings.TrimSpace(folder)
+				if folder == "" {
+					continue
+				}
+				if !path.IsAbs(folder) || path.Clean(folder) != folder || strings.ContainsRune(folder, 0) {
+					return errors.New("selected folders require canonical absolute paths, for example /srv/project")
+				}
+				roots = append(roots, folder)
+			}
+			if len(roots) == 0 {
+				return errors.New("enter at least one absolute folder path for every selected machine")
+			}
+		}
 		for _, id := range []string{target, "file:" + strings.TrimPrefix(target, "shell:")} {
 			if _, ok := agents[id]; ok && profile.TargetIdentities[id] == "" {
 				profile.AllowedTargets = append(profile.AllowedTargets, id)
 				profile.TargetIdentities[id] = approvedTargetIdentity(id, agents)
+				if scoped {
+					profile.TargetFolders[profile.TargetIdentities[id]] = roots
+				}
 			}
 		}
 	}
@@ -397,15 +413,15 @@ const oauthOnboardingControls = `<input type="hidden" name="onboarding_token" va
 <label><input id="run-commands" type="checkbox" name="run_commands"> Run commands</label>
 <p>Commands can read and edit files as the executor. To run commands, choose Read + edit and «Все доступные файлы». Commands cannot be limited to selected folders.</p>
 <p id="read-scope-note" hidden>This app requested read access. Commands and file editing are unavailable; manage other connections only through the GPTAdmin access API.</p>
-<fieldset><legend>File access</legend>
+<fieldset><legend>Доступ к файлам</legend>
 <label>File actions <select id="file-access" name="file_access"><option value="none">None</option><option value="read">Read</option><option value="edit">Read + edit</option></select></label>
-<label>Files <select id="file-scope" name="file_scope"><option value="folders">Selected folders</option><option value="all">Все доступные файлы</option></select></label>
-<label>Absolute folder paths, one per line <textarea id="folders" name="folders" rows="3"></textarea></label>
+<label>Файлы <select id="file-scope" name="file_scope"><option value="folders">Выбранные папки на каждой машине</option><option value="all">Все доступные файлы</option></select></label>
 <fieldset><legend>На каких машинах</legend>
 <label><input id="selected-machines" type="radio" name="machine_scope" value="selected" checked> Выбранные машины</label>
 <div id="machine-picker">%s</div>
-<label><input id="fleet" type="radio" name="machine_scope" value="fleet"> Весь флот, включая новые машины</label>
-<p>Includes machines as they are approved. Only available with «Все доступные файлы» so folder grants cannot follow a new machine.</p>
+<label><input id="fleet" type="radio" name="machine_scope" value="fleet" disabled> Весь флот, включая новые машины</label>
+<p>Весь флот доступен только с вариантом «Все доступные файлы».</p>
+<label id="future-machines-warning" hidden><input id="future-machines-ack" type="checkbox" name="future_machines_ack" disabled> Я понимаю, что подключение получит доступ ко всем доступным файлам и на новых машинах сразу после их одобрения, без дополнительного подтверждения.</label>
 </fieldset></fieldset>
 <label><input id="manage" type="checkbox" name="manage_connections"> Manage other connections and their permissions</label>
 <p>Can list and revoke other ordinary connections. With an approved profile, it can apply that profile and issue new read-only connections. It cannot change its own access, act on privileged connections, read saved credentials, or change Hub settings.</p>
@@ -417,6 +433,7 @@ document.addEventListener('DOMContentLoaded', () => {
  const effect = field('access-effect'), original = effect.innerHTML;
  const customize = field('customize'), commands = field('run-commands'), files = field('file-access');
  const scope = field('file-scope'), fleet = field('fleet'), selected = field('selected-machines'), manage = field('manage');
+ const acknowledgement = field('future-machines-ack');
  const writable = field('connection-permissions').dataset.writeScope === 'true';
  commands.disabled = !writable;
  files.querySelector('[value="edit"]').disabled = !writable;
@@ -426,6 +443,20 @@ document.addEventListener('DOMContentLoaded', () => {
    fleet.disabled = scope.value !== 'all' || files.value === 'none';
    if (fleet.disabled && fleet.checked) selected.checked = true;
    field('machine-picker').hidden = fleet.checked;
+   field('future-machines-warning').hidden = !fleet.checked;
+   acknowledgement.disabled = !fleet.checked;
+   acknowledgement.required = fleet.checked;
+   if (!fleet.checked) acknowledgement.checked = false;
+   for (const machine of field('machine-picker').querySelectorAll('.machine')) {
+     const pick = machine.querySelector('[name="machine"]');
+     const folders = machine.querySelector('.machine-folders');
+     const input = folders.querySelector('textarea');
+     pick.disabled = fleet.checked || files.value === 'none' || (scope.value === 'folders' && machine.dataset.folderCapable !== 'true');
+     if (pick.disabled) pick.checked = false;
+     folders.hidden = !pick.checked || scope.value !== 'folders';
+     input.disabled = folders.hidden;
+     input.required = !folders.hidden;
+   }
    field('delegated-profile').disabled = !manage.checked;
    const invalid = commands.checked && (files.value !== 'edit' || scope.value !== 'all');
    commands.setCustomValidity(invalid ? 'Commands require Read + edit and all available files.' : '');

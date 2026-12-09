@@ -383,6 +383,10 @@ func authorizeFilesystemProfileAction(r *http.Request, target, tool string, args
 	if strings.HasPrefix(target, "shell:") && tool != "system_inspect" && tool != "file_editor" && tool != "file_transfer" {
 		return errors.New("filesystem-bound profile cannot call this shell tool")
 	}
+	profile, err := profileWithTargetFolders(profile, profile.TargetIdentities[target])
+	if err != nil {
+		return err
+	}
 	read := tool == "system_inspect" || (tool == "file_editor" && firstString(args, "action") == "view") || (tool == "file_transfer" && fileTransferReadAction(firstString(args, "action")))
 	if read && profile.ReadRoots == nil {
 		return errors.New("filesystem-bound profile has no read roots")

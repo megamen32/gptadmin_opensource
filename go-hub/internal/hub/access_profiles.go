@@ -46,23 +46,24 @@ type WorkspaceRef struct {
 // managed MCP client. Policy evaluation is intentionally implemented by the
 // later policy worker; this type only carries its stable inputs.
 type AccessProfile struct {
-	ID               string             `json:"id"`
-	Name             string             `json:"name"`
-	InstructionSetID string             `json:"instruction_set_id"`
-	AccessMode       string             `json:"access_mode"`
-	ApprovalMode     string             `json:"approval_mode"`
-	AllowedTargets   []string           `json:"allowed_targets"`
-	TargetIdentities map[string]string  `json:"target_identities,omitempty"`
-	ApprovedFleet    bool               `json:"approved_fleet,omitempty"`
-	TargetGroup      *accessTargetGroup `json:"target_group,omitempty"`
-	AllowedTools     []string           `json:"allowed_tools"`
-	ToolRules        []AccessToolRule   `json:"tool_rules,omitempty"`
-	ReadRoots        *[]string          `json:"read_roots,omitempty"`
-	WriteRoots       *[]string          `json:"write_roots,omitempty"`
-	InspectAllFiles  bool               `json:"inspect_all_files,omitempty"`
-	WorkspaceRefs    []WorkspaceRef     `json:"workspace_refs"`
-	Version          int64              `json:"version"`
-	UpdatedAt        time.Time          `json:"updated_at"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	InstructionSetID string              `json:"instruction_set_id"`
+	AccessMode       string              `json:"access_mode"`
+	ApprovalMode     string              `json:"approval_mode"`
+	AllowedTargets   []string            `json:"allowed_targets"`
+	TargetIdentities map[string]string   `json:"target_identities,omitempty"`
+	ApprovedFleet    bool                `json:"approved_fleet,omitempty"`
+	TargetGroup      *accessTargetGroup  `json:"target_group,omitempty"`
+	AllowedTools     []string            `json:"allowed_tools"`
+	ToolRules        []AccessToolRule    `json:"tool_rules,omitempty"`
+	ReadRoots        *[]string           `json:"read_roots,omitempty"`
+	WriteRoots       *[]string           `json:"write_roots,omitempty"`
+	TargetFolders    map[string][]string `json:"target_folders,omitempty"`
+	InspectAllFiles  bool                `json:"inspect_all_files,omitempty"`
+	WorkspaceRefs    []WorkspaceRef      `json:"workspace_refs"`
+	Version          int64               `json:"version"`
+	UpdatedAt        time.Time           `json:"updated_at"`
 }
 
 // AccessToolRule narrows one exact target/tool pair already allowed by the profile.
@@ -141,6 +142,13 @@ func cloneAccessProfile(profile AccessProfile) AccessProfile {
 	profile.ToolRules = append([]AccessToolRule(nil), profile.ToolRules...)
 	profile.ReadRoots = cloneStringSlicePointer(profile.ReadRoots)
 	profile.WriteRoots = cloneStringSlicePointer(profile.WriteRoots)
+	if profile.TargetFolders != nil {
+		folders := make(map[string][]string, len(profile.TargetFolders))
+		for identity, roots := range profile.TargetFolders {
+			folders[identity] = slices.Clone(roots)
+		}
+		profile.TargetFolders = folders
+	}
 	for i := range profile.ToolRules {
 		profile.ToolRules[i].Actions = append([]string(nil), profile.ToolRules[i].Actions...)
 	}
@@ -156,7 +164,7 @@ func cloneStringSlicePointer(values *[]string) *[]string {
 }
 
 func filesystemACLActive(profile AccessProfile) bool {
-	return profile.ReadRoots != nil || profile.WriteRoots != nil
+	return profile.ReadRoots != nil || profile.WriteRoots != nil || len(profile.TargetFolders) != 0
 }
 
 func normalizeAccessToolRules(rules []AccessToolRule) ([]AccessToolRule, error) {
@@ -591,6 +599,28 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	if err != nil {
 		return AccessProfile{}, err
 	}
+	if len(profile.TargetFolders) != 0 {
+		// Empty global roots make the scoped grant fail closed on older Hubs.
+		if readRoots == nil || len(*readRoots) != 0 || (writeRoots != nil && len(*writeRoots) != 0) || len(profile.TargetFolders) > accessProfileMaxListItems {
+			return AccessProfile{}, errors.New("per-machine folders require empty global roots and bounded, pinned targets")
+		}
+		folders := make(map[string][]string, len(profile.TargetFolders))
+		for target, identity := range profile.TargetIdentities {
+			roots, ok := profile.TargetFolders[identity]
+			if !ok || !containsString(allowedTargets, target) || (!strings.HasPrefix(target, "shell:") && !strings.HasPrefix(target, "file:")) {
+				return AccessProfile{}, errors.New("per-machine folders need an approved identity for each target")
+			}
+			normalized, err := normalizeFilesystemRoots(&roots, "target_folders")
+			if err != nil || len(*normalized) == 0 {
+				return AccessProfile{}, errors.New("choose canonical absolute folder paths for every selected machine")
+			}
+			folders[identity] = *normalized
+		}
+		if len(folders) != len(profile.TargetFolders) {
+			return AccessProfile{}, errors.New("per-machine folders contain an unbound identity")
+		}
+		profile.TargetFolders = folders
+	}
 	workspaceRefs, err := normalizeWorkspaceRefs(profile.WorkspaceRefs)
 	if err != nil {
 		return AccessProfile{}, err
@@ -776,6 +806,9 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			}
 			candidate.Version = 1
 			if exists {
+				if len(current.TargetFolders) != 0 {
+					return &accessProfileHTTPError{http.StatusConflict, "per-machine OAuth folders cannot be replaced by a global profile edit"}
+				}
 				if current.InspectAllFiles && !owner {
 					return &accessProfileHTTPError{http.StatusForbidden, "owner authentication is required to change an inspect_all_files profile"}
 				}

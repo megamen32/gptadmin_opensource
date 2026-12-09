@@ -231,11 +231,12 @@ S256 verifier. Re-consent retains the saved connection permissions.
   Unrestricted commands can use the executor's filesystem permissions. Its
   normal OS and server rules still apply. `system_inspect` retains its own
   server limits even with **Все доступные файлы**.
-- **Выбранные машины** binds verified machine identities. When using selected
-  folders, enter canonical absolute folder paths on every selected machine;
-  each needs a filesystem-ACL-capable executor. New or replacement machines
-  do not inherit those paths. **Весь флот, включая новые машины** requires
-  **Все доступные файлы** and only includes approved, identified executors.
+- **Доступ к файлам** defaults to **Выбранные машины** and binds verified
+  machine identities. Enter canonical absolute folder paths separately for
+  each selected machine; each needs a filesystem-ACL-capable executor. New or
+  replacement machines do not inherit those paths. **Весь флот, включая новые
+  машины** requires **Все доступные файлы** and explicit acknowledgement that
+  future approved machines enter scope without a new consent prompt.
   A request to a pending machine is refused before a job is queued.
 - **Manage other connections and their permissions** lists and revokes
   other ordinary connections. The owner can also select an existing,

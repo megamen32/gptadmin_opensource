@@ -226,3 +226,95 @@ func TestNodeMCPConfiguredStatusAuthorizationRequired(t *testing.T) {
 		t.Fatalf("status=%s", got)
 	}
 }
+
+func TestAdminMCPAttachRejectsUnknownMachine(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "fixture-admin"})
+	handler := s.Handler()
+	login := httptest.NewRequest(http.MethodPost, "/admin/login", strings.NewReader("password=fixture-admin&next=%2Fadmin%2F"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	session := httptest.NewRecorder()
+	handler.ServeHTTP(session, login)
+	if session.Code != http.StatusFound || len(session.Result().Cookies()) == 0 {
+		t.Fatalf("login failed: %d", session.Code)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/admin/api/mcp/manage", strings.NewReader(`{"action":"upsert","target":"shell:unknown","ref":"fixture","url":"https://example.test/mcp","auth":"none"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.AddCookie(session.Result().Cookies()[0])
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("unknown machine: status=%d body=%s", response.Code, response.Body)
+	}
+}
+
+func TestAdminMCPAttachAuthorizationAndValidationDoNotQueue(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), CtlToken: "fixture-control"})
+	t.Cleanup(func() { _ = s.Close() })
+	s.mu.Lock()
+	for _, entry := range []struct {
+		name, status string
+		approved     bool
+	}{
+		{"online", "online", true}, {"offline", "stale", true}, {"pending", "awaiting_approval", false},
+	} {
+		id := "shell:" + entry.name
+		s.agents[id] = &Agent{AgentID: id, Name: entry.name, Kind: "virtual_shell", Status: entry.status, LastSeen: nowFloat(), Meta: map[string]any{"approved": entry.approved}}
+	}
+	s.mu.Unlock()
+	handler := s.Handler()
+	call := func(t *testing.T, body string, want int, auth bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/admin/api/mcp/manage", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		if auth {
+			request.Header.Set("Authorization", "Bearer fixture-control")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("got HTTP %d want %d: %s", response.Code, want, response.Body)
+		}
+		if strings.Contains(response.Body.String(), "never-return-7720") {
+			t.Fatal("response contained submitted secret")
+		}
+		return response
+	}
+	prefix := `{"action":"upsert","target":"shell:online","ref":"fixture","url":"https://mcp.example.test/mcp"`
+	call(t, prefix+`}`, http.StatusUnauthorized, false)
+	call(t, strings.Replace(prefix, "shell:online", "shell:pending", 1)+`}`, http.StatusForbidden, true)
+	call(t, strings.Replace(prefix, "shell:online", "shell:offline", 1)+`}`, http.StatusConflict, true)
+	for name, suffix := range map[string]string{
+		"conflicting Authorization": `,"auth":"bearer","bearer":"never-return-7720","headers":[{"name":"aUtHoRiZaTiOn","value":"never-return-7720"}]}`,
+		"duplicate Authorization":   `,"headers":[{"name":"authorization","value":"never-return-7720"},{"name":"Authorization","value":"two"}]}`,
+		"CRLF":                      `,"headers":[{"name":"X-Client","value":"never-return-7720\r\nX-Evil: foo"}]}`,
+		"invalid name":              `,"headers":[{"name":"X Client","value":"a"}]}`,
+		"reserved header":           `,"headers":[{"name":"mcp-session-id","value":"a"}]}`,
+		"reserved configuration":    `,"owner_profile_id":"xyz"}`,
+		"exclusive source":          `,"command":"echo"}`,
+		"invalid transport":         `,"transport":"stdio"}`,
+		"oversized header value":    `,"headers":[{"name":"X-Client","value":"` + strings.Repeat("a", 2049) + `"}]}`,
+		"too many headers":          `,"headers":[` + strings.Repeat(`{"name":"X-Client","value":"a"},`, 12) + `{"name":"X-Last","value":"x"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) { call(t, prefix+suffix, http.StatusBadRequest, true) })
+	}
+	for name, body := range map[string]string{
+		"public bearer": strings.Replace(prefix, "https:", "http:", 1) + `,"auth":"bearer","bearer":"never-return-7720"}`,
+		"scheme":        strings.Replace(prefix, "https:", "file:", 1) + `}`,
+		"ref":           strings.Replace(prefix, `"fixture"`, `"../fixture"`, 1) + `}`,
+		"URL length":    strings.Replace(prefix, "/mcp", "/"+strings.Repeat("a", 2048), 1) + `}`,
+		"command NUL":   `{"action":"upsert","target":"shell:online","ref":"fixture","command":"exec\u0000"}`,
+		"argv length":   `{"action":"upsert","target":"shell:online","ref":"fixture","command":"exec","args":["` + strings.Repeat("a", 2049) + `"]}`,
+		"stdio auth":    `{"action":"upsert","target":"shell:online","ref":"fixture","command":"exec","auth":"oauth"}`,
+	} {
+		t.Run(name, func(t *testing.T) { call(t, body, http.StatusBadRequest, true) })
+	}
+	response := call(t, `{"action":"attach_targets"}`, http.StatusOK, true)
+	if strings.Contains(response.Body.String(), "shell:pending") || !strings.Contains(response.Body.String(), `"reachable":false`) || !strings.Contains(response.Body.String(), `"reachable":true`) {
+		t.Fatalf("incorrect picker inventory: %s", response.Body)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.shellJobs) != 0 {
+		t.Fatal("a rejected attachment queued work")
+	}
+}

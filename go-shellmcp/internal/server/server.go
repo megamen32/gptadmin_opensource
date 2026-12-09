@@ -269,6 +269,7 @@ type Server struct {
 	sshClient             *sshexec.Client
 	childMCP              *mcpclient.Client
 	oauthManager          *oauth.Manager
+	mcpManageMu           sync.Mutex
 	connectionInstance    string
 	storageLimit          atomic.Int64
 	storageProtectedBytes atomic.Int64
@@ -405,6 +406,9 @@ func New(cfg Config) *Server {
 			return "", nil
 		}
 		return oauthManager.AccessToken(ctx, agent.Ref, agent.URL, *agent.OAuth)
+	})
+	childMCP.SetProtectedHeaders(func(agent supervisor.Agent) (map[string]string, error) {
+		return oauthManager.Headers(agent.HeaderCredential, agent.Ref, agent.URL)
 	})
 	childMCP.SetAgentValidator(func(candidate supervisor.Agent) bool {
 		current, err := mgr.Agent(candidate.Ref)

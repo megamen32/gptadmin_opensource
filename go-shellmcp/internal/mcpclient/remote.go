@@ -134,16 +134,38 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 	session := c.remote[agent.Ref]
 	if session == nil {
 		resolver := c.oauthResolver
+		client, frozen := c.HTTP, c.frozenHeaders
+		if agent.AdminAttached {
+			// These headers are literal and bound to the configured endpoint.
+			noRedirect := *client
+			noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			client, frozen = &noRedirect, true
+		}
+		if agent.HeaderCredential != "" {
+			if c.protectedHeaders == nil {
+				c.mu.Unlock()
+				return nil, errors.New("protected MCP headers are unavailable")
+			}
+			headers, err := c.protectedHeaders(agent)
+			if err != nil {
+				c.mu.Unlock()
+				return nil, errors.New("protected MCP headers are unavailable")
+			}
+			for key, value := range agent.Headers {
+				headers[key] = value
+			}
+			agent.Headers = headers
+		}
 		if agent.ProtocolAdapter == "agentmemory-rest-v1" {
 			session = &agentMemoryRESTSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders}
 		} else {
 			switch agent.Transport {
 			case "streamable-http":
-				streamable := &streamableSession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
+				streamable := &streamableSession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver}
 				streamable.protocolVersion.Store(remoteProtocolVersion(agent))
 				session = streamable
 			case "sse":
-				session = &legacySSESession{httpClient: c.HTTP, agent: agent, frozenHeaders: c.frozenHeaders, oauthResolver: resolver}
+				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver}
 			default:
 				c.mu.Unlock()
 				return nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
@@ -297,6 +319,9 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 		// cannot overwrite the current generation with its old session header.
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if s.agent.HeaderCredential != "" {
+			return nil, sessionID, &httpStatusError{status: resp.StatusCode, err: fmt.Errorf("mcp child %q HTTP %d", s.agent.Ref, resp.StatusCode)}
+		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		err := fmt.Errorf("mcp child %q HTTP %d: %s", s.agent.Ref, resp.StatusCode, strings.TrimSpace(string(data)))
 		return nil, sessionID, &httpStatusError{status: resp.StatusCode, err: err}
@@ -445,10 +470,16 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		cancel()
 		return err
 	}
+	post := base.ResolveReference(relative)
+	if s.agent.AdminAttached && (post.Scheme != base.Scheme || !strings.EqualFold(post.Host, base.Host) || post.User != nil) {
+		resp.Body.Close()
+		cancel()
+		return errors.New("MCP SSE endpoint must use the configured origin")
+	}
 	s.cancel = cancel
 	s.body = resp.Body
 	s.scanner = scanner
-	s.postURL = base.ResolveReference(relative).String()
+	s.postURL = post.String()
 	_ = ctx
 	return nil
 }

@@ -162,6 +162,10 @@ func (s *Server) adminTokenValue(w http.ResponseWriter, r *http.Request, id stri
 		writeJSON(w, 404, map[string]any{"detail": "token not found"})
 		return
 	}
+	if record.TokenKind == browserGrepMeshTokenKind {
+		writeJSON(w, 409, map[string]any{"detail": "the GrepMesh Browser connection does not export a bearer"})
+		return
+	}
 	if value == "" {
 		writeJSON(w, 409, map[string]any{"detail": "original token value was not retained; explicit rotation is required", "code": "token_value_unavailable", "token_id": id})
 		return

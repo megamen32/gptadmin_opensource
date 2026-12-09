@@ -606,3 +606,7 @@ input, select, textarea { border-radius:8px; }
     gap: 6px;
   }
 }
+.attach-mcp-panel > h2 { margin: 0 0 12px; font-size: 23px; }
+.attach-mcp-panel form { display: grid; gap: 12px; }
+.attach-mcp-panel .connect-actions { margin: 0; }
+.attach-mcp-panel input[type="checkbox"] { width: auto; }

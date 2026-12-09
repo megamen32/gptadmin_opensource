@@ -44,7 +44,9 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	path := "/oauth/authorize?" + form.Encode()
 	owner := &http.Cookie{Name: adminSessionCookieName, Value: s.signAdminSession(time.Now().Add(time.Hour))}
 	page := request(http.MethodGet, path, "", "", owner)
-	if !strings.Contains(page.Body.String(), "На каких машинах") || !strings.Contains(page.Body.String(), "Cannot manage access") {
+	if !strings.Contains(page.Body.String(), "Доступ к файлам") || !strings.Contains(page.Body.String(), `value="selected" checked`) ||
+		!strings.Contains(page.Body.String(), "Весь флот, включая новые машины") || !strings.Contains(page.Body.String(), `name="future_machines_ack"`) ||
+		!strings.Contains(page.Body.String(), "Cannot manage access") {
 		t.Fatalf("owner did not see onboarding controls/default effect (HTTP %d)", page.Code)
 	}
 	if normal := request(http.MethodGet, path, "", "", nil); strings.Contains(normal.Body.String(), `name="manage_connections"`) {
@@ -80,6 +82,73 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	}
 	if page := request(http.MethodGet, path, "", "", owner); !strings.Contains(page.Body.String(), "На каких машинах") {
 		t.Fatal("failed PKCE consumed onboarding")
+	}
+}
+
+func TestOAuthOnboardingUsesOnlyEachMachinesFolders(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir()})
+	for _, name := range []string{"first", "second"} {
+		id := "shell:" + name
+		s.agents[id] = &Agent{AgentID: id, Name: name, Kind: "virtual_shell", Status: "online", Meta: map[string]any{
+			"approved": true, "server_id": name, "fingerprint": name + "-key", "filesystem_acl_version": 1,
+		}}
+	}
+	agents := targetAgentMap(s.publicAgentsLocked(nil))
+	first := oauthMachineIdentity("shell:first", agents)
+	second := oauthMachineIdentity("shell:second", agents)
+	if first == "" || second == "" {
+		t.Fatal("test machines are not verified")
+	}
+	r := httptest.NewRequest(http.MethodPost, "/oauth/authorize", nil)
+	r.PostForm = url.Values{"file_access": {"read"}, "file_scope": {"folders"}, "machine_scope": {"selected"},
+		"machine": {first, second}, "folders_" + first: {"/only/first"}, "folders_" + second: {"/only/second"}}
+	grant, err := s.oauthOnboardingProfile(r, "gptadmin.read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withProfile := requestWithAccessProfile(r, s.resolveAccessProfileTargets(grant.Profile))
+	s.accessProfiles[grant.Profile.ID] = grant.Profile
+	for target, want := range map[string]string{"shell:first": "/only/first", "shell:second": "/only/second"} {
+		policy, err := filesystemACLForRequest(withProfile, target, "system_inspect", map[string]any{"action": "read_file"})
+		if err != nil || policy == nil || policy.ReadRoots == nil || len(*policy.ReadRoots) != 1 || (*policy.ReadRoots)[0] != want || policy.WriteRoots != nil {
+			t.Fatalf("%s did not get its own read-only folder: %+v, %v", target, policy, err)
+		}
+	}
+	args := map[string]any{"action": "read_file", "path": "/only/first/marker"}
+	policy, err := filesystemACLForRequest(withProfile, "shell:first", "system_inspect", args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.JobID = "folder-read"
+	job := &shellJob{ID: policy.JobID, Server: "first", ToolName: policy.Tool, Arguments: args, FilesystemACL: policy}
+	if err := s.validateFilesystemACLJobLocked(job, policy.ArgumentsSHA256); err != nil {
+		t.Fatalf("valid queued read was refused: %v", err)
+	}
+	s.agents["shell:first"].Meta["fingerprint"] = "replacement-key"
+	if err := s.validateFilesystemACLJobLocked(job, policy.ArgumentsSHA256); err == nil {
+		t.Fatal("a replacement machine inherited the original machine's queued read")
+	}
+	s.agents["shell:first"].Meta["fingerprint"] = "first-key"
+	if _, err := filesystemACLForRequest(withProfile, "shell:unselected", "system_inspect", nil); err == nil {
+		t.Fatal("unselected machine received a filesystem policy")
+	}
+	r.PostForm.Del("folders_" + second)
+	if _, err := s.oauthOnboardingProfile(r, "gptadmin.read"); err == nil {
+		t.Fatal("a selected machine without folders was accepted")
+	}
+	r.PostForm.Set("machine_scope", "fleet")
+	r.PostForm.Set("future_machines_ack", "on")
+	if _, err := s.oauthOnboardingProfile(r, "gptadmin.read"); err == nil {
+		t.Fatal("folder scope granted future machines")
+	}
+	r.PostForm.Set("file_scope", "all")
+	r.PostForm.Del("future_machines_ack")
+	if _, err := s.oauthOnboardingProfile(r, "gptadmin.read"); err == nil {
+		t.Fatal("fleet granted without explicit acknowledgement")
+	}
+	r.PostForm.Set("future_machines_ack", "on")
+	if grant, err := s.oauthOnboardingProfile(r, "gptadmin.read"); err != nil || !grant.Profile.ApprovedFleet {
+		t.Fatalf("explicit all-files fleet was refused: %v", err)
 	}
 }
 

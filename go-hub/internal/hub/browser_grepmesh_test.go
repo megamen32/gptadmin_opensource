@@ -41,9 +41,9 @@ func newBrowserGrepMeshFixture(t *testing.T) *browserGrepMeshFixture {
 			return
 		}
 		switch r.Header.Get("Cookie") {
-		case "sso=owner-session":
+		case "sso=owner-session", "gptadmin_auth=owner-session":
 			w.Header().Set("X-GPTAdmin-User", "owner")
-		case "sso=reader-session":
+		case "sso=reader-session", "gptadmin_auth=reader-session":
 			w.Header().Set("X-GPTAdmin-User", "reader")
 		case "sso=unmapped-session":
 			w.Header().Set("X-GPTAdmin-User", "unmapped")
@@ -195,6 +195,94 @@ func TestBrowserGrepMeshSessionUsesSSOIdentityAndLiveProfile(t *testing.T) {
 	}
 	if session["authz_fingerprint"] == firstFingerprint || intFromAny(session["profile_version"]) != 8 {
 		t.Fatal("profile revision did not change the authorization fingerprint")
+	}
+}
+
+func TestBrowserGrepMeshOwnerEnrollmentRequiresSeparateConsent(t *testing.T) {
+	f := newBrowserGrepMeshFixture(t)
+	t.Setenv("GREPMESH_BROWSER_TOKEN_BINDINGS", "")
+	session := f.request(t, http.MethodGet, "/api/browser/grepmesh/session", "sso=owner-session", nil)
+	if session.Code != http.StatusForbidden {
+		t.Fatalf("SSO alone must be denied, got %d", session.Code)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/admin/api/plugins/grepmesh-browser", strings.NewReader(`{"subject":"owner","profile_id":"browser-reader","profile_version":7}`))
+	request.Header.Set("Origin", "https://hub.example")
+	request.Header.Set("Cookie", "sso=owner-session")
+	response := httptest.NewRecorder()
+	f.server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("SSO without owner consent must not enroll, got %d", response.Code)
+	}
+}
+
+func TestBrowserGrepMeshOwnerEnrollmentPersistsAndRevokes(t *testing.T) {
+	f := newBrowserGrepMeshFixture(t)
+	t.Setenv("GREPMESH_BROWSER_TOKEN_BINDINGS", "")
+	cfg := f.server.cfg
+	cfg.ConfigDir = t.TempDir()
+	server := New(cfg)
+	t.Cleanup(func() { _ = server.Close() })
+	parent := f.server.agents["shell:fixture"]
+	parent.Meta["server_id"], parent.Meta["fingerprint"] = "fixture-device", "fixture-fingerprint"
+	server.agents[parent.AgentID] = parent
+
+	ownerCookie := &http.Cookie{Name: adminSessionCookieName, Value: server.signAdminSession(time.Now().Add(time.Hour))}
+	call := func(method, path, cookie string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, bytes.NewReader(mustJSON(t, body)))
+		r.Header.Set("Origin", "https://hub.example")
+		r.Header.Set("Cookie", cookie)
+		r.Header.Set("If-Match", "*")
+		r.AddCookie(ownerCookie)
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, r)
+		return w
+	}
+	created := call(http.MethodPut, "/admin/api/access-profiles/browser-reader", "", map[string]any{
+		"access_mode": "readonly", "allowed_targets": []string{f.target},
+		"allowed_tools": []string{"search_text", "read_text"}, "read_roots": *f.profile.ReadRoots,
+	})
+	if created.Code != http.StatusOK {
+		t.Fatalf("create profile: %d %s", created.Code, created.Body.String())
+	}
+	enrollmentPath := "/admin/api/plugins/grepmesh-browser"
+	confirm := map[string]any{"subject": "owner", "profile_id": "browser-reader", "profile_version": 1}
+	if w := call(http.MethodPost, enrollmentPath, "gptadmin_auth=reader-session", confirm); w.Code != http.StatusConflict {
+		t.Fatalf("switched account was not rejected: %d", w.Code)
+	}
+	w := call(http.MethodPost, enrollmentPath, "gptadmin_auth=owner-session", confirm)
+	var receipt map[string]string
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || len(receipt) != 2 || receipt["connection_id"] == "" {
+		t.Fatalf("invalid enrollment receipt: %d", w.Code)
+	}
+	id := receipt["connection_id"]
+	w = call(http.MethodPost, enrollmentPath, "gptadmin_auth=owner-session", confirm)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), id) {
+		t.Fatalf("repeated consent did not reuse connection: %d", w.Code)
+	}
+	restored := New(cfg)
+	t.Cleanup(func() { _ = restored.Close() })
+	original := f.server
+	f.server = restored
+	defer func() { f.server = original }()
+	path := "/api/browser/grepmesh/session"
+	for cookie, status := range map[string]int{"": 401, "gptadmin_auth=reader-session": 403, "gptadmin_auth=owner-session": 200} {
+		if w := f.request(t, http.MethodGet, path, cookie, nil); w.Code != status {
+			t.Fatalf("restored browser status %d, want %d", w.Code, status)
+		}
+	}
+	record := restored.managedMCP[id]
+	if record.TokenValue == "" {
+		t.Fatal("enrollment did not store the internal managed credential")
+	}
+	if _, ok := restored.verifyManagedMCPToken(record.TokenValue); ok {
+		t.Fatal("browser credential was accepted as an ordinary bearer")
+	}
+	if w := call(http.MethodDelete, "/admin/api/clients/"+id, "", nil); w.Code != http.StatusOK {
+		t.Fatalf("managed revocation failed: %d", w.Code)
+	}
+	if w := f.request(t, http.MethodGet, path, "gptadmin_auth=owner-session", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("revocation was not observed on next browser request: %d", w.Code)
 	}
 }
 

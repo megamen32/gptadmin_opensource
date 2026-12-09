@@ -74,6 +74,9 @@ type Agent struct {
 	// environment variables using the ${NAME} form; resolution happens only
 	// at request time so persisted config does not need to contain secrets.
 	Headers map[string]string `json:"headers,omitempty"`
+	// HeaderCredential identifies protected, endpoint-bound headers stored separately.
+	HeaderCredential string `json:"header_credential,omitempty"`
+	AdminAttached    bool   `json:"admin_attached,omitempty"`
 	// OAuth enables a public-client authorization flow for one remote child.
 	// Tokens are stored by the ShellMCP OAuth manager, never in this registry.
 	OAuth *oauth.Config `json:"oauth,omitempty"`

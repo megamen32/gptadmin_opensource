@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLatestJobForServer, readServerResourceJob, sampleServerResources, type ResourceComponent, type ResourceSampleResult } from "./api";
 import { ErrorNotice, PageHeader, StatusBadge } from "./ui/Primitives";
 import { formatServerLastSeen, formatTimestamp, friendlyServerName, hasServerLastSeen, serverRowQualifier, serverStatusLabel } from "./ui/format";
+import AttachMcpPanel from "./AttachMcpPanel";
 
 type Server = {
   server_id?: string;
@@ -125,6 +126,7 @@ function resourceComponentValue(component: ResourceComponent, value: string): st
 }
 
 export default function AgentsScreen() {
+  const [attachOpen, setAttachOpen] = useState(false);
   const [servers, setServers] = useState<Server[]>([]);
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("all");
@@ -226,8 +228,9 @@ export default function AgentsScreen() {
   }, [selectedShellId, selected?.status]);
 
   return <div className="page-shell native-operation-page">
-    <PageHeader eyebrow="СЕРВЕРЫ" title="Серверы" description="Какие серверы работают, какие недоступны и когда они отвечали в последний раз." actions={<><StatusBadge state={error ? "error" : "ready"}>{loading ? "Обновляем…" : `${filtered.length} узлов`}</StatusBadge><button className="button secondary" type="button" onClick={() => void load()} disabled={loading}>Обновить</button></>} />
+    <PageHeader eyebrow="СЕРВЕРЫ" title="Серверы" description="Какие серверы работают, какие недоступны и когда они отвечали в последний раз." actions={<><StatusBadge state={error ? "error" : "ready"}>{loading ? "Обновляем…" : `${filtered.length} узлов`}</StatusBadge><button className="button secondary" type="button" onClick={() => void load()} disabled={loading}>Обновить</button><button className="button" type="button" aria-expanded={attachOpen} aria-controls="attach-mcp" onClick={() => setAttachOpen(!attachOpen)}>Подключить MCP</button></>} />
     <ErrorNotice message={error} />
+    {attachOpen && <AttachMcpPanel current={selectedShellId} />}
     <ConnectAgentPanel />
     <section className={`agent-native-layout ${selected ? "has-detail" : ""}`}>
       <article className="card agent-native-list">

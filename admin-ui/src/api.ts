@@ -678,6 +678,23 @@ export async function getAccessProfiles(): Promise<AccessProfile[]> {
   return parseProfileEnvelope(await responseJSON(response));
 }
 
+const grepMeshBrowserEndpoint = "/admin/api/plugins/grepmesh-browser";
+
+export async function getGrepMeshBrowserEnrollment() {
+  const data = await responseJSON(await request(grepMeshBrowserEndpoint)) as {
+    subject: string; profiles: unknown[]; connection_id: string; profile_id: string;
+  };
+  return { ...data, profiles: data.profiles.map(parseAccessProfile) };
+}
+
+export async function enableGrepMeshBrowser(subject: string, profile: AccessProfile): Promise<void> {
+  await responseJSON(await request(grepMeshBrowserEndpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subject, profile_id: profile.id, profile_version: profile.version }),
+  }));
+}
+
 export async function getAccessProfile(id: string): Promise<{ value: AccessProfile; etag: string }> {
   const response = await request(`${accessProfilesEndpoint}/${encodeURIComponent(id)}`);
   return { value: parseAccessProfile(await responseJSON(response)), etag: responseETag(response) };
@@ -997,4 +1014,15 @@ export async function createBootstrapLink(input: CreateBootstrapLinkRequest): Pr
 export async function revokeBootstrapLink(id: string): Promise<void> {
   const body = asRecord(await responseJSON(await request(`${bootstrapLinksEndpoint}/${encodeURIComponent(id)}`, { method: "DELETE", cache: "no-store" })), "Сервер не подтвердил отзыв ссылки.");
   if (body.ok !== true) throw new ApiError(502, "Сервер не подтвердил отзыв ссылки.");
+}
+export type McpAttachMachine = { target: string; name: string; state: string; reachable: boolean; local: boolean };
+
+export async function adminMcpAttachRequest<T>(payload: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch("/admin/api/mcp/manage", {
+    method: "POST", credentials: "same-origin", signal,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  });
+  // The attach surface never displays raw downstream error bodies.
+  if (!response.ok) throw new Error(String(response.status));
+  return await response.json() as T;
 }

@@ -109,6 +109,15 @@ func (s *Server) resolveAccessProfileTargets(profile AccessProfile) AccessProfil
 		allowed = slices.Compact(allowed)
 	}
 	profile.AllowedTargets = allowed
+	if len(profile.TargetFolders) != 0 {
+		identities := make(map[string]string, len(resolved))
+		for original, current := range resolved {
+			if current != "" {
+				identities[current] = profile.TargetIdentities[original]
+			}
+		}
+		profile.TargetIdentities = identities
+	}
 	for i := range profile.ToolRules {
 		// Keep an unresolved rule as a nonmatching restriction. Dropping the
 		// last rule would make an otherwise wildcard profile unrestricted.

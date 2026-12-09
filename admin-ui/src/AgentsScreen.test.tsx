@@ -38,6 +38,14 @@ it("lets the operator isolate failed nodes through the status filter", async () 
   expect(rows[0].textContent).toContain("Ошибка");
 });
 
+it("opens an MCP attach action on the Agents screen", async () => {
+  stubOverview(SERVERS);
+  render(<AgentsScreen />);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Подключить MCP" }));
+  expect(screen.getByRole("heading", { name: "Подключить MCP" })).toBeVisible();
+});
+
 it("distinguishes a shell host, its file target and a child MCP node in the list row", async () => {
   stubOverview(SERVERS);
   render(<AgentsScreen />);

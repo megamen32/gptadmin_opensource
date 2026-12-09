@@ -16,20 +16,36 @@ The Node process hosting Hub accepts these environment settings:
 ```text
 GREPMESH_BROWSER_SSO_URL=http://127.0.0.1:18991/check
 GREPMESH_BROWSER_ORIGIN=https://grepmesh.example
-GREPMESH_BROWSER_TOKEN_BINDINGS='{"example-reader":"existing-managed-token-id"}'
 ```
 
-The binding contains existing managed-token IDs, never token values. Each SSO
-subject and each token ID occurs once. The existing managed token must be
-durable, available in the canonical private store, current, and bound to a
-profile with non-empty read roots. Missing bindings, revoked or expired tokens,
-and unavailable profiles fail closed. Configuration does not grant new rights.
+In GPTAdmin **Access → Clients → GrepMesh Browser**, the owner reviews the
+account from the central SSO verifier, selects an existing exact read-only
+GrepMesh profile, and explicitly enables the plugin. The same browser must have
+an authenticated Hub owner session and the central SSO session. The Hub checks
+that the verified account and current profile revision still match the review
+on submission. Login alone does not enroll anyone.
+
+GrepMesh owns the console and GrepMesh Search agent skill; installing the skill
+in a local harness does not grant browser access. The consent above belongs to
+GPTAdmin, which owns the managed connection and its authorization lifecycle.
+
+Eligible profiles use exact registered, identity-pinned GrepMesh child targets,
+search/read tools and explicit read roots. The managed connection is scoped to
+the approved profile revision and persists with ordinary managed clients. The
+Hub does not return its bearer or accept it outside the browser path. Repeating
+the same consent reuses the active connection; revoke it through **Clients**
+before enabling a changed profile. Revocation and expiry deny further access.
+
+Existing `GREPMESH_BROWSER_TOKEN_BINDINGS` remain supported if already present;
+their values are managed-token IDs, never bearer values. Do not copy an old
+mapping to activate the owner-consented path. Without either enrollment or an
+explicit existing binding, a verified SSO account is denied.
 
 For Linux Node installations, the installer loads an optional
 `/etc/gptadmin-node/<instance>/grepmesh-browser.env` before the instance's
 `gptadmin.env`. On migration, the authorized operator provisions only the
-three settings above, using the existing SSO origin and current managed-client
-bindings, in the intended instance's root-owned `0600` file. Explicit settings
+two settings above, using the existing SSO verifier and GrepMesh origin, in the
+intended instance's root-owned `0600` file. Explicit settings
 in `gptadmin.env` still take precedence. An instance without this configuration
 has no browser authority. Ordinary updates leave the file in place; there is no
 automatic import of the legacy Hub environment.

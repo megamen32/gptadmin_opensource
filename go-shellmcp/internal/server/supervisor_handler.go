@@ -218,7 +218,10 @@ func mcpCatalogConfigDigest(agent supervisor.Agent) string {
 	effective.Headers = make(map[string]string, len(agent.Headers))
 	effective.Env = make(map[string]string, len(agent.Env))
 	for key, value := range agent.Headers {
-		effective.Headers[key] = os.ExpandEnv(value)
+		if !agent.AdminAttached {
+			value = os.ExpandEnv(value)
+		}
+		effective.Headers[key] = value
 	}
 	for key, value := range agent.Env {
 		effective.Env[key] = os.ExpandEnv(value)

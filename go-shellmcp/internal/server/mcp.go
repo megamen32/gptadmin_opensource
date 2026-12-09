@@ -533,7 +533,7 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 	action, _ := args["action"].(string)
 	ref, _ := args["ref"].(string)
 	if action == "list" {
-		return mcpText("MCP supervisors", map[string]any{"agents": s.mcpAgentsForCapabilities()}), nil
+		return mcpText("MCP supervisors", map[string]any{"agents": s.mcpAgentsForCapabilities(), "admin_attach": true}), nil
 	}
 	if action == "upsert" {
 		config, ok := args["config"].(map[string]any)
@@ -549,9 +549,33 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 			return nil, fmt.Errorf("decode MCP config: %w", err)
 		}
 		agent = normalizeUpsertAgent(agent, ref, config)
+		s.mcpManageMu.Lock()
+		defer s.mcpManageMu.Unlock()
+		previous, err := s.supervisor.Agent(agent.Ref)
+		if agent.AdminAttached && err == nil && (!previous.AdminAttached || previous.OwnerProfileID != "" || previous.User != "" || len(previous.ToolAllowlist) != 0) {
+			return nil, errors.New("MCP ref is already managed outside the attachment form")
+		}
+		agent.HeaderCredential = ""
+		if input, ok := config["protected_headers"]; ok {
+			if !agent.AdminAttached || agent.URL == "" {
+				return nil, errors.New("protected headers require an attached remote MCP server")
+			}
+			encoded, _ := json.Marshal(input)
+			var headers map[string]string
+			if json.Unmarshal(encoded, &headers) != nil || len(headers) == 0 {
+				return nil, errors.New("invalid protected MCP headers")
+			}
+			id, err := s.oauthManager.StoreHeaders(agent.Ref, agent.URL, headers)
+			if err != nil {
+				return nil, errors.New("could not store protected MCP headers")
+			}
+			agent.HeaderCredential = id
+		}
 		if err := s.supervisor.Upsert(agent); err != nil {
+			_ = s.oauthManager.RemoveHeaders(agent.HeaderCredential)
 			return nil, err
 		}
+		_ = s.oauthManager.RemoveHeaders(previous.HeaderCredential)
 		if err := s.childMCP.Close(agent.Ref); err != nil {
 			return nil, err
 		}
@@ -630,9 +654,12 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		defer cancel()
 		err = s.childMCP.Restart(restartCtx, agent)
 	case "remove":
+		s.mcpManageMu.Lock()
+		defer s.mcpManageMu.Unlock()
+		previous, _ := s.supervisor.Agent(ref)
 		err = s.supervisor.Remove(ref)
 		if err == nil {
-			err = s.childMCP.Close(ref)
+			err = errors.Join(s.childMCP.Close(ref), s.oauthManager.RemoveHeaders(previous.HeaderCredential))
 		}
 	case "status":
 		agent, agentErr := s.supervisor.Agent(ref)
@@ -660,6 +687,8 @@ var secretMCPConfigKey = regexp.MustCompile(`(?i)(token|secret|password|passwd|a
 var mcpEnvReference = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
 
 func redactMCPAgent(agent supervisor.Agent) supervisor.Agent {
+	agent.HeaderCredential = ""
+	agent.AdminAttached = false
 	agent.Command = redact.Secrets(agent.Command)
 	agent.Args = redactMCPArgs(agent.Args)
 	agent.URL = redactMCPURL(agent.URL)

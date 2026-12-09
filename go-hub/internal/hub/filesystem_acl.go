@@ -52,6 +52,21 @@ func filesystemACLRootsDigest(profile AccessProfile) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func profileWithTargetFolders(profile AccessProfile, identity string) (AccessProfile, error) {
+	if len(profile.TargetFolders) == 0 {
+		return profile, nil
+	}
+	roots := profile.TargetFolders[identity]
+	if len(roots) == 0 {
+		return AccessProfile{}, errors.New("no approved folders for this machine identity")
+	}
+	profile.ReadRoots = &roots
+	if profile.WriteRoots != nil {
+		profile.WriteRoots = &roots
+	}
+	return profile, nil
+}
+
 func filesystemACLArgumentsDigest(args map[string]any) (string, error) {
 	b, err := json.Marshal(args)
 	if err != nil {
@@ -169,6 +184,10 @@ func filesystemACLForRequest(r *http.Request, target, tool string, args map[stri
 		}
 	} else if tool != "file_editor" && tool != "file_transfer" && tool != "system_inspect" {
 		return nil, nil
+	}
+	profile, err = profileWithTargetFolders(profile, profile.TargetIdentities[target])
+	if err != nil {
+		return nil, err
 	}
 	digest, err := filesystemACLArgumentsDigest(args)
 	if err != nil {
@@ -296,6 +315,13 @@ func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string
 	profile, err := effectiveChildReadProfile(profile, policy.FullClient, policy.Target, job.ToolName, job.Arguments)
 	if err != nil {
 		return err
+	}
+	if len(profile.TargetFolders) != 0 {
+		identity := approvedTargetIdentity(policy.Target, targetAgentMap(s.publicAgentsLocked(nil)))
+		profile, err = profileWithTargetFolders(profile, identity)
+		if err != nil {
+			return err
+		}
 	}
 	if !filesystemACLActive(profile) ||
 		filesystemACLRootsDigest(profile) != policy.RootsDigest {

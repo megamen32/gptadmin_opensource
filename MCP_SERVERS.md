@@ -3,6 +3,32 @@
 Use this onboarding guide to add a local stdio or remote HTTP/SSE MCP server.
 For connecting the AI client itself to GPTAdmin, see [Integrations](docs/INTEGRATIONS.md).
 
+## Add from a terminal
+
+Run `gptadmin mcp add` for the interactive wizard, or use a complete command:
+
+```sh
+gptadmin mcp add https://example.com/mcp
+gptadmin mcp add https://example.com/mcp --bearer
+gptadmin mcp add https://example.com/mcp --oauth
+gptadmin mcp add -- npx -y package-name arg
+gptadmin mcp add --host node-100 -- npx -y package-name arg
+```
+
+`--bearer` prompts without echo. `--token TOKEN` and `--bearer TOKEN` are
+equivalent, but a value on the command line can be stored in shell history.
+The host must be approved and online. Local/private HTTP emits a warning;
+public HTTP with bearer credentials is rejected. The optional advanced
+`--transport streamable-http|sse|stdio` overrides source detection.
+
+Bearer connections use `mcp-remote --header-file` internally: GPTAdmin sends
+the secret via its existing one-use secret ingress and writes an atomic,
+owner-only header file on the selected host. The regular supervisor registry
+contains the file path, not the credential. The selected host must have Node.js
+and `npx`; the ShellMCP runtime account must be able to read that file.
+Removing a server does not delete its protected header file; delete that file
+on the selected host when its credential is no longer needed.
+
 ## What ShellMCP does
 
 ```text

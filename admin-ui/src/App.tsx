@@ -10,6 +10,7 @@ import ActivityScreen from "./ActivityScreen";
 import ConsoleScreen from "./ConsoleScreen";
 import OverviewScreen from "./OverviewScreen";
 import AccessOperations from "./AccessOperations";
+import GrepMeshBrowserEnrollment from "./GrepMeshBrowserEnrollment";
 import BootstrapLinks from "./BootstrapLinks";
 import McpManageScreen from "./McpManageScreen";
 import ProxyRouteScreen from "./ProxyRouteScreen";
@@ -778,6 +779,7 @@ function ClientsScreen({ token, setToken }: { token: TokenResponse | null; setTo
     <>
       <header className="topbar"><div><span className="eyebrow">CLIENT ACCESS / 03</span><h1>Клиенты</h1></div><button className="button primary topbar-action" type="button" onClick={focusIssueForm}>Новый клиент</button><button className="button secondary topbar-action" type="button" onClick={() => void load()}>Обновить</button></header>
       <div className="content-wrap">
+        <GrepMeshBrowserEnrollment onEnabled={() => { void load(); }} />
         <section className="intro"><div><p className="section-kicker">MANAGED CONNECTIONS / INVENTORY</p><h2>Подключения MCP-клиентов</h2><p className="lede">Одна карточка — одно подключение. Роль и профиль OAuth назначаются подключению целиком; история обновления токенов находится внутри карточки.</p></div><div className={`data-badge state-${loadState}`} role="status"><span className="state-dot" aria-hidden="true" />{loadState === "loading" ? "Загрузка клиентов" : stateLabel(loadState)}</div></section>
         {message && <div className="state-panel state-error card standalone-state" role="alert"><span>{message}</span></div>}
         {loadState === "loading" && <div className="state-panel card standalone-state" role="status"><span className="loader" aria-hidden="true" />Загрузка клиентов</div>}

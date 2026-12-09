@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import getpass
 import io
+import ipaddress
 import stat
 import os
 import sys
@@ -3562,6 +3564,239 @@ def cmd_mcp_extension_validate(args):
     manifest = _validate_mcp_extension_manifest(Path(args.manifest).expanduser())
     print(json.dumps({'valid': True, 'manifest': manifest}, ensure_ascii=False, indent=2))
 
+
+
+def _parse_simple_mcp_add(argv):
+    class SafeArgumentParser(argparse.ArgumentParser):
+        def error(self, message):
+            super().error('invalid arguments; see --help')
+    parser = SafeArgumentParser(prog='gptadmin mcp add', description='Add an MCP server', epilog='Examples: gptadmin mcp add https://example.com/mcp; gptadmin mcp add https://example.com/mcp --bearer; gptadmin mcp add https://example.com/mcp --token TOKEN; gptadmin mcp add https://example.com/mcp --oauth; gptadmin mcp add -- npx -y package-name. Token values on the command line may be saved in shell history.')
+    parser.add_argument('--host')
+    parser.add_argument('--name')
+    parser.add_argument('--token', dest='bearer')
+    parser.add_argument('--bearer', nargs='?', const='', dest='bearer')
+    parser.add_argument('--oauth', action='store_true')
+    parser.add_argument('--transport', choices=['streamable-http', 'sse', 'stdio'])
+    parser.add_argument('url', nargs='?')
+    before, separator, after = list(argv), False, []
+    if '--' in before:
+        index = before.index('--')
+        before, after, separator = before[:index], before[index + 1:], True
+    result = parser.parse_args(before)
+    result.command = after if separator else []
+    if separator and not after:
+        parser.error('a command is required after --')
+    if result.url and result.command:
+        parser.error('URL and command cannot be combined')
+    if result.oauth and result.bearer is not None:
+        parser.error('choose OAuth or bearer authentication')
+    if result.command and (result.oauth or result.bearer is not None):
+        parser.error('authentication options require a URL')
+    if result.transport and ((result.command and result.transport != 'stdio') or
+                             (result.url and result.transport == 'stdio')):
+        parser.error('transport does not match the source')
+    return result
+
+
+def _mcp_validate_remote_url(url, has_bearer):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        raise ValueError('MCP URL must be an HTTP(S) URL without credentials or fragment')
+    try:
+        parsed.port
+    except ValueError:
+        raise ValueError('invalid MCP URL port') from None
+    if parsed.scheme == 'https':
+        return False
+    host = parsed.hostname.lower()
+    try:
+        address = ipaddress.ip_address(host)
+        private = address.is_private or address.is_loopback or address in ipaddress.ip_network('100.64.0.0/10')
+    except ValueError:
+        private = host == 'localhost' or host.endswith('.localhost')
+    if has_bearer and not private:
+        raise ValueError('bearer credentials require HTTPS or a private HTTP address')
+    return True
+
+
+class _MCPAddControl:
+    def __init__(self):
+        env = env_read()
+        self.base = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}"
+        self.token = env.get('CTL_TOKEN') or make_mcp_bearer_token(env, 'gptadmin-mcp-add', ttl_days=1)
+        self.context = ''
+
+    def hosts(self):
+        data = _candidate_http(self.base, 'GET', '/mcp-relay/servers?detail=full', token=self.token, timeout=10)
+        self.context = data.get('context', '')
+        return data.get('servers', [])
+
+    def call(self, target, tool, args):
+        payload = {'target': target, 'tool': tool, 'arguments': args}
+        if self.context:
+            payload['context'] = self.context
+        data = _candidate_http(self.base, 'POST', '/mcp-relay/call', token=self.token, payload=payload, timeout=60)
+        if data.get('status') == 'running' and data.get('job_id'):
+            path = '/mcp-relay/job/' + urllib.parse.quote(data['job_id'], safe='')
+            deadline = time.monotonic() + 60
+            while data.get('status') == 'running' and time.monotonic() < deadline:
+                time.sleep(.25)
+                data = _candidate_http(self.base, 'GET', path, token=self.token, timeout=10)
+        if tool == 'shell_exec':
+            result = data.get('result', data)
+            if isinstance(result, dict):
+                result = result.get('structuredContent', result)
+                result = result.get('result', result)
+                if isinstance(result, dict) and result.get('returncode') == 0 and 'stdout' in result:
+                    return {'result': result}
+        if data.get('status') != 'completed':
+            raise RuntimeError(f'{tool} failed on selected machine; check the source and authentication')
+        result = data.get('result', data.get('response'))
+        if not isinstance(result, dict) or result.get('isError') or result.get('error'):
+            raise RuntimeError(f'{tool} failed on selected machine')
+        result = result.get('structuredContent', result)
+        if result.get('error') or result.get('status') == 'failed':
+            raise RuntimeError(f'{tool} failed on selected machine')
+        return result
+
+    def save_bearer(self, host, ref, token):
+        request = self.call('hub', 'secret_request', {'label': 'MCP connection', 'single_use': True})
+        url = urllib.parse.urlsplit(request['input_url'])
+        if not url.path.startswith('/secret-input/'):
+            raise RuntimeError('invalid secret input address')
+        data = urllib.parse.urlencode({'value': token}).encode()
+        req = urllib.request.Request(self.base + url.path, data=data, method='POST')
+        with urllib.request.urlopen(req, timeout=10) as response:
+            if response.status != 200:
+                raise RuntimeError('secret input failed')
+        path = '.local/share/gptadmin/mcp-headers/' + ref + '.headers'
+        # secret_env keeps the token out of command arguments and audit receipts.
+        cmd = ('umask 077; mkdir -p "$HOME/.local/share/gptadmin/mcp-headers" && '
+               'tmp=$(mktemp "$HOME/.local/share/gptadmin/mcp-headers/.tmp.XXXXXXXX") && '
+               'printf "Authorization: Bearer %s\\n" "$GPTADMIN_MCP_SECRET" > "$tmp" && '
+               'mv -f "$tmp" "$HOME/' + path + '" && printf "%s" "$HOME/' + path + '"')
+        receipt = self.call('shell:' + host, 'shell_exec', {'cmd': cmd, 'secret_env': {'GPTADMIN_MCP_SECRET': request['secret_ref']}})
+        result = receipt.get('result', {})
+        absolute = result.get('stdout', '')
+        if result.get('returncode') != 0 or not absolute.startswith('/') or '\n' in absolute:
+            raise RuntimeError('could not save protected bearer header')
+        return absolute
+
+
+def _simple_mcp_add(args):
+    interactive = not args.url and not args.command
+    if interactive and not sys.stdin.isatty():
+        raise RuntimeError('a URL or command is required when input is not a terminal')
+    control = _MCPAddControl()
+    hosts = []
+    for row in control.hosts():
+        if row.get('kind') == 'virtual_shell' and row.get('meta', {}).get('approved') is True:
+            hosts.append({**row, 'server_id': 'shell:' + row['name']})
+        elif str(row.get('server_id', '')).startswith('shell:') and (row.get('meta', {}).get('approved') is True or row.get('paired') is True):
+            hosts.append(row)
+    online = [x for x in hosts if x.get('status') == 'online']
+    local = socket.gethostname()
+    if interactive:
+        for n, host in enumerate(online, 1):
+            print(f"{n}. {host.get('name') or host['server_id']}")
+        for host in hosts:
+            if host not in online:
+                print(f"- {host.get('name') or host['server_id']} (unavailable: {host.get('status', 'offline')})")
+        if not online:
+            raise RuntimeError('no approved reachable machines')
+        default = next((i for i, h in enumerate(online) if h.get('name') == local or h.get('server_id') == 'shell:' + local), 0)
+        choice = input(f'Machine [{default + 1}]: ').strip()
+        try:
+            index = int(choice) - 1 if choice else default
+            if index < 0: raise ValueError()
+            selected = online[index]
+        except (ValueError, IndexError):
+            raise RuntimeError('invalid machine selection') from None
+        kind = input('Source: URL or Bash/stdio [URL]: ').strip().lower()
+        if kind in ('', 'url'):
+            args.url = input('URL: ').strip()
+            auth = input('Authentication: none, bearer or oauth [none]: ').strip().lower()
+            if auth == 'bearer': args.bearer = ''
+            elif auth == 'oauth': args.oauth = True
+            elif auth not in ('', 'none'): raise RuntimeError('invalid authentication choice')
+        elif kind in ('bash', 'stdio'):
+            args.command = shlex.split(input('Command and arguments: '))
+        else:
+            raise RuntimeError('invalid source choice')
+        args.name = input('Name (optional): ').strip() or None
+    else:
+        wanted = args.host or local
+        selected = next((x for x in online if x.get('name') == wanted or x.get('server_id') == 'shell:' + wanted), None)
+        if selected is None:
+            raise RuntimeError('selected machine is not approved and reachable')
+    host = selected['server_id'].removeprefix('shell:')
+    if not args.url and not args.command:
+        raise RuntimeError('a URL or command is required')
+    if args.bearer == '':
+        if not sys.stdin.isatty(): raise RuntimeError('bearer token requires a terminal')
+        args.bearer = getpass.getpass('Bearer token: ')
+        if not args.bearer: raise RuntimeError('bearer token cannot be empty')
+    if args.bearer is not None and any(char in args.bearer for char in '\r\n\0'):
+        raise RuntimeError('bearer token contains invalid characters')
+    if args.bearer and args.url and args.bearer in urllib.parse.unquote(args.url):
+        raise RuntimeError('do not include the bearer token in the URL')
+    if args.transport and ((args.command and args.transport != 'stdio') or (args.url and args.transport == 'stdio')):
+        raise RuntimeError('transport does not match the source')
+    if args.url:
+        try:
+            if _mcp_validate_remote_url(args.url, args.bearer is not None):
+                print_warn('HTTP connection is not encrypted')
+        except ValueError as error:
+            raise RuntimeError(str(error)) from None
+    base = args.name or (urllib.parse.urlsplit(args.url).hostname if args.url else os.path.basename(args.command[0]))
+    ref = re.sub(r'[^a-zA-Z0-9._-]+', '-', base or '').strip('-.')
+    if not ref: raise RuntimeError('a valid name is required')
+    if interactive:
+        if args.url:
+            parsed = urllib.parse.urlsplit(args.url)
+            source = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, '', '')) + ('?[hidden]' if parsed.query else '')
+            if args.bearer and args.bearer in source:
+                source = '[URL hidden]'
+        else:
+            source = os.path.basename(args.command[0]) + ' (arguments hidden)'
+        print(f"Machine: {host}; name: {ref}; source: {source}; authentication: {'bearer (hidden)' if args.bearer is not None else 'OAuth' if args.oauth else 'none'}")
+        if input('Add this server? [y/N]: ').strip().lower() not in ('y', 'yes'):
+            print('Cancelled')
+            return
+    target = 'control:' + host
+    existing = control.call(target, 'mcp_manage', {'action': 'list'})
+    if not isinstance(existing.get('agents'), list):
+        raise RuntimeError('could not read existing MCP servers')
+    if any(agent.get('ref') == ref for agent in existing['agents'] if isinstance(agent, dict)):
+        raise RuntimeError('a server with that name already exists')
+    config = {'ref': ref, 'enabled': True}
+    if args.bearer is not None:
+        header_file = control.save_bearer(host, ref, args.bearer)
+        config.update({'command': 'npx', 'args': ['-y', 'mcp-remote', args.url, '--header-file', header_file, '--silent']})
+        if args.url.startswith('http://'): config['args'].append('--allow-http')
+        if args.transport: config['args'].extend(['--transport', 'sse-only' if args.transport == 'sse' else 'http-only'])
+    elif args.url:
+        config['url'] = args.url
+        if args.oauth: config['oauth'] = True
+        if args.transport: config['transport'] = args.transport
+    else:
+        config.update({'command': args.command[0], 'args': args.command[1:]})
+    control.call(target, 'mcp_manage', {'action': 'upsert', 'config': config})
+    try:
+        status = control.call(target, 'mcp_manage', {'action': 'status', 'ref': ref})
+        if not isinstance(status.get('agent'), dict) or status['agent'].get('ref') != ref:
+            raise RuntimeError('server readback did not match the saved name')
+        if args.oauth:
+            started = control.call(target, 'mcp_manage', {'action': 'oauth_start', 'ref': ref})
+            print(f'{ref}: waiting for OAuth (mcp:shell:{host}:{ref}) — {started.get("oauth", {}).get("authorization_url", "open the OAuth authorization link using mcp_manage") }')
+        else:
+            tools = control.call(target, 'mcp_tools', {'ref': ref})
+            if not isinstance(tools.get('tools'), list):
+                raise RuntimeError('could not read server tools; check URL, command and authentication')
+            print(f'{ref}: ready (mcp:shell:{host}:{ref})')
+    except (RuntimeError, ValueError, OSError, KeyError):
+        print(f'{ref}: failed (mcp:shell:{host}:{ref}); check source and authentication', file=sys.stderr)
+        raise
 
 
 def _mcp_extract_tail_options(args):
@@ -8199,6 +8434,20 @@ def _node_manager(cli_entry: Path):
 
 
 def main():
+    # Keep NAME COMMAND and NAME --url as legacy entry points.
+    if sys.argv[1:3] == ['mcp', 'add']:
+        rest = sys.argv[3:]
+        simple = not rest or rest[0].startswith('-') or rest[0].startswith(('http://', 'https://'))
+        if simple:
+            try:
+                _simple_mcp_add(_parse_simple_mcp_add(rest))
+            except RuntimeError as error:
+                print(f'MCP add failed: {error}', file=sys.stderr)
+                raise SystemExit(1) from None
+            except (ValueError, OSError, KeyError):
+                print('MCP add failed; check the selected machine, source and access.', file=sys.stderr)
+                raise SystemExit(1) from None
+            return
     # The portable Node lifecycle owns its instance paths and service transaction.
     # Dispatch before legacy parsing/update hints, including `node --help`.
     if len(sys.argv) > 1 and sys.argv[1] == 'node':

@@ -23,6 +23,8 @@ import (
 const browserGrepMeshPrefix = "/api/browser/grepmesh/"
 const browserGrepMeshBodyLimit = 512 << 10
 
+type browserGrepMeshConsentContextKey struct{}
+
 type browserGrepMeshConfig struct {
 	ssoURL   string
 	origin   string
@@ -64,7 +66,11 @@ func loadBrowserGrepMeshConfig() (browserGrepMeshConfig, error) {
 		return cfg, browserGrepMeshUnavailable()
 	}
 	raw := os.Getenv("GREPMESH_BROWSER_TOKEN_BINDINGS")
-	if len(raw) == 0 || len(raw) > 64<<10 {
+	cfg.ssoURL, cfg.origin, cfg.host = sso.String(), origin.Scheme+"://"+origin.Host, origin.Host
+	if raw == "" {
+		return cfg, nil
+	}
+	if len(raw) > 64<<10 {
 		return cfg, browserGrepMeshUnavailable()
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -90,7 +96,7 @@ func loadBrowserGrepMeshConfig() (browserGrepMeshConfig, error) {
 	if decoder.Decode(&struct{}{}) != io.EOF || len(bindings) == 0 {
 		return cfg, browserGrepMeshUnavailable()
 	}
-	cfg.ssoURL, cfg.origin, cfg.host, cfg.bindings = sso.String(), origin.Scheme+"://"+origin.Host, origin.Host, bindings
+	cfg.bindings = bindings
 	return cfg, nil
 }
 
@@ -189,22 +195,28 @@ func (s *Server) authenticateBrowserGrepMesh(r *http.Request) (*http.Request, br
 	if err != nil {
 		return nil, session, err
 	}
-	tokenID := cfg.bindings[subject]
-	if tokenID == "" {
-		return nil, session, browserGrepMeshDenied()
-	}
 	if err := s.refreshAccessState(); err != nil {
 		return nil, session, browserGrepMeshUnavailable()
 	}
 	s.mu.Lock()
+	tokenID := cfg.bindings[subject]
 	record, found := s.managedMCP[tokenID]
+	bindingKey := browserGrepMeshBindingKey(cfg, subject)
+	if tokenID == "" {
+		record, found = activeBrowserGrepMeshBinding(s.managedMCP, bindingKey, s.now().Unix())
+		tokenID = record.ID
+	}
 	s.mu.Unlock()
-	if !found || record.ID != tokenID || record.ClientID == "" || record.TokenKind != "durable" ||
+	isEnrolled := record.TokenKind == browserGrepMeshTokenKind && record.ClientID == bindingKey && record.ProfileVersion > 0
+	if !found || record.ID != tokenID || record.ClientID == "" || (record.TokenKind != "durable" && !isEnrolled) ||
 		record.TokenValue == "" || record.ProfileID == "" || record.RevokedAt != 0 ||
 		(record.ExpiresAt > 0 && !s.now().Before(time.Unix(record.ExpiresAt, 0))) {
 		return nil, session, browserGrepMeshDenied()
 	}
 	delegated := r.Clone(r.Context())
+	if isEnrolled {
+		delegated = delegated.WithContext(context.WithValue(delegated.Context(), browserGrepMeshConsentContextKey{}, tokenID))
+	}
 	delegated.Header = make(http.Header)
 	for _, name := range []string{"Accept", "Content-Type", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"} {
 		if values := r.Header.Values(name); len(values) != 0 {

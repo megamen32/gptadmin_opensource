@@ -2018,6 +2018,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/approvals/", s.requireCtl(s.adminApproval))
 	mux.HandleFunc("/admin/api/client-roles/", s.requireCtl(s.trackAccessOperation(s.adminClientRole)))
 	mux.HandleFunc("/admin/api/clients", s.requireCtl(s.adminClients))
+	mux.HandleFunc("/admin/api/plugins/grepmesh-browser", s.adminBrowserGrepMeshEnrollment)
 	mux.HandleFunc("/admin/login", s.adminLogin)
 	mux.HandleFunc("/admin/logout", s.adminLogout)
 	mux.HandleFunc(exposeAuthPath, s.exposeAuthHTTP)
@@ -5666,7 +5667,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			if toolName == "control_catalog" {
 				return map[string]any{"server_id": target, "status": "completed", "response": s.controlCatalog(r, target, firstString(args, "section"))}, http.StatusOK
 			}
-			return s.callShellToolWithFilesystemACLForRequest(r, target, toolName, s.shellConnectionArguments(r, backing, toolName, args), background, timeout, requestTraceID(r), requestTraceParent(r), nil, nil, durableRequestKey), http.StatusOK
+			var protectedValues []string
+			if r != nil {
+				protectedValues, _ = r.Context().Value(adminMCPAttachKey{}).([]string)
+			}
+			return s.callShellToolWithFilesystemACLForRequest(r, target, toolName, s.shellConnectionArguments(r, backing, toolName, args), background, timeout, requestTraceID(r), requestTraceParent(r), protectedValues, nil, durableRequestKey), http.StatusOK
 		}
 		if target == "hub" {
 			resp, status := s.callHubToolForRequest(r, toolName, args)
@@ -5999,6 +6004,9 @@ func sha256Hex(value []byte) string {
 }
 
 func (s *Server) auditToolDecision(r *http.Request, target, toolName string, args map[string]any, decision, reason string, response map[string]any, status int) {
+	if r != nil && r.Context().Value(adminMCPAttachKey{}) != nil && toolName == "mcp_manage" && firstString(args, "action") == "upsert" {
+		args = map[string]any{"action": "upsert", "config": map[string]any{"ref": firstString(mapValue(args["config"]), "ref")}}
+	}
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		encoded = []byte("<unserializable>")
@@ -6807,6 +6815,13 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		job.RequestKey = requestKeys[0]
 	}
 	s.mu.Lock()
+	attach := r != nil && r.Context().Value(adminMCPAttachKey{}) != nil
+	if attach {
+		if state, status := s.adminMCPMachineStateLocked("shell:" + server); status != http.StatusOK {
+			s.mu.Unlock()
+			return map[string]any{"status": "failed", "error": state}
+		}
+	}
 	owner, err := s.ensureTaskOwnerLocked()
 	if err != nil {
 		s.mu.Unlock()
@@ -6857,6 +6872,14 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			if attach && j.Status == "queued" {
+				change := s.beginTaskMutationLocked(job.ID)
+				s.cancelTaskLocked(job.ID)
+				if err := change.commit(); err != nil {
+					return taskPersistenceFailure(err)
+				}
+				return shellJobResponse(j)
+			}
 			return map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}
 		}
 		waitCond(s.cond, minDuration(remaining, 500*time.Millisecond))
@@ -7623,6 +7646,11 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 	if record.RevokedAt != 0 {
 		s.mu.Unlock()
 		writeJSON(w, 409, map[string]any{"detail": "token already revoked"})
+		return
+	}
+	if record.TokenKind == browserGrepMeshTokenKind {
+		s.mu.Unlock()
+		writeJSON(w, 409, map[string]any{"detail": "revoke and enroll again from the GrepMesh Browser panel"})
 		return
 	}
 	if record.TokenKind != "durable" && record.TokenKind != "managed_jwt" && record.TokenKind != "" {
@@ -8921,7 +8949,7 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(consentForm)) + `"><p class="muted">Signed in to GPTAdmin: confirm to connect.</p>`
 	}
 	summary, controls := s.oauthConsentAccess(r, consentForm, scope)
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">Authorize</button></form></main></body></html>`
+	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">OAuth connects this client using a scoped access JWT. Credential values are not shown on this page.</p><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">Authorize</button></form></main></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "strict-origin")
@@ -12111,7 +12139,8 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 	if offlineShellMCP(r) && !strings.HasPrefix(token, "gptk_") && strings.Count(token, ".") != 2 {
 		return nil, errors.New("offline shell requires a durable bearer or signed OAuth JWT")
 	}
-	claims, managed := s.verifyManagedMCPToken(token)
+	browserTokenID, _ := r.Context().Value(browserGrepMeshConsentContextKey{}).(string)
+	claims, managed := s.verifyManagedMCPTokenForBrowser(token, browserTokenID)
 	if !managed {
 		// A revoked/unknown managed credential is a local denial, not an
 		// OAuth bearer whose verification should be sent to another node.
@@ -12192,6 +12221,10 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 }
 
 func (s *Server) verifyManagedMCPToken(token string) (map[string]any, bool) {
+	return s.verifyManagedMCPTokenForBrowser(token, "")
+}
+
+func (s *Server) verifyManagedMCPTokenForBrowser(token, browserTokenID string) (map[string]any, bool) {
 	parts := strings.SplitN(token, "_", 3)
 	if len(parts) != 3 || parts[0] != "gptk" || parts[1] == "" || parts[2] == "" {
 		return nil, false
@@ -12207,7 +12240,8 @@ func (s *Server) verifyManagedMCPToken(token string) (map[string]any, bool) {
 	if !known || record.TokenDigest == "" || !hmac.Equal([]byte(record.TokenDigest), []byte(hex.EncodeToString(digest[:]))) {
 		return nil, false
 	}
-	if record.TokenKind != "durable" || record.RevokedAt != 0 {
+	if record.RevokedAt != 0 || (record.TokenKind != "durable" &&
+		(record.TokenKind != browserGrepMeshTokenKind || record.ID != browserTokenID || record.ProfileVersion <= 0)) {
 		return nil, false
 	}
 	// Bootstrap grants always expire and remain profile-bound, including when

@@ -114,14 +114,13 @@ type pendingState struct {
 }
 
 type storeState struct {
-	Clients map[string]clientRecord `json:"clients,omitempty"`
-	Tokens  map[string]tokenRecord  `json:"tokens,omitempty"`
-	Pending map[string]pendingState `json:"pending,omitempty"`
+	Clients map[string]clientRecord     `json:"clients,omitempty"`
+	Tokens  map[string]tokenRecord      `json:"tokens,omitempty"`
+	Pending map[string]pendingState     `json:"pending,omitempty"`
+	Headers map[string]headerCredential `json:"headers,omitempty"`
 }
 
-// Manager persists only the child-scoped OAuth state. The file is separate
-// from the MCP registry so mcp_manage config/list responses cannot expose a
-// refresh token through a generic config field.
+// Manager keeps child credentials in a private file separate from the MCP registry.
 type Manager struct {
 	mu           sync.Mutex
 	refreshMu    sync.Mutex

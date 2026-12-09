@@ -26,6 +26,7 @@ func (s *Server) handleAdminMCPManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req map[string]any
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := readJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid MCP inventory request"})
 		return
@@ -34,6 +35,10 @@ func (s *Server) handleAdminMCPManage(w http.ResponseWriter, r *http.Request) {
 	action := strings.TrimSpace(firstString(req, "action"))
 	if action == "" {
 		action = "list"
+	}
+	if action == "attach_targets" || action == "upsert" {
+		s.handleAdminMCPAttach(w, r, action, target, req)
+		return
 	}
 	if target == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "target is required"})

@@ -66,7 +66,10 @@ func effectiveDefinition(agent supervisor.Agent) (supervisor.Agent, []string, st
 		effective.Env[k] = os.ExpandEnv(v)
 	}
 	for k, v := range agent.Headers {
-		effective.Headers[k] = os.ExpandEnv(v)
+		if !agent.AdminAttached {
+			v = os.ExpandEnv(v)
+		}
+		effective.Headers[k] = v
 	}
 	var environment []string
 	if agent.Transport == "stdio" {
@@ -186,6 +189,7 @@ func (c *Client) acquireScope(agent supervisor.Agent, scope string, contexts ...
 	child.HTTP = &httpClient
 	child.frozenEnv = environment
 	child.frozenHeaders = true
+	child.protectedHeaders = c.protectedHeaders
 	child.SetAgentValidator(func(_ supervisor.Agent) bool {
 		c.mu.Lock()
 		currentGeneration := c.generations[agent.Ref]

@@ -55,6 +55,7 @@ type Client struct {
 	frozenEnv           []string
 	frozenHeaders       bool
 	oauthResolver       OAuthResolver
+	protectedHeaders    func(supervisor.Agent) (map[string]string, error)
 }
 
 // OAuthResolver supplies a short-lived access token for one configured child.
@@ -122,6 +123,12 @@ func (c *Client) SetAgentValidator(validator func(supervisor.Agent) bool) {
 func (c *Client) SetOAuthResolver(resolver OAuthResolver) {
 	c.mu.Lock()
 	c.oauthResolver = resolver
+	c.mu.Unlock()
+}
+
+func (c *Client) SetProtectedHeaders(resolver func(supervisor.Agent) (map[string]string, error)) {
+	c.mu.Lock()
+	c.protectedHeaders = resolver
 	c.mu.Unlock()
 }
 
