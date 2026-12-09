@@ -79,7 +79,7 @@ func TestMCPSubscriptionAcknowledgesUnsupportedFiltersWithoutTasksCapability(t *
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	payload := `{"jsonrpc":"2.0","id":"listen-empty","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
+	payload := `{"jsonrpc":"2.0","id":"listen-empty","method":"subscriptions/listen","params":{"notifications":{"promptsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", bytes.NewBufferString(payload))
 	req.Header.Set("Authorization", "Bearer ctl")
 	req.Header.Set("Content-Type", "application/json")
@@ -120,6 +120,84 @@ func TestMCPTaskSubscriptionRejectsForeignReceipt(t *testing.T) {
 	s.serveTaskSubscription(rec, req, body, "")
 	if strings.Contains(rec.Body.String(), "private-result") || strings.Contains(rec.Body.String(), "notifications/subscriptions/acknowledged") || !strings.Contains(rec.Body.String(), "unknown taskId") {
 		t.Fatalf("foreign receipt leaked or was acknowledged: %s", rec.Body.String())
+	}
+}
+
+func TestMCPSubscriptionRootCatalogChanges(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), CtlToken: "mount-owner", DefaultTimeout: 50 * time.Millisecond})
+	t.Cleanup(func() { _ = s.Close() })
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	const version = "io.modelcontextprotocol/protocolVersion"
+	const subscription = "io.modelcontextprotocol/subscriptionId"
+	discovery := rootRPC(t, s, "server/discover", map[string]any{"_meta": map[string]any{version: mcpProtocolVersion}})
+	caps := mapValue(mapValue(discovery["result"])["capabilities"])
+	if mapValue(caps["tools"])["listChanged"] != true || mapValue(caps["resources"])["listChanged"] != true || mapValue(caps["resources"])["subscribe"] != true {
+		t.Errorf("missing root capabilities: %v", discovery)
+	}
+	payload := `{"jsonrpc":"2.0","id":42,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true,"resourcesListChanged":true,"resourceSubscriptions":["gptadmin://servers","gptadmin://no-such-resource"]},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer mount-owner")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+	r.Header.Set("Mcp-Method", "subscriptions/listen")
+	response, err := server.Client().Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	read := bufio.NewScanner(response.Body)
+	next := func() (string, map[string]any) {
+		t.Helper()
+		for read.Scan() {
+			line, ok := strings.CutPrefix(read.Text(), "data: ")
+			if !ok {
+				continue
+			}
+			var msg map[string]any
+			if err := json.Unmarshal([]byte(line), &msg); err != nil {
+				t.Fatal(err)
+			}
+			params := mapValue(msg["params"])
+			if mapValue(params["_meta"])[subscription] != float64(42) {
+				t.Fatalf("stream lost the request ID: %v", msg)
+			}
+			return firstString(msg, "method"), params
+		}
+		t.Fatalf("stream ended: %v", read.Err())
+		return "", nil
+	}
+	method, params := next()
+	filter := mapValue(params["notifications"])
+	if method != "notifications/subscriptions/acknowledged" || filter["toolsListChanged"] != true || filter["resourcesListChanged"] != true || string(mustJSON(t, filter["resourceSubscriptions"])) != `["gptadmin://servers"]` {
+		t.Fatalf("unexpected acknowledged filter: %s %v", method, params)
+	}
+	parent := Agent{AgentID: "shell:fixture", Kind: "virtual_shell", Status: "online", Meta: map[string]any{"approved": true}}
+	s.mu.Lock()
+	s.agents[parent.AgentID] = &parent
+	s.localExecutors = map[string]map[string]string{parent.AgentID: {"server_id": "fixture"}}
+	s.nodeRuntime = appMountReader{}
+	s.mu.Unlock()
+	s.UpdateLocalChildCatalog("fixture", []map[string]any{{"ref": "fixture", "enabled": true, "transport": "stdio"}})
+	seen := map[string]bool{}
+	for len(seen) < 3 {
+		method, params = next()
+		switch method {
+		case "notifications/tools/list_changed", "notifications/resources/list_changed":
+		case "notifications/resources/updated":
+			if params["uri"] != "gptadmin://servers" {
+				t.Fatalf("unexpected URI: %v", params)
+			}
+		default:
+			t.Fatalf("unrequested event: %s", method)
+		}
+		seen[method] = true
 	}
 }
 

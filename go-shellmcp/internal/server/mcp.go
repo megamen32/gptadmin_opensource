@@ -89,6 +89,21 @@ func (s *Server) mcpHTTPPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "empty MCP JSON-RPC body"})
 		return
 	}
+	if r.Header.Get("MCP-Protocol-Version") == mcpProtocolVersion && r.Header.Get("Mcp-Method") != "" {
+		var requests []json.RawMessage
+		if trimmed[0] == '[' {
+			_ = json.Unmarshal(trimmed, &requests)
+		} else {
+			requests = []json.RawMessage{trimmed}
+		}
+		for _, raw := range requests {
+			var req mcpRequest
+			if json.Unmarshal(raw, &req) == nil && req.Method != "" && req.Method != r.Header.Get("Mcp-Method") {
+				writeJSON(w, http.StatusBadRequest, mcpError(req.ID, -32020, "Mcp-Method does not match request method"))
+				return
+			}
+		}
+	}
 	if trimmed[0] == '[' {
 		var raw []json.RawMessage
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
@@ -272,7 +287,7 @@ func (s *Server) mcpTools() []map[string]any {
 			"description": "Run MCP tools/list for one configured child MCP on this host. This checks the child's protocol/tools, not just whether its process exists. Use the ref returned by mcp_manage list or status.",
 			"inputSchema": map[string]any{
 				"type":       "object",
-				"properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}},
+				"properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}, "_mcp_apps_meta": map[string]any{"type": "object"}},
 				"required":   []string{"ref"}, "additionalProperties": false, "dependentRequired": map[string]any{"_connection_scope": []string{"_connection_expires_at", "_connection_instance"}},
 			},
 		},
@@ -284,13 +299,14 @@ func (s *Server) mcpTools() []map[string]any {
 				"properties": map[string]any{
 					"ref":               map[string]any{"type": "string"},
 					"_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"},
-					"name":      map[string]any{"type": "string"},
-					"arguments": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
+					"name":           map[string]any{"type": "string"},
+					"arguments":      map[string]any{"type": []string{"object", "null"}, "additionalProperties": true},
+					"_mcp_apps_meta": map[string]any{"type": "object"},
 				},
 				"required": []string{"ref", "name"}, "additionalProperties": false, "dependentRequired": map[string]any{"_connection_scope": []string{"_connection_expires_at", "_connection_instance"}},
 			},
 		},
-		{"name": "mcp_request", "description": "Forward a resources/prompts request within a trusted Hub child connection.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "prompts/list", "prompts/get"}}, "params": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"ref", "_connection_scope", "_connection_expires_at", "_connection_instance", "method"}, "additionalProperties": false}},
+		{"name": "mcp_request", "description": "Forward a resources/prompts request within a trusted Hub child connection.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"}}, "params": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"ref", "_connection_scope", "_connection_expires_at", "_connection_instance", "method"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one trusted Hub child connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
 		{
 			"name":        "system_inspect",
@@ -964,6 +980,34 @@ func filterChildTools(agent supervisor.Agent, tools []map[string]any) []map[stri
 	return out
 }
 
+func appsRequestMetadata(raw any) map[string]any {
+	meta, _ := raw.(map[string]any)
+	if meta == nil {
+		return nil
+	}
+	info, _ := meta["io.modelcontextprotocol/clientInfo"].(map[string]any)
+	name, _ := info["name"].(string)
+	version, _ := info["version"].(string)
+	caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+	ext, _ := caps["extensions"].(map[string]any)
+	ui, present := ext["io.modelcontextprotocol/ui"].(map[string]any)
+	extensions := map[string]any{}
+	if present {
+		app := map[string]any{}
+		if values, ok := ui["mimeTypes"].([]any); ok {
+			mime := []any{}
+			for _, v := range values {
+				if text, ok := v.(string); ok {
+					mime = append(mime, text)
+				}
+			}
+			app["mimeTypes"] = mime
+		}
+		extensions["io.modelcontextprotocol/ui"] = app
+	}
+	return map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": map[string]any{"name": name, "version": version}, "io.modelcontextprotocol/clientCapabilities": map[string]any{"extensions": extensions}}
+}
+
 func (s *Server) mcpChildTools(ctx context.Context, args map[string]any) (map[string]any, error) {
 	ref, _ := args["ref"].(string)
 	if strings.TrimSpace(ref) == "" {
@@ -989,7 +1033,63 @@ func (s *Server) mcpChildTools(ctx context.Context, args map[string]any) (map[st
 		return nil, err
 	}
 	defer cancel()
-	tools, err := s.childMCP.ListToolsScoped(callCtx, agent, scope)
+	var tools []map[string]any
+	meta := appsRequestMetadata(args["_mcp_apps_meta"])
+	if meta == nil || scope == "" {
+		tools, err = s.childMCP.ListToolsScoped(callCtx, agent, scope)
+	} else {
+		ctx, cancel := context.WithTimeout(callCtx, 30*time.Second)
+		defer cancel()
+		seen := map[string]bool{}
+		params := map[string]any{"_meta": meta}
+		total := 0
+		complete := false
+		for page := 0; page < 64; page++ {
+			var result map[string]any
+			result, err = s.childMCP.RequestScoped(ctx, agent, scope, "tools/list", params)
+			if err != nil {
+				break
+			}
+			var encoded []byte
+			encoded, err = json.Marshal(result)
+			if err != nil {
+				break
+			}
+			total += len(encoded)
+			items, ok := result["tools"].([]any)
+			if !ok || total > 64<<20 || len(tools)+len(items) > 4096 {
+				err = errors.New("mcp child: invalid or oversized tools/list")
+				break
+			}
+			for _, item := range items {
+				tool, ok := item.(map[string]any)
+				name, named := tool["name"].(string)
+				if !ok || !named || strings.TrimSpace(name) == "" {
+					err = errors.New("mcp child: invalid tools/list tool")
+					break
+				}
+				tools = append(tools, tool)
+			}
+			if err != nil {
+				break
+			}
+			next, more := result["nextCursor"]
+			if !more {
+				complete = true
+				break
+			}
+			cursor, ok := next.(string)
+			if !ok || seen[cursor] {
+				err = errors.New("mcp child: invalid or repeated cursor")
+				break
+			}
+			seen[cursor] = true
+			params = map[string]any{"_meta": meta, "cursor": cursor}
+		}
+		if err == nil && !complete {
+			err = errors.New("mcp child: tools/list page limit exceeded")
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1049,6 +1149,14 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 	if err := s.auditChildInvocation(callCtx, ref, name, arguments, scope); err != nil {
 		return nil, err
 	}
+	if scope != "" {
+		for k, v := range appsRequestMetadata(args["_mcp_apps_meta"]) {
+			if meta == nil {
+				meta = map[string]any{}
+			}
+			meta[k] = v
+		}
+	}
 	result, err := s.childMCP.CallToolScopedWithMeta(callCtx, agent, name, arguments, meta, scope)
 	if err != nil {
 		return s.childAuthorizationAction(callCtx, agent, err)
@@ -1095,7 +1203,7 @@ func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[
 		return nil, errors.New("mcp_request requires ref")
 	}
 	switch method {
-	case "resources/list", "resources/read", "prompts/list", "prompts/get":
+	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
 	default:
 		return nil, errors.New("mcp_request method is not allowed; use mcp_tools/mcp_call for tools")
 	}

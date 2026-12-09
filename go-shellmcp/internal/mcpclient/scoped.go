@@ -258,7 +258,7 @@ func (c *Client) RequestScoped(ctx context.Context, agent supervisor.Agent, scop
 		return nil, errors.New("mcp connection is closed")
 	}
 	result, callErr := p.client.session(callCtx, effective, method, params)
-	if callErr != nil {
+	if callErr != nil && !reusableRPCError(callErr) {
 		// A failed mutable session cannot silently reconnect under the same
 		// downstream identity. CloseScope retries any remaining upstream cleanup.
 		c.mu.Lock()

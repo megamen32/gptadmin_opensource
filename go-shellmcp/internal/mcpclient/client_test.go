@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -62,7 +64,7 @@ func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
 		if got := r.Header.Get("Mcp-Method"); got != req.Method {
 			t.Errorf("method header=%q want %q", got, req.Method)
 		}
-		wantName := req.Method
+		wantName := ""
 		if req.Method == "tools/call" {
 			wantName, _ = req.Params.(map[string]any)["name"].(string)
 		}
@@ -99,6 +101,31 @@ func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
 	result, err := c.CallTool(context.Background(), agent, "echo", nil)
 	if err != nil || !strings.Contains(fmt.Sprint(result["content"]), "modern-ok") {
 		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestModernHTTPRoutingHeaders(t *testing.T) {
+	cases := []struct {
+		method string
+		params map[string]any
+		want   string
+	}{
+		{"tools/list", nil, ""},
+		{"tools/call", map[string]any{"name": "echo"}, "echo"},
+		{"prompts/get", map[string]any{"name": "привет"}, "=?base64?0L/RgNC40LLQtdGC?="},
+		{"resources/read", map[string]any{"uri": "file:///a"}, "file:///a"},
+		{"tools/call", map[string]any{"name": "=?base64?abc?="}, "=?base64?PT9iYXNlNjQ/YWJjPz0=?="},
+		{"prompts/get", map[string]any{"name": " x "}, "=?base64?IHgg?="},
+		{"tools/call", map[string]any{"name": "a\nb"}, "=?base64?YQpi?="},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+tc.want, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			setModernRemoteHeaders(req, tc.method, tc.params, supervisor.Agent{ProtocolVersion: modernProtocolVersion})
+			if got := req.Header.Get("Mcp-Name"); got != tc.want {
+				t.Errorf("Mcp-Name=%q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -499,6 +526,88 @@ done
 			!strings.Contains(line, "io.modelcontextprotocol/clientCapabilities") {
 			t.Fatalf("modern request lacks required metadata: %s", line)
 		}
+	}
+}
+
+func TestRealShellMCPChildModernAndLegacy(t *testing.T) {
+	bin := os.Getenv("MCPCLIENT_REAL_CHILD")
+	if bin == "" {
+		t.Skip("set MCPCLIENT_REAL_CHILD to a built shellmcp-go executable")
+	}
+	dir := t.TempDir()
+	for _, key := range []string{"SHELL_SPOOL_DIR", "SHELLMCP_SPOOL_DIR", "SHELL_SPILL_DIR", "SHELLMCP_SPILL_DIR", "SHELL_IDENTITY_DIR", "SHELLMCP_IDENTITY_DIR", "SHELL_OUTBOX_DIR", "SHELLMCP_OUTBOX_DIR", "SHELL_DEFAULT_HOME", "SHELL_DEFAULT_CWD", "HOME"} {
+		t.Setenv(key, dir)
+	}
+	t.Setenv("SHELLMCP_MCP_CONFIG", filepath.Join(dir, "agents.json"))
+	t.Setenv("SHELLMCP_AUDIT_LOG", filepath.Join(dir, "audit.log"))
+	for _, key := range []string{"SHELLMCP_QUEUE", "SHELL_QUEUE", "SHELL_HEARTBEAT", "SHELLMCP_HEARTBEAT"} {
+		t.Setenv(key, "0")
+	}
+	for _, version := range []string{"", modernProtocolVersion} {
+		t.Run("version="+version, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			client := New()
+			defer client.CloseAll()
+			agent := supervisor.Agent{Ref: "real-child", Transport: "stdio", Command: bin, Args: []string{"--mcp-stdio"}, ProtocolVersion: version, Enabled: true}
+			tools, err := client.ListTools(ctx, agent)
+			if err != nil || len(tools) == 0 {
+				t.Fatalf("list tools: count=%d err=%v", len(tools), err)
+			}
+			result, err := client.CallTool(ctx, agent, "system_info", nil)
+			if err != nil || result["content"] == nil || result["isError"] == true {
+				t.Fatalf("system_info: result=%v err=%v", result, err)
+			}
+		})
+	}
+}
+
+func TestRealShellMCPHTTPChildModernAndLegacy(t *testing.T) {
+	bin := os.Getenv("MCPCLIENT_REAL_CHILD")
+	if bin == "" {
+		t.Skip("set MCPCLIENT_REAL_CHILD to a built shellmcp-go executable")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	_, port, _ := net.SplitHostPort(addr)
+	listener.Close()
+	dir := t.TempDir()
+	cmd := exec.Command(bin)
+	cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin", "SHELL_HOST=127.0.0.1", "SHELL_PORT=" + port,
+		"SHELL_TOKEN=test-only", "SHELLMCP_QUEUE=0", "SHELL_HEARTBEAT=0", "SHELL_SPOOL_DIR=" + dir,
+		"SHELL_IDENTITY_DIR=" + dir, "SHELLMCP_MCP_CONFIG=" + filepath.Join(dir, "agents.json")}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	url := "http://" + addr + "/mcp"
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child listener unavailable: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, version := range []string{"", modernProtocolVersion} {
+		t.Run("version="+version, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			client := New()
+			defer client.CloseAll()
+			agent := supervisor.Agent{Ref: "real-http-child", Transport: "streamable-http", URL: url, ProtocolVersion: version, Headers: map[string]string{"Authorization": "Bearer test-only"}, Enabled: true}
+			result, err := client.Request(ctx, agent, "resources/read", map[string]any{"uri": "shellmcp://system/health"})
+			if err != nil || result["contents"] == nil {
+				t.Fatalf("resources/read: result=%v err=%v", result, err)
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,17 @@ type streamableCallError struct {
 
 func (e *streamableCallError) Error() string { return e.err.Error() }
 func (e *streamableCallError) Unwrap() error { return e.err }
+
+type rpcApplicationError struct{ err error }
+
+func (e *rpcApplicationError) Error() string { return e.err.Error() }
+func (e *rpcApplicationError) Unwrap() error { return e.err }
+
+func reusableRPCError(err error) bool {
+	var transport *streamableCallError
+	var application *rpcApplicationError
+	return !errors.As(err, &transport) && errors.As(err, &application)
+}
 
 func (s *streamableSession) sessionIDString() string {
 	if v := s.sessionID.Load(); v != nil {
@@ -127,11 +139,11 @@ func executionHTTPClient(client *http.Client, ctx context.Context, method string
 func (e *httpStatusError) Error() string { return e.err.Error() }
 func (e *httpStatusError) Unwrap() error { return e.err }
 
-func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, method string, params any) (result map[string]any, err error) {
+func (c *Client) getRemoteSession(agent supervisor.Agent) (remoteSession, []string, error) {
 	c.mu.Lock()
 	if c.remoteClosing[agent.Ref] {
 		c.mu.Unlock()
-		return nil, errors.New("mcp remote session is closing")
+		return nil, nil, errors.New("mcp remote session is closing")
 	}
 	session := c.remote[agent.Ref]
 	if session == nil {
@@ -141,7 +153,7 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 		ordinary, resolveErr := resolvedRemoteHeaders(agent, frozen)
 		if resolveErr != nil {
 			c.mu.Unlock()
-			return nil, resolveErr
+			return nil, nil, resolveErr
 		}
 		if agent.AdminAttached {
 			// Preserve the attachment form's stricter no-redirect policy.
@@ -152,12 +164,12 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 		if agent.HeaderCredential != "" {
 			if c.protectedHeaders == nil {
 				c.mu.Unlock()
-				return nil, errors.New("protected MCP headers are unavailable")
+				return nil, nil, errors.New("protected MCP headers are unavailable")
 			}
 			protected, resolveErr := c.protectedHeaders(agent)
 			if resolveErr != nil {
 				c.mu.Unlock()
-				return nil, errors.New("protected MCP headers are unavailable")
+				return nil, nil, errors.New("protected MCP headers are unavailable")
 			}
 			protectedValues = remoteHeaderSecrets(protected)
 			// Copy the resolver's map and merge case-insensitively. Ordinary
@@ -185,19 +197,24 @@ func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, meth
 				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues}
 			default:
 				c.mu.Unlock()
-				return nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
+				return nil, nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
 			}
 		}
 		c.remote[agent.Ref] = session
 	}
 	secretValues, resolveErr := remoteSessionSecretValues(session, agent, c.frozenHeaders)
 	c.mu.Unlock()
+	return session, secretValues, resolveErr
+}
+
+func (c *Client) remoteSession(ctx context.Context, agent supervisor.Agent, method string, params any) (result map[string]any, err error) {
+	session, secretValues, resolveErr := c.getRemoteSession(agent)
 	if resolveErr != nil {
 		return nil, resolveErr
 	}
 	defer func() { result, err = redactRemoteOutput(result, err, secretValues) }()
 	result, err = session.call(ctx, method, params)
-	if err != nil {
+	if err != nil && !reusableRPCError(err) {
 		closeSession := session.close
 		var failed *streamableCallError
 		if streamable, ok := session.(*streamableSession); ok && errors.As(err, &failed) {
@@ -248,7 +265,7 @@ func (s *streamableSession) call(ctx context.Context, method string, params any)
 			// A sibling may already have recovered; retry through its generation.
 			continue
 		}
-		if err != nil {
+		if err != nil && !reusableRPCError(err) {
 			err = &streamableCallError{generation: state.generation, err: err}
 		}
 		return result, err
@@ -357,6 +374,9 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 		return nil, sessionID, fmt.Errorf("mcp child %q decode: %w", s.agent.Ref, err)
 	}
 	result, err := responseResult(s.agent.Ref, decoded)
+	if decoded.Error != nil && err != nil {
+		err = &rpcApplicationError{err: err}
+	}
 	return result, sessionID, err
 }
 
@@ -593,6 +613,22 @@ func modernRequestMetadata() map[string]any {
 
 func remoteRequestParams(method string, params any, agent supervisor.Agent) any {
 	if agent.ProtocolVersion != modernProtocolVersion {
+		if input, ok := params.(map[string]any); ok {
+			if meta, ok := input["_meta"].(map[string]any); ok && meta["io.modelcontextprotocol/protocolVersion"] == modernProtocolVersion {
+				copyParams := make(map[string]any, len(input))
+				for k, v := range input {
+					copyParams[k] = v
+				}
+				copyMeta := make(map[string]any, len(meta))
+				for k, v := range meta {
+					if k != "io.modelcontextprotocol/protocolVersion" {
+						copyMeta[k] = v
+					}
+				}
+				copyParams["_meta"] = copyMeta
+				return copyParams
+			}
+		}
 		return params
 	}
 	result := map[string]any{}
@@ -601,7 +637,36 @@ func remoteRequestParams(method string, params any, agent supervisor.Agent) any 
 			result[key] = value
 		}
 	}
-	result["_meta"] = modernRequestMetadata()
+	meta := modernRequestMetadata()
+	if incoming, ok := result["_meta"].(map[string]any); ok {
+		if info, ok := incoming["io.modelcontextprotocol/clientInfo"].(map[string]any); ok {
+			if name, ok := info["name"].(string); ok {
+				if version, ok := info["version"].(string); ok {
+					meta["io.modelcontextprotocol/clientInfo"] = map[string]any{"name": name, "version": version}
+				}
+			}
+		}
+		if caps, ok := incoming["io.modelcontextprotocol/clientCapabilities"].(map[string]any); ok {
+			extensions, _ := caps["extensions"].(map[string]any)
+			ui, present := extensions["io.modelcontextprotocol/ui"].(map[string]any)
+			filtered := map[string]any{}
+			if present {
+				app := map[string]any{}
+				if mime, ok := ui["mimeTypes"].([]any); ok {
+					values := make([]any, 0, len(mime))
+					for _, v := range mime {
+						if text, ok := v.(string); ok {
+							values = append(values, text)
+						}
+					}
+					app["mimeTypes"] = values
+				}
+				filtered["io.modelcontextprotocol/ui"] = app
+			}
+			meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{"extensions": filtered}
+		}
+	}
+	result["_meta"] = meta
 	return result
 }
 
@@ -611,13 +676,27 @@ func setModernRemoteHeaders(req *http.Request, method string, params any, agent 
 	}
 	req.Header.Set("MCP-Protocol-Version", modernProtocolVersion)
 	req.Header.Set("Mcp-Method", method)
-	name := method
-	if method == "tools/call" {
-		if input, ok := params.(map[string]any); ok {
-			if tool, ok := input["name"].(string); ok && strings.TrimSpace(tool) != "" {
-				name = tool
-			}
+	field := ""
+	switch method {
+	case "tools/call", "prompts/get":
+		field = "name"
+	case "resources/read":
+		field = "uri"
+	}
+	if field == "" {
+		return
+	}
+	input, _ := params.(map[string]any)
+	name, _ := input[field].(string)
+	encode := strings.Trim(name, " \t") != name || (strings.HasPrefix(name, "=?base64?") && strings.HasSuffix(name, "?="))
+	for i := 0; i < len(name); i++ {
+		if (name[i] < 0x20 && name[i] != '\t') || name[i] > 0x7e {
+			encode = true
+			break
 		}
+	}
+	if encode {
+		name = "=?base64?" + base64.StdEncoding.EncodeToString([]byte(name)) + "?="
 	}
 	req.Header.Set("Mcp-Name", name)
 }
@@ -674,6 +753,9 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 		if !responseIDMatches(decoded.ID, expectedID) {
 			return rpcResponse{}, errors.New("JSON-RPC response ID does not match request")
 		}
+		if err := validateRemoteRPCResponse(data, decoded); err != nil {
+			return rpcResponse{}, err
+		}
 		return decoded, nil
 	}
 	scanner := newSSEScanner(io.LimitReader(resp.Body, 64<<20))
@@ -687,9 +769,36 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 			return rpcResponse{}, err
 		}
 		if responseIDMatches(decoded.ID, expectedID) {
+			if err := validateRemoteRPCResponse(data, decoded); err != nil {
+				return rpcResponse{}, err
+			}
 			return decoded, nil
 		}
+		if len(decoded.ID) != 0 {
+			return rpcResponse{}, errors.New("JSON-RPC response ID does not match request")
+		}
 	}
+}
+
+func validateRemoteRPCResponse(data []byte, decoded rpcResponse) error {
+	var envelope struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if decoded.JSONRPC != "2.0" || json.Unmarshal(data, &envelope) != nil ||
+		(len(envelope.Error) == 0) == (len(envelope.Result) == 0) {
+		return errors.New("mcp child: invalid JSON-RPC response")
+	}
+	if len(envelope.Error) > 0 {
+		var rpcErr struct {
+			Code    *int    `json:"code"`
+			Message *string `json:"message"`
+		}
+		if json.Unmarshal(envelope.Error, &rpcErr) != nil || rpcErr.Code == nil || rpcErr.Message == nil {
+			return errors.New("mcp child: invalid JSON-RPC error")
+		}
+	}
+	return nil
 }
 
 func newSSEScanner(reader io.Reader) *bufio.Scanner {

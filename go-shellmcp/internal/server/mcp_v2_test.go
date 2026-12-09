@@ -60,3 +60,48 @@ func TestMCP20260728StatelessDiscoverAndToolsList(t *testing.T) {
 		})
 	}
 }
+
+func TestMCP20260728RejectsMismatchedMethodHeader(t *testing.T) {
+	s := New(Config{Token: "test", SpillDir: t.TempDir()})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":17,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`))
+	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	var rpc struct {
+		ID    int `json:"id"`
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpc); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusBadRequest || rpc.ID != 17 || rpc.Error.Code != -32020 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMCP20260728RejectsMismatchedMethodInBatch(t *testing.T) {
+	s := New(Config{Token: "test", SpillDir: t.TempDir()})
+	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":2,"method":"server/discover"}]`))
+	req.Header.Set("Authorization", "Bearer test")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "tools/list")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	var rpc struct {
+		ID    int `json:"id"`
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &rpc); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusBadRequest || rpc.ID != 2 || rpc.Error.Code != -32020 {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

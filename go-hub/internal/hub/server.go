@@ -8470,8 +8470,18 @@ func mcpTasksOptedIn(params map[string]any) bool {
 	meta := mapValue(params["_meta"])
 	caps := mapValue(meta["io.modelcontextprotocol/clientCapabilities"])
 	extensions := mapValue(caps["extensions"])
-	_, ok := extensions["io.modelcontextprotocol/tasks"]
-	return ok
+	capability, _ := extensions["io.modelcontextprotocol/tasks"].(map[string]any)
+	return capability != nil
+}
+
+func mcpTasksCapabilityError(modern bool) map[string]any {
+	if !modern {
+		return map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}
+	}
+	return map[string]any{
+		"code": -32021, "message": "Missing required client capability",
+		"data": map[string]any{"requiredCapabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}},
+	}
 }
 
 func mcpTaskTime(ts float64) string {
@@ -9837,7 +9847,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	method := firstString(body, "method")
 	if _, managed := r.Context().Value(connectionContextKey{}).(connectionScope); managed {
 		switch method {
-		case "initialize", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call", "resources/list", "resources/read":
+		case "initialize", "notifications/initialized", "notifications/cancelled", "tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read":
 		case "ping":
 			releaseAuthAdmission(r)
 			return map[string]any{}, nil, false
@@ -9975,7 +9985,29 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			}
 		}
 		return result, err, false
-	case "resources/list":
+	case "resources/list", "resources/templates/list":
+		if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok && isChildMCPAgent(agent) {
+			releaseAuthAdmission(r)
+			if !profileAllowsTarget(r, agent.AgentID) {
+				return nil, map[string]any{"code": -32003, "message": "access profile denies this resource target"}, false
+			}
+			forward := map[string]any{}
+			if value, exists := params["cursor"]; exists {
+				cursor, valid := value.(string)
+				if !valid || len(cursor) > 1024 {
+					return nil, map[string]any{"code": -32602, "message": "invalid resource cursor"}, false
+				}
+				forward["cursor"] = cursor
+			}
+			if scope.AppsMeta != nil {
+				forward["_meta"] = scope.AppsMeta
+			}
+			result, err := s.childMCPResourceRequest(r, agent, method, forward)
+			return result, err, false
+		}
+		if method == "resources/templates/list" {
+			return nil, map[string]any{"code": -32601, "message": "resource templates are not supported on this endpoint"}, false
+		}
 		result, err := s.agentResourcesList(r, agent)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
@@ -9991,6 +10023,14 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		uri := firstString(params, "uri")
 		if uri == "" {
 			return nil, map[string]any{"code": -32602, "message": "resource uri is required"}, false
+		}
+		if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok && scope.AppsMeta != nil && isChildMCPAgent(agent) && !strings.HasPrefix(uri, "gptadmin://") {
+			releaseAuthAdmission(r)
+			if !profileAllowsTarget(r, agent.AgentID) {
+				return nil, map[string]any{"code": -32003, "message": "access profile denies this resource target"}, false
+			}
+			result, err := s.childMCPResourceRequest(r, agent, method, map[string]any{"uri": uri, "_meta": scope.AppsMeta})
+			return result, err, false
 		}
 		result, err := s.agentResourceRead(r, agent, uri)
 		if err == nil {
@@ -10021,13 +10061,13 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		return result, err, false
 	case "tasks/get":
 		if !mcpTasksOptedIn(params) {
-			return nil, map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}, false
+			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
 		result, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
 		return result, err, false
 	case "tasks/cancel":
 		if !mcpTasksOptedIn(params) {
-			return nil, map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}, false
+			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
 		if _, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID); err != nil {
 			return nil, err, false
@@ -10036,7 +10076,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		return result, err, false
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {
-			return nil, map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}, false
+			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
 		result, err := s.mcpTaskUpdate(r, firstString(params, "taskId"), mapValue(params["inputResponses"]), agent.AgentID)
 		return result, err, false
@@ -10132,6 +10172,9 @@ func (s *Server) agentToolsListForRequest(r *http.Request, agent Agent) (any, an
 			}
 		}
 		args := childConnectionArguments(r, agent, map[string]any{"ref": firstString(agent.Meta, "child_ref")})
+		if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok && scope.AppsMeta != nil {
+			args["_mcp_apps_meta"] = scope.AppsMeta
+		}
 		raw := s.callShellToolWithTraceParent(parent, "mcp_tools", args, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r))
 		if firstString(raw, "status") == "failed" || truthy(raw["background"]) {
 			return unwrapMCPUpstream(raw)
@@ -10287,9 +10330,13 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 			if isLogicalBrowserAgent(agent) {
 				return nil, map[string]any{"code": -32000, "message": "Browser owner Node is unavailable"}
 			}
-			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childConnectionArguments(r, agent, map[string]any{
+			childArgs := childConnectionArguments(r, agent, map[string]any{
 				"ref": ref, "name": name, "arguments": args,
-			}), false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
+			})
+			if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok && scope.AppsMeta != nil {
+				childArgs["_mcp_apps_meta"] = scope.AppsMeta
+			}
+			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childArgs, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
 		}
 		if firstString(raw, "status") == "failed" || truthy(raw["background"]) {
 			return unwrapMCPUpstream(raw)
@@ -10566,6 +10613,9 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case "server/discover":
 		discovery := mcpDiscoverResult("gptadmin-go-hub", BuildVersion)
+		caps := mapValue(discovery["capabilities"])
+		caps["tools"] = map[string]any{"listChanged": true}
+		caps["resources"] = map[string]any{"listChanged": true, "subscribe": true}
 		discovery["instructions"] = agentMap
 		if s.cfg.InstructionContextRequired {
 			discovery["cacheScope"] = "private"
@@ -10580,9 +10630,8 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	case "tools/list":
-		facade := nativeFacadeTools(r, compactFacadeTools(r, fullDetailRequested(params["detail"])))
-		mounts, _ := s.appMountsForRequest(r)
-		result = mcpCacheableResult(map[string]any{"tools": append(facade, mounts.Tools...)}, 30000, "private")
+		mounts, _ := s.appMountsForRequest(r, true)
+		result = mcpCacheableResult(map[string]any{"tools": rootMCPTools(r, mounts, fullDetailRequested(params["detail"]))}, 30000, "private")
 	case "tools/call":
 		name := firstString(params, "name")
 		args := mapValue(params["arguments"])
@@ -10764,16 +10813,8 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			s.auditToolDecision(r, "hub", name, callArgs, "allow", "", map[string]any{}, http.StatusOK)
 		}
 	case "resources/list":
-		listed := s.appsSDKResourcesListForRequest(r)
-		if mounts, _ := s.appMountsForRequest(r); len(mounts.URIChild) > 0 {
-			listed = cloneMap(listed)
-			resources := append([]any{}, sliceValue(listed["resources"])...)
-			for _, item := range appMountResources(mounts) {
-				resources = append(resources, item)
-			}
-			listed["resources"] = resources
-		}
-		result = mcpCacheableResult(listed, 0, "private")
+		mounts, _ := s.appMountsForRequest(r, true)
+		result = mcpCacheableResult(s.rootMCPResources(r, mounts), 0, "private")
 	case "resources/read":
 		uri := firstString(params, "uri")
 		if uri == "" {
@@ -10797,7 +10838,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	case "tasks/get":
 		if !mcpTasksOptedIn(params) {
-			rpcErr = map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}
+			rpcErr = mcpTasksCapabilityError(isMCP20260728Request(r, body))
 		} else {
 			hint := lookupHint(mapValue(mapValue(params["_meta"])["io.gptadmin/owner"]))
 			reply := s.lookupOwner(r, ownerRead{Action: "task", ID: firstString(params, "taskId"), Hint: hint})
@@ -10809,7 +10850,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	case "tasks/cancel":
 		if !mcpTasksOptedIn(params) {
-			rpcErr = map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}
+			rpcErr = mcpTasksCapabilityError(isMCP20260728Request(r, body))
 		} else {
 			_, rpcErr = s.mcpTaskGetForRequest(r, firstString(params, "taskId"), "")
 			if rpcErr == nil {
@@ -10818,7 +10859,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {
-			rpcErr = map[string]any{"code": -32003, "message": "client did not advertise io.modelcontextprotocol/tasks"}
+			rpcErr = mcpTasksCapabilityError(isMCP20260728Request(r, body))
 		} else {
 			result, rpcErr = s.mcpTaskUpdate(r, firstString(params, "taskId"), mapValue(params["inputResponses"]), "")
 		}

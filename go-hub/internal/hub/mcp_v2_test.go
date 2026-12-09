@@ -374,7 +374,7 @@ func TestMCP20260728TaskMethodsRequireCapability(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", DefaultTimeout: 1, PollMaxTimeout: 1})
 	body := `{"jsonrpc":"2.0","id":91,"method":"tasks/get","params":{"taskId":"missing","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
 	rec := mcpV2Raw(t, s, "tasks/get", "missing", body)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32003`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":-32021`) || !strings.Contains(rec.Body.String(), `"requiredCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}`) {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

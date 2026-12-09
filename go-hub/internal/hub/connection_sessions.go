@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,7 +24,37 @@ type connectionScope struct {
 	Target   string
 	Key      string
 	Instance string
+	AppsMeta map[string]any
 }
+
+func connectionAppsMetadata(params map[string]any) map[string]any {
+	meta := mapValue(params["_meta"])
+	info := mapValue(meta["io.modelcontextprotocol/clientInfo"])
+	caps := mapValue(meta["io.modelcontextprotocol/clientCapabilities"])
+	ui, present := mapValue(caps["extensions"])[mcpAppsExtension]
+	result := map[string]any{"io.modelcontextprotocol/protocolVersion": mcpProtocolVersion,
+		"io.modelcontextprotocol/clientInfo": map[string]any{"name": firstString(info, "name"), "version": firstString(info, "version")}}
+	extensions := map[string]any{}
+	if present {
+		app := map[string]any{}
+		if values, ok := mapValue(ui)["mimeTypes"].([]any); ok {
+			var mime []any
+			for _, v := range values {
+				if text, ok := v.(string); ok {
+					mime = append(mime, text)
+				}
+			}
+			if mime == nil {
+				mime = []any{}
+			}
+			app["mimeTypes"] = mime
+		}
+		extensions[mcpAppsExtension] = app
+	}
+	result["io.modelcontextprotocol/clientCapabilities"] = map[string]any{"extensions": extensions}
+	return result
+}
+
 type connectionSession struct {
 	Principal string
 	Target    string
@@ -59,7 +90,7 @@ func connectionPrincipal(r *http.Request) string {
 
 func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Access-Control-Allow-Headers", "authorization, content-type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name")
+	w.Header().Set("Access-Control-Allow-Headers", "authorization, content-type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Gptadmin-Connection-Binding")
 	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS")
 	if r.Method == http.MethodOptions {
@@ -80,7 +111,25 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown connection endpoint"})
 		return
 	}
-	agent, ok := s.resolveExposedAgent(slug)
+	bound := strings.HasPrefix(slug, managedBoundPrefix)
+	var agent Agent
+	if bound {
+		var target string
+		target, ok = parseManagedBoundSlug(slug)
+		if !ok || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.URL.Path != "/connection/"+slug+"/mcp" {
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown connection endpoint"})
+			return
+		}
+		s.mu.Lock()
+		agent, ok = s.exposedAgentByIDLocked(target)
+		s.mu.Unlock()
+		// Keep the opaque binding out of the authentication audit.
+		u := *r.URL
+		u.Path = "/connection/bound/mcp"
+		r.URL = &u
+	} else {
+		agent, ok = s.resolveExposedAgent(slug)
+	}
 	if !ok || !isChildMCPAgent(agent) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "connection requires a configured child MCP"})
 		return
@@ -100,6 +149,20 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	if !profileAllowsTarget(r, agent.AgentID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "target is not permitted"})
 		return
+	}
+	if bound {
+		values := r.Header.Values("Gptadmin-Connection-Binding")
+		if len(values) != 1 || len(values[0]) != 64 || strings.ToLower(values[0]) != values[0] {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "managed connection binding expired"})
+			return
+		}
+		binding, err := hex.DecodeString(values[0])
+		expected, valid := s.managedConnectionBinding(r, agent.AgentID)
+		if err != nil || !valid || !hmac.Equal(binding, expected) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "managed connection binding expired"})
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), managedConnectionBindingContextKey{}, binding))
 	}
 	if r.Method == http.MethodDelete {
 		if !s.connectionCoreRoute(w, r, agent) {
@@ -125,7 +188,13 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": headerErr})
 		return
 	}
-	if firstString(body, "method") == "server/discover" {
+	meta := mapValue(mapValue(body["params"])["_meta"])
+	caps := mapValue(meta["io.modelcontextprotocol/clientCapabilities"])
+	_, appsClient := mapValue(caps["extensions"])[mcpAppsExtension]
+	portable := managedPortableResourceRequest(r, body)
+	// An explicitly supplied legacy session remains the same owner partition.
+	modern := isMCP20260728Request(r, body) && (appsClient || portable && r.Header.Get("Mcp-Session-Id") == "")
+	if firstString(body, "method") == "server/discover" && !modern {
 		// This endpoint implements the legacy initialize/session lifecycle.
 		// Modern clients probe before initialize; advertising a modern verdict
 		// would incorrectly make them skip the required session handshake.
@@ -145,15 +214,42 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	if !s.connectionCoreRoute(w, r, agent) {
 		return
 	}
-	if s.forwardManagedConnection(w, r, agent, encoded) {
+	resourceListen := firstString(body, "method") == "subscriptions/listen" && isMCP20260728Request(r, body)
+	if resourceListen {
+		s.mu.Lock()
+		local := s.localExecutors[firstString(agent.Meta, "parent_server_id")] != nil
+		s.mu.Unlock()
+		if !local {
+			writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": body["id"], "error": map[string]any{"code": -32601, "message": "remote managed resource streaming is unsupported"}})
+			return
+		}
+	} else if s.forwardManagedConnection(w, r, agent, encoded) {
 		return
 	}
 	if !managedLocalConnector(w, agent) {
 		return
 	}
 	method := firstString(body, "method")
+	if modern && method == "server/discover" {
+		releaseAuthAdmission(r)
+		result := mcpDiscoverResult("gptadmin-server-"+exposedAgentSlug(agent), BuildVersion)
+		result["capabilities"] = map[string]any{"resources": map[string]any{}}
+		if appsClient {
+			result["capabilities"] = map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": body["id"], "result": result})
+		return
+	}
 	var sess connectionSession
-	if method == "initialize" {
+	if modern {
+		var err error
+		sess, err = s.modernConnection(agent, principal)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "connection session capacity reached"})
+			return
+		}
+		s.closeExpiredConnections(r)
+	} else if method == "initialize" {
 		releaseAuthAdmission(r)
 		id, created, err := s.newConnection(agent, principal)
 		if err != nil {
@@ -172,7 +268,15 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	r = r.WithContext(context.WithValue(r.Context(), connectionContextKey{}, connectionScope{Target: agent.AgentID, Key: sess.Scope, Instance: sess.Instance}))
+	scope := connectionScope{Target: agent.AgentID, Key: sess.Scope, Instance: sess.Instance}
+	if modern && appsClient {
+		scope.AppsMeta = connectionAppsMetadata(mapValue(body["params"]))
+	}
+	r = r.WithContext(context.WithValue(r.Context(), connectionContextKey{}, scope))
+	if resourceListen {
+		s.serveManagedResourceSubscription(w, r, agent, body, scope)
+		return
+	}
 	result, rpcErr, noContent := s.agentMCPJSONRPC(r, agent, body)
 	if noContent {
 		w.WriteHeader(http.StatusNoContent)
@@ -191,6 +295,44 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		response["result"] = result
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) modernConnection(agent Agent, principal string) (connectionSession, error) {
+	s.connectionMu.Lock()
+	defer s.connectionMu.Unlock()
+	now := time.Now()
+	instance := firstString(agent.Meta, "connection_instance")
+	id := "modern:" + connectionDigest(principal, agent.AgentID, connectionMode(agent), instance)
+	if sess, ok := s.connectionSessions[id]; ok && !sess.Closing && now.Before(sess.Expires) {
+		sess.Expires = now.Add(connectionSessionTTL)
+		s.connectionSessions[id] = sess
+		return sess, nil
+	}
+	if s.connectionSessions == nil {
+		s.connectionSessions = make(map[string]connectionSession)
+	}
+	if s.connectionExpired == nil {
+		s.connectionExpired = make(map[string]connectionSession)
+	}
+	for key, session := range s.connectionSessions {
+		if !session.Closing && !now.Before(session.Expires) && len(s.connectionExpired) < connectionSessionLimit {
+			s.connectionExpired[session.Scope] = session
+			delete(s.connectionSessions, key)
+		}
+	}
+	if len(s.connectionSessions) >= connectionSessionLimit || s.connectionSessions[id].Scope != "" {
+		return connectionSession{}, fmt.Errorf("connection session capacity reached")
+	}
+	var random [32]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return connectionSession{}, err
+	}
+	sess := connectionSession{Principal: principal, Target: agent.AgentID, Mode: connectionMode(agent),
+		Scope:   connectionDigest("modern-connection-v1", principal, agent.AgentID, random, instance),
+		Expires: now.Add(connectionSessionTTL), Parent: firstString(agent.Meta, "parent_server_id"),
+		Ref: firstString(agent.Meta, "child_ref"), Instance: instance}
+	s.connectionSessions[id] = sess
+	return sess, nil
 }
 
 // The original authenticated child owner is the mesh destination. Core

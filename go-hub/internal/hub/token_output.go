@@ -368,6 +368,11 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 				if q != "" {
 					row = cloneMap(row)
 					addChildLookup(row, row, firstString(args, "client"))
+					if name == "discover" && args["detail"] == "full" && firstString(args, "query") == firstString(row, "server_id") {
+						if descriptor := s.managedConnectionDescriptor(r, firstString(row, "server_id")); descriptor != nil {
+							row["managed_connection"] = descriptor
+						}
+					}
 					entry = row
 				}
 				filtered = append(filtered, entry)

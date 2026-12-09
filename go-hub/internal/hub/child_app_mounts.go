@@ -149,7 +149,7 @@ func rootReservedURIs(*Server, *http.Request) map[string]bool {
 
 // appMountChildren reads the caller-scoped child schema cache. Cold entries
 // get a bounded refresh and a short wait, like the search catalog.
-func (s *Server) appMountChildren(r *http.Request) ([]childAppTools, map[string]Agent) {
+func (s *Server) appMountChildren(r *http.Request, refresh bool) ([]childAppTools, map[string]Agent) {
 	s.mu.Lock()
 	visible := s.publicAgentsLocked(r)
 	s.mu.Unlock()
@@ -168,6 +168,9 @@ func (s *Server) appMountChildren(r *http.Request) ([]childAppTools, map[string]
 	cache := s.childSearchCache()
 	var waits []<-chan struct{}
 	for _, child := range children {
+		if !refresh {
+			break
+		}
 		key, fingerprint := childSearchCacheKey(r, child), childSearchFingerprint(s, child)
 		cache.mu.Lock()
 		entry := cache.entries[key]
@@ -212,9 +215,19 @@ func (s *Server) appMountChildren(r *http.Request) ([]childAppTools, map[string]
 	return out, agents
 }
 
-func (s *Server) appMountsForRequest(r *http.Request) (appMountPlan, map[string]Agent) {
-	children, agents := s.appMountChildren(r)
+func (s *Server) appMountsForRequest(r *http.Request, refresh bool) (appMountPlan, map[string]Agent) {
+	children, agents := s.appMountChildren(r, refresh)
 	return planAppMounts(children, rootReservedNames(r), rootReservedURIs(s, r)), agents
+}
+
+func rootMCPTools(r *http.Request, mounts appMountPlan, full bool) []map[string]any {
+	return append(nativeFacadeTools(r, compactFacadeTools(r, full)), mounts.Tools...)
+}
+
+func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[string]any {
+	listed := s.appsSDKResourcesListForRequest(r)
+	listed["resources"] = append(searchChildToolMaps(listed["resources"]), appMountResources(mounts)...)
+	return listed
 }
 
 // rootAppToolTarget resolves a root tools/call name to its mounted child.
@@ -222,7 +235,7 @@ func (s *Server) rootAppToolTarget(r *http.Request, name string) (Agent, bool) {
 	if name == "" || rootReservedNames(r)[name] {
 		return Agent{}, false
 	}
-	plan, agents := s.appMountsForRequest(r)
+	plan, agents := s.appMountsForRequest(r, true)
 	child, ok := agents[plan.ToolChild[name]]
 	return child, ok
 }
@@ -232,7 +245,7 @@ func (s *Server) rootAppResourceTarget(r *http.Request, uri string) (Agent, bool
 	if !strings.HasPrefix(uri, "ui://") || rootReservedURIs(s, r)[uri] {
 		return Agent{}, false
 	}
-	plan, agents := s.appMountsForRequest(r)
+	plan, agents := s.appMountsForRequest(r, true)
 	child, ok := agents[plan.URIChild[uri]]
 	return child, ok
 }

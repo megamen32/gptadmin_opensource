@@ -57,6 +57,7 @@ func (s *Server) hubMetrics(w http.ResponseWriter, r *http.Request) {
 		"telemetry_enabled":            telemetry.Enabled,
 		"telemetry_counters":           telemetry.Counters,
 		"security_preset":              s.security.Preset,
+		"resource_subscriptions":       resourceRelayMetricsSnapshot(),
 	}
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, payload)

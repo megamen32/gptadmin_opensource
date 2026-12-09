@@ -13,7 +13,7 @@ const mcpAppsExtension = "io.modelcontextprotocol/ui"
 // forwards to its owning executor through mcp_request. MCP Apps hosts read
 // ui:// views here, so the child's own result (including _meta.ui) is returned
 // unchanged.
-var childResourceMethods = map[string]bool{"resources/list": true, "resources/read": true}
+var childResourceMethods = map[string]bool{"resources/list": true, "resources/templates/list": true, "resources/read": true}
 
 // childResourceArguments is the pure mcp_request argument shape for one child.
 func childResourceArguments(ref, method string, params map[string]any) map[string]any {
