@@ -117,7 +117,7 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	var machines, options strings.Builder
 	for _, target := range sortedOAuthKeys(agents) {
 		if identity := oauthMachineIdentity(target, agents); identity != "" {
-			fmt.Fprintf(&machines, `<div class="machine" data-folder-capable="%t"><label><input type="checkbox" name="machine" value="%s"> %s</label><label class="machine-folders" hidden>Абсолютные пути к папкам, по одному на строку<textarea name="folders_%s" rows="3" disabled></textarea></label></div>`,
+			fmt.Fprintf(&machines, `<div class="machine" data-folder-capable="%t"><label><input type="checkbox" name="machine" value="%s"> %s</label><div class="machine-folders" hidden><label>Абсолютные пути к папкам, по одному на строку<textarea name="folders_%s" rows="3" disabled></textarea></label></div></div>`,
 				intFromAny(agents[target].Meta["filesystem_acl_version"]) >= 1, identity, html.EscapeString(agents[target].Name), identity)
 		}
 	}
@@ -421,7 +421,7 @@ const oauthOnboardingControls = `<input type="hidden" name="onboarding_token" va
 <div id="machine-picker">%s</div>
 <label><input id="fleet" type="radio" name="machine_scope" value="fleet" disabled> Весь флот, включая новые машины</label>
 <p>Весь флот доступен только с вариантом «Все доступные файлы».</p>
-<label id="future-machines-warning" hidden><input id="future-machines-ack" type="checkbox" name="future_machines_ack" disabled> Я понимаю, что подключение получит доступ ко всем доступным файлам и на новых машинах сразу после их одобрения, без дополнительного подтверждения.</label>
+<div id="future-machines-warning" hidden><label><input id="future-machines-ack" type="checkbox" name="future_machines_ack" disabled> Я понимаю, что подключение получит доступ ко всем доступным файлам и на новых машинах сразу после их одобрения, без дополнительного подтверждения.</label></div>
 </fieldset></fieldset>
 <label><input id="manage" type="checkbox" name="manage_connections"> Manage other connections and their permissions</label>
 <p>Can list and revoke other ordinary connections. With an approved profile, it can apply that profile and issue new read-only connections. It cannot change its own access, act on privileged connections, read saved credentials, or change Hub settings.</p>

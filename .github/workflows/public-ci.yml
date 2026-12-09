@@ -195,6 +195,13 @@ jobs:
         ARCH: ${{ matrix.arch }}
       run: |
         python3 tools/build_node.py --platform "$PLATFORM" --arch "$ARCH"
+    - name: Gate publication on OAuth and direct MCP on the packaged Node
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 2
+      run: |
+        fixture="$(mktemp -d)"
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
+        python3 tests/e2e/node/mcp_release_run.py "$fixture/bin/gptadmin-node"
     - name: Exercise peer receipts and delegated executor access with the packaged binaries
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       run: |
