@@ -228,10 +228,16 @@ def oauth_client(callback, resource, name, *, bind_profile=False):
     if bind_profile:
         profile = {"id": "other-client", "access_mode": "full", "approval_mode": "unrestricted",
                    "allowed_targets": ["*"], "allowed_tools": ["*"]}
-        status, _, _ = request(0, "/admin/api/access-profiles/other-client", profile, nodes[0]["env"]["CTL_TOKEN"],
+        status, created, _ = request(0, "/admin/api/access-profiles/other-client", profile, nodes[0]["env"]["CTL_TOKEN"],
                                method="PUT", extra_headers={"If-Match": "*"})
         assert status == 200, f"create ACL profile HTTP {status}"
         status, _, _ = request(0, "/admin/api/client-bindings/" + basic[0], {"profile_id": profile["id"]},
+                               nodes[0]["env"]["CTL_TOKEN"], method="PUT")
+        assert status == 428, f"unconfirmed OAuth binding HTTP {status}"
+        status, inventory, _ = request(0, "/admin/api/clients", token=nodes[0]["env"]["CTL_TOKEN"])
+        assert status == 200, f"OAuth inventory HTTP {status}"
+        record, = [client for client in inventory["clients"] if client["id"] == basic[0]]
+        status, _, _ = request(0, "/admin/api/client-bindings/" + basic[0], {"profile_id": profile["id"], "profile_version": created["version"], "binding_revision": record["binding_revision"], "confirm": True},
                                nodes[0]["env"]["CTL_TOKEN"], method="PUT")
         assert status == 200, f"bind second OAuth client HTTP {status}"
     verifier = secrets.token_urlsafe(48)

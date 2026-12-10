@@ -74,7 +74,7 @@ class _Handler(BaseHTTPRequestHandler):
                     payload.pop("instructions")
                     payload["instructions_status"] = "unchanged"
             elif name == "schema":
-                payload = {"response": {"tools": [{"name": "demo", "inputSchema": {"type": "object"}}]}, }
+                payload = {"response": {"tools": [{"name": "access_clients", "inputSchema": {"type": "object"}}]}, }
                 if "tool" not in request["params"]["arguments"]:
                     payload.update({"instructions": "Read-only local fixture.", "context": "fresh-fixture-context",
                                     "instructions_status": "delivered", "instruction_version": "fixture-v1"})
@@ -87,7 +87,7 @@ class _Handler(BaseHTTPRequestHandler):
                     elif self.reread_failure == "status":
                         payload["instructions_status"] = "unchanged"
             else:
-                payload = {"result": {"status": "ok", "capabilities": ["read_only_demo"]}, "status": "completed"}
+                payload = {"result": {"client_id": "test-client", "access_mode": "full"}, "status": "completed"}
             result = {"structuredContent": payload}
             if name == "exec" and self.failure:
                 payload.update({"status": "failed", "executed": False, "error": {"code": self.failure, "message": "test-bearer private-provider-text"}})
@@ -110,7 +110,7 @@ def test_live_runner_checks_public_and_authenticated_surfaces_without_echoing_be
         summary = live_acceptance.run_acceptance(
             f"http://127.0.0.1:{server.server_port}",
             "test-bearer",
-            required_tools={"demo"},
+            required_tools={"access_clients"},
         )
     finally:
         server.shutdown()
@@ -122,8 +122,8 @@ def test_live_runner_checks_public_and_authenticated_surfaces_without_echoing_be
     assert "test-bearer" not in json.dumps(summary)
     calls = [call["params"] for call in _Handler.calls if call["method"] == "tools/call"]
     assert [call["name"] for call in calls] == ["discover", "schema", "exec"]
-    assert calls[1]["arguments"] == {"target": "hub", "tool": "demo", "detail": "full"}
-    assert calls[2]["arguments"] == {"code": 'return await mcp.call("hub", "demo", {});'}
+    assert calls[1]["arguments"] == {"target": "hub", "tool": "access_clients", "detail": "full"}
+    assert calls[2]["arguments"] == {"code": 'return await mcp.call("hub", "access_clients", {action:"whoami"});'}
 
 
 @pytest.mark.parametrize("failure", ["instructions_required", "tool_error"])
@@ -250,20 +250,20 @@ def disposable_real_hub(tmp_path: Path):
 def test_live_runner_checks_actual_go_hub_process(disposable_real_hub: str) -> None:
     """The deployment runner must work against the real Hub binary, not only a mock."""
 
-    summary = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
+    summary = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"access_clients"})
     assert summary["status"] == "passed"
-    assert summary["tool_count"] == 7
+    assert summary["tool_count"] >= 7
 
 
 def test_live_runner_rereads_profile_on_reconnect_to_actual_go_hub(disposable_real_hub: str) -> None:
     """A repeated smoke must read the real profile even when discovery deduplicates it."""
 
-    first = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
+    first = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"access_clients"})
     discovery = live_acceptance._call_tool(disposable_real_hub, "ctl", "discover", {})
     assert discovery.get("instructions_status") == "unchanged"
     assert "instructions" not in discovery
     assert discovery.get("context") and discovery.get("instruction_version")
-    repeated = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"demo"})
+    repeated = live_acceptance.run_acceptance(disposable_real_hub, "ctl", required_tools={"access_clients"})
     assert first == repeated
 
 

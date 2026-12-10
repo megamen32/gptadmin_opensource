@@ -37,6 +37,14 @@ The standard harmless runtime heartbeat is deliberately deeper than discovery.
 It proves execution and filesystem effects without repeatedly writing to a
 persistent disk.
 
+The narrower MCP live smoke checks the authorized `access_clients` schema and
+executes `access_clients` with `action: whoami` through `exec`. It verifies the
+returned client identity and access mode; it does not call the retired `demo`
+tool. This smoke does not replace the runtime and release acceptance below.
+Client profile binding requires explicit confirmation with the current profile
+version and client binding revision; missing confirmation is rejected and stale
+revisions cannot be reused.
+
 ### Custom GPT / Actions path
 
 The acceptance runner must prove:

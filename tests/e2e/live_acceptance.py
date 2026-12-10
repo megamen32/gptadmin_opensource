@@ -145,7 +145,7 @@ def run_acceptance(base_url: str, bearer: str, required_tools: set[str] | None =
         raise LiveAcceptanceError("/mcp: profile instructions and delivery receipt are missing")
     if not any(isinstance(server, dict) and server.get("server_id") == "hub" for server in discovery.get("servers", [])):
         raise LiveAcceptanceError("/mcp discover: hub target is missing")
-    for name in sorted({"demo"} | ((required_tools or set()) - tool_names)):
+    for name in sorted({"access_clients"} | ((required_tools or set()) - tool_names)):
         selected = _call_tool(base_url, bearer, "schema", {
             "target": "hub", "tool": name, "detail": "full",
         })
@@ -155,13 +155,13 @@ def run_acceptance(base_url: str, bearer: str, required_tools: set[str] | None =
             raise LiveAcceptanceError("/mcp schema: exact authorized tool schema is missing")
 
     called = _call_tool(base_url, bearer, "exec", {
-        "code": 'return await mcp.call("hub", "demo", {});',
+        "code": 'return await mcp.call("hub", "access_clients", {action:"whoami"});',
     })
     if "instructions" in called or "context" in called:
         raise LiveAcceptanceError("/mcp exec repeated profile instructions or receipt after discovery")
-    demo = called.get("result", called)
-    if not isinstance(demo, dict) or demo.get("status") != "ok" or "read_only_demo" not in demo.get("capabilities", []):
-        raise LiveAcceptanceError("/mcp exec: safe demo result is missing")
+    identity = called.get("result", called)
+    if not isinstance(identity, dict) or identity.get("access_mode") not in {"full", "readonly"} or "client_id" not in identity:
+        raise LiveAcceptanceError("/mcp exec: self identity result is missing")
     stages.append("mcp")
     return {"status": "passed", "stages": stages, "tool_count": len(tools)}
 

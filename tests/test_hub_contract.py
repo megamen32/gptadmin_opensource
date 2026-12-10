@@ -536,6 +536,28 @@ def test_hub_contract_per_server_mcp_and_action_proxy(hub_contract: HubProcess) 
     assert action.get("status") == "completed"
 
 
+def test_hub_contract_oauth_profile_binding_requires_reviewed_revisions(hub_contract: HubProcess) -> None:
+    status, created, _ = hub_contract.request("PUT", "/admin/api/access-profiles/oauth-fixture", payload={
+        "id": "oauth-fixture", "access_mode": "full", "approval_mode": "unrestricted",
+        "allowed_targets": ["*"], "allowed_tools": ["*"]}, headers={"If-Match": "*"})
+    assert status == 200, created
+    status, registration, _ = hub_contract.request("POST", "/register", payload={
+        "redirect_uris": ["http://127.0.0.1:17891/callback"], "client_name": "disposable fixture"})
+    assert status == 201, registration
+    client_id = registration["client_id"]
+    path = f"/admin/api/client-bindings/{client_id}"
+    status, _, _ = hub_contract.request("PUT", path, payload={"profile_id": "oauth-fixture"})
+    assert status == 428
+    status, inventory, _ = hub_contract.request("GET", "/admin/api/clients")
+    assert status == 200
+    record, = [client for client in inventory["clients"] if client["id"] == client_id]
+    payload = {"profile_id": "oauth-fixture", "profile_version": created["version"],
+               "binding_revision": record["binding_revision"], "confirm": True}
+    status, binding, _ = hub_contract.request("PUT", path, payload=payload)
+    assert status == 200, binding
+    status, _, _ = hub_contract.request("PUT", path, payload=payload)
+    assert status == 412
+
 def test_hub_contract_profile_binding_enforces_mcp_tool_policy(hub_contract: HubProcess) -> None:
     """Exercise profile CRUD, managed-token binding and policy filtering in a real Hub process."""
     profile = {
@@ -570,6 +592,15 @@ def test_hub_contract_profile_binding_enforces_mcp_tool_policy(hub_contract: Hub
         "PUT",
         f"/admin/api/client-bindings/{token_id}",
         payload={"profile_id": "process-readonly"},
+    )
+    assert status == 428, binding
+    status, inventory, _ = hub_contract.request("GET", "/admin/api/clients")
+    assert status == 200, inventory
+    record, = [client for client in inventory["clients"] if client["id"] == token_id]
+    status, binding, _ = hub_contract.request(
+        "PUT",
+        f"/admin/api/client-bindings/{token_id}",
+        payload={"profile_id": "process-readonly", "profile_version": created["version"], "binding_revision": record["binding_revision"], "confirm": True},
     )
     assert status == 200, binding
 

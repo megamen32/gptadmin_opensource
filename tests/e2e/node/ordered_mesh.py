@@ -1,9 +1,10 @@
-"""Three real GPTAdmin Nodes and three signed-roster mesh-node processes.
+"""Two real GPTAdmin Nodes behind disposable TLS nginx and a signed roster.
 Run in a fresh network namespace: sudo unshare -n python3 ordered_mesh.py NODE MESH_BIN_DIR
 """
 from contextlib import ExitStack, contextmanager
 import ctypes
 import json
+import ssl
 import os
 from pathlib import Path
 import secrets
@@ -25,6 +26,8 @@ def wait(label, predicate):
         try:
             if predicate():
                 return
+        except HTTPError as e:
+            raise AssertionError((e.code, e.read()[:500])) from e
         except (FileNotFoundError, URLError):
             pass
         time.sleep(.25)
@@ -44,9 +47,10 @@ def main(root, stack, binary, mesh):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     run("ip", "link", "set", "lo", "up")
     run("ip","link","add","lan","type","bridge")
+    run("ip","addr","add","192.0.2.1/24","dev","lan")
     run("ip","link","set","lan","up")
     namespaces = []
-    for i in range(3):
+    for i in range(2):
         keeper = sp.Popen(["unshare","-n","sleep","infinity"])
         stack.callback(stop, keeper)
         path = f"/proc/{keeper.pid}/ns/net"
@@ -80,7 +84,7 @@ def main(root, stack, binary, mesh):
     domain = keygen(root/"domain.key")
     nodes = []
     peers = []
-    for i, name in enumerate("abc"):
+    for i, name in enumerate("ab"):
         d = root/name
         d.mkdir(mode=0o700)
         node_id = keygen(d/"node.key")
@@ -96,21 +100,42 @@ def main(root, stack, binary, mesh):
         log=stack.enter_context((d/"dev.log").open("ab"))
         p=sp.Popen(namespaces[i][0]+args,cwd=d,env=env,stdout=log,stderr=log)
         stack.callback(stop,p)
+        return p
+    processes = []
+    configs = []
     for i, node in enumerate(nodes):
         name=node["name"]
         d=root/name
         env=dict(common, HOME=str(d))
         cfg=dict(key_path=str(d/"node.key"),domain_pubkey=domain,roster_file=str(root/"signed"),roster_cache=str(d/"cache"),status_file=str(d/"status"),use_n0_public_relays=False,bind_addr=node["addrs_hint"][0])
         (d/"mesh.json").write_text(json.dumps(cfg))
-        launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
+        meshd = launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
         cfg=dict(node_id=node["node_id"],peers=peers,status_file=str(d/"status"),tls_key_file=str(d/"tls.key"),tls_cert_file=str(d/"tls.crt"),tls_ca_file=str(ca))
         (d/"ordered.json").write_text(json.dumps(cfg))
-        env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN=f"http://127.0.0.1:{4300+i}",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
-        launch([binary],d,env)
+        env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        if i:
+            env["GPTADMIN_AUTH_SOURCE_ID"] = source
+        processes.append((meshd, launch([binary],d,env)))
+        configs.append(env)
+        if i == 0:
+            identity = d / "shellmcp_identity.json"
+            wait("writer identity", identity.exists)
+            source = json.loads(identity.read_text())["server_id"]
     def owner(i):
         return json.loads((root/nodes[i]["name"]/"status").read_text())["roles"]["coordinator"]["owner_node_id"]
+    def issue_admin(i):
+        req=Request(f"http://127.0.0.1:{4300+i}/admin/api/mcp/issue-token",json.dumps(dict(client_id="ordered-fixture",role="admin",ttl_days=1)).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+        with in_node(i), urlopen(req,timeout=5) as resp:
+            return json.load(resp)["access_token"]
+    wait("initial signed-roster owner",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(2)))
+    admins = []
+    def provision():
+        admins.append(issue_admin(0))
+        return True
+    wait("administrator provisioning", provision)
+    admins *= 2
     def call(i, args):
-        req=Request(f"http://127.0.0.1:{4300+i}/mcp-relay/call",json.dumps(dict(target="hub",tool="expose_service",arguments=args)).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+        req=Request(f"http://127.0.0.1:{4300+i}/mcp-relay/call",json.dumps(dict(target="hub",tool="expose_service",arguments=args)).encode(),headers={"Authorization":"Bearer "+admins[i],"Content-Type":"application/json"})
         try:
             with in_node(i), urlopen(req,timeout=5) as resp:
                 data=json.load(resp)
@@ -120,22 +145,72 @@ def main(root, stack, binary, mesh):
         return data["response"]
     def ids(i):
         return [x["id"] for x in call(i,dict(action="list"))["exposures"]]
-    wait("initial signed-roster owner",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(3)))
-    wait("three local reads",lambda:all(ids(i)==[] for i in range(3)))
-    route=call(0,dict(action="create",target="a",port=8100))["id"]
-    wait("seed route on every replica",lambda:all(route in ids(i) for i in range(3)))
-    print("A created route; A/B/C list it",flush=True)
-    run("ip","link","set","lan0","down")
-    wait("B becomes owner",lambda:owner(1)==nodes[1]["node_id"] and owner(2)==nodes[1]["node_id"])
-    assert route in ids(1)
-    call(1,dict(action="revoke",id=route))
-    wait("partition mutation replicated inside B/C",lambda:route not in ids(1) and route not in ids(2))
-    assert route in ids(0)
-    print("A isolated: A lists original; B read then revoked; B/C list no route",flush=True)
-    run("ip","link","set","lan0","up")
-    wait("A/B/C converge",lambda:all(route not in ids(i) for i in range(3)))
-    wait("owner returns after hysteresis",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(3)))
-    print("Healed: all replicas report revoked; A owns coordinator again",flush=True)
+    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",root/"nginx.key","-out",root/"nginx.crt")
+    config = root/"nginx.conf"
+    config.write_text(f'''pid {root}/nginx.pid;
+events {{ worker_connections 64; }}
+http {{
+  log_format qa '$upstream_addr $upstream_status';
+  access_log {root}/access.log qa;
+  error_log {root}/error.log info;
+  upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
+  server {{ listen 127.0.0.1:4443 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    location / {{ proxy_pass http://nodes; }}
+  }}
+  server {{ listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    location / {{ proxy_pass http://192.0.2.2:4300; }}
+  }}
+}}''')
+    nginx=sp.Popen(["nginx","-c",str(config),"-g","daemon off;"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    stack.callback(stop,nginx)
+    sync_script=Path(__file__).resolve().parents[3]/"scripts/gptadmin_auth_sync.py"
+    sync_env=dict(common, GPTADMIN_AUTH_SYNC_WRITER_TOKEN=token, CTL_TOKEN=token, SSL_CERT_FILE=str(root/"nginx.crt"))
+    options=["--writer-url","https://localhost:4444","--writer-connect-to","192.0.2.1","--reader-url","http://127.0.0.1:4301","--source-id",source,"--status-file",str(root/"sync-status"),"--interval","1","--max-age","30","--timeout","5","--allow-loopback-http"]
+    def sync():
+        result=sp.run(namespaces[1][0]+[sys.executable,str(sync_script),"once"]+options,env=sync_env,capture_output=True,text=True)
+        if result.returncode:
+            raise AssertionError("native sync failed: "+result.stdout+result.stderr)
+        return True
+    wait("native snapshot sync",sync)
+    state=json.loads((root/"sync-status").read_text())
+    assert state["writer_id"] == source and state["generation"] > 0 and state["last_success"]
+    print("Native authenticated sync acknowledged and read back",flush=True)
+    context=ssl.create_default_context(cafile=str(root/"nginx.crt"))
+    def ingress(args):
+        req=Request("https://localhost:4443/mcp-relay/call",json.dumps(dict(target="hub",tool="expose_service",arguments=args)).encode(),headers={"Authorization":"Bearer "+admins[0],"Content-Type":"application/json"})
+        try:
+            with urlopen(req,context=context,timeout=10) as response:
+                data=json.load(response)
+        except HTTPError as e:
+            raise AssertionError(f"nginx HTTP {e.code}: {(root/'error.log').read_text()}") from e
+        assert data["status"] == "completed", data.get("error")
+        return data["response"]
+    def initialize():
+        body=dict(jsonrpc="2.0",id=1,method="initialize",params=dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="isolated-qa",version="1")))
+        req=Request("https://localhost:4443/mcp",json.dumps(body).encode(),headers={"Authorization":"Bearer "+admins[0],"Content-Type":"application/json","Accept":"application/json, text/event-stream"})
+        with urlopen(req,context=context,timeout=10) as response:
+            result=json.load(response)
+        assert "result" in result, "MCP initialize failed"
+    wait("nginx ready",lambda: ingress(dict(action="list"))["exposures"] == [])
+    route=ingress(dict(action="create",target="a",port=8100))["id"]
+    initialize()
+    assert "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1]
+    wait("route replicated",lambda:route in ids(1))
+    print("nginx primary: created one route",flush=True)
+    for p in processes[0]: stop(p)
+    wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
+    assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
+    initialize()
+    assert "192.0.2.3:4301" in (root/"access.log").read_text().splitlines()[-1]
+    print("nginx alternate: same consumer sees exactly one route",flush=True)
+    i=0
+    d=root/"a"
+    launch([mesh/"mesh-node","--config",d/"mesh.json"],d,dict(common, HOME=str(d)))
+    launch([binary],d,configs[0])
+    wait("primary restored",lambda:owner(0)==nodes[0]["node_id"] and owner(1)==nodes[0]["node_id"])
+    wait("restored ingress",lambda:[x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1 and "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1])
+    initialize()
+    print("nginx primary restored; route remains unique; both upstreams observed",flush=True)
 
 
 if __name__ == "__main__":

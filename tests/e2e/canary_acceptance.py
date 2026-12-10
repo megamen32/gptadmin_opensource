@@ -162,7 +162,7 @@ def _assert_candidate(hub: _HubProcess, expected_version: str) -> None:
 
     if _version(hub.base_url) != expected_version:
         raise CanaryError(f"candidate version mismatch: expected {expected_version}")
-    live_acceptance.run_acceptance(hub.base_url, "ctl", required_tools={"demo"})
+    live_acceptance.run_acceptance(hub.base_url, "ctl", required_tools={"access_clients"})
 
 
 def run_disposable_canary() -> dict[str, Any]:
