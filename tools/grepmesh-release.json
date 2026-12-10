@@ -1,26 +1,26 @@
 {
   "schema": 1,
   "repository": "megamen32/grepmesh",
-  "tag": "v0.2.2",
-  "version": "0.2.2",
-  "source_commit": "ae9cb11488389571aeb028bd7e951357803e9a51",
-  "release_workflow": "https://github.com/megamen32/grepmesh/actions/runs/38991648651",
+  "tag": "v0.2.23",
+  "version": "0.2.23",
+  "source_commit": "84d7ad09b65eb5be1afa5ef1d862d5982226033f",
+  "release_workflow": "https://github.com/megamen32/grepmesh/actions/runs/48539303027",
   "platforms": {
     "linux_amd64": {
       "name": "grepmesh-linux-x86_64.tar.gz",
-      "sha256": "7a5fe8957ddf8244eb3a804b5ceaa6290483d501af727db8bb1f670e40455e2c"
+      "sha256": "35a9460d198322cd137381d32b2a6849a6916b683ee402114499084406316652"
     },
     "darwin_arm64": {
       "name": "grepmesh-macos-aarch64.tar.gz",
-      "sha256": "156bb87f951075fd825ecf91a5157bef4ce5bec8fde35c0968d47339d3a5cce9"
+      "sha256": "5ae6be4970602ff7670fa4a19a9f5ad9595d8f7057478e5cc5ae596f011adab9"
     },
     "darwin_amd64": {
       "name": "grepmesh-macos-x86_64.tar.gz",
-      "sha256": "e9dbb86d43e21bb0a4272f653d028d07408477a96003767b9c7cda94e6368ddd"
+      "sha256": "8fb653f176b2c01e73d81f13d1daca202a6611117ea8166a6973a4c254260a53"
     },
     "windows_amd64": {
       "name": "grepmesh-windows-x86_64.zip",
-      "sha256": "747ef895a0eda7ad50e16036c90de3fbdd199e3558833eda5f2d314dbe82f19e"
+      "sha256": "a660d34a3e1112eb148c3e9503f3d1249b6390cb85874e2c530cc9ef115b729a"
     }
   }
 }

@@ -12,7 +12,7 @@ Implemented:
 - `/system/health`
 - `/exec`
 - `/exec/live` NDJSON streaming
-- background jobs via `{"background": true}` + `GET /jobs/<job_id>`
+- local-backend background jobs via `{"background": true}` + `GET /jobs/<job_id>`
 - stdout/stderr spooled to disk with bounded tail in RAM
 - timeout + process-group kill on Linux/macOS
 - token auth compatibility bootstrap
@@ -24,6 +24,7 @@ Implemented:
 
 Compatibility notes:
 
+- The standalone [SSH command backend](../docs/SHELLMCP.md#ssh-command-backend) requires a verified `SSH_KNOWN_HOSTS_FILE` and never falls back to local execution.
 - Python `client/shellmcp.py` / `client/shellmcp.py` is deprecated.
 - Keep the `shellmcp.service` service name for compatibility; current production overrides it to execute the Go binary.
 

@@ -3,8 +3,11 @@ package sshexec
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/pem"
@@ -14,12 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // --- ConfigFromEnv ---------------------------------------------------
@@ -137,7 +142,12 @@ func TestNew_AcceptsValidKeyFile(t *testing.T) {
 	keyPath := filepath.Join(dir, "id_ed25519")
 	writeEd25519Key(t, keyPath, nil)
 
-	client, err := New(Config{Host: "h", User: "u", KeyPath: keyPath})
+	hostKey, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("host key: %v", err)
+	}
+	knownHosts := writeKnownHosts(t, "h:22", hostKey.PublicKey())
+	client, err := New(Config{Host: "h", User: "u", KeyPath: keyPath, KnownHosts: knownHosts})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -150,7 +160,12 @@ func TestNew_AcceptsValidKeyFile(t *testing.T) {
 }
 
 func TestNew_AcceptsPassword(t *testing.T) {
-	client, err := New(Config{Host: "h", User: "u", Password: "p"})
+	hostKey, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("host key: %v", err)
+	}
+	knownHosts := writeKnownHosts(t, "h:22", hostKey.PublicKey())
+	client, err := New(Config{Host: "h", User: "u", Password: "p", KnownHosts: knownHosts})
 	if err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
@@ -159,10 +174,33 @@ func TestNew_AcceptsPassword(t *testing.T) {
 	}
 }
 
+func TestNew_RequiresKnownHosts(t *testing.T) {
+	for _, path := range []string{"", " \t\n"} {
+		t.Run(fmt.Sprintf("path=%q", path), func(t *testing.T) {
+			client, err := New(Config{Host: "h", User: "u", Password: "p", KnownHosts: path})
+			if err == nil || !strings.Contains(err.Error(), "SSH_KNOWN_HOSTS_FILE") {
+				t.Fatalf("expected required known_hosts error, got client=%v err=%v", client, err)
+			}
+			if client != nil {
+				t.Fatal("an unverified SSH client must not be constructed")
+			}
+		})
+	}
+}
+
+func TestNew_RejectsMissingKnownHostsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing_known_hosts")
+	client, err := New(Config{Host: "h", User: "u", Password: "p", KnownHosts: path})
+	if err == nil || !strings.Contains(err.Error(), "known_hosts") {
+		t.Fatalf("expected missing known_hosts error, got client=%v err=%v", client, err)
+	}
+	if client != nil {
+		t.Fatal("an unverified SSH client must not be constructed")
+	}
+}
+
 func TestNew_BadKnownHostsFile(t *testing.T) {
-	// ssh/knownhosts.New opens the file lazily, but our buildHostKeyCallback
-	// parses it via os.ReadFile semantics. Use an unreadable path: a file
-	// that exists but contains garbage.
+	// Malformed trust data must fail initialization, before any connection.
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad_known_hosts")
 	if err := os.WriteFile(bad, []byte("this is not a known_hosts line\n"), 0o600); err != nil {
@@ -171,6 +209,144 @@ func TestNew_BadKnownHostsFile(t *testing.T) {
 	_, err := New(Config{Host: "h", User: "u", Password: "p", KnownHosts: bad})
 	if err == nil {
 		t.Fatalf("expected error from garbage known_hosts")
+	}
+}
+
+func TestNew_VerifiesConfiguredHostKey(t *testing.T) {
+	trusted, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("trusted host key: %v", err)
+	}
+	other, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("other host key: %v", err)
+	}
+	const addr = "router.example:2222"
+	path := writeKnownHosts(t, addr, trusted.PublicKey())
+	client, err := New(Config{Host: "router.example", Port: 2222, User: "u", Password: "p", KnownHosts: path})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 2222}
+	for _, tc := range []struct {
+		name      string
+		addr      string
+		key       ssh.PublicKey
+		wantError bool
+	}{
+		{name: "trusted", addr: addr, key: trusted.PublicKey()},
+		{name: "changed key", addr: addr, key: other.PublicKey(), wantError: true},
+		{name: "unknown host", addr: "unknown.example:2222", key: trusted.PublicKey(), wantError: true},
+		{name: "different port", addr: "router.example:22", key: trusted.PublicKey(), wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := client.clientConfig.HostKeyCallback(tc.addr, remote, tc.key)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("host-key verification error = %v, wantError = %v", err, tc.wantError)
+			}
+		})
+	}
+}
+
+func TestNewHostKeyAlgorithmsUseKnownHostsMatching(t *testing.T) {
+	trusted, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := generateECDSAHostKey(t)
+	const addr = "router.example:2222"
+	normalized := knownhosts.Normalize(addr)
+	wildcard := knownhosts.Normalize("*.example:2222")
+	for _, tc := range []struct {
+		name    string
+		pattern string
+		unknown bool
+	}{
+		{name: "hostname and nondefault port", pattern: normalized},
+		{name: "hashed hostname", pattern: knownhosts.HashHostname(normalized)},
+		{name: "wildcard", pattern: wildcard},
+		{name: "negation excludes another host", pattern: "!" + knownhosts.Normalize("other.example:2222") + "," + wildcard},
+		{name: "negation excludes target", pattern: "!" + normalized + "," + wildcard, unknown: true},
+		{name: "different port", pattern: knownhosts.Normalize("router.example:22"), unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			contents := knownhosts.Line([]string{"other.invalid:2222"}, other.PublicKey()) + "\n" +
+				tc.pattern + " " + string(ssh.MarshalAuthorizedKey(trusted.PublicKey()))
+			client, err := New(Config{Host: "router.example", Port: 2222, User: "u", Password: "p", KnownHosts: writeKnownHostsContents(t, contents)})
+			if tc.unknown {
+				if err == nil || !strings.Contains(err.Error(), "knownhosts: key is unknown") {
+					t.Fatalf("expected unknown target, got client=%v err=%v", client, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(client.clientConfig.HostKeyAlgorithms, []string{ssh.KeyAlgoED25519}) {
+				t.Fatalf("algorithms must use only this target's trust: %v", client.clientConfig.HostKeyAlgorithms)
+			}
+		})
+	}
+}
+
+func TestSelectTrustedHostKeyAlgorithms(t *testing.T) {
+	supported := []string{
+		ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoED25519v01,
+		ssh.KeyAlgoECDSA256, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoED25519,
+	}
+	for _, tc := range []struct {
+		name    string
+		trusted []trustedHostKey
+		want    []string
+	}{
+		{name: "no target trust"},
+		{name: "ED25519 only", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoED25519}}, want: []string{ssh.KeyAlgoED25519}},
+		{name: "RSA uses only SHA2 aliases", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoRSA}}, want: []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}},
+		{name: "RSA certificate uses SHA2 aliases", trusted: []trustedHostKey{{keyType: ssh.CertAlgoRSAv01}}, want: []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01}},
+		{name: "certificate key format", trusted: []trustedHostKey{{keyType: ssh.CertAlgoED25519v01}}, want: []string{ssh.CertAlgoED25519v01}},
+		{name: "CA can sign another key type", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoED25519, certAuthority: true}}, want: []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoED25519v01}},
+		{name: "CA does not enable its plain key", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoRSA, certAuthority: true}}, want: []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoED25519v01}},
+		{name: "duplicate trust preserves supported order", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoED25519}, {keyType: ssh.KeyAlgoECDSA256}, {keyType: ssh.KeyAlgoED25519}}, want: []string{ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519}},
+		{name: "CA plus plain pin", trusted: []trustedHostKey{{keyType: ssh.KeyAlgoRSA, certAuthority: true}, {keyType: ssh.KeyAlgoED25519}}, want: []string{ssh.CertAlgoRSASHA512v01, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519}},
+		{name: "legacy DSA has no supported algorithm", trusted: []trustedHostKey{{keyType: ssh.InsecureKeyAlgoDSA}}},
+		{name: "unknown key format", trusted: []trustedHostKey{{keyType: "unknown-key-format"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeTrust, beforeSupported := slices.Clone(tc.trusted), slices.Clone(supported)
+			if got := selectTrustedHostKeyAlgorithms(tc.trusted, supported); !slices.Equal(got, tc.want) {
+				t.Fatalf("algorithms = %v, want %v", got, tc.want)
+			}
+			if !slices.Equal(tc.trusted, beforeTrust) || !slices.Equal(supported, beforeSupported) {
+				t.Fatal("selection mutated its input snapshot")
+			}
+		})
+	}
+	if got := selectTrustedHostKeyAlgorithms([]trustedHostKey{{keyType: ssh.KeyAlgoED25519}}, nil); len(got) != 0 {
+		t.Fatalf("no supported algorithms must produce no selection: %v", got)
+	}
+}
+
+func TestIsCertAuthorityLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want bool
+	}{
+		{name: "empty"},
+		{name: "blank", line: " \t\r"},
+		{name: "comment", line: "# @cert-authority is only a comment"},
+		{name: "ordinary host key", line: "router.example ssh-ed25519 key"},
+		{name: "marker in trailing comment", line: "router.example ssh-ed25519 key @cert-authority"},
+		{name: "CA", line: "@cert-authority *.example ssh-ed25519 key", want: true},
+		{name: "CA with whitespace", line: " \t@cert-authority\t[router.example]:2222 ssh-rsa key\r", want: true},
+		{name: "revoked", line: "@revoked * ssh-ed25519 key"},
+		{name: "different marker", line: "@cert-authority-other *.example ssh-ed25519 key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCertAuthorityLine(tc.line); got != tc.want {
+				t.Fatalf("marker = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -227,6 +403,21 @@ func writeEd25519Key(t *testing.T, path string, passphrase []byte) {
 	}
 }
 
+func writeKnownHosts(t *testing.T, addr string, key ssh.PublicKey) string {
+	t.Helper()
+	line := knownhosts.Line([]string{addr}, key) + "\n"
+	return writeKnownHostsContents(t, line)
+}
+
+func writeKnownHostsContents(t *testing.T, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("write known_hosts: %v", err)
+	}
+	return path
+}
+
 // Silence unused warnings for helpers that are referenced for parity
 // with future test additions.
 var _ = x509.MarshalPKCS8PrivateKey
@@ -240,90 +431,61 @@ func init() {
 // ---------- ComposeCmd unit tests ----------
 
 func TestComposeCmd(t *testing.T) {
-	t.Run("empty cmd", func(t *testing.T) {
-		if got := ComposeCmd("", "/tmp", nil); got != "" {
-			t.Fatalf("want empty, got %q", got)
-		}
-		if got := ComposeCmd("   ", "/tmp", nil); got != "" {
-			t.Fatalf("whitespace-only should be empty, got %q", got)
-		}
-	})
-	t.Run("plain command", func(t *testing.T) {
-		got := ComposeCmd("echo hi", "", nil)
-		if !strings.HasSuffix(got, "bash -lc 'echo hi'") {
-			t.Fatalf("unexpected compose: %q", got)
-		}
-		if strings.Contains(got, "cd '/") {
-			t.Fatalf("no cwd expected, got: %q", got)
-		}
-	})
-	t.Run("with cwd", func(t *testing.T) {
-		got := ComposeCmd("ls", "/tmp", nil)
-		if !strings.Contains(got, "cd '/tmp'") {
-			t.Fatalf("missing cd prefix: %q", got)
-		}
-		if !strings.Contains(got, "&&") {
-			t.Fatalf("missing && separator: %q", got)
-		}
-		if !strings.HasSuffix(got, "bash -lc 'ls'") {
-			t.Fatalf("bad trailing: %q", got)
-		}
-	})
-	t.Run("with env", func(t *testing.T) {
-		got := ComposeCmd("env", "", map[string]string{"FOO": "bar", "BAZ": "qux"})
-		if !strings.Contains(got, "FOO='bar' ") {
-			t.Fatalf("missing FOO env: %q", got)
-		}
-		if !strings.Contains(got, "BAZ='qux' ") {
-			t.Fatalf("missing BAZ env: %q", got)
-		}
-		if !strings.HasSuffix(got, "bash -lc 'env'") {
-			t.Fatalf("bad trailing: %q", got)
-		}
-	})
-	t.Run("cwd plus env", func(t *testing.T) {
-		got := ComposeCmd("env", "/tmp", map[string]string{"K": "V"})
-		if !strings.Contains(got, "cd '/tmp'") {
-			t.Fatalf("missing cd: %q", got)
-		}
-		if !strings.Contains(got, "K='V' ") {
-			t.Fatalf("missing env: %q", got)
-		}
-		if !strings.HasSuffix(got, "bash -lc 'env'") {
-			t.Fatalf("bad trailing: %q", got)
-		}
-	})
-	t.Run("env reaches nested shell without entering argv", func(t *testing.T) {
-		value := `{"title":"disk","body":"it's bounded"}`
-		got := ComposeCmd(`printf '%s' "$GPTADMIN_WEBHOOK_VALUE_0"`, "", map[string]string{"GPTADMIN_WEBHOOK_VALUE_0": value})
-		output, err := exec.Command("bash", "-lc", got).CombinedOutput()
-		if err != nil {
-			t.Fatalf("composed command failed: %v output=%s cmd=%q", err, output, got)
-		}
-		if string(output) != value {
-			t.Fatalf("environment value did not survive: got=%q want=%q cmd=%q", output, value, got)
-		}
-	})
-	t.Run("invalid env name fails closed", func(t *testing.T) {
-		if got := ComposeCmd("true", "", map[string]string{"BAD;touch /tmp/no": "x"}); got != "false" {
-			t.Fatalf("invalid environment name was rendered: %q", got)
-		}
-	})
-	t.Run("escapes embedded single quote", func(t *testing.T) {
-		got := ComposeCmd("echo it's me", "", nil)
-		if !strings.Contains(got, "echo it'\\''s me'") {
-			t.Fatalf("quote not escaped: %q", got)
-		}
-	})
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		cwd  string
+		env  map[string]string
+		want string
+	}{
+		{name: "empty command", cwd: "/tmp"},
+		{name: "blank command", cmd: " \t\n", cwd: "/tmp"},
+		{name: "plain command", cmd: "echo hi", want: `/bin/sh -c 'echo hi'`},
+		{name: "blank cwd", cmd: "pwd", cwd: " \t", want: `/bin/sh -c 'pwd'`},
+		{name: "cwd with spaces", cmd: "pwd", cwd: " /tmp path ", want: `cd '/tmp path' && /bin/sh -c 'pwd'`},
+		{name: "quoted cwd", cmd: "pwd", cwd: "/tmp/it's here", want: `cd '/tmp/it'\''s here' && /bin/sh -c 'pwd'`},
+		{name: "sorted environment", cmd: "env", env: map[string]string{"FOO": "bar", "BAZ": "qux"}, want: `BAZ='qux' FOO='bar' /bin/sh -c 'env'`},
+		{name: "cwd and environment", cmd: "env", cwd: "/tmp", env: map[string]string{"K": "V"}, want: `cd '/tmp' && K='V' /bin/sh -c 'env'`},
+		{name: "empty environment value", cmd: "env", env: map[string]string{"VALUE": ""}, want: `VALUE='' /bin/sh -c 'env'`},
+		{name: "quoted environment value", cmd: "env", env: map[string]string{"VALUE": `{"body":"it's bounded $HOME"}`}, want: `VALUE='{"body":"it'\''s bounded $HOME"}' /bin/sh -c 'env'`},
+		{name: "invalid environment name", cmd: "true", env: map[string]string{"BAD;touch /tmp/no": "x"}, want: "false"},
+		{name: "empty environment name", cmd: "true", env: map[string]string{"": "x"}, want: "false"},
+		{name: "digit starts environment name", cmd: "true", env: map[string]string{"1VALUE": "x"}, want: "false"},
+		{name: "quoted command", cmd: "echo it's me", want: `/bin/sh -c 'echo it'\''s me'`},
+		{name: "explicit Bash remains explicit", cmd: `bash -lc 'printf hi'`, want: `/bin/sh -c 'bash -lc '\''printf hi'\'''`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ComposeCmd(tc.cmd, tc.cwd, tc.env); got != tc.want {
+				t.Fatalf("compose = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
-func TestComposeCmdForUserDropsRootTransportPrivileges(t *testing.T) {
-	got := ComposeCmdForUser("touch marker", "/home/admin", nil, "admin", "root")
-	if !strings.HasPrefix(got, "sudo -H -u 'admin' -- bash -lc ") {
-		t.Fatalf("remote root transport did not downshift user: %q", got)
-	}
-	if !strings.Contains(got, "touch marker") {
-		t.Fatalf("wrapped command missing: %q", got)
+func TestComposeCmdForUser(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cmd           string
+		cwd           string
+		env           map[string]string
+		runAsUser     string
+		transportUser string
+		want          string
+	}{
+		{name: "empty command does not sudo", runAsUser: "alice", transportUser: "root"},
+		{name: "default user", cmd: "id", transportUser: "root", want: `/bin/sh -c 'id'`},
+		{name: "same user", cmd: "id", runAsUser: "alice", transportUser: "alice", want: `/bin/sh -c 'id'`},
+		{name: "explicit root preserves transport behavior", cmd: "id", runAsUser: "root", transportUser: "alice", want: `/bin/sh -c 'id'`},
+		{name: "root transport drops privileges", cmd: "id", runAsUser: "alice", transportUser: "root", want: `sudo -H -u 'alice' -- /bin/sh -c '/bin/sh -c '\''id'\'''`},
+		{name: "quoted user", cmd: "id", runAsUser: "o'brien", transportUser: "root", want: `sudo -H -u 'o'\''brien' -- /bin/sh -c '/bin/sh -c '\''id'\'''`},
+		{name: "cwd and environment inside sudo", cmd: "id", cwd: "/tmp path", env: map[string]string{"K": "V"}, runAsUser: "alice", transportUser: "root", want: `sudo -H -u 'alice' -- /bin/sh -c 'cd '\''/tmp path'\'' && K='\''V'\'' /bin/sh -c '\''id'\'''`},
+		{name: "invalid environment does not sudo", cmd: "id", env: map[string]string{"BAD NAME": "x"}, runAsUser: "alice", transportUser: "root", want: "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ComposeCmdForUser(tc.cmd, tc.cwd, tc.env, tc.runAsUser, tc.transportUser); got != tc.want {
+				t.Fatalf("compose = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -351,22 +513,33 @@ func TestConfigEnabledTruthTable(t *testing.T) {
 
 // ---------- in-process SSH server ----------
 
-// fakeServer stands up an SSH server on 127.0.0.1 that accepts a
-// single hard-coded password and echoes commands through a tiny shim.
-// It exists so the integration test covers the full Dial -> Run path
-// without hitting the network.
+// fakeServer stands up an SSH server on 127.0.0.1 with a test-only
+// password and command runner. Most tests use a tiny shim; the POSIX
+// composition test uses a real shell. All connections stay on loopback.
 type fakeServer struct {
 	listener net.Listener
 	addr     string
 	hostKey  ssh.Signer
+	hostKeys []ssh.Signer
 	password string
+	run      func(string) (stdout, stderr string, code int)
 }
 
-func newFakeServer(t *testing.T, password string) *fakeServer {
+func newFakeServer(t *testing.T, password string, hostKeys ...ssh.Signer) *fakeServer {
 	t.Helper()
-	hostKey, err := generateHostKey()
-	if err != nil {
-		t.Fatalf("host key: %v", err)
+	return newFakeServerWithRunner(t, password, func(cmd string) (string, string, int) {
+		return shimRun(stripShellWrapper(cmd))
+	}, hostKeys...)
+}
+
+func newFakeServerWithRunner(t *testing.T, password string, run func(string) (string, string, int), hostKeys ...ssh.Signer) *fakeServer {
+	t.Helper()
+	if len(hostKeys) == 0 {
+		hostKey, err := generateHostKey()
+		if err != nil {
+			t.Fatalf("host key: %v", err)
+		}
+		hostKeys = []ssh.Signer{hostKey}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -375,8 +548,10 @@ func newFakeServer(t *testing.T, password string) *fakeServer {
 	s := &fakeServer{
 		listener: ln,
 		addr:     ln.Addr().String(),
-		hostKey:  hostKey,
+		hostKey:  hostKeys[0],
+		hostKeys: append([]ssh.Signer(nil), hostKeys...),
 		password: password,
+		run:      run,
 	}
 	go s.serve()
 	return s
@@ -404,7 +579,9 @@ func (s *fakeServer) handle(nconn net.Conn) {
 			return nil, fmt.Errorf("bad password")
 		},
 	}
-	config.AddHostKey(s.hostKey)
+	for _, key := range s.hostKeys {
+		config.AddHostKey(key)
+	}
 	sshConn, chans, reqs, err := ssh.NewServerConn(nconn, config)
 	if err != nil {
 		return
@@ -446,11 +623,9 @@ func (s *fakeServer) handleSession(ch ssh.Channel, requests <-chan *ssh.Request)
 	}
 }
 
-// runCommand replays cmd through a minimal shim. The shim understands
-// the commands the tests use (echo / pwd / false / exit N) and
-// returns them on the channel.
+// runCommand sends the selected runner's result through the real SSH channel.
 func (s *fakeServer) runCommand(ch ssh.Channel, cmd string) {
-	out, errOut, rc := shimRun(stripShellWrapper(cmd))
+	out, errOut, rc := s.run(cmd)
 	if out != "" {
 		_, _ = io.WriteString(ch, out)
 	}
@@ -462,11 +637,11 @@ func (s *fakeServer) runCommand(ch ssh.Channel, cmd string) {
 	}{Status: uint32(rc)}))
 }
 
-// stripShellWrapper unwraps a `bash -lc '...'` or `cd '...' && bash -lc '...'`
+// stripShellWrapper unwraps a `/bin/sh -c '...'` or `cd '...' && /bin/sh -c '...'`
 // style remote command so the shim sees the inner command.
 func stripShellWrapper(cmd string) string {
 	cmd = strings.TrimSpace(cmd)
-	const marker = "bash -lc "
+	const marker = "/bin/sh -c "
 	idx := strings.LastIndex(cmd, marker)
 	if idx == -1 {
 		return cmd
@@ -515,6 +690,89 @@ func generateHostKey() (ssh.Signer, error) {
 	return ssh.NewSignerFromKey(priv)
 }
 
+func generateECDSAHostKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+func generateRSAHostKey(t *testing.T) ssh.Signer {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer
+}
+
+func newTestSSHClient(t *testing.T, fs *fakeServer, knownHosts string) *Client {
+	t.Helper()
+	host, portStr, _ := net.SplitHostPort(fs.addr)
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+	client, err := New(Config{
+		Host: host, Port: port, User: "tester", Password: "p",
+		KnownHosts: knownHosts, Timeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, algorithm := range client.clientConfig.HostKeyAlgorithms {
+		if slices.Contains(ssh.InsecureAlgorithms().HostKeys, algorithm) {
+			t.Fatalf("insecure host-key algorithm enabled: %s", algorithm)
+		}
+	}
+	return client
+}
+
+// TestComposeCmdRunsWithPOSIXShell checks the real SSH exec path and actual
+// /bin/sh parsing. PATH contains no programs, so an implicit "bash" fails.
+func TestComposeCmdRunsWithPOSIXShell(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skipf("POSIX shell is unavailable: %v", err)
+	}
+	noPrograms := t.TempDir()
+	cwd := filepath.Join(t.TempDir(), "it's a POSIX workspace")
+	if err := os.Mkdir(cwd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServerWithRunner(t, "p", func(command string) (string, string, int) {
+		process := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+		process.Env = []string{"PATH=" + noPrograms}
+		var stdout, stderr bytes.Buffer
+		process.Stdout, process.Stderr = &stdout, &stderr
+		if err := process.Run(); err != nil {
+			if process.ProcessState != nil {
+				return stdout.String(), stderr.String(), process.ProcessState.ExitCode()
+			}
+			return stdout.String(), err.Error(), 127
+		}
+		return stdout.String(), stderr.String(), 0
+	})
+	defer fs.Close()
+	client := newTestSSHClient(t, fs, writeKnownHosts(t, fs.addr, fs.hostKey.PublicKey()))
+	value := `{"body":"it's bounded $HOME"}` + "\nsecond line"
+	command := ComposeCmdForUser(`printf '%s\n' "$PWD" "$VALUE"`, cwd, map[string]string{"VALUE": value}, "tester", "tester")
+	result, err := client.Run(t.Context(), command, 5*time.Second)
+	if err != nil || result.ReturnCode != 0 || result.Stderr != "" {
+		t.Fatalf("POSIX SSH command failed: result=%+v err=%v", result, err)
+	}
+	if want := cwd + "\n" + value + "\n"; result.Stdout != want {
+		t.Fatalf("cwd/environment did not survive POSIX quoting: got %q, want %q", result.Stdout, want)
+	}
+}
+
 // TestDialAndRunAgainstFakeServer exercises the full New -> Run path
 // against an in-process SSH server so the test is hermetic but still
 // covers wire format, session lifecycle, and result shaping.
@@ -526,11 +784,12 @@ func TestNewAndRunAgainstFakeServer(t *testing.T) {
 	_, _ = fmt.Sscanf(portStr, "%d", &port)
 
 	cfg := Config{
-		Host:     host,
-		Port:     port,
-		User:     "tester",
-		Password: "hunter2",
-		Timeout:  5 * time.Second,
+		Host:       host,
+		Port:       port,
+		User:       "tester",
+		Password:   "hunter2",
+		KnownHosts: writeKnownHosts(t, fs.addr, fs.hostKey.PublicKey()),
+		Timeout:    5 * time.Second,
 	}
 	client, err := New(cfg)
 	if err != nil {
@@ -607,6 +866,147 @@ func TestNewAndRunAgainstFakeServer(t *testing.T) {
 	})
 }
 
+func TestRunSelectsTrustedHostKeyAmongServerOffers(t *testing.T) {
+	untrusted := generateECDSAHostKey(t)
+	trusted, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t, "p", untrusted, trusted)
+	defer fs.Close()
+	client := newTestSSHClient(t, fs, writeKnownHosts(t, fs.addr, trusted.PublicKey()))
+	callback := client.clientConfig.HostKeyCallback
+	client.clientConfig.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+		t.Logf("negotiated host key type: %s", key.Type())
+		return callback(host, remote, key)
+	}
+	result, err := client.Run(context.Background(), "echo trusted-host", 5*time.Second)
+	if err != nil || result.ReturnCode != 0 || result.Stdout != "trusted-host\n" {
+		t.Fatalf("trusted offered host key was not selected: result=%+v err=%v", result, err)
+	}
+}
+
+func TestRunUsesRSASHA2ForTrustedRSAHostKey(t *testing.T) {
+	trusted := generateRSAHostKey(t)
+	untrusted := generateECDSAHostKey(t)
+	for _, algorithm := range []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512} {
+		t.Run(algorithm, func(t *testing.T) {
+			limited, err := ssh.NewSignerWithAlgorithms(trusted.(ssh.AlgorithmSigner), []string{algorithm})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs := newFakeServer(t, "p", untrusted, limited)
+			defer fs.Close()
+			client := newTestSSHClient(t, fs, writeKnownHosts(t, fs.addr, trusted.PublicKey()))
+			if !slices.Equal(client.clientConfig.HostKeyAlgorithms, []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}) {
+				t.Fatalf("RSA trust must use SHA2 aliases: %v", client.clientConfig.HostKeyAlgorithms)
+			}
+			result, err := client.Run(context.Background(), "echo rsa-host", 5*time.Second)
+			if err != nil || result.ReturnCode != 0 || result.Stdout != "rsa-host\n" {
+				t.Fatalf("RSA SHA2 handshake failed: result=%+v err=%v", result, err)
+			}
+		})
+	}
+}
+
+func TestRunVerifiesHostCertificatesUsingTrustedCA(t *testing.T) {
+	ca, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongCA, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey := generateRSAHostKey(t)
+	for _, tc := range []struct {
+		name       string
+		algorithm  string
+		principal  string
+		trustedCA  ssh.Signer
+		revokedKey ssh.PublicKey
+		wantError  string
+	}{
+		{name: "RSA SHA256 certificate from ED25519 CA", algorithm: ssh.KeyAlgoRSASHA256, principal: "127.0.0.1", trustedCA: ca},
+		{name: "RSA SHA512 certificate from ED25519 CA", algorithm: ssh.KeyAlgoRSASHA512, principal: "127.0.0.1", trustedCA: ca},
+		{name: "untrusted CA", algorithm: ssh.KeyAlgoRSASHA512, principal: "127.0.0.1", trustedCA: wrongCA, wantError: "no authorities for hostname"},
+		{name: "wrong principal", algorithm: ssh.KeyAlgoRSASHA512, principal: "other.example", trustedCA: ca, wantError: "not in the set of valid principals"},
+		{name: "revoked CA", algorithm: ssh.KeyAlgoRSASHA512, principal: "127.0.0.1", trustedCA: ca, revokedKey: ca.PublicKey(), wantError: "revoked"},
+		{name: "revoked certified host key", algorithm: ssh.KeyAlgoRSASHA512, principal: "127.0.0.1", trustedCA: ca, revokedKey: hostKey.PublicKey(), wantError: "revoked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			certificate := &ssh.Certificate{
+				Key: hostKey.PublicKey(), CertType: ssh.HostCert,
+				ValidPrincipals: []string{tc.principal}, ValidBefore: ssh.CertTimeInfinity,
+			}
+			if err := certificate.SignCert(rand.Reader, ca); err != nil {
+				t.Fatal(err)
+			}
+			limited, err := ssh.NewSignerWithAlgorithms(hostKey.(ssh.AlgorithmSigner), []string{tc.algorithm})
+			if err != nil {
+				t.Fatal(err)
+			}
+			certSigner, err := ssh.NewCertSigner(certificate, limited)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fs := newFakeServer(t, "p", generateECDSAHostKey(t), certSigner)
+			defer fs.Close()
+			contents := "# fixture with leading blank lines and marker whitespace\n\n\t@cert-authority\t" +
+				knownhosts.Line([]string{fs.addr}, tc.trustedCA.PublicKey()) + "\n"
+			if tc.revokedKey != nil {
+				contents += "@revoked " + knownhosts.Line([]string{"*"}, tc.revokedKey) + "\n"
+			}
+			client := newTestSSHClient(t, fs, writeKnownHostsContents(t, contents))
+			for _, algorithm := range client.clientConfig.HostKeyAlgorithms {
+				if !strings.HasSuffix(algorithm, "-cert-v01@openssh.com") {
+					t.Fatalf("a CA pin must negotiate certificates only: %v", client.clientConfig.HostKeyAlgorithms)
+				}
+			}
+			result, err := client.Run(context.Background(), "echo certificate-host", 5*time.Second)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || result.ReturnCode != -1 || result.Stdout != "" {
+					t.Fatalf("certificate trust failure was not preserved: result=%+v err=%v", result, err)
+				}
+				return
+			}
+			if err != nil || result.ReturnCode != 0 || result.Stdout != "certificate-host\n" {
+				t.Fatalf("trusted certificate handshake failed: result=%+v err=%v", result, err)
+			}
+		})
+	}
+}
+
+func TestRunSelectsPlainPinInsteadOfUntrustedCertificate(t *testing.T) {
+	trusted, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey := generateECDSAHostKey(t)
+	certificate := &ssh.Certificate{
+		Key: hostKey.PublicKey(), CertType: ssh.HostCert,
+		ValidPrincipals: []string{"127.0.0.1"}, ValidBefore: ssh.CertTimeInfinity,
+	}
+	if err := certificate.SignCert(rand.Reader, ca); err != nil {
+		t.Fatal(err)
+	}
+	certSigner, err := ssh.NewCertSigner(certificate, hostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t, "p", certSigner, trusted)
+	defer fs.Close()
+	client := newTestSSHClient(t, fs, writeKnownHosts(t, fs.addr, trusted.PublicKey()))
+	result, err := client.Run(context.Background(), "echo plain-host", 5*time.Second)
+	if err != nil || result.ReturnCode != 0 || result.Stdout != "plain-host\n" {
+		t.Fatalf("plain host pin was displaced by an untrusted certificate: result=%+v err=%v", result, err)
+	}
+}
+
 // TestNewRejectsBadPasswordOnLiveServer makes sure a wrong credential
 // surfaces a clear error rather than hanging the dialer. Auth
 // rejection happens during the SSH handshake inside Run, since New
@@ -617,7 +1017,7 @@ func TestNewRejectsBadPasswordOnLiveServer(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(fs.addr)
 	var port int
 	_, _ = fmt.Sscanf(portStr, "%d", &port)
-	client, err := New(Config{Host: host, Port: port, User: "x", Password: "wrong", Timeout: 5 * time.Second})
+	client, err := New(Config{Host: host, Port: port, User: "x", Password: "wrong", KnownHosts: writeKnownHosts(t, fs.addr, fs.hostKey.PublicKey()), Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -625,6 +1025,59 @@ func TestNewRejectsBadPasswordOnLiveServer(t *testing.T) {
 	res, _ := client.Run(context.Background(), "echo hi", 5*time.Second)
 	if res.ReturnCode == 0 && res.Error == "" {
 		t.Fatalf("expected auth failure, got %+v", res)
+	}
+}
+
+// This local fixture exercises the SSH handshake, not a deployed executor.
+func TestRunRejectsUntrustedHostKey(t *testing.T) {
+	hostKey, err := generateHostKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := newFakeServer(t, "p", generateECDSAHostKey(t), hostKey)
+	defer fs.Close()
+	other, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("host key: %v", err)
+	}
+	host, portStr, _ := net.SplitHostPort(fs.addr)
+	var port int
+	_, _ = fmt.Sscanf(portStr, "%d", &port)
+	client, err := New(Config{
+		Host:       host,
+		Port:       port,
+		User:       "tester",
+		Password:   "p",
+		KnownHosts: writeKnownHosts(t, fs.addr, other.PublicKey()),
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	res, err := client.Run(context.Background(), "echo untrusted", 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "knownhosts: key mismatch") {
+		t.Fatalf("expected host-key rejection, got result=%+v err=%v", res, err)
+	}
+	if res.ReturnCode != -1 || res.Stdout != "" {
+		t.Fatalf("untrusted host must not execute a command: %+v", res)
+	}
+
+	var events []map[string]any
+	client.RunStream(context.Background(), "echo untrusted", 5*time.Second, func(event map[string]any) {
+		events = append(events, event)
+	})
+	var gotFailedExit bool
+	for _, event := range events {
+		switch event["type"] {
+		case "stdout":
+			t.Fatalf("untrusted host produced stdout: %+v", event)
+		case "exit":
+			message, _ := event["error"].(string)
+			gotFailedExit = event["code"] == -1 && strings.Contains(message, "knownhosts: key mismatch")
+		}
+	}
+	if !gotFailedExit {
+		t.Fatalf("host-key rejection must reach the stream caller: %+v", events)
 	}
 }
 
@@ -641,7 +1094,11 @@ func TestDialRefusedHost(t *testing.T) {
 	host, portStr, _ := net.SplitHostPort(addr)
 	var port int
 	_, _ = fmt.Sscanf(portStr, "%d", &port)
-	client, err := New(Config{Host: host, Port: port, User: "u", Password: "p", Timeout: 500 * time.Millisecond})
+	hostKey, err := generateHostKey()
+	if err != nil {
+		t.Fatalf("host key: %v", err)
+	}
+	client, err := New(Config{Host: host, Port: port, User: "u", Password: "p", KnownHosts: writeKnownHosts(t, addr, hostKey.PublicKey()), Timeout: 500 * time.Millisecond})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

@@ -853,6 +853,9 @@ func (s *Server) mcpShellExec(ctx context.Context, args map[string]any) (map[str
 		return nil, err
 	}
 	s.applyDefaults(&req)
+	if err := s.sshBackendError(req); err != nil {
+		return nil, err
+	}
 	if req.Background {
 		var err error
 		req, err = s.prepareExecutionAudit(ctx, req)

@@ -49,14 +49,16 @@ base64url encoding of 32 random bytes. Generate and store the raw credential on
 the executor in a protected service environment; send only its hash to the API.
 Keep the existing executor name, identity directory, and queue-only mode.
 Replace the active credential entry in the executor's protected service
-environment so an older entry cannot override it.
+environment so an older entry cannot override it, then restart the executor
+service so its next poll uses the new credential.
 
 The stage expires after ten minutes or a Hub restart. The first poll using the
 new credential can only retrieve a challenge. The executor must sign the reply
 with its existing device key before the Hub replaces the binding. The same queue,
 history, and receipts remain in place. Before proof, cancel the stage with
 `cancel_executor_rebind` and the same three fields; reinstall the original
-service settings if changed. After proof, use another staged credential to
+service settings if changed and restart the executor service again. After
+proof, use another staged credential to
 recover, rather than re-enabling the superseded credential. Verify a harmless
 command and retrieve its result through the existing client target.
 
@@ -146,6 +148,77 @@ credential into a terminal or chat.
 For a unified Node installation, the installer normalizes the internal `HUB_URL` to `http://127.0.0.1:<HUB_PORT>` and `QUEUE_URL` to the matching local `/queue`. This keeps same-host polling pinned to the primary Hub even while public ingress fails over. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN`, and `MCP_RESOURCE` remain the external identity. Standalone ShellMCP installations preserve their remote `HUB_URL`.
 
 `LOG_LIMIT_B` is per ShellMCP agent. It controls the local `/exec` result tail and does not replace hub/client response budgets; the hub may still apply different response budgets for ChatGPT Actions, Claude, or other MCP clients.
+
+## SSH command backend
+
+A separate standalone ShellMCP instance can execute shell commands over SSH.
+Configure its SSH settings in the instance's protected service environment.
+An authorized one-shot launch can receive credentials through the Hub's existing
+`secret_env` mechanism. Persistent child `env` fields contain literal values;
+they do not resolve SecretStore references at startup. Unified Node always keeps
+its embedded executor local and ignores these SSH settings.
+
+| Variable | Requirement |
+|----------|-------------|
+| `SSH_HOST` | Target hostname or IP address |
+| `SSH_PORT` | Target port; defaults to `22` |
+| `SSH_USER` | SSH login user |
+| `SSH_KEY_PATH` or `SSH_KEY` | Private-key file; `SSH_KEY_PATH` takes precedence |
+| `SSH_PASSWORD` | Password authentication, or the configured key's passphrase |
+| `SSH_KNOWN_HOSTS_FILE` | Required OpenSSH `known_hosts` file containing the independently verified target key |
+
+Before enabling an SSH instance, obtain the target's host-key fingerprint through
+an already trusted administrative channel and verify the corresponding entry in
+`known_hosts`. A missing, unreadable or malformed file prevents initialization.
+The client negotiates supported host-key algorithms from the trusted entries for
+the target, then verifies the actual key with the same `known_hosts` policy.
+An unknown target fails initialization; a changed key fails the SSH handshake.
+There is no automatic trust or local-command fallback. Existing SSH installations
+must configure this file before updating to the hardened backend.
+
+An incomplete SSH configuration also disables command execution; it does not
+select the local backend. Setting only `SSH_PORT` does not select SSH, and
+commands remain local. Synchronous `cmd` execution and its streaming variants
+use SSH and the target's POSIX `/bin/sh`; Bash is not required on the target.
+Commands requiring Bash syntax must explicitly invoke it. SSH stdout and stderr
+are currently buffered until the remote command
+finishes, then emitted as stream events. Native `argv`, `stdin`, local
+`background: true` jobs, and callbacks
+without a Hub job ID are rejected for SSH. Hub-owned queued jobs continue through
+the existing queue and dispatch their commands to the configured backend.
+Configuration errors return an explicit failure before a stream starts; runtime
+connection and host-key failures are delivered in the stream's terminal event.
+
+Only shell commands use SSH. File operations, system information and child-MCP
+management still refer to the machine running ShellMCP. Do not treat this backend
+as a complete remote-device filesystem or inventory integration.
+
+### Run one authorized SSH command
+
+`tools/ssh_shellmcp_once.py` starts an installed standalone binary for one MCP
+`shell_exec` request, returns its JSON-RPC response, and removes its temporary
+runtime state. It requires `SSH_HOST`, `SSH_USER` and `SSH_KNOWN_HOSTS_FILE`, and
+never enrolls another executor or retries a command. Pass credentials through
+the existing executor's `secret_env`; do not store the password in child `env`
+configuration. For example, call the physical executor's `shell_exec` with:
+
+```json
+{
+  "argv": ["/usr/bin/env", "SSH_HOST=router.lan", "SSH_USER=admin",
+    "SSH_KNOWN_HOSTS_FILE=/home/operator/.ssh/known_hosts",
+    "python3", "/opt/ssh-shellmcp/tools/ssh_shellmcp_once.py",
+    "--binary", "/opt/ssh-shellmcp/bin/shellmcp"],
+  "stdin": "{\"cmd\":\"uname -s\",\"cwd\":\"/\",\"run_as_user\":\"admin\",\"timeout\":10}",
+  "secret_env": {"SSH_PASSWORD": "<opaque-secret-reference>"},
+  "run_as_user": "operator",
+  "timeout": 30
+}
+```
+
+The outer user runs the local helper; the inner user is the SSH account. Exit
+status zero requires a successful MCP result and remote command exit status
+zero. A transport failure may leave the remote outcome unknown; the helper
+reports that possibility and never replays the request.
 
 ## Operations exposed
 

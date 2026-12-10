@@ -22,6 +22,10 @@ func (s *Server) execStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := s.sshBackendError(req); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		return
+	}
 	cmdField := safeExecutionLabel(req)
 	commandHash := executionCommandHash(req)
 	s.auditLog.Event(audit.ExecStart, map[string]any{

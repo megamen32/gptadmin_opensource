@@ -24,6 +24,7 @@ python tests/test_hub.py    # terminal 3 — smoke test
 
 1. **Fork & branch:** create a branch from `main` (`git checkout -b feat/my-feature`)
 2. **Write code:** follow existing style (f-strings, explicit logging, type hints where helpful)
+   Functional style is mandatory (see AGENTS.md): pure functions decide, effects only in thin adapters at the edges, unit test per pure function without I/O.
 3. **Test:** add or update tests in `tests/`. Run `pytest -q` before committing.
 4. **Lint:** `ruff check .` (Python) and `eslint adapters/userscript/` (userscript)
 5. **Commit:** use clear commit messages (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`)

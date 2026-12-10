@@ -61,6 +61,7 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	executorConfig.SSHUser = ""
 	executorConfig.SSHPassword = ""
 	executorConfig.SSHKeyPath = ""
+	executorConfig.SSHKnownHosts = ""
 	if executorConfig.IdentityDir == "" {
 		executorConfig.IdentityDir = cfg.ConfigDir
 	}

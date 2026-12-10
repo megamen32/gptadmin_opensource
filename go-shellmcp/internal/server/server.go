@@ -88,6 +88,7 @@ type Config struct {
 	SSHUser           string
 	SSHPassword       string
 	SSHKeyPath        string
+	SSHKnownHosts     string
 }
 
 func FromEnv() Config {
@@ -141,7 +142,14 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+}
+
+// sshConfigured records SSH intent independently of whether a client could be
+// initialized. Even a partial configuration must never select local execution.
+// SSHPort alone is excluded because FromEnv defaults it to 22 in local mode.
+func (cfg Config) sshConfigured() bool {
+	return cfg.SSHHost != "" || cfg.SSHUser != "" || cfg.SSHPassword != "" || cfg.SSHKeyPath != "" || cfg.SSHKnownHosts != ""
 }
 
 func appendUniquePath(paths []string, value string) []string {
@@ -267,6 +275,7 @@ type Server struct {
 	preserveMeta          bool
 	preserveMax           int
 	sshClient             *sshexec.Client
+	sshInitErr            error
 	childMCP              *mcpclient.Client
 	oauthManager          *oauth.Manager
 	mcpManageMu           sync.Mutex
@@ -378,24 +387,27 @@ func New(cfg Config) *Server {
 	}
 
 	var sshClient *sshexec.Client
-	if strings.TrimSpace(cfg.SSHHost) != "" && strings.TrimSpace(cfg.SSHUser) != "" {
+	var sshInitErr error
+	if cfg.sshConfigured() {
 		sshCfg := sshexec.Config{
-			Host:     cfg.SSHHost,
-			Port:     cfg.SSHPort,
-			User:     cfg.SSHUser,
-			Password: cfg.SSHPassword,
-			KeyPath:  cfg.SSHKeyPath,
-			Timeout:  parseSecondsEnvWithDefault("SSH_TIMEOUT_S", 300),
+			Host:       strings.TrimSpace(cfg.SSHHost),
+			Port:       cfg.SSHPort,
+			User:       strings.TrimSpace(cfg.SSHUser),
+			Password:   cfg.SSHPassword,
+			KeyPath:    cfg.SSHKeyPath,
+			KnownHosts: cfg.SSHKnownHosts,
+			Timeout:    parseSecondsEnvWithDefault("SSH_TIMEOUT_S", 300),
 		}
 		if sshCfg.Port == 0 {
 			sshCfg.Port = 22
 		}
 		client, sshErr := sshexec.New(sshCfg)
 		if sshErr != nil {
-			log.Printf("ssh client disabled: %v", sshErr)
+			sshInitErr = sshErr
+			log.Printf("ssh backend unavailable; command execution disabled: %v", sshErr)
 		} else {
 			sshClient = client
-			log.Printf("ssh client connected host=%s:%d user=%s", cfg.SSHHost, sshCfg.Port, cfg.SSHUser)
+			log.Printf("ssh backend configured host=%s:%d user=%s", sshCfg.Host, sshCfg.Port, sshCfg.User)
 		}
 	}
 
@@ -427,6 +439,7 @@ func New(cfg Config) *Server {
 		preserveMeta:       cfg.PreserveFileMetadata,
 		preserveMax:        maxFiles,
 		sshClient:          sshClient,
+		sshInitErr:         sshInitErr,
 		childMCP:           childMCP,
 		oauthManager:       oauthManager,
 		connectionInstance: connectionInstance,
@@ -763,15 +776,37 @@ func (s *Server) applyDefaults(req *shell.Request) {
 	}
 }
 
-// runShell dispatches a synchronous exec to the configured backend.
-// When SSH is configured (s.sshClient != nil) the request is composed
-// via sshexec.ComposeCmd and run on the remote host; otherwise the
-// existing local shell.Run path is used. Both branches produce the
-// same shell.Result so the JSON response shape is unchanged.
+func (s *Server) usesSSH() bool {
+	return s.cfg.sshConfigured() || s.sshClient != nil || s.sshInitErr != nil
+}
+
+// sshBackendError is checked before any local execution preparation, including
+// background jobs. A failed or unsupported SSH request must stay on that backend.
+func (s *Server) sshBackendError(req shell.Request) error {
+	if !s.usesSSH() {
+		return nil
+	}
+	if s.sshInitErr != nil {
+		return fmt.Errorf("SSH backend unavailable: %w; local execution is disabled", s.sshInitErr)
+	}
+	if s.sshClient == nil {
+		return errors.New("SSH backend unavailable; local execution is disabled")
+	}
+	if req.Argv != nil || req.Stdin != "" {
+		return errors.New("native argv and stdin are not supported by the SSH backend; no shell fallback")
+	}
+	if req.Background {
+		return errors.New("background execution is not supported by the SSH backend; no local fallback")
+	}
+	return nil
+}
+
+// runShell dispatches a synchronous exec to the configured backend. Local
+// execution is available only when no SSH configuration was requested.
 func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
 	defer func() { _ = s.enforceStorage(nil) }()
-	if s.sshClient != nil && (req.Argv != nil || req.Stdin != "") {
-		return shell.Result{ReturnCode: -1, Error: "native argv and stdin are not supported by the SSH backend; no shell fallback"}
+	if err := s.sshBackendError(req); err != nil {
+		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
 	if err := shell.ImplicitRootExecutionError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
@@ -791,7 +826,7 @@ func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	user, _ := shell.TargetRunUser(req)
-	composed := sshexec.ComposeCmdForUser(req.Cmd, req.Cwd, req.Env, user, s.cfg.SSHUser)
+	composed := sshexec.ComposeCmdForUser(req.Cmd, req.Cwd, req.Env, user, strings.TrimSpace(s.cfg.SSHUser))
 	sshRes, _ := s.sshClient.Run(runCtx, composed, timeout)
 	return sshexecResultToShell(sshRes, req, timeout, user)
 }
@@ -802,8 +837,8 @@ func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
 // "exit") so the SSE / NDJSON response shape is unchanged.
 func (s *Server) runShellStream(ctx context.Context, req shell.Request, emit func(shell.Event)) shell.Result {
 	defer func() { _ = s.enforceStorage(nil) }()
-	if s.sshClient != nil && (req.Argv != nil || req.Stdin != "") {
-		return shell.Result{ReturnCode: -1, Error: "native argv and stdin are not supported by the SSH backend; no shell fallback"}
+	if err := s.sshBackendError(req); err != nil {
+		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
 	if err := shell.ImplicitRootExecutionError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
@@ -823,7 +858,7 @@ func (s *Server) runShellStream(ctx context.Context, req shell.Request, emit fun
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	user, _ := shell.TargetRunUser(req)
-	composed := sshexec.ComposeCmdForUser(req.Cmd, req.Cwd, req.Env, user, s.cfg.SSHUser)
+	composed := sshexec.ComposeCmdForUser(req.Cmd, req.Cwd, req.Env, user, strings.TrimSpace(s.cfg.SSHUser))
 	var last shell.Result
 	s.sshClient.RunStream(runCtx, composed, timeout, func(e map[string]any) {
 		t, _ := e["type"].(string)
@@ -837,17 +872,23 @@ func (s *Server) runShellStream(ctx context.Context, req shell.Request, emit fun
 				emit(shell.Event{Type: "chunk", Stream: "stderr", Data: data})
 			}
 		case "exit":
-			rc, _ := e["code"].(int)
-			errStr, _ := e["error"].(string)
-			timedOut, _ := e["timed_out"].(bool)
-			last = shell.Result{
-				ReturnCode: rc,
-				Error:      errStr,
-				TimedOut:   timedOut,
-			}
+			var event shell.Event
+			last, event = sshExitEvent(e)
+			emit(event)
 		}
 	})
 	return last
+}
+
+// sshExitEvent translates an observed SSH outcome without reading runtime state
+// or emitting events. The transport adapter applies the returned event.
+func sshExitEvent(e map[string]any) (shell.Result, shell.Event) {
+	rc, _ := e["code"].(int)
+	errStr, _ := e["error"].(string)
+	timedOut, _ := e["timed_out"].(bool)
+	result := shell.Result{ReturnCode: rc, Error: errStr, TimedOut: timedOut}
+	data, _ := json.Marshal(result)
+	return result, shell.Event{Type: "exit", ReturnCode: rc, Error: errStr, TimedOut: timedOut, Data: string(data)}
 }
 
 // sshexecResultToShell maps the SSH result into a shell.Result so the
@@ -880,6 +921,10 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if err := s.sshBackendError(req); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		return
+	}
 	cmdField := safeExecutionLabel(req)
 	commandHash := executionCommandHash(req)
 	startFields := map[string]any{
@@ -904,7 +949,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	// Best-effort metadata snapshot for sync (non-background) runs when the
 	// caller enabled the feature and supplied a cwd.
 	var snapshot *shell.Snapshot
-	if s.preserveMeta && req.Cwd != "" {
+	if !s.usesSSH() && s.preserveMeta && req.Cwd != "" {
 		snap, err := shell.SnapshotDir(req.Cwd, s.preserveMax)
 		if err == nil && snap != nil {
 			snapshot = snap
@@ -959,6 +1004,12 @@ func (s *Server) execCallback(w http.ResponseWriter, r *http.Request) {
 	req.TraceID = normalizeTraceID(req.TraceID)
 	jobID := body.JobID
 	if jobID == "" {
+		// This branch starts a local Manager job even without background=true.
+		if s.usesSSH() {
+			req.Background = true
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": s.sshBackendError(req).Error()})
+			return
+		}
 		var auditErr error
 		req, auditErr = s.prepareExecutionAudit(r.Context(), req)
 		if auditErr != nil {
@@ -991,6 +1042,10 @@ func (s *Server) execLive(w http.ResponseWriter, r *http.Request) {
 	}
 	req, ok := s.decodeExec(w, r)
 	if !ok {
+		return
+	}
+	if err := s.sshBackendError(req); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
 	cmdField := safeExecutionLabel(req)

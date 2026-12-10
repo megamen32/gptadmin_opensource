@@ -10,7 +10,7 @@
 //	SSH_USER               (default: unset, must be supplied)
 //	SSH_KEY_FILE / SSH_KEY (path to a PEM-encoded private key)
 //	SSH_PASSWORD           (fallback when no key is present)
-//	SSH_KNOWN_HOSTS_FILE   (path to an OpenSSH known_hosts file)
+//	SSH_KNOWN_HOSTS_FILE   (required path to an OpenSSH known_hosts file)
 //	SSH_TIMEOUT_S          (per-call timeout in seconds; default 300)
 //
 // Auth precedence matches Python: key file (or password-locked key)
@@ -26,14 +26,15 @@
 package sshexec
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -145,9 +146,8 @@ type Client struct {
 	clientConfig *ssh.ClientConfig
 }
 
-// New validates cfg and pre-resolves auth so failed-credential
-// detection happens at startup (matches paramiko's eager connect).
-// Pass the same Config to Run for every call.
+// New validates cfg and loads authentication and trusted host-key data.
+// It does not dial or authenticate; Run opens each connection.
 func New(cfg Config) (*Client, error) {
 	if !cfg.Enabled() {
 		return nil, errors.New("sshexec: empty host (SSH transport disabled)")
@@ -165,6 +165,10 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	hostKeyAlgorithms, err := trustedHostKeyAlgorithms(cfg, hostKeyCallback)
+	if err != nil {
+		return nil, err
+	}
 
 	timeout := cfg.Timeout
 	if timeout == 0 {
@@ -174,10 +178,11 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		cfg: cfg,
 		clientConfig: &ssh.ClientConfig{
-			User:            cfg.User,
-			Auth:            auth,
-			HostKeyCallback: hostKeyCallback,
-			Timeout:         timeout,
+			User:              cfg.User,
+			Auth:              auth,
+			HostKeyCallback:   hostKeyCallback,
+			HostKeyAlgorithms: hostKeyAlgorithms,
+			Timeout:           timeout,
 		},
 	}, nil
 }
@@ -411,28 +416,120 @@ func LoadSignerFromBytes(pemBytes []byte, passphrase string) (ssh.Signer, error)
 }
 
 func buildHostKeyCallback(cfg Config) (ssh.HostKeyCallback, error) {
-	if cfg.KnownHosts == "" {
-		// Mirror Python's AutoAddPolicy stance: not safe, but the
-		// tool is typically deployed in known networks. Log loudly
-		// so operators notice.
-		log.Printf("sshexec WARNING: no SSH_KNOWN_HOSTS_FILE configured; " +
-			"host keys will be accepted without verification. " +
-			"Set SSH_KNOWN_HOSTS_FILE to enable safe verification.")
-		return ssh.InsecureIgnoreHostKey(), nil
+	if strings.TrimSpace(cfg.KnownHosts) == "" {
+		return nil, errors.New("sshexec: SSH_KNOWN_HOSTS_FILE must be set to verify the SSH host key")
 	}
 
 	callback, err := knownhosts.New(cfg.KnownHosts)
 	if err != nil {
-		return nil, fmt.Errorf("sshexec: parse known_hosts %q: %w", cfg.KnownHosts, err)
+		return nil, fmt.Errorf("sshexec: load known_hosts %q (SSH_KNOWN_HOSTS_FILE): %w", cfg.KnownHosts, err)
 	}
 	return callback, nil
 }
 
+// hostKeyProbe cannot equal a parsed SSH key. The standard callback reports
+// matching known_hosts records in KeyError.Want without making a connection.
+type hostKeyProbe struct{}
+
+func (hostKeyProbe) Type() string    { return "sshexec-known-hosts-probe" }
+func (hostKeyProbe) Marshal() []byte { return nil }
+func (hostKeyProbe) Verify([]byte, *ssh.Signature) error {
+	return errors.New("sshexec: host-key lookup probe cannot verify signatures")
+}
+
+func trustedHostKeyAlgorithms(cfg Config, callback ssh.HostKeyCallback) ([]string, error) {
+	// knownhosts gives the supplied hostname:port precedence over remote.Addr.
+	// Reuse its matcher for hashed names, wildcards, negations and port scoping.
+	err := callback(cfg.Addr(), &net.TCPAddr{}, hostKeyProbe{})
+	var keyErr *knownhosts.KeyError
+	if !errors.As(err, &keyErr) || len(keyErr.Want) == 0 {
+		return nil, fmt.Errorf("sshexec: find trusted host key for %s: %w", cfg.Addr(), err)
+	}
+	certAuthorities, err := knownHostCertAuthorityLines(cfg.KnownHosts)
+	if err != nil {
+		return nil, fmt.Errorf("sshexec: read known_hosts markers: %w", err)
+	}
+	trusted := make([]trustedHostKey, 0, len(keyErr.Want))
+	for _, known := range keyErr.Want {
+		trusted = append(trusted, trustedHostKey{
+			keyType: known.Key.Type(), certAuthority: certAuthorities[known.Line],
+		})
+	}
+	algorithms := selectTrustedHostKeyAlgorithms(trusted, ssh.SupportedAlgorithms().HostKeys)
+	if len(algorithms) == 0 {
+		return nil, fmt.Errorf("sshexec: no supported trusted host-key algorithm for %s", cfg.Addr())
+	}
+	return algorithms, nil
+}
+
+type trustedHostKey struct {
+	keyType       string
+	certAuthority bool
+}
+
+// selectTrustedHostKeyAlgorithms is a pure selection over a matched trust
+// snapshot and the library's supported, non-deprecated algorithm preference.
+func selectTrustedHostKeyAlgorithms(trusted []trustedHostKey, supported []string) []string {
+	wanted := make(map[string]bool)
+	for _, known := range trusted {
+		if known.certAuthority {
+			// A trusted CA may sign host certificates of a different key type.
+			// The original callback still checks the CA, principal and revocation.
+			for _, algorithm := range supported {
+				if strings.HasSuffix(algorithm, "-cert-v01@openssh.com") {
+					wanted[algorithm] = true
+				}
+			}
+			continue
+		}
+		switch known.keyType {
+		case ssh.KeyAlgoRSA:
+			wanted[ssh.KeyAlgoRSASHA256] = true
+			wanted[ssh.KeyAlgoRSASHA512] = true
+		case ssh.CertAlgoRSAv01:
+			wanted[ssh.CertAlgoRSASHA256v01] = true
+			wanted[ssh.CertAlgoRSASHA512v01] = true
+		default:
+			wanted[known.keyType] = true
+		}
+	}
+	// Keep the library's preference order and exclude deprecated SHA-1/DSA.
+	var algorithms []string
+	for _, algorithm := range supported {
+		if wanted[algorithm] {
+			algorithms = append(algorithms, algorithm)
+		}
+	}
+	return algorithms
+}
+
+func isCertAuthorityLine(line string) bool {
+	fields := strings.Fields(line)
+	return len(fields) > 0 && fields[0] == "@cert-authority"
+}
+
+func knownHostCertAuthorityLines(path string) (map[int]bool, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// KnownKey omits the marker. Read only that token from the line selected by
+	// knownhosts; host matching and all trust decisions remain with its callback.
+	authorities := make(map[int]bool)
+	scanner := bufio.NewScanner(f)
+	for line := 1; scanner.Scan(); line++ {
+		if isCertAuthorityLine(scanner.Text()) {
+			authorities[line] = true
+		}
+	}
+	return authorities, scanner.Err()
+}
+
 // ComposeCmd builds the shell string handed to a remote Run. The
 // caller (server.go) injects cwd + env at execution time so the
-// package-level Run signature stays a single string. The helper is
-// intentionally unexported-but-package-internal so it can be unit
-// tested without an SSH server.
+// package-level Run signature stays a single string. Composition is
+// deterministic and does not access the local or remote environment.
 func ComposeCmd(cmd, cwd string, env map[string]string) string {
 	return ComposeCmdForUser(cmd, cwd, env, "", "")
 }
@@ -450,23 +547,21 @@ func ComposeCmdForUser(cmd, cwd string, env map[string]string, runAsUser, transp
 		quoteShellArg(&b, cwd)
 		b.WriteString(" && ")
 	}
-	first := true
-	for k, v := range env {
-		if !validEnvironmentName(k) {
+	names := make([]string, 0, len(env))
+	for name := range env {
+		if !validEnvironmentName(name) {
 			return "false"
 		}
-		if !first {
-			b.WriteByte(' ')
-		}
-		first = false
-		b.WriteString(k)
-		b.WriteByte('=')
-		quoteShellArg(&b, v)
+		names = append(names, name)
 	}
-	if !first {
+	sort.Strings(names)
+	for _, name := range names {
+		b.WriteString(name)
+		b.WriteByte('=')
+		quoteShellArg(&b, env[name])
 		b.WriteByte(' ')
 	}
-	b.WriteString("bash -lc ")
+	b.WriteString("/bin/sh -c ")
 	quoteShellArg(&b, cmd)
 	composed := b.String()
 	if runAsUser == "" || runAsUser == "root" || runAsUser == transportUser {
@@ -475,7 +570,7 @@ func ComposeCmdForUser(cmd, cwd string, env map[string]string, runAsUser, transp
 	b.Reset()
 	b.WriteString("sudo -H -u ")
 	quoteShellArg(&b, runAsUser)
-	b.WriteString(" -- bash -lc ")
+	b.WriteString(" -- /bin/sh -c ")
 	quoteShellArg(&b, composed)
 	return b.String()
 }

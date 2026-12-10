@@ -8,3 +8,5 @@ Infer the current work's owning project from the conversation and files being
 changed. Keep its ToDo/tasks under that project's `.agents/`, even when this
 session was opened elsewhere. Do not require a project-selection ritual.
 <!-- last-human-commit:end -->
+
+Общие правила для всех агентов, включая строгое правило функционального стиля: [AGENTS.md](AGENTS.md).
