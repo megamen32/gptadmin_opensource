@@ -46,3 +46,12 @@ export function changeSelection(entries: string[], target: string, tools: string
   next = next.filter((item) => item !== entry);
   return checked ? [...next, entry] : next;
 }
+
+/** Batch current catalog sources with the same exact-target safeguards as a source edit. */
+export function changeMachineAccess<T extends { allowed_targets: string[]; allowed_tools: string[] }>(
+  profile: T,
+  sources: readonly { target: string; tools: readonly string[] }[],
+  checked: boolean,
+): T {
+  return sources.reduce((next, source) => changeAccess(next, source.target, null, checked, [...source.tools]), profile);
+}

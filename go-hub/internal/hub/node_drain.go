@@ -23,7 +23,10 @@ func (c NodeDrainCounters) allZero() bool {
 
 // NodeDrainStatus is the owner-facing drain state. ready_to_stop is only true
 // while draining once no gated submission, executor callback, locally owned
-// task or undelivered outbox entry remains.
+// task or undelivered outbox entry remains. A receipt whose delivery keeps
+// failing stays durable in the outbox with its retry schedule and is left to
+// the successor: it no longer counts after a few failed deliveries, or once
+// its file is a bounded time old.
 type NodeDrainStatus struct {
 	Draining    bool              `json:"draining"`
 	Reason      string            `json:"reason"`

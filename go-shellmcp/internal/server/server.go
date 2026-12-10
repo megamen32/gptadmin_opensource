@@ -305,7 +305,10 @@ type Server struct {
 	queuePollLatencyMS    atomic.Int64
 	outboxRetryFailures   atomic.Int64
 	outboxDelivered       atomic.Int64
+	outboxDeadLettered    atomic.Int64
 	outboxSending         sync.Map // job IDs with a receipt POST in progress
+	outboxCheckedMu       sync.Mutex
+	outboxChecked         map[string]outboxChecked // outbox entries already judged as this executor's receipt or not
 	selfRepairBusy        atomic.Bool
 	selfRepairPolicySeen  atomic.Bool
 	selfRepairDesired     atomic.Int64
@@ -672,15 +675,24 @@ type shellStorageStats struct {
 	StorageBytes        int64
 	SpoolBytes          int64
 	OutboxDepth         int
+	OutboxDrainPending  int
 	OutboxRetryAttempts int
+	OutboxDeadDepth     int
 }
 
 func (s *Server) storageStats() shellStorageStats {
 	stats := shellStorageStats{}
+	now := time.Now()
 	spillAbs, _ := filepath.Abs(s.cfg.SpillDir)
 	outboxAbs, _ := filepath.Abs(s.cfg.OutboxDir)
+	roots := s.storageRoots()
+	if s.cfg.OutboxDir != "" && !insideStorageRoots(outboxDeadDir(s.cfg.OutboxDir), roots) {
+		// The dead-letter directory sits beside the outbox and is not always
+		// inside a walked root: its receipts are stored bytes all the same.
+		roots = append(roots, outboxDeadDir(s.cfg.OutboxDir))
+	}
 	seen := map[string]bool{}
-	for _, root := range s.storageRoots() {
+	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
@@ -709,9 +721,30 @@ func (s *Server) storageStats() shellStorageStats {
 				stats.OutboxDepth++
 				attempts, _, _ := outboxSchedule(abs)
 				stats.OutboxRetryAttempts += attempts
+				// Only an entry the flush loop picks up can deliver. A file of another
+				// name or in a subdirectory is not a receipt of this executor, and one
+				// it cannot deliver is evidence that must not hold a drain.
+				if id, ok := outboxEntryID(d.Name(), d.Type()); ok && filepath.Dir(abs) == outboxAbs {
+					// The same key the flush loop uses, whatever the form of the outbox path.
+					own := s.outboxOwnReceipt(filepath.Join(s.cfg.OutboxDir, d.Name()), id, info)
+					if outboxHoldsDrain(attempts, now.Sub(info.ModTime()), own) {
+						stats.OutboxDrainPending++
+					}
+				}
 			}
 			return nil
 		})
+	}
+	if s.cfg.OutboxDir != "" {
+		// The depth of the dead-letter directory is counted here; the walk above
+		// reaches it only when it lies inside one of the roots.
+		if entries, err := os.ReadDir(outboxDeadDir(s.cfg.OutboxDir)); err == nil {
+			for _, entry := range entries {
+				if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
+					stats.OutboxDeadDepth++
+				}
+			}
+		}
 	}
 	return stats
 }
@@ -724,9 +757,9 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 		"queue_enabled": s.cfg.QueueEnabled, "mode": s.cfg.Mode, "heartbeat": s.cfg.HeartbeatEnabled, "audit_enabled": s.cfg.AuditLog != "",
 		"storage_limited": limit > 0, "storage_limit_bytes": limit, "storage_bytes": stats.StorageBytes, "spool_bytes": stats.SpoolBytes,
 		"storage_protected_bytes": s.storageProtectedBytes.Load(), "storage_over_budget_bytes": s.storageOverflowBytes.Load(), "storage_effective_limit_bytes": s.storageEffectiveLimit.Load(),
-		"outbox_depth": stats.OutboxDepth, "outbox_retry_attempts": stats.OutboxRetryAttempts,
+		"outbox_depth": stats.OutboxDepth, "outbox_retry_attempts": stats.OutboxRetryAttempts, "outbox_drain_pending": stats.OutboxDrainPending, "outbox_dead_depth": stats.OutboxDeadDepth,
 		"queue_poll_count": s.queuePollCount.Load(), "queue_poll_errors": s.queuePollErrors.Load(), "queue_poll_latency_ms": s.queuePollLatencyMS.Load(),
-		"outbox_retry_failures": s.outboxRetryFailures.Load(), "outbox_delivered": s.outboxDelivered.Load(),
+		"outbox_retry_failures": s.outboxRetryFailures.Load(), "outbox_delivered": s.outboxDelivered.Load(), "outbox_dead_lettered": s.outboxDeadLettered.Load(),
 	})
 }
 func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {

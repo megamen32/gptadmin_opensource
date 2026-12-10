@@ -66,6 +66,18 @@ export async function getProfileToolCatalog(): Promise<ProfileToolCatalog> {
   return { sources, truncated: body.truncated, default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
 }
 
+/** The same overview used by the legacy agents and jobs screens. */
+export async function getMachinesOverview(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const response = await request("/admin/api/overview?limit=160", { signal, cache: "no-store" });
+  return asRecord(await responseJSON(response), "Некорректное состояние машин.");
+}
+
+/** Existing activity/jobs inventory; started_at is distinct from created_at. */
+export async function getOverviewJobs(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const response = await request("/admin/api/jobs?limit=300", { signal, cache: "no-store" });
+  return asRecord(await responseJSON(response), "Некорректный список задач.");
+}
+
 export type ResourceState = "available" | "partial" | "unavailable";
 
 export type ResourceComponent = {
@@ -711,8 +723,8 @@ export async function putDefaultInstructionSet(content: string, etag: string): P
   };
 }
 
-export async function getAccessProfiles(): Promise<AccessProfile[]> {
-  const response = await request(accessProfilesEndpoint);
+export async function getAccessProfiles(signal?: AbortSignal): Promise<AccessProfile[]> {
+  const response = await request(accessProfilesEndpoint, { cache: "no-store", signal });
   return parseProfileEnvelope(await responseJSON(response));
 }
 
@@ -734,7 +746,7 @@ export async function enableGrepMeshBrowser(subject: string, profile: AccessProf
 }
 
 export async function getAccessProfile(id: string): Promise<{ value: AccessProfile; etag: string }> {
-  const response = await request(`${accessProfilesEndpoint}/${encodeURIComponent(id)}`);
+  const response = await request(`${accessProfilesEndpoint}/${encodeURIComponent(id)}`, { cache: "no-store" });
   return { value: parseAccessProfile(await responseJSON(response)), etag: responseETag(response) };
 }
 
@@ -768,8 +780,8 @@ export async function putAccessProfile(profile: AccessProfile, etag: string): Pr
   return { value: parseAccessProfile(await responseJSON(response)), etag: responseETag(response) };
 }
 
-export async function getClients(): Promise<ClientInventoryItem[]> {
-  const response = await request(clientsEndpoint);
+export async function getClients(signal?: AbortSignal): Promise<ClientInventoryItem[]> {
+  const response = await request(clientsEndpoint, { cache: "no-store", signal });
   return parseClientEnvelope(await responseJSON(response));
 }
 
@@ -1065,4 +1077,64 @@ export async function adminMcpAttachRequest<T>(payload: object, signal?: AbortSi
   // The attach surface never displays raw downstream error bodies.
   if (!response.ok) throw new Error(String(response.status));
   return await response.json() as T;
+}
+
+export type AccessInventoryTarget = {
+  server_id: string;
+  name?: string;
+  parent_server_id?: string;
+  status?: string;
+};
+
+export type AccessInventory = {
+  machines: McpAttachMachine[];
+  targets: AccessInventoryTarget[];
+  complete: boolean;
+};
+
+// Both operations already back the MCP management screen. This adds typed
+// readers, not new backend endpoints or an alternative discovery protocol.
+export async function getAccessInventory(signal?: AbortSignal): Promise<AccessInventory> {
+  const [machineBody, inventoryBody] = await Promise.all([
+    adminMcpAttachRequest<unknown>({ action: "attach_targets" }, signal),
+    adminMcpAttachRequest<unknown>({ target: "hub", action: "list" }, signal),
+  ]);
+  const machines = asRecord(machineBody, "Нет данных о машинах.");
+  const envelope = asRecord(inventoryBody, "Нет данных о целях доступа.");
+  if (envelope.ok === false) throw new ApiError(502, "Не удалось получить цели доступа.");
+  const inventory = envelope.response === undefined ? envelope : asRecord(envelope.response, "Нет данных о целях доступа.");
+  if (!Array.isArray(machines.machines) || !Array.isArray(inventory.servers)) {
+    throw new ApiError(502, "Сервер не вернул полный каталог доступа.");
+  }
+  const parsedMachines = machines.machines.map((item): McpAttachMachine => {
+    const row = asRecord(item, "Некорректная запись машины.");
+    if (typeof row.target !== "string" || !row.target.startsWith("shell:") || typeof row.name !== "string") {
+      throw new ApiError(502, "Некорректная запись машины.");
+    }
+    return { target: row.target, name: row.name, state: typeof row.state === "string" ? row.state : "unknown", reachable: row.reachable === true, local: row.local === true };
+  });
+  let identifiable = true;
+  const targets = inventory.servers.flatMap((item): AccessInventoryTarget[] => {
+    const row = asRecord(item, "Некорректная цель доступа.");
+    if (typeof row.server_id !== "string" || !row.server_id.trim()) { identifiable = false; return []; }
+    return [{ server_id: row.server_id, ...(typeof row.name === "string" ? { name: row.name } : {}), ...(typeof row.parent_server_id === "string" ? { parent_server_id: row.parent_server_id } : {}), ...(typeof row.status === "string" ? { status: row.status } : {}) }];
+  });
+  return { machines: parsedMachines, targets, complete: inventory.complete === true && identifiable };
+}
+
+export type AccessAuditEvent = { time: string; name: string; fields: Record<string, unknown> };
+export type AccessAuditPage = { events: AccessAuditEvent[]; total: number | null };
+
+export async function getAccessAudit(since: number, offset = 0, signal?: AbortSignal): Promise<AccessAuditPage> {
+  const query = new URLSearchParams({ limit: "500", offset: String(offset), recent: "1", since: String(since), name: "tool_policy_decision" });
+  const response = await request(`/admin/api/audit?${query}`, { signal, cache: "no-store" });
+  const body = asRecord(await responseJSON(response), "Нет данных об отказах.");
+  if (!Array.isArray(body.events)) throw new ApiError(502, "Сервер не вернул журнал отказов.");
+  const events = body.events.map((item): AccessAuditEvent => {
+    const event = asRecord(item, "Некорректная запись журнала.");
+    if (typeof event.time !== "string" || typeof event.name !== "string") throw new ApiError(502, "Некорректная запись журнала.");
+    if (Array.isArray(event.fields)) throw new ApiError(502, "Некорректные поля журнала.");
+    return { time: event.time, name: event.name, fields: event.fields === undefined ? {} : asRecord(event.fields, "Некорректные поля журнала.") };
+  });
+  return { events, total: typeof body.total === "number" && Number.isFinite(body.total) && body.total >= 0 ? body.total : null };
 }

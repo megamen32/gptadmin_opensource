@@ -13,7 +13,7 @@ function response(body: object) {
 // The connect code carries the shared agent bearer, so the panel must fetch
 // it only after the operator explicitly asks for it.
 it("reveals the shell MCP connect code on demand from the agents screen", async () => {
-  window.history.replaceState(null, "", "#agents");
+  window.history.replaceState(null, "", "#agents-legacy");
   let connectInfoCalls = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);

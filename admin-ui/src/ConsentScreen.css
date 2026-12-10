@@ -1,0 +1,56 @@
+.consent-screen {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  min-height: 100dvh;
+  width: 100%;
+  padding: 56px 20px;
+  box-sizing: border-box;
+  background: #f5f5f7;
+  color: #1d1d1f;
+  font-family: -apple-system, "SF Pro Text", Inter, system-ui, sans-serif;
+}
+
+.consent-screen .consent-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  max-width: 560px;
+  padding: 40px 36px 32px;
+  border-radius: 28px;
+  box-sizing: border-box;
+  background: #fff;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 8%);
+}
+
+.consent-identities { display: flex; align-items: center; gap: 14px; }
+.consent-app-mark, .consent-hub-mark { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; border-radius: 18px; color: #fff; font-size: 28px; font-weight: 700; }
+.consent-app-mark { background: #10a37f; }
+.consent-hub-mark { background: #1d1d1f; }
+.consent-heading { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: center; }
+.consent-screen .consent-heading h1 { margin: 0; font-family: inherit; font-size: 26px; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.consent-screen .consent-heading p { margin: 0; font-size: 15px; line-height: 1.45; color: #6e6e73; overflow-wrap: anywhere; }
+.consent-reconnect { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; box-sizing: border-box; background: #fff6e5; border-radius: 14px; font-size: 14px; color: #7a3e00; line-height: 1.4; }
+.consent-reconnect > svg { flex: none; }
+.consent-screen .consent-legend { margin: 0; color: #6e6e73; font-size: 12px; line-height: 1.5; text-align: center; }
+.consent-custom-profile { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.consent-screen .consent-custom-profile label { display: block; font-size: 14px; font-weight: 600; }
+.consent-screen .consent-custom-profile select { width: 100%; max-width: 100%; min-height: 44px; margin: 0; padding: 10px 12px; border: 1px solid #c7c7cc; border-radius: 10px; background: #fff; color: #1d1d1f; font: inherit; }
+.consent-profile-mode { color: #6e6e73; font-size: 13px; }
+.consent-screen .consent-custom-profile p, .consent-screen .consent-integration-note { margin: 0; color: #6e6e73; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.consent-screen .consent-error { width: 100%; margin: 0; padding: 12px 14px; border-radius: 12px; box-sizing: border-box; color: #b42318; background: #fff0ef; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.consent-actions { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.consent-screen .consent-allow { min-height: 50px; border: 0; border-radius: 25px; padding: 12px 18px; background: #0071e3; color: #fff; font: 600 16px/1.35 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; cursor: pointer; }
+.consent-screen .consent-cancel { min-height: 44px; border: 0; border-radius: 12px; padding: 8px 18px; background: transparent; color: #0066cc; font: 500 15px/1.4 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; cursor: pointer; }
+.consent-screen button:disabled { opacity: .5; cursor: not-allowed; }
+.consent-screen .consent-allow:not(:disabled):hover { background: #0066cc; }
+.consent-screen .consent-cancel:not(:disabled):hover { background: #f5f5f7; }
+.consent-screen button:focus-visible, .consent-screen select:focus-visible { outline: 3px solid #0071e3; outline-offset: 3px; }
+
+@media (max-width: 600px) {
+  .consent-screen { padding: 24px 16px; }
+  .consent-screen .consent-card { padding: 28px 20px 24px; gap: 20px; border-radius: 22px; }
+  .consent-screen .consent-heading h1 { font-size: 24px; }
+}

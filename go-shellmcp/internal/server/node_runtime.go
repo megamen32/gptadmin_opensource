@@ -111,10 +111,14 @@ func (s *Server) DirectChildTools(ctx context.Context, args map[string]any) (map
 	return s.mcpChildTools(ctx, args)
 }
 
-// OutboxPending reports undelivered outbox entries, the same depth the
-// metrics endpoint publishes.
+// OutboxPending reports the undelivered outbox entries a drain still waits
+// for. A receipt stops counting once it has had outboxGiveUpAttempts failed
+// deliveries or its file is outboxGiveUpAge old. A receipt that keeps failing
+// stays in the outbox (the metrics publish it in outbox_depth) and keeps its
+// retry schedule, so it no longer holds the stop. An entry the flush loop
+// cannot pick up, or one that is not this executor's receipt, never counts.
 func (s *Server) OutboxPending() int {
-	return s.storageStats().OutboxDepth
+	return s.storageStats().OutboxDrainPending
 }
 
 // SetQueueDraining closes poll admission under the same lock used to count

@@ -1,0 +1,25 @@
+.new-connection-sheet { width: 100%; color: #1d1d1f; font-family: -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; }
+.new-connection-sheet form, .new-connection-result { display: flex; flex-direction: column; gap: 18px; width: 100%; min-width: 0; }
+.new-connection-sheet .new-connection-hint { margin: 0; font-size: 14px; line-height: 1.5; color: #6e6e73; }
+.new-connection-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr); gap: 16px; }
+.new-connection-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.new-connection-sheet label { display: flex; flex-direction: column; gap: 8px; min-width: 0; font-size: 14px; font-weight: 500; }
+.new-connection-sheet small { color: #6e6e73; font-size: 12px; font-weight: 400; }
+.new-connection-sheet input:not([type="radio"]), .new-connection-sheet select, .new-connection-sheet textarea { width: 100%; min-width: 0; min-height: 44px; margin: 0; padding: 10px 12px; border: 1px solid #d2d2d7; border-radius: 10px; box-sizing: border-box; background: #fff; color: #1d1d1f; font: 14px/1.45 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; }
+.new-connection-sheet input[aria-invalid="true"] { border-color: #b42318; }
+.new-connection-sheet .new-connection-token, .new-connection-sheet .new-connection-config { resize: vertical; font: 12px/1.6 ui-monospace, Menlo, monospace; background: #f5f5f7; border: 0; overflow-wrap: anywhere; }
+.new-connection-levels { display: flex; flex-direction: column; gap: 12px; }
+.new-connection-sheet .new-connection-levels h3 { margin: 0; font-family: inherit; font-size: 14px; font-weight: 600; letter-spacing: normal; color: #6e6e73; }
+.new-connection-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.new-connection-summary strong { font-size: 17px; overflow-wrap: anywhere; }
+.new-connection-summary > span { border-radius: 12px; background: #e8f7ed; color: #1b6e32; padding: 5px 10px; font-size: 13px; font-weight: 600; }
+.new-connection-sheet .new-connection-error { padding: 12px 14px; margin: 0 0 16px; background: #fff0ef; border-radius: 12px; color: #b42318; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.new-connection-sheet .new-connection-copy-status { margin: 0; min-height: 20px; color: #1b6e32; font-size: 13px; }
+.new-connection-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
+.new-connection-sheet .new-connection-primary, .new-connection-sheet .new-connection-secondary { min-height: 44px; padding: 10px 18px; border: 0; border-radius: 22px; background: #0071e3; color: #fff; font: 600 14px/1.4 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; cursor: pointer; }
+.new-connection-sheet .new-connection-secondary { background: #f0f0f2; color: #0066cc; }
+.new-connection-sheet button:disabled { opacity: .5; cursor: not-allowed; }
+.new-connection-sheet .new-connection-primary:not(:disabled):hover { background: #0066cc; }
+.new-connection-sheet .new-connection-secondary:not(:disabled):hover { background: #e3e3e8; }
+.new-connection-sheet button:focus-visible, .new-connection-sheet input:not([type="radio"]):focus-visible, .new-connection-sheet select:focus-visible, .new-connection-sheet textarea:focus-visible { outline: 3px solid #0071e3; outline-offset: 3px; }
+@media (max-width: 520px) { .new-connection-fields { grid-template-columns: minmax(0, 1fr); } .new-connection-actions > button { flex: 1; } }

@@ -9,6 +9,7 @@ import AuditScreen from "./AuditScreen";
 import ActivityScreen from "./ActivityScreen";
 import ConsoleScreen from "./ConsoleScreen";
 import OverviewScreen from "./OverviewScreen";
+import OverviewV2Screen from "./OverviewV2Screen";
 import AccessOperations from "./AccessOperations";
 import GrepMeshBrowserEnrollment from "./GrepMeshBrowserEnrollment";
 import BootstrapLinks from "./BootstrapLinks";
@@ -16,18 +17,16 @@ import McpManageScreen from "./McpManageScreen";
 import ProxyRouteScreen from "./ProxyRouteScreen";
 import FailoverScreen from "./FailoverScreen";
 import SecurityScreen from "./SecurityScreen";
-import { ProfileToolTree } from "./ProfileToolTree";
-import { accessState, changeAccess, changeSelection, rootSelection, selectionState } from "./profileToolSelection";
+import ProfilesScreen from "./ProfilesScreen";
+import MachinesScreen from "./MachinesScreen";
 import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   byteLength,
   getAccessProfiles,
-  getProfileToolCatalog,
   getClients,
   getStoredMcpToken,
   setClientRole,
-  getAccessProfile,
   getDefaultInstructionSet,
 	getVirtualMCPs,
   getHubSettings,
@@ -45,7 +44,6 @@ import {
   INSTRUCTION_LIMIT,
   issueMcpToken,
   putClientBinding,
-  putAccessProfile,
   putDefaultInstructionSet,
   revokeMcpToken,
   rotateOAuth,
@@ -57,8 +55,6 @@ import {
   type TokenResponse,
   type AccessMode,
   type AccessProfile,
-  type ProfileToolCatalog,
-  type ExternalWorkspaceRef,
   type InstructionSet,
 	type VirtualMCP,
   type HubSettingDefinition,
@@ -66,9 +62,13 @@ import {
   type CleanupCandidate,
   type AgentTombstone,
 } from "./api";
+import ConnectionsScreen from "./ConnectionsScreen";
+import ConsentScreen, { type ConsentScreenProps } from "./ConsentScreen";
+import NavigationIcon from "./NavigationIcon";
 import "./styles.css";
+import "./AdminV2.css";
 
-type View = "overview" | "activity" | "requests" | "console" | "audit" | "raw" | "tools" | "resources" | "agents" | "jobs" | "mcpmanage" | "failover" | "proxyroute" | "security" | "operations" | "instructions" | "profiles" | "clients" | "bootstrap" | "webhooks" | "auth" | "capabilities";
+type View = "system" | "agents-legacy" | "client-tools" | "consent" | "overview" | "activity" | "requests" | "console" | "audit" | "raw" | "tools" | "resources" | "agents" | "jobs" | "mcpmanage" | "failover" | "proxyroute" | "security" | "operations" | "instructions" | "profiles" | "clients" | "bootstrap" | "webhooks" | "auth" | "capabilities";
 type LoadState = "loading" | "ready" | "empty" | "error" | "stale";
 
 type NavigationSection = {
@@ -82,85 +82,59 @@ type ContextLink = { id: View; label: string };
 
 const primaryNavigation: NavigationSection[] = [
   { id: "overview", label: "Обзор", target: "overview", views: ["overview"] },
-  { id: "infrastructure", label: "Серверы", target: "agents", views: ["agents", "mcpmanage", "resources", "failover", "proxyroute"] },
-  { id: "access", label: "Доступ", target: "clients", views: ["clients", "bootstrap", "profiles", "auth"] },
-  { id: "automation", label: "Автоматизация", target: "webhooks", views: ["webhooks"] },
-  { id: "activity", label: "Активность", target: "activity", views: ["activity", "requests", "console", "jobs", "tools", "audit", "operations", "raw"] },
+  { id: "connections", label: "Подключения", target: "clients", views: ["clients"] },
+  { id: "profiles", label: "Профили", target: "profiles", views: ["profiles"] },
+  { id: "infrastructure", label: "Машины и MCP", target: "agents", views: ["agents"] },
+  { id: "activity", label: "Журнал", target: "activity", views: ["activity", "requests", "console", "jobs", "tools", "audit", "operations", "raw"] },
 ];
 
 const contextualNavigation: Partial<Record<string, ContextLink[]>> = {
-  infrastructure: [
-    { id: "agents", label: "Состояние" },
-    { id: "mcpmanage", label: "Сервисы MCP" },
-    { id: "resources", label: "Ресурсы MCP" },
-    { id: "failover", label: "Резервирование" },
-    { id: "proxyroute", label: "Proxy-маршрут" },
-  ],
-  access: [
-    { id: "clients", label: "Клиенты" },
-    { id: "bootstrap", label: "Внешние агенты" },
-    { id: "profiles", label: "Профили" },
-    { id: "auth", label: "Подключение" },
-  ],
   activity: [
     { id: "activity", label: "Таймлайн" },
     { id: "requests", label: "Запросы" },
     { id: "console", label: "Консоль" },
     { id: "jobs", label: "Задачи" },
-    { id: "audit", label: "Журнал" },
+    { id: "audit", label: "Аудит" },
     { id: "tools", label: "Ручной запуск" },
     { id: "operations", label: "Изменения доступа" },
     { id: "raw", label: "Технические данные" },
   ],
   settings: [
-    { id: "instructions", label: "Инструкции" },
     { id: "capabilities", label: "Системные настройки" },
+    { id: "instructions", label: "Инструкции" },
+    { id: "webhooks", label: "Автоматизация" },
+    { id: "bootstrap", label: "Внешние агенты" },
+    { id: "client-tools", label: "Токены и доступ" },
+    { id: "auth", label: "Подключение" },
     { id: "security", label: "Безопасность" },
+    { id: "agents-legacy", label: "Серверы: диагностика" },
+    { id: "mcpmanage", label: "Сервисы MCP" },
+    { id: "resources", label: "Ресурсы MCP" },
+    { id: "failover", label: "Резервирование" },
+    { id: "proxyroute", label: "Proxy-маршрут" },
+    { id: "system", label: "Версии и обновление" },
   ],
 };
 
 const settingsSection: NavigationSection = {
   id: "settings",
   label: "Настройки",
-  target: "instructions",
-  views: ["capabilities", "security", "instructions"],
+  target: "capabilities",
+  views: ["capabilities", "security", "instructions", "webhooks", "bootstrap", "client-tools", "auth", "agents-legacy", "mcpmanage", "resources", "failover", "proxyroute", "system"],
 };
 
 
-const advancedViews = new Set<View>(["mcpmanage", "resources", "failover", "proxyroute", "tools", "raw", "capabilities", "security"]);
-
-function isAdvancedView(view: View): boolean {
-  return advancedViews.has(view);
-}
-
 const allViews: readonly View[] = [
-  "overview", "agents", "activity", "requests", "console", "jobs", "operations", "mcpmanage", "tools", "resources", "proxyroute",
-  "instructions", "profiles", "clients", "bootstrap", "webhooks", "auth", "capabilities",
+  "overview", "system", "agents", "agents-legacy", "activity", "requests", "console", "jobs", "operations", "mcpmanage", "tools", "resources", "proxyroute",
+  "instructions", "profiles", "clients", "client-tools", "consent", "bootstrap", "webhooks", "auth", "capabilities",
   "failover", "security", "audit", "raw",
 ];
 
 function viewFromHash(): View {
-  const view = window.location.hash.slice(1).split("?")[0] as View;
+  const hashView = window.location.hash.slice(1).split("?")[0];
+  const view = (hashView === "settings" ? "capabilities" : hashView) as View;
   return allViews.includes(view) ? view : "overview";
 }
-
-const emptyWorkspace = (): ExternalWorkspaceRef => ({
-  machine_id: "",
-  workspace_path: "",
-  startup_document: "AGENTS.md",
-  shell_target: "",
-});
-
-const emptyProfile = (): AccessProfile => ({
-  id: "",
-  name: "",
-  access_mode: "readonly",
-  allowed_targets: [],
-  allowed_tools: [],
-  external_workspace_refs: [emptyWorkspace()],
-  version: 0,
-  updated_at: null,
-});
 
 function formatBytes(bytes: number): string {
   return `${bytes.toLocaleString("ru-RU")} / 16 384 байт`;
@@ -180,41 +154,6 @@ function stateLabel(state: LoadState): string {
   if (state === "empty") return "Нет данных";
   if (state === "stale") return "Нужна актуальная версия";
   return "Ошибка загрузки";
-}
-
-function listValue(values: string[]): string {
-  return values.join(", ");
-}
-
-function parseList(value: string): string[] {
-  return value.split(",").map((item) => item.trim()).filter(Boolean);
-}
-
-function parseRootList(value: string): string[] {
-  return value.split("\n").map((item) => item.trim()).filter(Boolean);
-}
-
-function setFolderAclEnabled(profile: AccessProfile, enabled: boolean): AccessProfile {
-  if (enabled) {
-    return {
-      ...profile,
-      read_roots: profile.read_roots ?? [],
-      write_roots: profile.write_roots ?? [],
-    };
-  }
-  const next = { ...profile };
-  delete next.read_roots;
-  delete next.write_roots;
-  return next;
-}
-
-function updateWorkspace(
-  workspaces: ExternalWorkspaceRef[],
-  index: number,
-  field: keyof ExternalWorkspaceRef,
-  value: string,
-): ExternalWorkspaceRef[] {
-  return workspaces.map((workspace, workspaceIndex) => workspaceIndex === index ? { ...workspace, [field]: value } : workspace);
 }
 
 function InstructionsScreen() {
@@ -344,199 +283,6 @@ function InstructionsScreen() {
           </div>
           <aside className="details-column" aria-label="Сведения об инструкциях"><div className="card detail-card"><p className="section-kicker">НАБОР ИНСТРУКЦИЙ</p><h3>Default</h3><dl><div><dt>Ответ API</dt><dd>{loadState === "ready" ? "Получен" : loadState === "loading" ? "Ожидание" : "Не получен"}</dd></div><div><dt>Версия</dt><dd>{profile?.version.slice(0, 12) ?? "Нет данных"}</dd></div><div><dt>Обновлено</dt><dd>{formatUpdated(profile?.updated_at)}</dd></div><div><dt>Размер черновика</dt><dd>{loadState === "ready" ? formatBytes(bytes) : "Нет данных"}</dd></div></dl></div><div className="note-card"><span className="note-icon" aria-hidden="true">i</span><p><strong>Безопасная граница</strong><br />Инструкции не заменяют права доступа и подтверждения Hub.</p></div></aside>
         </section>
-      </div>
-    </>
-  );
-}
-
-function ProfileForm({
-  draft,
-  creating,
-  state,
-  message,
-  saved,
-  onChange,
-  onSave,
-  onReload,
-  onCancel,
-  onAddWorkspace,
-  onRemoveWorkspace,
-}: {
-  draft: AccessProfile;
-  creating: boolean;
-  state: LoadState;
-  message: string | null;
-  saved: AccessProfile | null;
-  onChange: (profile: AccessProfile) => void;
-  onSave: () => void;
-  onReload: () => void;
-  onCancel: () => void;
-  onAddWorkspace: () => void;
-  onRemoveWorkspace: (index: number) => void;
-}) {
-  const [catalog, setCatalog] = useState<ProfileToolCatalog | null>(null);
-  const [catalogError, setCatalogError] = useState(false);
-  const [treeError, setTreeError] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    getProfileToolCatalog().then((value) => { if (active) setCatalog(value); }).catch(() => { if (active) setCatalogError(true); });
-    return () => { active = false; };
-  }, []);
-  const dirty = saved === null || JSON.stringify(draft) !== JSON.stringify(saved);
-  const canSave = Boolean(draft.id.trim() && draft.name.trim()) && dirty && state !== "loading" && state !== "stale";
-  const root = catalog ? rootSelection(draft.root_tools, catalog.default_root_tools, catalog.eligible_default_root_tools) : [];
-  return (
-    <div className="card profile-editor-card">
-      <div className="card-heading"><div><p className="section-kicker">{creating ? "NEW PROFILE" : "ACCESS PROFILE"}</p><h3>{creating ? "Новый профиль" : draft.name || draft.id}</h3></div><span className={`chip ${dirty ? "chip-dirty" : ""}`}>{dirty ? "Есть изменения" : "Синхронизировано"}</span></div>
-      {state === "loading" && <div className="state-panel compact" role="status"><span className="loader" aria-hidden="true" />Загрузка профиля…</div>}
-      {state === "stale" && <div className="stale-callout" role="alert"><strong>Профиль устарел</strong><span>Другой оператор уже изменил эту версию. Сначала загрузите актуальные данные.</span><button className="reload-link" type="button" onClick={onReload}>Загрузить актуальную версию</button></div>}
-      {state === "error" && <div className="state-panel state-error compact" role="alert"><strong>Не удалось загрузить профиль</strong><span>{message}</span><button className="button secondary" type="button" onClick={onReload}>Повторить</button></div>}
-      {(state === "ready" || state === "stale") && <form className="profile-form" onSubmit={(event) => { event.preventDefault(); onSave(); }}>
-        <div className="form-grid">
-          <label>Идентификатор профиля<input value={draft.id} disabled={!creating} onChange={(event) => onChange({ ...draft, id: event.target.value })} /></label>
-          <label>Название профиля<input value={draft.name} onChange={(event) => onChange({ ...draft, name: event.target.value })} /></label>
-          <label>Режим доступа<select aria-label="Режим доступа" value={draft.access_mode} onChange={(event) => onChange({ ...draft, access_mode: event.target.value as AccessMode })}><option value="readonly">Только чтение</option><option value="full">Полный доступ</option></select></label>
-          <label>Набор инструкций<input value={draft.instruction_set_id ?? "default"} onChange={(event) => onChange({ ...draft, instruction_set_id: event.target.value })} /><small>Идентификатор существующего набора инструкций</small></label><label>Режим выполнения<select aria-label="Режим выполнения" value={draft.access_mode === "readonly" ? "read_only" : draft.approval_mode ?? "bounded_autonomous"} disabled={draft.access_mode === "readonly"} onChange={(event) => onChange({ ...draft, approval_mode: event.target.value })}><option value="unrestricted">Без дополнительных ограничений</option><option value="read_only">Только чтение</option><option value="ask_before_write">Подтверждать изменения</option><option value="bounded_autonomous">Ограниченная автономность</option></select></label>
-        </div>
-        <p className="field-help">Звёздочка (*) разрешает все цели или инструменты. Пустой список не разрешает ничего.</p><label>Разрешённые цели<textarea className="short-textarea" value={listValue(draft.allowed_targets)} onChange={(event) => onChange({ ...draft, allowed_targets: parseList(event.target.value) })} placeholder="hub, shell:machine-a" /></label>
-        <label>Разрешённые инструменты<textarea className="short-textarea" value={listValue(draft.allowed_tools)} onChange={(event) => onChange({ ...draft, allowed_tools: parseList(event.target.value) })} placeholder="discover, system_inspect" /></label>
-        {catalogError && <p className="warning-text">Каталог инструментов недоступен; прежние права сохранены.</p>}
-        {catalog?.truncated && <p className="warning-text">Каталог инструментов неполный.</p>}
-        {treeError && <p className="warning-text" role="alert">{treeError}</p>}
-        {catalog && <ProfileToolTree sources={catalog.sources.map((source) => {
-          const targetAllowed = draft.allowed_targets.includes("*") || draft.allowed_targets.includes(source.target);
-          const all = targetAllowed && (draft.allowed_tools.includes("*") || draft.allowed_tools.includes(`${source.target}/*`));
-          const partial = targetAllowed && (selectionState(draft.allowed_tools, source.target) !== "none" || source.tools.some((tool) => accessState(draft.allowed_targets, draft.allowed_tools, source.target, tool.name)));
-          return { target: source.target, online: source.status === "online", allowed: all ? "all" : partial ? "partial" : "none", root: selectionState(root, source.target),
-            tools: source.tools.map((tool) => ({ name: tool.name, allowed: accessState(draft.allowed_targets, draft.allowed_tools, source.target, tool.name), root: root.includes(`${source.target}/*`) || root.includes(`${source.target}/${tool.name}`) })) };
-        })} onSource={(target, kind, checked) => {
-          const tools = catalog.sources.find((source) => source.target === target)?.tools.map((tool) => tool.name) ?? [];
-          setTreeError(null);
-          if (kind === "root") onChange({ ...draft, root_tools: changeSelection(root, target, tools, null, checked) });
-          else {
-            try { onChange(changeAccess(draft, target, null, checked, tools)); }
-            catch (error) { setTreeError(error instanceof Error ? error.message : "Не удалось изменить доступ."); }
-          }
-        }} onTool={(target, tool, kind, checked) => {
-          const tools = catalog.sources.find((source) => source.target === target)?.tools.map((item) => item.name) ?? [];
-          setTreeError(null);
-          if (kind === "root") onChange({ ...draft, root_tools: changeSelection(root, target, tools, tool, checked) });
-          else {
-            try { onChange(changeAccess(draft, target, tool, checked, tools)); }
-            catch (error) { setTreeError(error instanceof Error ? error.message : "Не удалось изменить доступ."); }
-          }
-        }} />}
-        <fieldset className="workspace-fieldset"><legend>Доступ к папкам</legend><label><input aria-label="Ограничить доступ к папкам" type="checkbox" checked={draft.read_roots !== undefined || draft.write_roots !== undefined} onChange={(event) => onChange(setFolderAclEnabled(draft, event.target.checked))} /> Ограничить файловый доступ</label><p className="field-help">Без ограничения действуют прежние права профиля. При включении укажите отдельные корни чтения и записи; пустой список запрещает эту операцию.</p>{(draft.read_roots !== undefined || draft.write_roots !== undefined) && <><label>Папки для чтения<textarea aria-label="Папки для чтения" className="short-textarea" rows={4} value={draft.read_roots?.join("\n") ?? ""} onChange={(event) => onChange({ ...draft, read_roots: parseRootList(event.target.value) })} placeholder="/srv/shared/read" /></label><label>Папки для записи<textarea aria-label="Папки для записи" className="short-textarea" rows={4} value={draft.write_roots?.join("\n") ?? ""} onChange={(event) => onChange({ ...draft, write_roots: parseRootList(event.target.value) })} placeholder="/srv/shared/write" /></label></>}</fieldset>
-        <fieldset className="workspace-fieldset"><legend>Внешние рабочие пространства</legend><p className="field-help">Ссылки сохраняются как метаданные. Содержимое workspace не копируется в Hub.</p>{draft.external_workspace_refs.map((workspace, index) => <div className="workspace-ref" key={`${index}-${workspace.machine_id}`}><div className="workspace-ref-heading"><strong>Рабочее пространство {index + 1}</strong>{draft.external_workspace_refs.length > 1 && <button className="text-button danger-text" type="button" onClick={() => onRemoveWorkspace(index)}>Удалить</button>}</div><div className="form-grid workspace-grid"><label>Machine ID<input aria-label={`Рабочее пространство ${index + 1}: machine id`} value={workspace.machine_id} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "machine_id", event.target.value) })} /></label><label>Путь<input aria-label={`Рабочее пространство ${index + 1}: путь`} value={workspace.workspace_path} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "workspace_path", event.target.value) })} /></label><label>Startup document<input aria-label={`Рабочее пространство ${index + 1}: startup document`} value={workspace.startup_document} onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "startup_document", event.target.value) })} /></label><label>Shell target (обязательно)<input aria-label={`Рабочее пространство ${index + 1}: shell target`} value={workspace.shell_target} required onChange={(event) => onChange({ ...draft, external_workspace_refs: updateWorkspace(draft.external_workspace_refs, index, "shell_target", event.target.value) })} /></label></div></div>)}<button className="button secondary add-workspace" type="button" onClick={onAddWorkspace}>Добавить рабочее пространство</button></fieldset>
-        <div className="action-row profile-actions"><div className="publish-status" aria-live="polite">{message && <span role={message === "Профиль сохранён" ? undefined : "alert"} className={message === "Профиль сохранён" ? "success-text" : "warning-text"}>{message}</span>}</div><div className="button-row">{creating && <button className="button secondary" type="button" onClick={onCancel}>Отмена</button>}<button className="button primary" type="submit" disabled={!canSave}>{creating ? "Создать профиль" : "Сохранить профиль"}</button></div></div>
-      </form>}
-    </div>
-  );
-}
-
-function ProfilesScreen() {
-  const [listState, setListState] = useState<LoadState>("loading");
-  const [profiles, setProfiles] = useState<AccessProfile[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<AccessProfile | null>(null);
-  const [saved, setSaved] = useState<AccessProfile | null>(null);
-  const [etag, setEtag] = useState<string | null>(null);
-  const [profileState, setProfileState] = useState<LoadState>("empty");
-  const [message, setMessage] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
-  const requestNumber = useRef(0);
-
-  async function loadProfiles(): Promise<void> {
-    const selectionAtStart = requestNumber.current;
-    setListState("loading");
-    try {
-      const result = await getAccessProfiles();
-      setProfiles(result);
-      setListState(result.length ? "ready" : "empty");
-      if (selectionAtStart !== requestNumber.current) return;
-      setSelectedId((current) => current && result.some((profile) => profile.id === current) ? current : result[0]?.id ?? null);
-      if (!result.length) {
-        setDraft(null);
-        setSaved(null);
-        setProfileState("empty");
-      }
-    } catch (error) {
-      setListState("error");
-      setProfileState("error");
-      setMessage(error instanceof Error ? error.message : "Не удалось загрузить профили.");
-    }
-  }
-
-  async function loadProfile(id: string): Promise<void> {
-    const currentRequest = ++requestNumber.current;
-    setProfileState("loading");
-    setMessage(null);
-    try {
-      const result = await getAccessProfile(id);
-      if (currentRequest !== requestNumber.current) return;
-      setDraft(result.value);
-      setSaved(result.value);
-      setEtag(result.etag);
-      setProfileState("ready");
-    } catch (error) {
-      if (currentRequest !== requestNumber.current) return;
-      setDraft(null);
-      setSaved(null);
-      setEtag(null);
-      setProfileState("error");
-      setMessage(error instanceof Error ? error.message : "Не удалось загрузить профиль.");
-    }
-  }
-
-  useEffect(() => { void loadProfiles(); }, []);
-  useEffect(() => { if (selectedId && !creating && saved?.id !== selectedId) void loadProfile(selectedId); }, [selectedId, creating]);
-
-  function startCreate(): void {
-    requestNumber.current += 1;
-    setCreating(true);
-    setSelectedId(null);
-    setDraft(emptyProfile());
-    setSaved(null);
-    setEtag("*");
-    setProfileState("ready");
-    setMessage(null);
-  }
-
-  function selectProfile(id: string): void {
-    setCreating(false);
-    setSelectedId(id);
-  }
-
-  async function saveProfile(): Promise<void> {
-    if (!draft || !etag || !draft.id.trim() || !draft.name.trim() || profileState === "stale") return;
-    setProfileState("loading");
-    setMessage(null);
-    try {
-      const result = await putAccessProfile(draft, etag);
-      setDraft(result.value);
-      setSaved(result.value);
-      setEtag(result.etag);
-      setProfiles((current) => current.some((profile) => profile.id === result.value.id) ? current.map((profile) => profile.id === result.value.id ? result.value : profile) : [...current, result.value]);
-      setSelectedId(result.value.id);
-      setCreating(false);
-      setProfileState("ready");
-      setListState("ready");
-      setMessage("Профиль сохранён");
-    } catch (error) {
-      setProfileState(error instanceof ApiError && error.status === 412 ? "stale" : "ready");
-      setMessage(error instanceof Error ? error.message : "Не удалось сохранить профиль.");
-    }
-  }
-
-  return (
-    <>
-      <header className="topbar"><div><span className="eyebrow">ACCESS POLICY / 02</span><h1>Профили доступа</h1></div><button className="button primary topbar-action" type="button" onClick={startCreate}>Новый профиль</button></header>
-      <div className="content-wrap">
-        <section className="intro"><div><p className="section-kicker">ПРОФИЛИ / WORKSPACE BOUNDARIES</p><h2>Кому и что разрешено</h2><p className="lede">Профиль объединяет режим доступа, разрешённые цели и инструменты с ссылками на внешние рабочие пространства.</p></div><div className={`data-badge state-${listState}`} role="status"><span className="state-dot" aria-hidden="true" />{listState === "loading" ? "Загрузка профилей" : stateLabel(listState)}</div></section>
-        {listState === "loading" && <div className="state-panel card standalone-state" role="status"><span className="loader" aria-hidden="true" />Загрузка профилей</div>}
-        {listState === "error" && <div className="state-panel card standalone-state state-error" role="alert"><strong>Не удалось загрузить профили</strong><span>{message}</span><button className="button secondary" type="button" onClick={() => void loadProfiles()}>Повторить</button></div>}
-        {listState === "empty" && !creating && <div className="empty-card card"><span className="empty-mark" aria-hidden="true">+</span><h3>Профилей пока нет</h3><p>Создайте первый профиль, чтобы описать границу доступа MCP-клиента.</p><button className="button primary" type="button" onClick={startCreate}>Создать профиль</button></div>}
-        {(listState === "ready" || creating) && <section className="profiles-layout"><aside className="profile-list card" aria-label="Список профилей"><div className="list-heading"><div><p className="section-kicker">СОХРАНЁННЫЕ</p><h3>Профили</h3></div><button className="text-button" type="button" onClick={startCreate}>+ Новый</button></div>{profiles.length === 0 && creating && <p className="muted list-empty">Список появится после сохранения.</p>}{profiles.map((profile) => <button className={`profile-list-item ${selectedId === profile.id ? "selected" : ""}`} type="button" key={profile.id} onClick={() => selectProfile(profile.id)} aria-current={selectedId === profile.id ? "true" : undefined}><span><strong>{profile.name || profile.id}</strong><small>{profile.id} · {profile.access_mode === "readonly" ? "Только чтение" : "Полный доступ"}</small></span><span className="list-arrow" aria-hidden="true">↗</span></button>)}</aside><div className="profile-detail">{draft ? <ProfileForm draft={draft} creating={creating} state={profileState} message={message} saved={saved} onChange={setDraft} onSave={() => void saveProfile()} onReload={() => selectedId ? void loadProfile(selectedId) : void loadProfiles()} onCancel={() => { setCreating(false); setSelectedId(profiles[0]?.id ?? null); }} onAddWorkspace={() => setDraft({ ...draft, external_workspace_refs: [...draft.external_workspace_refs, emptyWorkspace()] })} onRemoveWorkspace={(index) => setDraft({ ...draft, external_workspace_refs: draft.external_workspace_refs.filter((_, workspaceIndex) => workspaceIndex !== index) })} /> : <div className="state-panel card standalone-state" role="status">Выберите профиль из списка.</div>}</div></section>}
       </div>
     </>
   );
@@ -1557,62 +1303,104 @@ function CapabilitiesScreen() {
   {message && <div className="state-panel state-error card standalone-state" role="alert">{message}</div>}{loadState === "loading" ? <div className="state-panel card standalone-state" role="status"><span className="loader" aria-hidden="true" />Загрузка capabilities</div> : <section className="clients-grid"><div className="card client-inventory"><div className="card-heading"><div><p className="section-kicker">HUB REGISTRY</p><h3>Доступные MCP</h3></div></div><div className="client-list">{items.map((item) => <article className="client-row" key={item.id}><div><strong>{item.name}</strong><span>{item.enabled ? "Включён и виден клиентам" : "Выключен по умолчанию"}</span></div><dl><div><dt>MCP</dt><dd><code>{item.mcp_path}</code></dd></div><div><dt>Actions</dt><dd><code>{item.actions_path}</code></dd></div></dl><button className={item.enabled ? "button danger" : "button primary"} type="button" onClick={() => void toggle(item)} disabled={changing !== null}>{changing === item.id ? "Сохраняем…" : item.enabled ? "Выключить" : "Включить"}</button></article>)}</div></div><aside className="card client-controls"><p className="section-kicker">ACCESS POLICY</p><h3>Перед выдачей клиенту</h3><p className="muted">Создайте access profile с нужным target и точным набором tools. Отключение MCP убирает его из discovery, но не удаляет его state.</p></aside></section>}</div></>;
 }
 
-export default function App() {
+export default function App({ consent }: { consent?: ConsentScreenProps } = {}) {
+  const [menuOpen, setMenuOpen] = useState(false);
   const [issuedToken, setIssuedToken] = useState<TokenResponse | null>(null);
   const [view, setView] = useState<View>(viewFromHash);
-  const [adminMode, setAdminMode] = useState(() => localStorage.getItem("gptadmin:advanced") === "1" || isAdvancedView(viewFromHash()));
+  const [routeHash, setRouteHash] = useState(() => window.location.hash);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const contextNavRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const onHashChange = () => {
       setView(viewFromHash());
+      setRouteHash(window.location.hash);
+      setMenuOpen(false);
     };
     onHashChange();
     window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHashChange);
+    return () => { window.removeEventListener("hashchange", onHashChange); window.removeEventListener("popstate", onHashChange); };
   }, []);
 
   useEffect(() => {
-    localStorage.setItem("gptadmin:advanced", adminMode ? "1" : "0");
-  }, [adminMode]);
+    contextNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [view]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const sidebar = sidebarRef.current;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const controls = () => Array.from(sidebar?.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), summary") ?? [])
+      .filter((element) => !element.closest("details:not([open])") || element.tagName === "SUMMARY");
+    const selected = sidebar?.querySelector<HTMLElement>('.v2-nav-link[aria-current="page"]');
+    (selected ?? controls()[0])?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      } else if (event.key === "Tab") {
+        const focusable = controls();
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && (document.activeElement === first || !sidebar?.contains(document.activeElement))) {
+          event.preventDefault(); last?.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !sidebar?.contains(document.activeElement))) {
+          event.preventDefault(); first?.focus();
+        }
+      }
+    };
+    const onResize = () => { if (window.innerWidth > 700) setMenuOpen(false); };
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
+    return () => { document.body.style.overflow = previousOverflow; document.removeEventListener("keydown", onKeyDown); window.removeEventListener("resize", onResize); };
+  }, [menuOpen]);
+
+  const closeMenu = () => { setMenuOpen(false); menuButtonRef.current?.focus(); };
   const activeSection = primaryNavigation.find((section) => section.views.includes(view)) ?? (settingsSection.views.includes(view) ? settingsSection : undefined);
-  const contextLinks = activeSection ? (contextualNavigation[activeSection.id] ?? []).filter((item) => adminMode || !isAdvancedView(item.id)) : [];
+  const contextLinks = activeSection ? contextualNavigation[activeSection.id] ?? [] : [];
   const navigate = (next: View) => {
-    setView(next);
+    if (menuOpen) closeMenu();
     const href = `#${next}`;
     if (window.location.hash !== href) window.history.pushState(null, "", href);
+    setView(next);
+    setRouteHash(href);
   };
 
+  // The OAuth host must supply its verified session and transaction callbacks.
+  // The admin API in this source bundle does not expose a consent transaction.
+  if (view === "consent") {
+    if (consent) return <ConsentScreen {...consent} />;
+    return <div className="v2-consent-unavailable"><section className="v2-card"><h1>Согласие OAuth</h1><p role="status">Нет данных о запросе подключения.</p><p>Откройте подключение из приложения-клиента. Для этого экрана нужен контекст авторизации от хаба.</p><a className="v2-button v2-primary" href="#clients">К подключениям</a></section></div>;
+  }
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="brand"><span className="brand-mark" aria-hidden="true">G</span><span>GPTAdmin</span></div>
-        <div className="workspace-label">ОПЕРАЦИОННАЯ КОНСОЛЬ</div>
-        <nav aria-label="Основная навигация">
+    <div className="app-shell v2-shell">
+      <a className="v2-skip-link" href="#v2-main" onClick={(event) => { event.preventDefault(); document.getElementById("v2-main")?.focus(); }}>Перейти к содержимому</a>
+      <header className="v2-mobile-bar"><span className="v2-brand">GPT Admin</span><button ref={menuButtonRef} className="v2-icon-button" type="button" aria-label={menuOpen ? "Закрыть меню" : "Открыть меню"} aria-expanded={menuOpen} aria-controls="v2-sidebar" onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? "×" : "☰"}</button></header>
+      {menuOpen && <button className="v2-menu-backdrop" type="button" aria-label="Закрыть навигацию" onClick={closeMenu} />}
+      <aside ref={sidebarRef} className={`v2-sidebar ${menuOpen ? "is-open" : ""}`} id="v2-sidebar" role={menuOpen ? "dialog" : undefined} aria-modal={menuOpen ? true : undefined} aria-label={menuOpen ? "Навигация" : undefined}>
+        <button className="v2-drawer-close v2-text-button" type="button" aria-label="Закрыть панель навигации" onClick={closeMenu}>Закрыть</button>
+        <div className="v2-brand"><span className="v2-brand-mark" aria-hidden="true">G</span><span>GPT Admin</span></div>
+        <nav className="v2-primary-nav" aria-label="Основная навигация">
           {primaryNavigation.map((item) => {
             const active = item.views.includes(view);
-            return <a className={`nav-item ${active ? "active" : ""}`} href={`#${item.target}`} aria-current={active ? "page" : undefined} key={item.id} onClick={(event) => { event.preventDefault(); navigate(item.target); }}><span className="nav-dot" aria-hidden="true" /><span>{item.label}</span></a>;
+            return <a className={`v2-nav-link ${active ? "active" : ""}`} href={`#${item.target}`} aria-current={active ? "page" : undefined} key={item.id} onClick={(event) => { event.preventDefault(); navigate(item.target); }}><NavigationIcon name={item.id} /><span>{item.label}</span></a>;
           })}
         </nav>
-        <div className="sidebar-footer">
-          <a className={`sidebar-utility ${settingsSection.views.includes(view) ? "active" : ""}`} href="#instructions" onClick={(event) => { event.preventDefault(); navigate("instructions"); }}>Настройки</a>
-          <button className={`advanced-mode-toggle ${adminMode ? "active" : ""}`} type="button" aria-pressed={adminMode} onClick={() => {
-            const next = !adminMode;
-            setAdminMode(next);
-            if (!next && isAdvancedView(view)) {
-              if (["mcpmanage", "resources", "failover"].includes(view)) navigate("agents");
-              else if (view === "tools") navigate("jobs");
-              else if (view === "raw") navigate("audit");
-              else navigate("instructions");
-            }
-          }}>{adminMode ? "Скрыть расширенные" : "Для администратора"}</button>
-          <a className="sidebar-utility" href="/cloudos/">CloudOS (дополнительно)</a>
-          <a className="logout-link" href="/admin/logout">Выйти</a>
+        <div className="v2-sidebar-footer">
+          <a className={`v2-nav-link ${settingsSection.views.includes(view) ? "active" : ""}`} aria-current={settingsSection.views.includes(view) ? "page" : undefined} href="#capabilities" onClick={(event) => { event.preventDefault(); navigate("capabilities"); }}><NavigationIcon name="settings" />Настройки</a>
+          <details className="v2-utilities"><summary>Дополнительно</summary>
+            <a href="/cloudos/">CloudOS (дополнительно)</a><a href="/admin/logout">Выйти</a>
+          </details>
         </div>
       </aside>
-      <main className="main-content">
-        {contextLinks.length > 1 && <nav className="context-nav" aria-label={`${activeSection?.label ?? "Раздел"}: подразделы`}>{contextLinks.map((item) => <a key={item.id} href={`#${item.id}`} className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={(event) => { event.preventDefault(); navigate(item.id); }}>{item.label}</a>)}</nav>}
-        {view === "overview" ? <OverviewScreen /> : view === "activity" ? <ActivityScreen key="timeline" mode="timeline" /> : view === "requests" ? <ActivityScreen key="requests" mode="requests" /> : view === "console" ? <ConsoleScreen /> : view === "audit" ? <AuditScreen /> : view === "raw" ? <RawScreen /> : view === "tools" ? <ToolsScreen /> : view === "resources" ? <ResourcesScreen /> : view === "agents" ? <AgentsScreen /> : view === "jobs" ? <JobsScreen /> : view === "mcpmanage" ? <McpManageScreen /> : view === "failover" ? <FailoverScreen /> : view === "proxyroute" ? <ProxyRouteScreen load={loadProxyRoute} save={saveProxyRoute} action={actOnProxyRoute} /> : view === "security" ? <SecurityScreen /> : view === "operations" ? <AccessOperations /> : view === "instructions" ? <InstructionsScreen /> : view === "profiles" ? <ProfilesScreen /> : view === "bootstrap" ? <BootstrapLinks /> : view === "clients" ? <ClientsScreen token={issuedToken} setToken={setIssuedToken} /> : view === "webhooks" ? <WebhooksScreen /> : view === "capabilities" ? <CapabilitiesScreen /> : <AuthScreen token={issuedToken} />}
+      <main className="v2-main" id="v2-main" tabIndex={-1} inert={menuOpen}>
+        {contextLinks.length > 1 && <nav ref={contextNavRef} className="v2-context-nav" aria-label={`${activeSection?.label ?? "Раздел"}: подразделы`}>{contextLinks.map((item) => <a key={item.id} href={`#${item.id}`} className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={(event) => { event.preventDefault(); navigate(item.id); }}>{item.label}</a>)}</nav>}
+        {view === "overview" ? <OverviewV2Screen /> : view === "system" ? <OverviewScreen /> : view === "activity" ? <ActivityScreen key="timeline" mode="timeline" /> : view === "requests" ? <ActivityScreen key="requests" mode="requests" /> : view === "console" ? <ConsoleScreen /> : view === "audit" ? <AuditScreen /> : view === "raw" ? <RawScreen /> : view === "tools" ? <ToolsScreen /> : view === "resources" ? <ResourcesScreen /> : view === "agents" ? <MachinesScreen /> : view === "agents-legacy" ? <AgentsScreen /> : view === "jobs" ? <JobsScreen key={routeHash} /> : view === "mcpmanage" ? <McpManageScreen /> : view === "failover" ? <FailoverScreen /> : view === "proxyroute" ? <ProxyRouteScreen load={loadProxyRoute} save={saveProxyRoute} action={actOnProxyRoute} /> : view === "security" ? <SecurityScreen /> : view === "operations" ? <AccessOperations /> : view === "instructions" ? <InstructionsScreen /> : view === "profiles" ? <ProfilesScreen /> : view === "bootstrap" ? <BootstrapLinks /> : view === "clients" ? <ConnectionsScreen /> : view === "client-tools" ? <ClientsScreen token={issuedToken} setToken={setIssuedToken} /> : view === "webhooks" ? <WebhooksScreen /> : view === "capabilities" ? <CapabilitiesScreen /> : <AuthScreen token={issuedToken} />}
       </main>
     </div>
   );

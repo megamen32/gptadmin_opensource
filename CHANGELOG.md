@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public facade search, schema and discover responses now carry target_title next to opaque short target ids, so external bootstrap clients can pick a host without probe calls.
 
 ### Fixed
+- A node drain no longer waits forever on a receipt the Hub will never accept. A receipt
+  refused with a final answer (400, 404 or 409) five times in a row moves byte for byte to
+  the dead-letter directory beside the outbox (`<outbox>.dead`, with an `.undeliverable`
+  record naming the Hub's status) and is not retried again; returning its `.json` file to
+  the outbox under the receipt's own name, `<job id>.json`, resumes delivery (a later copy
+  is kept aside under a name with a timestamp and has to be renamed first). A refused
+  credential (401, 403) or an unavailable Hub keeps its retry, and such a receipt stops
+  holding the drain after five failed deliveries or 150 s since it was stored, while it
+  stays in the outbox with its schedule. A file in the outbox that is not one of this
+  executor's receipts never holds a drain, and a receipt that could not be read at one
+  look is looked at again instead of being taken for such a file.
 - Child MCP results relayed to a Hub client carry `resultType: "complete"` when the child
   server omits it, for direct child results and for results returned through the relay;
   modern clients require it on every successful `tools/call`.

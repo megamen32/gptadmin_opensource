@@ -49,14 +49,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("opens from access navigation, creates a seven-day link and copies the ready message without storing it", async () => {
+it("opens from settings navigation, creates a seven-day link and copies the ready message without storing it", async () => {
   const fetchMock = mockFetch();
   const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
   render(<App />);
 
   expect(screen.getByRole("heading", { level: 1, name: "Внешние агенты" })).toBeInTheDocument();
-  expect(within(screen.getByRole("navigation", { name: "Доступ: подразделы" })).getByRole("link", { name: "Внешние агенты" })).toHaveAttribute("aria-current", "page");
+  expect(within(screen.getByRole("navigation", { name: "Настройки: подразделы" })).getByRole("link", { name: "Внешние агенты" })).toHaveAttribute("aria-current", "page");
   expect(screen.getByLabelText("Срок действия, дней")).toHaveValue(7);
   expect(screen.getByRole("button", { name: "Создать ссылку" })).toBeDisabled();
   await fillForm();

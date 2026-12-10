@@ -366,13 +366,16 @@ func (s *Server) updateDispatchWithRefusal(wait context.Context, id string, now 
 				return false, errInvalidDispatch
 			}
 			if s.cfg.OutboxDir != "" {
-				_, err := os.Lstat(filepath.Join(s.cfg.OutboxDir, id+".json"))
-				if err == nil {
-					seen = true
-					return false, nil
-				}
-				if !os.IsNotExist(err) {
-					return false, err
+				// A receipt kept aside still proves this executor already ran the job.
+				for _, dir := range []string{s.cfg.OutboxDir, outboxDeadDir(s.cfg.OutboxDir)} {
+					_, err := os.Lstat(filepath.Join(dir, id+".json"))
+					if err == nil {
+						seen = true
+						return false, nil
+					}
+					if !os.IsNotExist(err) {
+						return false, err
+					}
 				}
 			}
 			if expiry != 0 && len(b.ACKs) != 0 {

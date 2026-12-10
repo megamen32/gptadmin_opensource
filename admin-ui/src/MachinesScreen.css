@@ -1,0 +1,79 @@
+.v2-page.v2-machines-page { max-width: 1240px; }
+.v2-machine-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 3px 3px 7px; margin: -3px -3px 12px; }
+.v2-machine-tabs [role=tab] { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; border: 0; border-radius: 18px; padding: 0 14px; background: #E3E3E8; color: #1D1D1F; font-size: 13px; font-weight: 500; cursor: pointer; }
+.v2-machine-tabs [role=tab][aria-selected=true] { background: #1D1D1F; color: #fff; }
+.v2-machine-dot { display: inline-block; flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #AEAEB2; }
+.v2-machine-dot.is-online { background: #34C759; }
+.v2-machine-dot.is-pending { background: #FF9F0A; }
+.v2-machine-resource-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.v2-machine-resource-heading .v2-text-button { font-size: 13px; }
+.v2-machine-gauges { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+.v2-machine-gauge { display: flex; flex: 1 1 180px; align-items: center; gap: 18px; min-width: 0; padding: 18px 20px; border: 0; border-radius: 18px; background: #fff; }
+.v2-machine-gauge svg { flex: 0 0 64px; }
+.v2-machine-gauge > div { display: grid; min-width: 0; }
+.v2-machine-gauge-label { font-size: 13px; color: #6E6E73; }
+.v2-machine-gauge strong { font-size: 26px; font-weight: 700; line-height: 1.3; letter-spacing: -.02em; color: #1D1D1F; }
+.v2-machine-gauge strong.is-unavailable { font-size: 17px; font-weight: 500; color: #6E6E73; letter-spacing: 0; }
+.v2-machine-gauge small { margin-top: 3px; font-size: 12px; color: #6E6E73; }
+.v2-machine-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.v2-machines-page .v2-machine-section-heading h2 { font-size: 17px; font-weight: 600; letter-spacing: 0; }
+.v2-machine-running { padding: 8px 0; margin-bottom: 28px; border-radius: 18px; background: #fff; }
+.v2-machine-running .v2-machine-section-heading { padding: 0 22px; min-height: 48px; }
+.v2-machine-running .v2-text-button { font-size: 13px; }
+.v2-machine-job { display: flex; align-items: center; gap: 14px; padding: 12px 22px; border-top: 1px solid #F0F0F2; flex-wrap: wrap; }
+.v2-machine-job-mark { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px; color: #0071E3; background: #E8F1FD; font-size: 21px; }
+.v2-machine-job-copy { flex: 1 1 160px; min-width: 0; display: grid; gap: 3px; }
+.v2-machine-job-copy strong { font: 500 14px/1.5 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.v2-machine-job-copy span { color: #6E6E73; font-size: 12px; }
+.v2-machine-no-jobs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 12px 22px 16px; color: #6E6E73; font-size: 14px; }
+.v2-machine-no-jobs span { font-size: 12px; }
+.v2-machine-running-note { margin: 0; padding: 8px 22px 6px; color: #6E6E73; font-size: 12px; }
+.v2-machine-mcps .v2-machine-section-heading { margin-bottom: 14px; }
+.v2-machine-mcps .v2-search { min-height: 36px; }
+.v2-machine-mcps .v2-search input { font-size: 13px; padding: 7px 0; }
+.v2-machine-mcp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 10px; }
+.v2-machine-mcp-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 0; border-radius: 14px; background: #fff; min-width: 0; }
+.v2-machine-mcp-card.is-pending { box-shadow: inset 0 0 0 2px #FF9F0A; }
+.v2-machine-mcp-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.v2-machine-mcp-title strong { flex: 1; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.v2-machine-mcp-icon { display: grid; place-items: center; flex: 0 0 26px; width: 26px; height: 26px; border-radius: 8px; color: #0071E3; background: #E8F1FD; font-size: 12px; font-weight: 600; }
+.v2-machine-mcp-state, .v2-machine-mcp-meta { font-size: 12px; color: #6E6E73; }
+.v2-machine-mcp-card.is-pending .v2-machine-mcp-state { color: #995600; }
+.v2-machine-tool-squares { display: flex; flex-wrap: wrap; gap: 3px; min-height: 10px; }
+.v2-machine-tool-squares i { width: 10px; height: 10px; border-radius: 3px; background: #D6E6FB; }
+.v2-machine-mcp-card .v2-text-button { margin-top: auto; min-height: 34px; font-size: 12px; text-align: left; }
+.v2-machine-add { display: flex; align-items: center; justify-content: center; gap: 5px; min-height: 86px; padding: 14px 12px; border: 2px dashed #C7C7CC; border-radius: 16px; background: transparent; color: #6E6E73; font-size: 13px; cursor: pointer; }
+.v2-machine-add span { font-size: 19px; }
+.v2-machine-add:hover { border-color: #0071E3; color: #0071E3; }
+.v2-machine-add-sources { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.v2-machine-add-sources button { display: grid; justify-items: start; gap: 8px; min-width: 0; border: 0; border-radius: 16px; padding: 18px 14px; color: #1D1D1F; background: #F5F5F7; text-align: left; cursor: pointer; }
+.v2-machine-add-sources button:hover, .v2-machine-add-sources button[aria-pressed=true] { background: #E8F1FD; }
+.v2-machine-add-sources button > span { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; color: #0071E3; background: #fff; font-size: 22px; }
+.v2-machine-add-sources strong { font-size: 14px; font-weight: 600; }
+.v2-machine-add-sources small { color: #6E6E73; font-size: 12px; }
+.v2-machine-attach .attach-mcp-panel { padding: 0; margin: 0; border: 0; box-shadow: none; }
+.v2-machine-attach .attach-mcp-panel > h2 { margin: 0 0 12px; font-size: 17px; font-weight: 600; }
+.v2-machine-attach .card-heading { padding: 0; }
+.v2-machine-attach .card-heading h2 { font-size: 17px; }
+.v2-machine-attach .workspace-fieldset { min-width: 0; margin: 16px 0; border-color: #E8E8ED; border-radius: 12px; }
+.v2-machine-attach .workspace-fieldset legend { color: #6E6E73; font-weight: 600; letter-spacing: 0; }
+.v2-machine-attach .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.v2-machine-attach :is(input, select) { min-width: 0; max-width: 100%; }
+.v2-machine-attach .form-grid label { display: grid; gap: 5px; color: #1D1D1F; font-weight: 500; }
+.v2-machine-attach .muted-help { color: #6E6E73; }
+.v2-machine-attach .mcp-checks { display: grid; gap: 10px; }
+.v2-machine-attach .mcp-checks label { display: flex; gap: 8px; align-items: center; }
+.v2-machine-attach .button { border-radius: 22px; font-size: 13px; background: #0071E3; border-color: transparent; color: #fff; }
+.v2-machine-attach .button.secondary { background: #F0F0F2; color: #1D1D1F; }
+@media (max-width: 700px) {
+  .v2-machine-gauges { gap: 10px; }
+  .v2-machine-gauge { padding: 16px; gap: 14px; }
+  .v2-machine-job, .v2-machine-no-jobs, .v2-machine-running .v2-machine-section-heading { padding-left: 18px; padding-right: 18px; }
+  .v2-machine-mcps .v2-search { flex: 1 1 150px; }
+  .v2-machine-mcp-grid { grid-template-columns: repeat(auto-fill, minmax(164px, 1fr)); }
+  .v2-machine-add-sources { grid-template-columns: 1fr; gap: 8px; }
+  .v2-machine-add-sources button { grid-template-columns: 36px minmax(0, 1fr); align-items: center; padding: 12px 14px; }
+  .v2-machine-add-sources button > span { grid-row: span 2; }
+  .v2-machine-add-sources small { grid-column: 2; }
+  .v2-machine-attach .form-grid { grid-template-columns: minmax(0, 1fr); }
+}

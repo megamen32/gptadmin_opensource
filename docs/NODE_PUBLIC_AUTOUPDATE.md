@@ -120,6 +120,18 @@ An atomic600 fsynced hold is persisted BEFORE the manager call and cleared only
 after live verification and a fsynced partial receipt. Crash/power loss retains
 the hold. No action or request is replayed to resolve an UNKNOWN outcome.
 
+A drain waits only for receipts that can still deliver. A receipt the Hub finally
+refuses (400, 404, 409) five times in a row moves byte for byte to the dead-letter
+directory beside the outbox (`<outbox>.dead`; an `.undeliverable` record beside it
+names the Hub's status) and is not retried again; put its `.json` file back into the
+outbox under the receipt's own name, `<job id>.json`, to resume delivery. A later
+copy is kept aside under a name with a timestamp and has to be renamed first. A
+refused credential (401, 403) or an unavailable Hub keeps its retry, and such a
+receipt stops holding the drain after five failed deliveries or 150 s since it was
+stored, while it stays in the outbox with its schedule. A file in the outbox that
+is not one of this executor's receipts never holds a drain; one that could not be
+read at a look is looked at again and is not taken for such a file.
+
 Finite proposed service budget: RAM256/384MiB, swap0, CPU1/GOMAXPROCS1,
 Tasks64, IOWeight10, systemd wall180s, downloader128MiB/archive payload256MiB,
 temporary disk384MiB plus 512MiB available disk reserve. Downloads accept only

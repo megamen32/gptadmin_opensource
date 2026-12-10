@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GPT Admin — Подключения</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap&amp;subset=cyrillic" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F5F7}
+a{color:#0066CC;text-decoration:none}a:hover{color:#004C99}
+.nav a{color:#3A3A3C}.nav a:hover{background:#E3E3E8;color:#1D1D1F}
+</style>
+</helmet>
+<div style="min-height: 960px; display: flex; flex-wrap: wrap; font-family: Inter, -apple-system, system-ui, sans-serif; color: #1D1D1F; background: #F5F5F7">
+<nav class="nav" aria-label="Разделы" style="flex: 1 1 220px; max-width: 248px; box-sizing: border-box; padding: 28px 14px; display: flex; flex-direction: column; gap: 2px; background: #ECECF0">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 10px 22px"><div style="width: 30px; height: 30px; border-radius: 9px; background: #1D1D1F; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px">G</div><span style="font-weight: 600; font-size: 16px">GPT Admin</span></div>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"></rect><rect x="14" y="3" width="7" height="7" rx="2"></rect><rect x="3" y="14" width="7" height="7" rx="2"></rect><rect x="14" y="14" width="7" height="7" rx="2"></rect></svg>Обзор</a>
+<a href="Connections.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; background: #FFFFFF; color: #1D1D1F; box-shadow: 0 1px 2px rgba(0,0,0,0.06)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path></svg>Подключения<span style="margin-left: auto; background: #FF9F0A; color: #1D1D1F; font-size: 11px; font-weight: 700; border-radius: 9px; padding: 2px 7px">1</span></a>
+<a href="Profile.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"></path></svg>Профили</a>
+<a href="Host.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Машины и MCP</a>
+<a href="#log" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>Журнал</a>
+<div style="flex-grow: 1; min-height: 24px"></div>
+<a href="#settings" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg>Настройки</a>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 36px 44px 48px; display: flex; flex-direction: column; gap: 20px; max-width: 1240px">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<h1 style="margin: 0; font-size: 34px; font-weight: 700; letter-spacing: -0.02em">Подключения</h1>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<label style="display: flex; align-items: center; gap: 8px; background: #E3E3E8; border-radius: 10px; padding: 0 12px; min-height: 40px; width: 240px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><span style="position: absolute; left: -9999px">Поиск</span><input placeholder="Найти" style="border: 0; background: transparent; font: 14px Inter, sans-serif; outline: none; width: 100%"></label>
+<a href="Consent.dc.html" style="display: flex; align-items: center; min-height: 40px; padding: 0 18px; border-radius: 20px; background: #0071E3; color: #fff; font-weight: 600; font-size: 14px">+ Выдать доступ</a>
+</div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<section aria-label="Список подключений" style="flex: 1 1 320px; min-width: 0; background: #fff; border-radius: 18px; padding: 6px">
+<sc-for list="{{ clients }}" as="c" hint-placeholder-count="7">
+<button type="button" onClick="{{ c.pick }}" style="{{ c.row }}">
+<span aria-hidden="true" style="{{ c.badge }}">{{ c.ini }}</span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; text-align: left"><span style="font-size: 15px; font-weight: 600">{{ c.name }}</span><span style="font-size: 12px; color: #6E6E73">{{ c.sub }}</span></span>
+<span style="{{ c.pill }}">{{ c.levelLabel }}</span>
+<sc-if value="{{ c.warn }}" hint-placeholder-val="{{ false }}"><span aria-label="есть отказы" style="width: 8px; height: 8px; border-radius: 4px; background: #FF9F0A"></span></sc-if>
+</button>
+</sc-for>
+</section>
+
+<section aria-label="Выбранное подключение" style="flex: 2 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="background: #fff; border-radius: 18px; padding: 24px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<span aria-hidden="true" style="{{ sel.bigBadge }}">{{ sel.ini }}</span>
+<div style="flex: 1 1 240px; min-width: 0"><h2 style="margin: 0; font-size: 24px; font-weight: 700">{{ sel.name }}</h2><code style="font: 12px ui-monospace, Menlo, monospace; color: #6E6E73; word-break: break-all">{{ sel.id }}</code></div>
+<sc-if value="{{ savedVisible }}" hint-placeholder-val="{{ false }}"><span role="status" style="display: flex; align-items: center; gap: 8px; background: #E8F7ED; color: #1B6E32; border-radius: 16px; padding: 7px 14px; font-size: 13px; font-weight: 600">✓ Применено <button type="button" onClick="{{ undo }}" style="border: 0; background: transparent; color: #0066CC; font: 600 13px Inter, sans-serif; cursor: pointer; padding: 0 0 0 6px">Отменить</button></span></sc-if>
+</div>
+
+<div style="background: #fff; border-radius: 18px; padding: 20px 24px 24px">
+<h3 style="margin: 0 0 14px; font-size: 15px; font-weight: 600; color: #6E6E73">Уровень доступа</h3>
+<div role="radiogroup" aria-label="Уровень доступа" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px">
+<sc-for list="{{ levels }}" as="l" hint-placeholder-count="4">
+<button type="button" role="radio" aria-checked="{{ l.checked }}" onClick="{{ l.pick }}" style="{{ l.card }}">
+<span aria-hidden="true" style="{{ l.icon }}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="{{ l.path }}"></path></svg></span>
+<span style="font-size: 15px; font-weight: 600">{{ l.label }}</span>
+<span aria-hidden="true" style="display: flex; gap: 3px">
+<sc-for list="{{ l.dots }}" as="d" hint-placeholder-count="5"><span style="{{ d }}"></span></sc-for>
+</span>
+</button>
+</sc-for>
+</div>
+<div aria-hidden="true" style="display: flex; gap: 18px; margin-top: 12px; font-size: 12px; color: #6E6E73; flex-wrap: wrap"><span>Точки: вызывать · писать · shell · секреты · админка</span></div>
+</div>
+
+<div style="display: flex; gap: 16px; flex-wrap: wrap">
+<div style="flex: 1 1 260px; background: #fff; border-radius: 18px; padding: 20px 24px">
+<h3 style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #6E6E73">Где</h3>
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<sc-for list="{{ hosts }}" as="h" hint-placeholder-count="7"><button type="button" aria-pressed="{{ h.on }}" onClick="{{ h.toggle }}" style="{{ h.chip }}">{{ h.name }}</button></sc-for>
+</div>
+<div style="display: flex; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"></path></svg><span>Папки: <strong>все</strong></span><a href="#folders" style="margin-left: auto; font-size: 13px">Сузить</a></div>
+</div>
+<div style="flex: 1 1 260px; background: #fff; border-radius: 18px; padding: 20px 24px">
+<h3 style="margin: 0 0 12px; font-size: 15px; font-weight: 600; color: #6E6E73">Видит наверху</h3>
+<div style="display: flex; flex-wrap: wrap; gap: 6px">
+<sc-for list="{{ root }}" as="r" hint-placeholder-count="10"><code style="{{ r.style }}">{{ r.name }}</code></sc-for>
+</div>
+</div>
+</div>
+
+<div style="background: #fff; border-radius: 18px; padding: 8px 0">
+<h3 style="margin: 0; padding: 12px 24px 4px; font-size: 15px; font-weight: 600; color: #6E6E73">Отказы за сутки</h3>
+<sc-if value="{{ noDenials }}" hint-placeholder-val="{{ false }}"><p style="margin: 0; padding: 10px 24px 14px; font-size: 14px; color: #248A3D">Отказов нет</p></sc-if>
+<sc-for list="{{ denials }}" as="d" hint-placeholder-count="2">
+<div style="display: flex; align-items: center; gap: 14px; padding: 12px 24px; border-top: 1px solid #F0F0F2; flex-wrap: wrap">
+<span style="font: 600 12px Inter, sans-serif; color: #C93400; background: #FFF0E8; border-radius: 6px; padding: 3px 7px">×{{ d.n }}</span>
+<code style="flex: 1 1 200px; font: 13px ui-monospace, Menlo, monospace">{{ d.what }}</code>
+<span style="font-size: 13px; color: #6E6E73">{{ d.why }}</span>
+</div>
+</sc-for>
+</div>
+<div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 0 8px"><a href="#history" style="font-size: 14px">История вызовов →</a><button type="button" style="border: 0; background: transparent; color: #D70015; font: 500 14px Inter, sans-serif; cursor: pointer; min-height: 44px">Отключить подключение</button></div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  constructor(p) {
+    super(p);
+    this.state = { sel: 'cg', lv: { cg: 'custom', cc: 'owner', hd: 'worker', oc: 'worker', gm: 'readonly', cl: 'worker', kp: 'custom' }, prev: null, saved: false, off: {} };
+  }
+  renderVals() {
+    const s = this.state;
+    const LV = {
+      owner: { label: 'Владелец', c: '#1D1D1F', n: 5, path: 'M4 8l4 4 4-7 4 7 4-4-2 11H6z' },
+      worker: { label: 'Работник', c: '#0071E3', n: 4, path: 'M14 6l4 4-9 9H5v-4zM12 8l4 4' },
+      readonly: { label: 'Только чтение', c: '#5AA9F5', n: 1, path: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z' },
+      custom: { label: 'Свой', c: '#FF9F0A', n: 2, path: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4' }
+    };
+    const CL = [
+      ['cg', 'ChatGPT', 'OAuth · chatgpt.com · сегодня', '#10A37F', 'gptadmin-84237b4dfed1dd651614f2b2f2883175'],
+      ['cc', 'Claude Code', 'OAuth · claude.ai', '#D97757', 'gptadmin-claude-code-mac-m1'],
+      ['hd', 'herder', 'токен · node-100', '#5E5CE6', 'herder-node-100'],
+      ['oc', 'OpenCode', 'токен · node-100', '#1D1D1F', 'codex-node-100'],
+      ['gm', 'grepmesh', 'служба · node-100', '#8E8E93', 'grepmesh-node-100'],
+      ['cl', 'CloudOS', 'служба · node-100', '#8E8E93', 'cloudos-agent-node-100'],
+      ['kp', 'Keeper-календарь', 'бот · 2 инструмента', '#AF52DE', 'keeper-calendar']
+    ];
+    const setLevel = (id, v) => {
+      this.setState({ prev: { id, v: s.lv[id] }, lv: { ...s.lv, [id]: v }, saved: true });
+    };
+    const clients = CL.map(([id, name, sub, color]) => {
+      const L = LV[s.lv[id]];
+      const on = s.sel === id;
+      return { name, sub, ini: name[0], levelLabel: L.label, warn: id === 'cg' && s.lv.cg !== 'owner',
+        pick: () => this.setState({ sel: id, saved: false }),
+        row: 'width:100%;display:flex;align-items:center;gap:12px;padding:10px 12px;border:0;border-radius:12px;cursor:pointer;font-family:Inter,sans-serif;color:#1D1D1F;min-height:56px;background:' + (on ? '#E8F1FD' : 'transparent'),
+        badge: 'width:36px;height:36px;border-radius:10px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;background:' + color,
+        pill: 'font-size:12px;font-weight:600;border-radius:10px;padding:3px 9px;white-space:nowrap;color:' + (L.c === '#5AA9F5' ? '#0B5CAD' : L.c === '#FF9F0A' ? '#8A4500' : L.c) + ';background:' + L.c + '1F' };
+    });
+    const cur = CL.find((c) => c[0] === s.sel);
+    const lvId = s.lv[s.sel];
+    const sel = { name: cur[1], id: cur[4], ini: cur[1][0],
+      bigBadge: 'width:56px;height:56px;border-radius:16px;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:24px;background:' + cur[3] };
+    const levels = Object.keys(LV).map((k) => {
+      const L = LV[k]; const on = k === lvId;
+      return { label: L.label, path: L.path, checked: on ? 'true' : 'false', pick: () => setLevel(s.sel, k),
+        card: 'display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:16px;border-radius:14px;cursor:pointer;font-family:Inter,sans-serif;color:#1D1D1F;min-height:120px;text-align:left;background:' + (on ? '#fff' : '#F5F5F7') + ';border:2px solid ' + (on ? L.c : 'transparent') + ';box-shadow:' + (on ? '0 4px 14px rgba(0,0,0,.08)' : 'none'),
+        icon: 'width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;color:#fff;background:' + L.c,
+        dots: [0, 1, 2, 3, 4].map((i) => 'width:14px;height:6px;border-radius:3px;background:' + (i < L.n ? L.c : '#E3E3E8')) };
+    });
+    const H = ['node-100', 'node-44', 'node-88', 'mac-m1', 'mac-mini', 'omnipotent', 'mac-intel'];
+    const allowAll = lvId !== 'custom';
+    const hosts = H.map((h) => { const on = allowAll ? !s.off[s.sel + h] : (h === 'node-100' && !s.off[s.sel + h]);
+      return { name: h, on: on ? 'true' : 'false', toggle: () => this.setState({ off: { ...s.off, [s.sel + h]: on } }),
+        chip: 'border:0;border-radius:16px;padding:0 14px;min-height:34px;font:500 13px Inter,sans-serif;cursor:pointer;' + (on ? 'background:#0071E3;color:#fff' : 'background:#F0F0F2;color:#6E6E73') }; });
+    const base = ['discover', 'search', 'schema', 'exec', 'ro', 'job', 'expand', 'secret_request', 'file_share', 'fleet_transfer'];
+    const rootNames = lvId === 'owner' ? base.concat(['expose_service']) : lvId === 'readonly' ? ['discover', 'search', 'schema', 'ro', 'job', 'expand'] : base;
+    const root = rootNames.map((n) => ({ name: n, style: 'font:12px ui-monospace,Menlo,monospace;border-radius:8px;padding:5px 9px;' + (n === 'expose_service' ? 'background:#1D1D1F;color:#fff' : 'background:#F0F0F2;color:#1D1D1F') }));
+    const denials = s.sel === 'cg' && lvId !== 'owner' && lvId !== 'worker'
+      ? [{ n: 9, what: 'shell:omnipotent.local', why: 'машина не разрешена' }, { n: 3, what: 'file:node-100 ~/.local/share/bezbrowser-deploy', why: 'папка не разрешена' }] : [];
+    return { clients, sel, levels, hosts, root, denials, noDenials: denials.length === 0,
+      savedVisible: s.saved, undo: () => s.prev && this.setState({ lv: { ...s.lv, [s.prev.id]: s.prev.v }, saved: false }) };
+  }
+}
+</script>
+</body>
+</html>

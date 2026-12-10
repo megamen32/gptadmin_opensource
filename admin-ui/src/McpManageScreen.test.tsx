@@ -67,6 +67,6 @@ it("keeps a malformed Hub response unavailable rather than treating a count as a
   await userEvent.click(await screen.findByRole("button", { name: "Обновить список" }));
   expect(await screen.findByText(/Hub вернул ответ без перечня сервисов/i)).toBeInTheDocument();
   expect(screen.getByText("Список недоступен")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("link", { name: "Серверы" }));
-  expect(await screen.findByRole("heading", { name: "Серверы" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("link", { name: "Машины и MCP" }));
+  expect(await screen.findByRole("heading", { name: "Машины и MCP" })).toBeInTheDocument();
 });

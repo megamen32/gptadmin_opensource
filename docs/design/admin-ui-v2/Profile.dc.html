@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GPT Admin — Профиль</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap&amp;subset=cyrillic" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F5F7}
+a{color:#0066CC;text-decoration:none}a:hover{color:#004C99}
+.nav a{color:#3A3A3C}.nav a:hover{background:#E3E3E8;color:#1D1D1F}
+</style>
+</helmet>
+<div style="min-height: 1500px; display: flex; flex-wrap: wrap; font-family: Inter, -apple-system, system-ui, sans-serif; color: #1D1D1F; background: #F5F5F7">
+<nav class="nav" aria-label="Разделы" style="flex: 1 1 220px; max-width: 248px; box-sizing: border-box; padding: 28px 14px; display: flex; flex-direction: column; gap: 2px; background: #ECECF0">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 10px 22px"><div style="width: 30px; height: 30px; border-radius: 9px; background: #1D1D1F; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px">G</div><span style="font-weight: 600; font-size: 16px">GPT Admin</span></div>
+<a href="Main.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"></rect><rect x="14" y="3" width="7" height="7" rx="2"></rect><rect x="3" y="14" width="7" height="7" rx="2"></rect><rect x="14" y="14" width="7" height="7" rx="2"></rect></svg>Обзор</a>
+<a href="Connections.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path></svg>Подключения<span style="margin-left: auto; background: #FF9F0A; color: #1D1D1F; font-size: 11px; font-weight: 700; border-radius: 9px; padding: 2px 7px">1</span></a>
+<a href="Profile.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; background: #FFFFFF; color: #1D1D1F; box-shadow: 0 1px 2px rgba(0,0,0,0.06)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"></path></svg>Профили</a>
+<a href="Host.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Машины и MCP</a>
+<a href="#log" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>Журнал</a>
+<div style="flex-grow: 1; min-height: 24px"></div>
+<a href="#settings" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg>Настройки</a>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 36px 44px 48px; display: flex; flex-direction: column; gap: 20px; max-width: 1240px">
+<header style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<h1 style="margin: 0; font-size: 34px; font-weight: 700; letter-spacing: -0.02em">Профили</h1>
+<button type="button" style="min-height: 40px; padding: 0 18px; border: 0; border-radius: 20px; background: #0071E3; color: #fff; font: 600 14px Inter, sans-serif; cursor: pointer">+ Новый профиль</button>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<aside aria-label="Список профилей" style="flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<div style="background: #fff; border-radius: 18px; padding: 6px">
+<p style="margin: 0; padding: 10px 12px 4px; font-size: 12px; font-weight: 600; color: #6E6E73">ГОТОВЫЕ</p>
+<sc-for list="{{ presets }}" as="p" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 12px"><span aria-hidden="true" style="{{ p.dot }}"></span><span style="flex: 1; font-size: 15px">{{ p.name }}</span><span style="font-size: 13px; color: #6E6E73">{{ p.n }}</span></div>
+</sc-for>
+<p style="margin: 0; padding: 14px 12px 4px; font-size: 12px; font-weight: 600; color: #6E6E73">СВОИ</p>
+<sc-for list="{{ customs }}" as="p" hint-placeholder-count="2">
+<button type="button" onClick="{{ p.pick }}" style="{{ p.row }}"><span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 5px; background: #FF9F0A"></span><span style="flex: 1; text-align: left; font-size: 15px">{{ p.name }}</span><span style="font-size: 13px; color: #6E6E73">{{ p.n }}</span></button>
+</sc-for>
+</div>
+<div style="background: #fff; border-radius: 18px; padding: 16px; display: flex; align-items: center; gap: 12px">
+<div aria-hidden="true" style="display: grid; grid-template-columns: repeat(5, 8px); gap: 3px"><sc-for list="{{ junk }}" as="j" hint-placeholder-count="25"><span style="width: 8px; height: 8px; border-radius: 2px; background: #D1D1D6"></span></sc-for></div>
+<span style="flex: 1; font-size: 13px; color: #3A3A3C">25 старых тестовых</span>
+<button type="button" style="border: 0; background: #F0F0F2; border-radius: 14px; padding: 0 12px; min-height: 32px; font: 600 13px Inter, sans-serif; color: #0066CC; cursor: pointer">Убрать</button>
+</div>
+</aside>
+
+<section aria-label="Редактор профиля" style="flex: 3 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="background: #fff; border-radius: 18px; padding: 22px 24px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap"><h2 style="margin: 0; font-size: 24px; font-weight: 700; flex: 1">{{ profileName }}</h2><span style="font-size: 13px; color: #6E6E73">используют:</span><span style="display: flex; align-items: center; gap: 6px; background: #F0F0F2; border-radius: 14px; padding: 4px 10px 4px 4px; font-size: 13px"><span aria-hidden="true" style="width: 22px; height: 22px; border-radius: 7px; background: #AF52DE; color: #fff; font-weight: 700; font-size: 11px; display: flex; align-items: center; justify-content: center">K</span>Keeper</span></div>
+<div>
+<p style="margin: 0 0 8px; font-size: 12px; font-weight: 600; color: #6E6E73">НАВЕРХУ У КЛИЕНТА · {{ rootCount }}</p>
+<div style="display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px">
+<sc-for list="{{ rootChips }}" as="r" hint-placeholder-count="8"><code style="font: 12px ui-monospace, Menlo, monospace; border-radius: 8px; padding: 5px 9px; background: #E8F1FD; color: #0B4F9C">{{ r }}</code></sc-for>
+</div>
+</div>
+</div>
+
+<div style="background: #fff; border-radius: 18px; padding: 18px 24px; display: flex; flex-direction: column; gap: 12px">
+<p style="margin: 0; font-size: 12px; font-weight: 600; color: #6E6E73">GPT ADMIN · нажмите, чтобы разрешить · ★ = наверху</p>
+<div style="display: flex; flex-wrap: wrap; gap: 6px">
+<sc-for list="{{ hubTools }}" as="h" hint-placeholder-count="13"><span style="{{ h.chip }}"><button type="button" aria-pressed="{{ h.on }}" onClick="{{ h.toggle }}" style="{{ h.btn }}">{{ h.name }}</button><button type="button" aria-label="Наверху" aria-pressed="{{ h.root }}" onClick="{{ h.toggleRoot }}" style="{{ h.star }}">★</button></span></sc-for>
+</div>
+</div>
+
+<div style="background: #fff; border-radius: 18px; padding: 8px 0 10px">
+<div style="display: flex; align-items: center; gap: 12px; padding: 12px 20px; flex-wrap: wrap">
+<label style="flex: 1 1 220px; display: flex; align-items: center; gap: 8px; background: #F0F0F2; border-radius: 10px; padding: 0 12px; min-height: 38px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><span style="position: absolute; left: -9999px">Поиск</span><input placeholder="Найти среди 66 MCP и их инструментов" style="border: 0; background: transparent; font: 14px Inter, sans-serif; outline: none; width: 100%"></label>
+<div role="group" aria-label="Фильтр" style="display: flex; background: #F0F0F2; border-radius: 9px; padding: 2px">
+<sc-for list="{{ filters }}" as="f" hint-placeholder-count="3"><button type="button" onClick="{{ f.pick }}" style="{{ f.style }}">{{ f.label }}</button></sc-for>
+</div>
+<span style="font-size: 12px; font-weight: 600; color: #6E6E73; width: 84px; text-align: center">НАВЕРХУ</span>
+</div>
+<sc-for list="{{ groups }}" as="g" hint-placeholder-count="7">
+<div style="border-top: 1px solid #E5E5EA; background: #FAFAFB">
+<div style="display: flex; align-items: center; gap: 12px; padding: 8px 20px; min-height: 52px">
+<button type="button" aria-label="Развернуть машину" aria-expanded="{{ g.expanded }}" onClick="{{ g.toggleOpen }}" style="{{ g.chev }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2.5" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></button>
+<button type="button" role="checkbox" aria-checked="{{ g.aria }}" aria-label="Вся машина" onClick="{{ g.toggleAll }}" style="{{ g.box }}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" aria-hidden="true"><path d="{{ g.mark }}"></path></svg></button>
+<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3A3A3C" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect></svg>
+<span style="flex: 1; min-width: 0; font-size: 15px; font-weight: 700">{{ g.name }}</span>
+<span aria-hidden="true" style="display: flex; gap: 2px; flex-wrap: wrap; max-width: 180px"><sc-for list="{{ g.cells }}" as="c" hint-placeholder-count="10"><span style="{{ c }}"></span></sc-for></span>
+<span style="{{ g.countStyle }}">{{ g.count }}</span>
+<span style="width: 84px"></span>
+</div>
+<sc-if value="{{ g.open }}" hint-placeholder-val="{{ false }}">
+<div style="background: #fff">
+<sc-for list="{{ g.mcps }}" as="n" hint-placeholder-count="5">
+<div style="border-top: 1px solid #F0F0F2">
+<div style="display: flex; align-items: center; gap: 12px; padding: 6px 20px 6px 52px; min-height: 44px">
+<button type="button" aria-label="Развернуть" aria-expanded="{{ n.expanded }}" onClick="{{ n.toggleOpen }}" style="{{ n.chev }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2.5" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg></button>
+<button type="button" role="checkbox" aria-checked="{{ n.aria }}" aria-label="Весь MCP" onClick="{{ n.toggleAll }}" style="{{ n.box }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" aria-hidden="true"><path d="{{ n.mark }}"></path></svg></button>
+<span aria-hidden="true" style="{{ n.icon }}">{{ n.ini }}</span>
+<span style="flex: 1; min-width: 0; font-size: 14px; font-weight: 600">{{ n.name }}</span>
+<span style="{{ n.countStyle }}">{{ n.count }}</span>
+<button type="button" role="switch" aria-checked="{{ n.rootAria }}" aria-label="Весь MCP наверху" onClick="{{ n.toggleRoot }}" style="{{ n.sw }}"><span style="{{ n.knob }}"></span></button>
+</div>
+<sc-if value="{{ n.open }}" hint-placeholder-val="{{ false }}">
+<div style="padding: 0 20px 6px 128px">
+<sc-for list="{{ n.tools }}" as="t" hint-placeholder-count="4">
+<div style="display: flex; align-items: center; gap: 12px; min-height: 38px">
+<button type="button" role="checkbox" aria-checked="{{ t.aria }}" aria-label="{{ t.name }}" onClick="{{ t.toggle }}" style="{{ t.box }}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3.5" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg></button>
+<code style="flex: 1; font: 13px ui-monospace, Menlo, monospace">{{ t.name }}</code>
+<button type="button" role="switch" aria-checked="{{ t.rootAria }}" aria-label="Наверху" onClick="{{ t.toggleRoot }}" style="{{ t.sw }}"><span style="{{ t.knob }}"></span></button>
+</div>
+</sc-for>
+</div>
+</sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ g.hasMore }}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{ g.showMore }}" style="width: 100%; min-height: 40px; border: 0; border-top: 1px solid #F0F0F2; background: transparent; color: #0066CC; font: 500 13px Inter, sans-serif; cursor: pointer">Показать ещё {{ g.moreN }}</button></sc-if>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+<details style="background: #fff; border-radius: 18px; padding: 16px 24px"><summary style="cursor: pointer; font-size: 15px; font-weight: 600; color: #3A3A3C">Расширенные: правила по аргументам, инструкции</summary><p style="margin: 10px 0 0; font-size: 13px; color: #6E6E73">Только для сервисных ботов. Обычным профилям не нужно.</p></details>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1500}}'>
+class Component extends DCLogic {
+  constructor(p) {
+    super(p);
+    this.state = {
+      filter: 'all',
+      open: { 'node-100': true, 'node-100/calendar': true },
+      all: { 'node-100/keeper': true },
+      on: { 'node-100/calendar/list_events': 1, 'node-100/calendar/create_event': 1 },
+      root: { 'node-100/calendar/create_event': 1 },
+      rootAll: {}, more: {},
+      hub: { discover: 1, search: 1, schema: 1, exec: 1, ro: 1, job: 1, expand: 1 },
+      hubRoot: { search: 1, exec: 1 }
+    };
+  }
+  renderVals() {
+    const s = this.state;
+    const M = [
+      ['node-100', ['keeper', 'calendar', 'agent-herder', 'grepmesh', 'bezbrowser', 'dombrowser', 'gitea', 'postgres', 'redis', 'docker', 'nginx', 'telegram', 'rutube', 'opencode', 'cloudos', 'mesh-core', 'meshd', 'mail', 's3', 'prometheus', 'grafana', 'backup']],
+      ['node-44', ['docker', 'postgres', 'grepmesh-ocr', 'whisper', 'embeddings', 'nginx', 'backup', 'meshd']],
+      ['node-88', ['bezbrowser', 'docker', 'minio', 'nginx', 'llama', 'comfyui', 'meshd', 'backup', 'vpn', 'dns']],
+      ['mac-m1', ['bezbrowser', 'apple-notes', 'calendar', 'finder', 'xcode', 'simulator', 'photos', 'music', 'shortcuts', 'safari', 'mail', 'meshd']],
+      ['mac-mini', ['bezbrowser', 'home', 'nanokvm', 'printer', 'meshd']],
+      ['omnipotent', ['bezbrowser', 'docker', 'obs', 'ffmpeg', 'steam', 'meshd']],
+      ['mac-intel', ['bezbrowser', 'finder', 'meshd']]
+    ];
+    const T = { calendar: ['list_events', 'create_event', 'update_event', 'delete_event'], keeper: ['remember', 'recall', 'forget'], bezbrowser: ['browser_open', 'browser_click', 'browser_type', 'browser_chat', 'browser_login'], docker: ['ps', 'logs', 'run', 'stop'] };
+    const tl = (m) => T[m] || ['list', 'get', 'call'];
+    const COL = ['#0071E3', '#5E5CE6', '#34C759', '#FF9F0A', '#AF52DE', '#8E8E93', '#FF375F'];
+    const sw = (on) => ({ sw: 'flex:none;width:40px;height:24px;border-radius:12px;border:0;padding:2px;cursor:pointer;display:flex;justify-content:' + (on ? 'flex-end' : 'flex-start') + ';background:' + (on ? '#34C759' : '#E3E3E8') + ';margin:0 22px',
+      knob: 'width:20px;height:20px;border-radius:10px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25)' });
+    const boxStyle = (st, size) => 'flex:none;width:' + size + 'px;height:' + size + 'px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;border:' + (st === 'none' ? '2px solid #C7C7CC' : '0') + ';background:' + (st === 'none' ? '#fff' : '#0071E3');
+    const markOf = (st) => st === 'all' ? 'M5 12l5 5 9-10' : st === 'some' ? 'M6 12h12' : '';
+    const ariaOf = (st) => st === 'all' ? 'true' : st === 'some' ? 'mixed' : 'false';
+    const cnt = (st, n, of, unit) => ({ count: st === 'all' ? (unit === 'm' ? 'вся машина' : 'весь MCP') : n + ' из ' + of,
+      countStyle: 'font-size:12px;font-weight:600;border-radius:10px;padding:3px 9px;white-space:nowrap;' + (st === 'all' ? 'background:#E8F1FD;color:#0B4F9C' : st === 'some' ? 'background:#F0F0F2;color:#3A3A3C' : 'color:#8E8E93') });
+    const set = (k, v) => this.setState({ [k]: v });
+    const rootChips = Object.keys(s.hub).filter((t) => s.hub[t] && s.hubRoot[t]);
+    let allowedTotal = 0;
+    const groups = M.map(([host, mcps], gi) => {
+      const wholeHost = !!s.all[host];
+      const rows = mcps.map((m, mi) => {
+        const id = host + '/' + m; const tools = tl(m);
+        const whole = wholeHost || !!s.all[id];
+        const nOn = whole ? tools.length : tools.filter((t) => s.on[id + '/' + t]).length;
+        const st = whole ? 'all' : nOn ? 'some' : 'none';
+        const rAll = !!s.rootAll[id];
+        if (rAll && st !== 'none') rootChips.push(m + ' / *');
+        const open = !!s.open[id];
+        const tlist = tools.map((t) => { const k = id + '/' + t; const on = whole || !!s.on[k]; const r = !!s.root[k] || rAll;
+          if (on && r && !rAll) rootChips.push(t);
+          return { name: t, aria: on ? 'true' : 'false', box: boxStyle(on ? 'all' : 'none', 18),
+            toggle: () => { const o = { ...s.on }; const a = { ...s.all }; if (whole) { a[id] = false; a[host] = false; tools.forEach((x) => { o[id + '/' + x] = 1; }); } o[k] = on ? 0 : 1; this.setState({ on: o, all: a }); },
+            rootAria: r ? 'true' : 'false', toggleRoot: () => set('root', { ...s.root, [k]: r ? 0 : 1 }), ...sw(r && on) }; });
+        return { st, rAll, name: m, ini: m[0].toUpperCase(), open, expanded: open ? 'true' : 'false', tools: tlist, ...cnt(st, nOn, tools.length, 't'),
+          aria: ariaOf(st), mark: markOf(st), box: boxStyle(st, 20),
+          chev: 'flex:none;width:24px;height:24px;border:0;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;transform:rotate(' + (open ? 90 : 0) + 'deg)',
+          icon: 'width:26px;height:26px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:12px;background:' + COL[(mi + gi) % COL.length],
+          toggleOpen: () => set('open', { ...s.open, [id]: !open }),
+          toggleAll: () => { const o = { ...s.on }; tools.forEach((x) => { o[id + '/' + x] = 0; }); this.setState({ all: { ...s.all, [id]: st !== 'all', [host]: false }, on: o }); },
+          rootAria: rAll ? 'true' : 'false', toggleRoot: () => set('rootAll', { ...s.rootAll, [id]: !rAll }), ...sw(rAll && st !== 'none') };
+      });
+      const nAllowed = rows.filter((r) => r.st !== 'none').length; allowedTotal += nAllowed;
+      const gst = wholeHost ? 'all' : nAllowed ? 'some' : 'none';
+      const shown = rows.filter((r) => s.filter === 'all' || (s.filter === 'allowed' ? r.st !== 'none' : (r.rAll || r.tools.some((t) => t.rootAria === 'true' && t.aria === 'true'))));
+      const limit = s.more[host] ? 999 : 6;
+      const open = !!s.open[host];
+      return { name: host, open, expanded: open ? 'true' : 'false', mcps: shown.slice(0, limit), hasMore: shown.length > limit, moreN: shown.length - limit,
+        showMore: () => set('more', { ...s.more, [host]: true }),
+        cells: rows.map((r) => 'width:8px;height:8px;border-radius:2px;background:' + (r.st === 'all' ? '#0071E3' : r.st === 'some' ? '#8EC5FF' : '#E3E3E8')),
+        ...cnt(gst, nAllowed, mcps.length, 'm'), aria: ariaOf(gst), mark: markOf(gst), box: boxStyle(gst, 22),
+        chev: 'flex:none;width:28px;height:28px;border:0;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;transform:rotate(' + (open ? 90 : 0) + 'deg)',
+        toggleOpen: () => set('open', { ...s.open, [host]: !open }),
+        toggleAll: () => set('all', { ...s.all, [host]: gst !== 'all' }) };
+    });
+    const F = [['all', 'Все 66'], ['allowed', 'Разрешено ' + allowedTotal], ['root', 'Наверху']];
+    const filters = F.map(([id, label]) => ({ label, pick: () => set('filter', id),
+      style: 'border:0;border-radius:7px;padding:6px 12px;font:500 13px Inter,sans-serif;cursor:pointer;min-height:32px;white-space:nowrap;' + (s.filter === id ? 'background:#fff;color:#1D1D1F;box-shadow:0 1px 3px rgba(0,0,0,.12)' : 'background:transparent;color:#3A3A3C') }));
+    const HUB = ['discover', 'search', 'schema', 'exec', 'ro', 'job', 'expand', 'secret_request', 'file_share', 'fleet_transfer', 'expose_service', 'access_clients', 'settings_set'];
+    const hubTools = HUB.map((t) => { const on = !!s.hub[t]; const r = !!s.hubRoot[t];
+      return { name: t, on: on ? 'true' : 'false', root: r ? 'true' : 'false',
+        toggle: () => set('hub', { ...s.hub, [t]: on ? 0 : 1 }), toggleRoot: () => set('hubRoot', { ...s.hubRoot, [t]: r ? 0 : 1 }),
+        chip: 'display:inline-flex;align-items:center;border-radius:10px;overflow:hidden;background:' + (on ? '#0071E3' : '#F0F0F2'),
+        btn: 'border:0;background:transparent;cursor:pointer;padding:0 4px 0 10px;min-height:32px;font:13px ui-monospace,Menlo,monospace;color:' + (on ? '#fff' : '#3A3A3C'),
+        star: 'border:0;background:transparent;cursor:pointer;padding:0 9px 0 4px;min-height:32px;font-size:13px;color:' + (r ? (on ? '#FFD60A' : '#B07A00') : (on ? 'rgba(255,255,255,.45)' : '#C7C7CC')) }; });
+    const presets = [['Владелец', '#1D1D1F', 2], ['Работник', '#0071E3', 4], ['Только чтение', '#5AA9F5', 2]].map(([name, c, n]) => ({ name, n, dot: 'width:10px;height:10px;border-radius:5px;background:' + c }));
+    const customs = [['Keeper-календарь', 1, true], ['ChatGPT (старый)', 1, false]].map(([name, n, on]) => ({ name, n, pick: () => {},
+      row: 'width:100%;display:flex;align-items:center;gap:12px;padding:10px 12px;border:0;border-radius:12px;cursor:pointer;font-family:Inter,sans-serif;color:#1D1D1F;min-height:44px;background:' + (on ? '#E8F1FD' : 'transparent') }));
+    return { groups, filters, hubTools, rootChips, rootCount: rootChips.length, presets, customs, profileName: 'Keeper-календарь', junk: Array.from({ length: 25 }, (_, i) => i) };
+  }
+}
+</script>
+</body>
+</html>

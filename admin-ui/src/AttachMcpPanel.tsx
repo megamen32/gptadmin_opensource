@@ -39,10 +39,10 @@ async function oauthState(row: Outcome): Promise<Outcome> {
   }
 }
 
-export default function AttachMcpPanel({ current }: { current: string | null }) {
+export default function AttachMcpPanel({ current, initialSource = "url", onBusyChange }: { current: string | null; initialSource?: "url" | "stdio"; onBusyChange?: (busy: boolean) => void }) {
   const [machines, setMachines] = useState<McpAttachMachine[]>([]);
   const [targets, setTargets] = useState<string[]>([]);
-  const [source, setSource] = useState<"url" | "stdio">("url");
+  const [source, setSource] = useState<"url" | "stdio">(initialSource);
   const [auth, setAuth] = useState<Auth>("none");
   const [name, setName] = useState("");
   const [ref, setRef] = useState("");
@@ -61,6 +61,8 @@ export default function AttachMcpPanel({ current }: { current: string | null }) 
   const [machineError, setMachineError] = useState("");
   const rowId = useRef(0);
   const initialCurrent = useRef(current);
+
+  useEffect(() => { onBusyChange?.(busy); }, [busy, onBusyChange]);
 
   const loadMachines = async (signal?: AbortSignal) => {
     setLoading(true);

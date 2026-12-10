@@ -1,0 +1,106 @@
+.v2-page.ov3-page { max-width: 1200px; display: flex; flex-direction: column; gap: 24px; color: #1d1d1f; }
+.ov3-page :is(p, h2, h3) { margin: 0; }
+.ov3-page-header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.ov3-date { margin-bottom: 4px !important; color: #6e6e73; font-size: 13px; }
+.ov3-date::first-letter { text-transform: uppercase; }
+.ov3-header-controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.ov3-periods { display: flex; padding: 2px; border-radius: 9px; background: #e3e3e8; }
+.ov3-periods button { min-height: 36px; border: 0; border-radius: 7px; padding: 6px 14px; color: #3a3a3c; background: transparent; font: 500 13px/1.35 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; cursor: pointer; }
+.ov3-periods button[aria-pressed="true"] { background: #fff; color: #1d1d1f; box-shadow: 0 1px 3px #0000001f; }
+.ov3-header-controls .ov3-refresh { min-height: 36px; font-size: 13px; }
+.ov3-snapshot-status { margin-top: -14px; margin-bottom: -10px; display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; font-size: 12px; color: #6e6e73; }
+.ov3-source-error { color: #b42318; overflow-wrap: anywhere; }
+.ov3-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.ov3-stat { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 160px; padding: 20px; border-radius: 18px; background: #fff; }
+.ov3-stat-label { display: block; color: #6e6e73; font-size: 13px; line-height: 1.4; }
+.ov3-stat-period { white-space: nowrap; }
+.ov3-stat-number { display: block; color: #1d1d1f; font: 700 30px/1.2 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; letter-spacing: -.02em; }
+.ov3-stat-number.is-denials { color: #c93400; }
+.ov3-stat-number.is-empty { color: #8e8e93; font-size: 20px; font-weight: 500; letter-spacing: 0; }
+.ov3-stat-total { color: #aeaeb2; }
+.ov3-stat-context { display: block; color: #6e6e73; font-size: 11px; line-height: 1.35; }
+.ov3-chart { display: block; width: 100%; height: 44px; margin-top: auto; overflow: visible; }
+.ov3-chart-line { fill: none; stroke: #0071e3; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.ov3-chart-fill { fill: #0071e3; opacity: .08; }
+.ov3-chart.is-denials rect { fill: #c93400; }
+.ov3-chart-empty { display: flex; align-items: flex-end; min-height: 44px; margin-top: auto; font-size: 11px; color: #8e8e93; }
+.ov3-fleet-stat { flex-direction: row; align-items: center; gap: 14px; }
+.ov3-fleet-ring { flex: 0 0 66px; width: 66px; height: 66px; }
+.ov3-fleet-stat > div { min-width: 0; }
+.ov3-fleet-stat .ov3-stat-number { margin: 4px 0; }
+.ov3-connections-stat { gap: 12px; }
+.ov3-level-bar { display: flex; flex: 0 0 10px; gap: 2px; min-height: 10px; overflow: hidden; border-radius: 5px; background: #f0f0f2; }
+.ov3-level-bar > span { display: block; min-width: 2px; }
+.ov3-level-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; color: #3a3a3c; font-size: 11px; }
+.ov3-level-legend > span { display: inline-flex; align-items: center; gap: 4px; }
+.ov3-level-legend i { width: 6px; height: 6px; border-radius: 50%; }
+.ov3-level-legend strong { font-weight: 600; }
+.ov3-card { min-width: 0; border: 0; border-radius: 18px; padding: 20px 22px; background: #fff; }
+.ov3-page .ov3-card h2 { font: 600 17px/1.4 -apple-system, "SF Pro Text", Inter, system-ui, sans-serif; letter-spacing: 0; color: #1d1d1f; }
+.ov3-attention { padding: 8px 0; }
+.ov3-page .ov3-attention > h2 { padding: 14px 22px 6px; }
+.ov3-decision-row { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; padding: 14px 22px; border-top: 1px solid #f0f0f2; }
+.ov3-decision-dot { flex: 0 0 10px; width: 10px; height: 10px; border-radius: 50%; }
+.ov3-decision-dot.is-denial { background: #c93400; }
+.ov3-decision-dot.is-pending { background: #ff9f0a; }
+.ov3-decision-dot.is-unknown { background: #aeaeb2; }
+.ov3-decision-copy { display: flex; flex: 1 1 300px; flex-direction: column; gap: 2px; min-width: 0; }
+.ov3-decision-copy > strong { font-size: 15px; font-weight: 600; }
+.ov3-decision-copy > span { color: #6e6e73; font-size: 13px; overflow-wrap: anywhere; }
+.ov3-decision-copy > .ov3-denial-reason { font-size: 12px; }
+.ov3-decision-copy > .ov3-access-notice { color: #248a3d; font-weight: 600; }
+.ov3-decision-copy > .ov3-access-error { color: #b42318; }
+.ov3-decision-row > .v2-button { min-height: 36px; padding: 8px 16px; border-radius: 18px; white-space: nowrap; font-size: 13px; }
+.ov3-detail-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+.ov3-section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.ov3-section-heading > span { color: #6e6e73; font-size: 11px; }
+.ov3-machine-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.ov3-machine-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border-radius: 14px; background: #f5f5f7; color: #1d1d1f; text-decoration: none; }
+.ov3-machine-card:hover { background: #edf2f9; color: #1d1d1f; }
+.ov3-machine-card.is-offline { background: #fafafa; }
+.ov3-machine-title { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ov3-machine-title strong { min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.ov3-machine-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: #aeaeb2; }
+.ov3-machine-dot.is-online { background: #34c759; }
+.ov3-cpu-track { height: 6px; overflow: hidden; border-radius: 3px; background: #e8e8ed; }
+.ov3-cpu-track > span { display: block; height: 6px; border-radius: 3px; }
+.ov3-machine-meta { font-size: 11px; line-height: 1.5; color: #6e6e73; }
+.ov3-running-list { display: flex; flex-direction: column; gap: 6px; }
+.ov3-running-row { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 0; }
+.ov3-running-link { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: #1d1d1f; text-decoration: none; }
+.ov3-running-link:hover { color: #0071e3; }
+.ov3-running-mark { width: 30px; height: 30px; flex: 0 0 30px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 9px; background: #5e5ce6; color: #fff; font-size: 13px; font-weight: 700; }
+button.ov3-running-mark { cursor: pointer; }
+.ov3-running-mark[aria-pressed="true"] { box-shadow: 0 0 0 3px #d8d6ff; }
+.ov3-running-filter { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; padding: 0 10px; border-radius: 10px; background: #f5f5f7; font-size: 12px; }
+.ov3-running-filter > span { min-width: 0; overflow-wrap: anywhere; }
+.ov3-running-filter .v2-text-button { flex: 0 0 auto; font-size: 12px; }
+.ov3-running-copy { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 1px; }
+.ov3-running-copy code { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; padding: 0; background: transparent; color: inherit; font: 500 13px/1.4 ui-monospace, "SFMono-Regular", Menlo, monospace; }
+.ov3-running-copy > span { color: #6e6e73; font-size: 11px; overflow-wrap: anywhere; }
+.ov3-running-time { flex: 0 0 auto; max-width: 70px; color: #6e6e73; font-size: 11px; text-align: right; font-variant-numeric: tabular-nums; }
+.ov3-empty { padding-block: 14px; color: #6e6e73; font-size: 13px; }
+@media (max-width: 1200px) {
+  .ov3-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov3-fleet-ring { flex-basis: 76px; width: 76px; height: 76px; }
+  .ov3-stat { min-height: 150px; }
+  .ov3-detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .ov3-page-header { align-items: flex-start; }
+  .ov3-header-controls { width: 100%; justify-content: space-between; gap: 10px; }
+  .ov3-summary { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .ov3-stat { min-height: 140px; }
+  .ov3-fleet-stat { min-height: 120px; }
+  .ov3-card { padding: 18px 16px; }
+  .ov3-attention { padding: 8px 0; }
+  .ov3-page .ov3-attention > h2 { padding: 12px 16px 8px; }
+  .ov3-decision-row { padding: 14px 16px; gap: 8px 12px; }
+  .ov3-decision-copy { flex-basis: calc(100% - 22px); }
+  .ov3-decision-row > .v2-button { margin-left: 22px; }
+  .ov3-machine-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ov3-machine-card { padding: 10px; }
+  .ov3-machine-meta { font-size: 10px; }
+  .ov3-running-copy > span { font-size: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .ov3-page * { scroll-behavior: auto; } }

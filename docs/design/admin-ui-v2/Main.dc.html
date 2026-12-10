@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GPT Admin — Обзор</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap&amp;subset=cyrillic" rel="stylesheet">
+<style>
+body{margin:0;background:#F5F5F7}
+a{color:#0066CC;text-decoration:none}a:hover{color:#004C99}
+.nav a{color:#3A3A3C}.nav a:hover{background:#E3E3E8;color:#1D1D1F}
+</style>
+</helmet>
+<div style="min-height: 960px; display: flex; flex-wrap: wrap; font-family: Inter, -apple-system, system-ui, sans-serif; color: #1D1D1F; background: #F5F5F7">
+
+<nav class="nav" aria-label="Разделы" style="flex: 1 1 220px; max-width: 248px; box-sizing: border-box; padding: 28px 14px; display: flex; flex-direction: column; gap: 2px; background: #ECECF0">
+<div style="display: flex; align-items: center; gap: 10px; padding: 0 10px 22px"><div style="width: 30px; height: 30px; border-radius: 9px; background: #1D1D1F; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px">G</div><span style="font-weight: 600; font-size: 16px">GPT Admin</span></div>
+<a href="Main.dc.html" aria-current="page" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px; font-weight: 600; background: #FFFFFF; color: #1D1D1F; box-shadow: 0 1px 2px rgba(0,0,0,0.06)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0071E3" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"></rect><rect x="14" y="3" width="7" height="7" rx="2"></rect><rect x="3" y="14" width="7" height="7" rx="2"></rect><rect x="14" y="14" width="7" height="7" rx="2"></rect></svg>Обзор</a>
+<a href="Connections.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path></svg>Подключения<span style="margin-left: auto; background: #FF9F0A; color: #1D1D1F; font-size: 11px; font-weight: 700; border-radius: 9px; padding: 2px 7px">1</span></a>
+<a href="Profile.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"></path></svg>Профили</a>
+<a href="Host.dc.html" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path></svg>Машины и MCP</a>
+<a href="#log" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>Журнал</a>
+<div style="flex-grow: 1; min-height: 24px"></div>
+<a href="#settings" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; font-size: 14px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"></path></svg>Настройки</a>
+</nav>
+
+<main style="flex: 999 1 560px; min-width: 0; box-sizing: border-box; padding: 36px 44px 48px; display: flex; flex-direction: column; gap: 24px; max-width: 1200px">
+<header style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap">
+<div><p style="margin: 0 0 4px; font-size: 13px; color: #6E6E73">Среда, 9 декабря</p><h1 style="margin: 0; font-size: 34px; font-weight: 700; letter-spacing: -0.02em">Обзор</h1></div>
+<div role="group" aria-label="Период" style="display: flex; background: #E3E3E8; border-radius: 9px; padding: 2px">
+<sc-for list="{{ periods }}" as="p" hint-placeholder-count="3"><button type="button" onClick="{{ p.pick }}" style="{{ p.style }}">{{ p.label }}</button></sc-for>
+</div>
+</header>
+
+<section aria-label="Главное" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px">
+<div style="background: #fff; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 13px; color: #6E6E73">Вызовы</span><span style="font-size: 30px; font-weight: 700; letter-spacing: -0.02em">{{ calls }}</span>
+<svg viewBox="0 0 200 44" width="100%" height="44" role="img" aria-label="Вызовы по часам, рост к вечеру"><path d="M0 34 L17 30 L34 32 L51 26 L68 28 L85 20 L102 22 L119 14 L136 18 L153 10 L170 12 L187 6 L200 8" fill="none" stroke="#0071E3" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path><path d="M0 34 L17 30 L34 32 L51 26 L68 28 L85 20 L102 22 L119 14 L136 18 L153 10 L170 12 L187 6 L200 8 L200 44 L0 44Z" fill="#0071E3" opacity="0.08"></path></svg>
+</div>
+<div style="background: #fff; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 6px">
+<span style="font-size: 13px; color: #6E6E73">Отказы в доступе</span><span style="font-size: 30px; font-weight: 700; letter-spacing: -0.02em; color: #C93400">{{ denials }}</span>
+<svg viewBox="0 0 200 44" width="100%" height="44" role="img" aria-label="Отказы по часам, всплеск последний час"><g fill="#FFD8C2"><rect x="0" y="38" width="12" height="6" rx="2"></rect><rect x="17" y="40" width="12" height="4" rx="2"></rect><rect x="34" y="38" width="12" height="6" rx="2"></rect><rect x="51" y="41" width="12" height="3" rx="2"></rect><rect x="68" y="36" width="12" height="8" rx="2"></rect><rect x="85" y="40" width="12" height="4" rx="2"></rect><rect x="102" y="38" width="12" height="6" rx="2"></rect><rect x="119" y="41" width="12" height="3" rx="2"></rect><rect x="136" y="34" width="12" height="10" rx="2"></rect><rect x="153" y="30" width="12" height="14" rx="2"></rect></g><rect x="170" y="8" width="12" height="36" rx="2" fill="#C93400"></rect><rect x="187" y="14" width="12" height="30" rx="2" fill="#C93400"></rect></svg>
+</div>
+<div style="background: #fff; border-radius: 18px; padding: 20px; display: flex; align-items: center; gap: 18px">
+<svg width="76" height="76" viewBox="0 0 36 36" role="img" aria-label="6 из 7 машин в сети"><circle cx="18" cy="18" r="15.9" fill="none" stroke="#E8E8ED" stroke-width="3.6"></circle><circle cx="18" cy="18" r="15.9" fill="none" stroke="#34C759" stroke-width="3.6" stroke-dasharray="85.7 100" stroke-linecap="round" transform="rotate(-90 18 18)"></circle></svg>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #6E6E73">Машины в сети</span><span style="font-size: 30px; font-weight: 700">6<span style="color: #AEAEB2"> / 7</span></span></div>
+</div>
+<div style="background: #fff; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 10px">
+<span style="font-size: 13px; color: #6E6E73">Подключения по уровню</span>
+<div aria-hidden="true" style="display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 2px"><div style="flex: 2; background: #1D1D1F"></div><div style="flex: 4; background: #0071E3"></div><div style="flex: 2; background: #8EC5FF"></div><div style="flex: 1; background: #FF9F0A"></div></div>
+<div style="display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: #3A3A3C"><span>● Владелец 2</span><span style="color: #0060C0">● Работник 4</span><span>● Чтение 2</span><span style="color: #A35200">● Свой 1</span></div>
+</div>
+</section>
+
+<section aria-labelledby="att" style="background: #fff; border-radius: 18px; padding: 8px 0">
+<h2 id="att" style="margin: 0; padding: 14px 22px 6px; font-size: 17px; font-weight: 600">Нужно ваше решение</h2>
+<sc-for list="{{ alerts }}" as="a" hint-placeholder-count="3">
+<div style="display: flex; align-items: center; gap: 16px; padding: 14px 22px; border-top: 1px solid #F0F0F2; flex-wrap: wrap">
+<div aria-hidden="true" style="{{ a.dot }}"></div>
+<div style="flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 2px"><strong style="font-size: 15px; font-weight: 600">{{ a.title }}</strong><span style="font-size: 13px; color: #6E6E73">{{ a.sub }}</span></div>
+<sc-if value="{{ a.done }}" hint-placeholder-val="{{ false }}"><span style="font-size: 14px; color: #248A3D; font-weight: 600">Готово ✓</span></sc-if>
+<sc-if value="{{ a.open }}" hint-placeholder-val="{{ true }}"><button type="button" onClick="{{ a.act }}" style="min-height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: #0071E3; color: #fff; font: 600 14px Inter, sans-serif; cursor: pointer">{{ a.cta }}</button></sc-if>
+</div>
+</sc-for>
+</section>
+
+<div style="display: flex; flex-wrap: wrap; gap: 16px">
+<section id="hosts" aria-labelledby="hh" style="flex: 3 1 420px; min-width: 0; background: #fff; border-radius: 18px; padding: 20px 22px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 id="hh" style="margin: 0 0 14px; font-size: 17px; font-weight: 600">Машины</h2><span style="font-size: 12px; color: #6E6E73">загрузка CPU · число MCP</span></div>
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px">
+<sc-for list="{{ hosts }}" as="h" hint-placeholder-count="7">
+<div style="{{ h.box }}">
+<div style="display: flex; align-items: center; gap: 7px"><span aria-hidden="true" style="{{ h.dot }}"></span><strong style="font-size: 14px; font-weight: 600">{{ h.name }}</strong></div>
+<div aria-hidden="true" style="height: 6px; background: #E8E8ED; border-radius: 3px; overflow: hidden"><div style="{{ h.bar }}"></div></div>
+<span style="font-size: 12px; color: #6E6E73">{{ h.meta }}</span>
+</div>
+</sc-for>
+</div>
+</section>
+<section aria-labelledby="who" style="flex: 2 1 340px; min-width: 0; background: #fff; border-radius: 18px; padding: 20px 22px">
+<div style="display: flex; justify-content: space-between; align-items: baseline"><h2 id="who" style="margin: 0 0 12px; font-size: 17px; font-weight: 600">Сейчас выполняется</h2><span style="font-size: 12px; color: #248A3D">● live</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<sc-for list="{{ live }}" as="w" hint-placeholder-count="5">
+<div style="display: flex; align-items: center; gap: 10px; padding: 8px 0">
+<span aria-hidden="true" style="{{ w.badge }}">{{ w.ini }}</span>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px"><code style="font: 500 13px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ w.cmd }}</code><span style="font-size: 12px; color: #6E6E73">{{ w.who }} → {{ w.host }}</span></div>
+<span style="font-size: 12px; color: #6E6E73; font-variant-numeric: tabular-nums">{{ w.t }}</span>
+</div>
+</sc-for>
+</div>
+</section>
+</div>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":960}}'>
+class Component extends DCLogic {
+  constructor(p) { super(p); this.state = { period: '24h', done: {} }; }
+  renderVals() {
+    const s = this.state;
+    const per = [['1h','Час'],['24h','Сутки'],['7d','Неделя']];
+    const periods = per.map(([id, label]) => ({ label, pick: () => this.setState({ period: id }),
+      style: 'border:0;border-radius:7px;padding:6px 14px;font:500 13px Inter,sans-serif;cursor:pointer;min-height:32px;' + (s.period === id ? 'background:#fff;color:#1D1D1F;box-shadow:0 1px 3px rgba(0,0,0,.12)' : 'background:transparent;color:#3A3A3C') }));
+    const k = { '1h': ['1 204', '14'], '24h': ['18 930', '31'], '7d': ['121 455', '87'] }[s.period];
+    const A = [
+      { id: 'cg', c: '#C93400', title: 'ChatGPT упирается в доступ', sub: '12 отказов за час: нет машины mac-intel и папки bezbrowser-deploy', cta: 'Дать уровень «Владелец»' },
+      { id: 'pd', c: '#FF9F0A', title: 'Новый MCP ждёт одобрения', sub: 'bezbrowser 0.4.1 на mac-m1', cta: 'Одобрить' },
+      { id: 'jk', c: '#AEAEB2', title: '25 профилей не использовались 30 дней', sub: 'probe-, verify-, qa- — остатки тестов', cta: 'Убрать' }
+    ];
+    const alerts = A.map((a) => ({ ...a, done: !!s.done[a.id], open: !s.done[a.id],
+      dot: 'width:10px;height:10px;border-radius:5px;flex:none;background:' + a.c,
+      act: () => this.setState({ done: { ...s.done, [a.id]: true } }) }));
+    const H = [['node-100',82,14,1],['node-44',23,6,1],['node-88',41,9,1],['mac-m1',35,11,1],['mac-mini',12,4,1],['omnipotent',18,5,1],['mac-intel',0,3,0]];
+    const hosts = H.map(([name, cpu, mcp, on]) => ({ name,
+      meta: on ? cpu + '% · ' + mcp + ' MCP' : 'не в сети · был 2 ч назад',
+      box: 'border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;background:' + (on ? '#F5F5F7' : '#FAFAFA') + ';opacity:' + (on ? 1 : 0.6),
+      dot: 'width:8px;height:8px;border-radius:4px;background:' + (on ? '#34C759' : '#AEAEB2'),
+      bar: 'height:6px;border-radius:3px;width:' + cpu + '%;background:' + (cpu > 75 ? '#FF9F0A' : '#0071E3') }));
+    const C = { ChatGPT: '#10A37F', herder: '#5E5CE6', 'Claude Code': '#D97757', OpenCode: '#1D1D1F' };
+    const L = [['ChatGPT','browser_open','mac-m1','0:04'],['herder','session_resume','node-100','1:12'],['Claude Code','shell: go test ./...','node-44','2:47'],['OpenCode','file_write','node-100','0:09'],['ChatGPT','fleet_transfer','node-88','0:31']];
+    const live = L.map(([who, cmd, host, t]) => ({ who, cmd, host, t, ini: who[0],
+      badge: 'width:30px;height:30px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:13px;background:' + C[who] }));
+    return { periods, calls: k[0], denials: k[1], alerts, hosts, live };
+  }
+}
+</script>
+</body>
+</html>

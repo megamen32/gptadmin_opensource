@@ -9,7 +9,7 @@ afterEach(() => {
   window.history.replaceState(null, "", "#instructions");
 });
 
-it("keeps timeline, request logs, console, tasks and audit under one Activity navigation", async () => {
+it("keeps timeline, request logs, console, tasks and audit under the Journal navigation", async () => {
   window.history.replaceState(null, "", "#activity");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
@@ -21,7 +21,9 @@ it("keeps timeline, request logs, console, tasks and audit under one Activity na
   const user = userEvent.setup();
   render(<App />);
   expect(await screen.findByText("Таймлайн операций")).toBeInTheDocument();
-  for (const [name, target] of [["Запросы", "#requests"], ["Консоль", "#console"], ["Задачи", "#jobs"], ["Журнал", "#audit"]]) {
+  expect(screen.getByRole("link", { name: /^Журнал$/ })).toHaveAttribute("href", "#activity");
+  expect(screen.getByRole("link", { name: /^Журнал$/ })).toHaveAttribute("aria-current", "page");
+  for (const [name, target] of [["Запросы", "#requests"], ["Консоль", "#console"], ["Задачи", "#jobs"], ["Аудит", "#audit"], ["Ручной запуск", "#tools"], ["Изменения доступа", "#operations"], ["Технические данные", "#raw"]]) {
     expect(screen.getByRole("link", { name })).toHaveAttribute("href", target);
   }
   await user.click(screen.getByRole("link", { name: "Запросы" }));
