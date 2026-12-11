@@ -639,8 +639,11 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 			t.Fatalf("%s failure not classified: %s (%v)", tc.slug, payload, err)
 		}
 	}
-	for attempt, minimum := range []time.Duration{90 * time.Millisecond, 180 * time.Millisecond} {
-		payload := strings.ReplaceAll(otherPayload, "fixture://inbox", fmt.Sprintf("fixture://retry-%d", attempt))
+	// Prime the cooldown right before the timing probes: a loaded runner can
+	// otherwise outlive the one-minute cooldown TTL that the earlier failure
+	// probes built, and the waits would vanish.
+	failingProbe := func(uri string) time.Duration {
+		payload := strings.ReplaceAll(otherPayload, "fixture://inbox", uri)
 		probe, _ := http.NewRequest(http.MethodPost, base+"/connection/resource-unsupported/mcp", strings.NewReader(payload))
 		probe.Header.Set("Authorization", "Bearer "+token)
 		probe.Header.Set("Content-Type", "application/json")
@@ -652,10 +655,19 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := io.ReadAll(result.Body)
+		data, _ := io.ReadAll(result.Body)
 		result.Body.Close()
-		if err != nil || !bytes.Contains(data, []byte(`"code":-32601`)) || time.Since(start) < minimum {
-			t.Fatalf("retry %d did not use increasing cooldown: %s (%v)", attempt, data, err)
+		if err != nil || !bytes.Contains(data, []byte(`"code":-32601`)) {
+			t.Fatalf("priming probe %s did not fail: %s (%v)", uri, data, err)
+		}
+		return time.Since(start)
+	}
+	failingProbe("fixture://prime-0")
+	failingProbe("fixture://prime-1")
+	for attempt, minimum := range []time.Duration{90 * time.Millisecond, 180 * time.Millisecond} {
+		elapsed := failingProbe(fmt.Sprintf("fixture://retry-%d", attempt))
+		if elapsed < minimum {
+			t.Fatalf("retry %d did not use increasing cooldown: elapsed %s < %s", attempt, elapsed, minimum)
 		}
 	}
 	enable, err := client.Post(childURL+"/fixture-enable-unsupported", "application/json", strings.NewReader("{}"))

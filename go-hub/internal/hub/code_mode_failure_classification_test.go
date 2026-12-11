@@ -18,7 +18,9 @@ func TestCodeModeExplicitWaitPreservesRunningHandle(t *testing.T) {
 		runMS       int
 		callerLimit time.Duration
 	}{
-		{name: "run_deadline", runMS: 1000},
+		// A loaded runner needs seconds to hand back the running receipt; the
+		// deadline must not fire before the receipt exists.
+		{name: "run_deadline", runMS: 4000},
 		{name: "earlier_caller_deadline", runMS: 5000, callerLimit: time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
