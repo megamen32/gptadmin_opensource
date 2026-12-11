@@ -48,6 +48,14 @@ func (o *Origins) Set(urls []string) bool {
 	return true
 }
 
+// Clear withdraws all origins after an explicit authenticated contract update.
+// Set still ignores empty/invalid advertisements from older HTTP header callers.
+func (o *Origins) Clear() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.urls, o.index = nil, 0
+}
+
 func (o *Origins) Current() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()

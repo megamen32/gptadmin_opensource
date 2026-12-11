@@ -1,5 +1,6 @@
 """Two real GPTAdmin Nodes behind disposable TLS nginx and a signed roster.
 Run in a fresh network namespace: sudo unshare -n python3 ordered_mesh.py NODE MESH_BIN_DIR
+Add --member-recovery for meshd, native enrollment and same-generation reader recovery.
 """
 from contextlib import ExitStack, contextmanager
 import ctypes
@@ -43,7 +44,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh):
+def main(root, stack, binary, mesh, member_recovery=False):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     run("ip", "link", "set", "lo", "up")
     run("ip","link","add","lan","type","bridge")
@@ -73,7 +74,8 @@ def main(root, stack, binary, mesh):
             try: yield
             finally:
                 if setns(original.fileno(),0)!=0: raise OSError(ctypes.get_errno(),"leave node netns")
-    common = dict(PATH=os.environ["PATH"], NO_PROXY="*", GOMAXPROCS="1")
+    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",root/"nginx.key","-out",root/"nginx.crt")
+    common = dict(PATH=os.environ["PATH"], NO_PROXY="*", GOMAXPROCS="1", SSL_CERT_FILE=str(root/"nginx.crt"))
     token = secrets.token_hex(24)
     ca = root / "ca"
     run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=T11","-keyout",str(ca)+".key","-out",str(ca))
@@ -109,10 +111,22 @@ def main(root, stack, binary, mesh):
         env=dict(common, HOME=str(d))
         cfg=dict(key_path=str(d/"node.key"),domain_pubkey=domain,roster_file=str(root/"signed"),roster_cache=str(d/"cache"),status_file=str(d/"status"),use_n0_public_relays=False,bind_addr=node["addrs_hint"][0])
         (d/"mesh.json").write_text(json.dumps(cfg))
-        meshd = launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
+        if member_recovery:
+            daemon = dict(cfg, socket_path=str(d/"core.sock"), load_interval_secs=2)
+            (d/"meshd.toml").write_text("\n".join(f"{key} = {json.dumps(value)}" for key, value in daemon.items())
+                                         + f'\n[services]\ngptadmin-control = "{d}/control.sock"\n')
+            meshd = launch([mesh/"meshd","--config",d/"meshd.toml"],d,env)
+        else:
+            meshd = launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
         cfg=dict(node_id=node["node_id"],peers=peers,status_file=str(d/"status"),tls_key_file=str(d/"tls.key"),tls_cert_file=str(d/"tls.crt"),tls_ca_file=str(ca))
+        if member_recovery:
+            cfg.update(mesh_socket=str(d/"core.sock"), service_socket=str(d/"control.sock"))
         (d/"ordered.json").write_text(json.dumps(cfg))
         env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        if member_recovery:
+            env.update(GPTADMIN_NODE_PUBLIC_URL=f"https://localhost:{4444+i}",
+                       GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
+                       GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
         processes.append((meshd, launch([binary],d,env)))
@@ -145,11 +159,14 @@ def main(root, stack, binary, mesh):
         return data["response"]
     def ids(i):
         return [x["id"] for x in call(i,dict(action="list"))["exposures"]]
-    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",root/"nginx.key","-out",root/"nginx.crt")
     config = root/"nginx.conf"
     config.write_text(f'''pid {root}/nginx.pid;
 events {{ worker_connections 64; }}
 http {{
+  map $http_upgrade $connection_upgrade {{ default upgrade; '' close; }}
+  proxy_http_version 1.1;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_upgrade;
   log_format qa '$upstream_addr $upstream_status';
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
@@ -157,34 +174,76 @@ http {{
   server {{ listen 127.0.0.1:4443 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     location / {{ proxy_pass http://nodes; }}
   }}
-  server {{ listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+  server {{ listen 127.0.0.1:4444 ssl; listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     location / {{ proxy_pass http://192.0.2.2:4300; }}
+  }}
+  server {{ listen 127.0.0.1:4445 ssl; listen 192.0.2.1:4445 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    location / {{ proxy_pass http://192.0.2.3:4301; }}
   }}
 }}''')
     nginx=sp.Popen(["nginx","-c",str(config),"-g","daemon off;"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     stack.callback(stop,nginx)
-    sync_script=Path(__file__).resolve().parents[3]/"scripts/gptadmin_auth_sync.py"
-    sync_env=dict(common, GPTADMIN_AUTH_SYNC_WRITER_TOKEN=token, CTL_TOKEN=token, SSL_CERT_FILE=str(root/"nginx.crt"))
-    options=["--writer-url","https://localhost:4444","--writer-connect-to","192.0.2.1","--reader-url","http://127.0.0.1:4301","--source-id",source,"--status-file",str(root/"sync-status"),"--interval","1","--max-age","30","--timeout","5","--allow-loopback-http"]
-    def sync():
-        result=sp.run(namespaces[1][0]+[sys.executable,str(sync_script),"once"]+options,env=sync_env,capture_output=True,text=True)
-        if result.returncode:
-            raise AssertionError("native sync failed: "+result.stdout+result.stderr)
-        return True
-    wait("native snapshot sync",sync)
-    state=json.loads((root/"sync-status").read_text())
-    assert state["writer_id"] == source and state["generation"] > 0 and state["last_success"]
-    print("Native authenticated sync acknowledged and read back",flush=True)
+    def auth_state(i):
+        return json.loads((root/nodes[i]["name"]/"auth-continuity"/"state.json").read_text())
+    if member_recovery:
+        # Owner enrollment through the shipped management helper and real TLS.
+        # The reader must maintain itself; no snapshot exporter or cron is used.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]/"scripts"))
+        from gptadmin_node_manage import http_json, perform_join
+        from live_canary_native import exact_stdout
+        os.environ["SSL_CERT_FILE"] = str(root/"nginx.crt")
+        wait("enrollment ingress", lambda: http_json("GET", "https://localhost:4444/healthz", timeout=2)[0] == 200)
+        stop(processes[1][1])
+        status, grant = http_json("POST", "https://localhost:4444/admin/api/nodes/grant",
+                                 token=token, body=dict(name="shell:b", ttl_minutes=5))
+        assert status == 200, ("owner grant", status)
+        joined = perform_join("https://localhost:4444", grant["grant"],
+                              root/"b"/"node-identity.json", "b",
+                              ["https://localhost:4445"], "192.0.2.1", None)
+        assert joined["writer_id"] == source
+        i = 1
+        processes[1] = (processes[1][0], launch([binary], root/"b", configs[1]))
+        def reader_ready():
+            state = auth_state(1)
+            return state["writer_id"] == source and state["read_only"] and not state["pending"] and state["generation"] > 0
+        wait("enrolled ordered reader maintains its own snapshot", reader_ready)
+        generation_before = auth_state(0)["generation"]
+        assert auth_state(1)["generation"] == generation_before
+        print("Native enrollment: authenticated heartbeat bootstrapped the ordered reader", flush=True)
+    else:
+        sync_script=Path(__file__).resolve().parents[3]/"scripts/gptadmin_auth_sync.py"
+        sync_env=dict(common, GPTADMIN_AUTH_SYNC_WRITER_TOKEN=token, CTL_TOKEN=token, SSL_CERT_FILE=str(root/"nginx.crt"))
+        options=["--writer-url","https://localhost:4444","--writer-connect-to","192.0.2.1","--reader-url","http://127.0.0.1:4301","--source-id",source,"--status-file",str(root/"sync-status"),"--interval","1","--max-age","30","--timeout","5","--allow-loopback-http"]
+        def sync():
+            result=sp.run(namespaces[1][0]+[sys.executable,str(sync_script),"once"]+options,env=sync_env,capture_output=True,text=True)
+            if result.returncode:
+                raise AssertionError("native sync failed: "+result.stdout+result.stderr)
+            return True
+        wait("native snapshot sync",sync)
+        state=json.loads((root/"sync-status").read_text())
+        assert state["writer_id"] == source and state["generation"] > 0 and state["last_success"]
+        print("Native authenticated sync acknowledged and read back",flush=True)
     context=ssl.create_default_context(cafile=str(root/"nginx.crt"))
-    def ingress(args):
-        req=Request("https://localhost:4443/mcp-relay/call",json.dumps(dict(target="hub",tool="expose_service",arguments=args)).encode(),headers={"Authorization":"Bearer "+admins[0],"Content-Type":"application/json"})
+    def ingress(args, target="hub", tool="expose_service"):
+        req=Request("https://localhost:4443/mcp-relay/call",json.dumps(dict(target=target,tool=tool,arguments=args)).encode(),headers={"Authorization":"Bearer "+admins[0],"Content-Type":"application/json"})
         try:
             with urlopen(req,context=context,timeout=10) as response:
                 data=json.load(response)
         except HTTPError as e:
-            raise AssertionError(f"nginx HTTP {e.code}: {(root/'error.log').read_text()}") from e
-        assert data["status"] == "completed", data.get("error")
-        return data["response"]
+            body = e.read()
+            if target != "hub" and e.code == 503:
+                try:
+                    receipt = json.loads(body)
+                except ValueError:
+                    receipt = {}
+                # Retry only an explicit pre-execution rejection, never an unknown delivery.
+                if receipt.get("executed") is False and receipt.get("retryable") is True:
+                    raise URLError("executor has not accepted the request") from e
+            raise AssertionError(f"nginx HTTP {e.code}: {body[:2000]!r}; {(root/'error.log').read_text()}") from e
+        if target == "hub":
+            assert data["status"] == "completed", data.get("error")
+            return data["response"]
+        return data
     def initialize():
         body=dict(jsonrpc="2.0",id=1,method="initialize",params=dict(protocolVersion="2025-03-26",capabilities={},clientInfo=dict(name="isolated-qa",version="1")))
         req=Request("https://localhost:4443/mcp",json.dumps(body).encode(),headers={"Authorization":"Bearer "+admins[0],"Content-Type":"application/json","Accept":"application/json, text/event-stream"})
@@ -197,23 +256,52 @@ http {{
     assert "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1]
     wait("route replicated",lambda:route in ids(1))
     print("nginx primary: created one route",flush=True)
+    def execute_member(phase):
+        marker = "ordered-member-" + phase
+        def completed():
+            result = ingress(dict(argv=["/usr/bin/printf", marker], timeout=5, run_as_user="root"),
+                             target="shell:b", tool="shell_exec")
+            assert exact_stdout(result) == marker, (phase, result)
+            return True
+        wait("member shell operation: " + phase, completed)
+        print("Native member shell operation: " + phase, flush=True)
+    if member_recovery:
+        execute_member("before-outage")
     for p in processes[0]: stop(p)
     wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
     assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
     initialize()
     assert "192.0.2.3:4301" in (root/"access.log").read_text().splitlines()[-1]
     print("nginx alternate: same consumer sees exactly one route",flush=True)
+    if member_recovery:
+        execute_member("during-outage")
+        wait("native coordinator authority promotion", lambda: not auth_state(1)["read_only"])
     i=0
     d=root/"a"
-    launch([mesh/"mesh-node","--config",d/"mesh.json"],d,dict(common, HOME=str(d)))
+    observer = [mesh/"meshd", "--config", d/"meshd.toml"] if member_recovery else [mesh/"mesh-node", "--config", d/"mesh.json"]
+    launch(observer,d,dict(common, HOME=str(d)))
     launch([binary],d,configs[0])
     wait("primary restored",lambda:owner(0)==nodes[0]["node_id"] and owner(1)==nodes[0]["node_id"])
     wait("restored ingress",lambda:[x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1 and "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1])
     initialize()
     print("nginx primary restored; route remains unique; both upstreams observed",flush=True)
+    if member_recovery:
+        wait("reader authority restored without restart or newer snapshot", reader_ready)
+        assert auth_state(1)["generation"] == generation_before == auth_state(0)["generation"]
+        execute_member("after-return")
+        request = Request("https://localhost:4445/mcp",
+                          json.dumps(dict(jsonrpc="2.0", id=2, method="initialize",
+                                          params=dict(protocolVersion="2025-03-26", capabilities={},
+                                                      clientInfo=dict(name="member-recovery", version="1")))).encode(),
+                          headers={"Authorization": "Bearer " + admins[0], "Content-Type": "application/json",
+                                   "Accept": "application/json, text/event-stream"})
+        with urlopen(request, context=context, timeout=10) as response:
+            assert "result" in json.load(response)
+        print("Same-generation reader recovery and original MCP caller verified", flush=True)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
-        main(Path(tmp),resources,Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve())
+        main(Path(tmp),resources,Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),
+             member_recovery="--member-recovery" in sys.argv[3:])

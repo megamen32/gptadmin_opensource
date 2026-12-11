@@ -383,7 +383,7 @@ func (s *Server) writeNodePeerFailure(w http.ResponseWriter, target, origin, end
 // startNodeConnLoop launches the member's outbound dial loop. Writers and
 // standalone nodes have nothing to dial.
 func (s *Server) startNodeConnLoop() {
-	if s.nodeIdentity == nil || (s.quorumNode == nil && s.membership != nil) {
+	if s.nodeIdentity == nil || (s.quorumNode == nil && s.ordered == nil && s.membership != nil) {
 		return
 	}
 	s.membershipDone.Add(1)

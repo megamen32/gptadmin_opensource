@@ -39,6 +39,11 @@ func (s *Server) quorumExecutorOrigins() []string {
 // Polling, heartbeat and WS use the same authority after an election.
 // The ordinary writer's physical IP pin applies only to its original route.
 func (s *Server) memberWriterRoute(ordinary *http.Client) (string, *http.Client) {
+	// An ordered coordinator serves authority locally. Keep both maintenance
+	// loops alive across role changes, but never sync it from its former writer.
+	if s.ordered != nil && s.effectiveAuthMode() == "writer" {
+		return "", nil
+	}
 	if s.quorumNode != nil {
 		if s.quorumNode.Status().Leader {
 			return "", nil

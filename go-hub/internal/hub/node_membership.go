@@ -1384,7 +1384,9 @@ func (s *Server) startMembershipLoops() {
 		s.membershipDone.Add(1)
 		go s.membershipWriterLoop()
 	}
-	if s.nodeIdentity != nil && (s.quorumNode != nil || s.membership == nil) {
+	// Ordered readers also hold a replicated membership store. Its presence
+	// must not suppress their own authenticated lease and snapshot maintenance.
+	if s.nodeIdentity != nil && (s.quorumNode != nil || s.ordered != nil || s.membership == nil) {
 		s.membershipDone.Add(1)
 		go s.membershipMemberLoop()
 	}
@@ -1402,7 +1404,7 @@ func (s *Server) stopMembershipLoops() {
 
 func (s *Server) membershipWriterLoop() {
 	defer s.membershipDone.Done()
-	if s.quorumNode == nil {
+	if s.quorumNode == nil && (s.ordered == nil || s.effectiveAuthMode() == "writer") {
 		s.membershipMu.Lock()
 		if s.membership != nil && s.membership.WriterID == "" {
 			s.membership.WriterID = s.authLocalID
@@ -1778,21 +1780,31 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 		log.Print("membership heartbeat rejected: control source differs from enrolled writer")
 		return
 	}
-	if heartbeatResponse.WriterURL != "" {
+	// An explicit null/empty quorum_hubs withdraws old central-queue routing.
+	// An older writer which omits the field retains the previous contract.
+	var advertised map[string]json.RawMessage
+	_ = json.Unmarshal(response, &advertised)
+	_, quorumHubsAdvertised := advertised["quorum_hubs"]
+	if heartbeatResponse.WriterURL != "" || quorumHubsAdvertised {
 		s.mu.Lock()
-		changed := heartbeatResponse.WriterURL != s.nodeIdentity.WriterURL || heartbeatResponse.WriterID != s.nodeIdentity.WriterID
-		if s.quorumNode == nil {
+		changed := heartbeatResponse.WriterURL != "" && (heartbeatResponse.WriterURL != s.nodeIdentity.WriterURL || heartbeatResponse.WriterID != s.nodeIdentity.WriterID)
+		if s.quorumNode == nil && quorumHubsAdvertised {
 			urls := hubroute.Parse(strings.Join(heartbeatResponse.QuorumHubs, ","))
 			if len(urls) > 0 && len(hubroute.Parse(heartbeatResponse.WriterURL)) == 1 {
 				urls = hubroute.Parse(heartbeatResponse.WriterURL + "," + strings.Join(urls, ","))
 			}
-			if len(urls) > 0 && !slices.Equal(s.nodeIdentity.QuorumHubs, urls) {
+			// Invalid nonempty advertisements must not erase a valid route.
+			if (len(heartbeatResponse.QuorumHubs) == 0 || len(urls) > 0) && !slices.Equal(s.nodeIdentity.QuorumHubs, urls) {
 				s.nodeIdentity.QuorumHubs = urls
-				s.memberQuorumHubs.Set(urls)
+				if len(urls) == 0 {
+					s.memberQuorumHubs.Clear()
+				} else {
+					s.memberQuorumHubs.Set(urls)
+				}
 				changed = true
 			}
 		}
-		if changed {
+		if heartbeatResponse.WriterURL != "" {
 			s.nodeIdentity.WriterURL = heartbeatResponse.WriterURL
 			s.nodeIdentity.WriterID = heartbeatResponse.WriterID
 		}
@@ -1885,6 +1897,9 @@ func (s *Server) membershipPullView(client *http.Client, writer string) {
 // control bundle. A rejected or oversized snapshot leaves the last accepted
 // generation serving, matching the stale-reader contract.
 func (s *Server) membershipApplyControlSnapshot(client *http.Client, writer string) {
+	if s.ordered != nil && s.effectiveAuthMode() == "writer" {
+		return
+	}
 	limit := s.cfg.AuthSnapshotBudget + nodeControlEnvelopeHeadroom
 	response, err := getNodeJSON(client, writer+"/admin/api/nodes/control-snapshot",
 		"Bearer "+s.memberNodeKey(), limit)
@@ -1945,6 +1960,12 @@ func (s *Server) membershipApplyControlSnapshot(client *http.Client, writer stri
 	}
 	s.authMu.Lock()
 	s.mu.Lock()
+	// A role can change while the authenticated snapshot is in flight.
+	if s.ordered != nil && s.effectiveAuthMode() == "writer" {
+		s.mu.Unlock()
+		s.authMu.Unlock()
+		return
+	}
 	if snapshot.Revision < s.authState.Generation || (snapshot.Revision == s.authState.Generation && s.authState.Generation != 0 && authSnapshotDigest(snapshot.Bundle) != s.authState.Digest) {
 		s.mu.Unlock()
 		s.authMu.Unlock()
@@ -1955,7 +1976,10 @@ func (s *Server) membershipApplyControlSnapshot(client *http.Client, writer stri
 	current, _ := json.Marshal(s.instructionSets)
 	incoming, _ := json.Marshal(sets)
 	s.instructionSetsMu.RUnlock()
-	if snapshot.Revision == s.authState.Generation && !s.authState.Pending && bytes.Equal(current, incoming) {
+	// Promotion changes local role/source without changing the generation.
+	// Only a fully applied reader snapshot is an idempotent no-op after return.
+	if snapshot.Revision == s.authState.Generation && !s.authState.Pending &&
+		s.authState.ReadOnly && s.authState.WriterID == snapshot.Bundle.WriterID && bytes.Equal(current, incoming) {
 		s.mu.Unlock()
 		s.authMu.Unlock()
 		return
