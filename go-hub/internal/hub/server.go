@@ -4050,7 +4050,11 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name, _ := url.PathUnescape(parts[0])
-	if origin := s.memberQuorumHubs.Current(); origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
+	origin := s.memberQuorumHubs.Current()
+	if origin == "" {
+		origin = s.memberPollOriginFallback()
+	}
+	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
 		(parts[1] == "result" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
 		return
 	}

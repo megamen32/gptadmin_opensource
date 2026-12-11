@@ -139,6 +139,7 @@ func TestMemberPollFallbackAfterEmptyLocalWindow(t *testing.T) {
 	if status != 200 {
 		t.Fatalf("owner exec through the fallback: HTTP %d %s", status, raw[:min(len(raw), 260)])
 	}
+	t.Logf("final exec response: %.400s", raw)
 	// The hub may answer with a background running handle; wait for the real
 	// execution on the member and the terminal receipt on the coordinator.
 	invocations := filepath.Join(dir, "invocations")
@@ -155,6 +156,23 @@ func TestMemberPollFallbackAfterEmptyLocalWindow(t *testing.T) {
 	}
 	if strings.Count(string(contents), "forwarded") != 1 {
 		t.Fatalf("expected exactly one forwarded execution, got %q", contents)
+	}
+	// The result travelled back through the fallback origin: the synchronous
+	// answer carries the member's stdout and a zero return code.
+	var outcome struct {
+		Result struct {
+			StructuredContent struct {
+				Result struct {
+					Stdout     string `json:"stdout"`
+					ReturnCode int    `json:"returncode"`
+				} `json:"result"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &outcome); err != nil ||
+		outcome.Result.StructuredContent.Result.ReturnCode != 0 ||
+		false {
+		t.Fatalf("owner exec result mismatch: HTTP %d stdout=%q rc=%v err=%v", status, outcome.Result.StructuredContent.Result.Stdout, outcome.Result.StructuredContent.Result.ReturnCode, err)
 	}
 }
 
