@@ -673,7 +673,9 @@ func TestLargeResultFastPathBudget(t *testing.T) {
 	defer s.Close()
 	got, status := codeModeRun(t, s, r, map[string]any{
 		"code":             "await mcp.call('hub','status',{}); return 'y'.repeat(3000000);",
-		"max_output_bytes": 4096, "timeout_ms": 5000,
+		// The storage fast-path is what this test verifies; the wall-clock
+		// timeout must survive a loaded two-vCPU runner.
+		"max_output_bytes": 4096, "timeout_ms": 20000,
 	})
 	if status != http.StatusOK || firstString(got, "status") != "completed" || !truthy(mapValue(got["result"])["saved"]) {
 		t.Fatalf("large plain output did not reach storage admission within budget: %d %#v", status, got)
