@@ -23,7 +23,7 @@ COPY --from=build /out/gptadmin-node /usr/local/bin/gptadmin-node
 COPY --from=build /out/gptadmin-shellmcp /usr/local/bin/gptadmin-shellmcp
 COPY scripts/gptadmin_node_manage.py /src/scripts/
 COPY --chmod=0755 scripts/gptadmin_reader_route.sh /src/scripts/
-COPY tests/e2e/node/member_outage_run.py /src/tests/e2e/node/
+COPY tests/e2e/node/member_outage_run.py tests/e2e/node/public_app_binding_run.py tests/e2e/node/topology_fixture.py /src/tests/e2e/node/
 COPY scripts/gptadmin_failover_watchdog.py scripts/gptadmin_frpc_processes.py scripts/gptadmin_failover_proxy.py scripts/gptadmin_failover_reclaim_push.py /usr/local/bin/
 COPY --from=build /out/fake-frpc /e2e/fake-frpc
 COPY tests/e2e/failover/ingress.py tests/e2e/failover/run.sh /e2e/

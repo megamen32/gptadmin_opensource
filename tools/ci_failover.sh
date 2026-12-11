@@ -5,7 +5,7 @@ suite="${1:?suite required}"
 source_sha="${GITHUB_SHA:?exact source SHA required}"
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid source SHA" >&2; exit 2; }
 case "$suite" in
-  legacy|member-outage) target=failover-e2e; scope=base ;;
+  legacy|member-outage|public-app-binding) target=failover-e2e; scope=base ;;
   quorum-outages|quorum-fencing|quorum-storage|quorum-dispatch-capacity) target=quorum-e2e; scope=quorum ;;
   *) echo "Unknown suite: $suite" >&2; exit 2 ;;
 esac
@@ -19,7 +19,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-# The six jobs import both image caches. Only these two jobs write, avoiding
+# The suite jobs import both image caches. Only these two jobs write, avoiding
 # racing exporters for the same scope and overlapping upload with real tests.
 if [[ "$suite" == member-outage || "$suite" == quorum-storage ]]; then
   if [[ -n "${ACTIONS_RUNTIME_TOKEN:-}" ]]; then
@@ -45,6 +45,12 @@ case "$suite" in
     docker run --rm --init "gptadmin-ci-failover:$source_sha" \
       python3 /src/tests/e2e/node/member_outage_run.py /usr/local/bin/gptadmin-node \
       --shell-binary /usr/local/bin/gptadmin-shellmcp
+    ;;
+  public-app-binding)
+    docker run --rm --init "gptadmin-ci-failover:$source_sha" \
+      python3 /src/tests/e2e/node/public_app_binding_run.py /usr/local/bin/gptadmin-node \
+      /usr/local/bin/gptadmin-shellmcp /usr/local/bin/gptadmin-node \
+      --work-root /tmp/public-app-binding
     ;;
   quorum-*)
     # Real process-crash/snapshot tests keep their files across all Node restarts.

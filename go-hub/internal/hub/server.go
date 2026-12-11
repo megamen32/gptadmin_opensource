@@ -416,6 +416,7 @@ type agentTombstone struct {
 func intPtr(v int) *int { return &v }
 
 var hubSettingRegistry = []hubSettingDefinition{
+	{Key: "public_app_bindings", Type: "object", Category: "mcp_registry", Title: "Public app bindings", Description: "Map public slugs to exact child MCP IDs; edit using the native settings_set API with expected_revision.", Default: map[string]any{}, Advanced: true, ReadOnly: true, Order: 4},
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
@@ -1554,6 +1555,29 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		return nil, fmt.Errorf("unknown hub setting %q", key)
 	}
 	switch def.Type {
+	case "object":
+		bindings, ok := value.(map[string]any)
+		if !ok || key != "public_app_bindings" || len(bindings) > 256 {
+			return nil, fmt.Errorf("%s must be an object with at most 256 bindings", key)
+		}
+		clean := make(map[string]any, len(bindings))
+		targets := make(map[string]bool, len(bindings))
+		for slug, raw := range bindings {
+			target, ok := raw.(string)
+			if !ok || slug == "" || len(slug) > 128 || slug != agentSlug(slug) || len(target) > 512 || !strings.HasPrefix(target, "mcp:shell:") {
+				return nil, fmt.Errorf("invalid public app binding")
+			}
+			parts := strings.SplitN(strings.TrimPrefix(target, "mcp:shell:"), ":", 2)
+			if len(parts) != 2 || parts[0] == "" || parts[1] == "" || strings.TrimSpace(target) != target || strings.ContainsAny(target, "/\\") {
+				return nil, fmt.Errorf("invalid public app binding target")
+			}
+			if targets[target] {
+				return nil, fmt.Errorf("a child may have only one public app binding")
+			}
+			targets[target] = true
+			clean[slug] = target
+		}
+		return clean, nil
 	case "boolean":
 		v, ok := value.(bool)
 		if !ok {
@@ -1580,6 +1604,25 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		return v, nil
 	default:
 		return nil, fmt.Errorf("unsupported hub setting type %q", def.Type)
+	}
+}
+
+// Binding revisions must be integral JSON numbers; a truncated fraction or
+// a loosely parsed string must never satisfy a compare-and-swap.
+func publicBindingExpectedRevision(value any) (int64, bool) {
+	switch n := value.(type) {
+	case int:
+		return int64(n), n >= 0
+	case int64:
+		return n, n >= 0
+	case json.Number:
+		v, err := n.Int64()
+		return v, err == nil && v >= 0
+	case float64:
+		v := int64(n)
+		return v, v >= 0 && float64(v) == n
+	default:
+		return 0, false
 	}
 }
 
@@ -1689,11 +1732,15 @@ func (s *Server) applyHubSettingsLocked(updates map[string]any) (map[string]any,
 	}
 	changed := map[string]any{}
 	previous := cloneMap(s.settings.Values)
+	validated := make(map[string]any, len(updates))
 	for key, raw := range updates {
 		value, err := validateHubSettingValue(key, raw)
 		if err != nil {
 			return nil, err
 		}
+		validated[key] = value
+	}
+	for key, value := range validated {
 		if old, ok := s.settings.Values[key]; !ok || fmt.Sprint(old) != fmt.Sprint(value) {
 			changed[key] = map[string]any{"old": old, "new": value}
 			s.settings.Values[key] = value
@@ -5018,6 +5065,70 @@ func isSensitiveMetadataValue(value string) bool {
 	return false
 }
 
+// publicBindingCollidesLocked protects canonical physical targets and qualified
+// child names even if an old persisted binding was created before they existed.
+func (s *Server) publicBindingCollidesLocked(slug string) bool {
+	want := compactSlug(slug)
+	if want == "" {
+		return true
+	}
+	for _, prefix := range []string{"shell-", "file-", "control-", "mcp-"} {
+		if strings.HasPrefix(slug, prefix) {
+			return true
+		}
+	}
+	matches := func(id string) bool { return compactSlug(id) == want }
+	if matches("hub") || matches("control:hub") {
+		return true
+	}
+	checkParent := func(id string, meta map[string]any) bool {
+		if matches(id) {
+			return true
+		}
+		if !strings.HasPrefix(id, "shell:") {
+			return false
+		}
+		host := strings.TrimPrefix(id, "shell:")
+		if matches("file:"+host) || matches("control:"+host) {
+			return true
+		}
+		for _, raw := range sliceValue(meta["mcp_agents"]) {
+			ref := firstString(mapValue(raw), "ref")
+			if ref != "" && (matches("mcp:"+id+":"+ref) || matches(agentSlug(id)+"-"+agentSlug(ref))) {
+				return true
+			}
+		}
+		return false
+	}
+	for id, agent := range s.agents {
+		if agent != nil && checkParent(id, agent.Meta) {
+			return true
+		}
+	}
+	for id := range s.membershipRoutes {
+		if checkParent(id, s.membershipRouteMeta[id]) {
+			return true
+		}
+	}
+	for _, agent := range append(s.virtualAgentsLocked(), s.browserMCPAliasesLocked()...) {
+		if matches(agent.AgentID) || (isChildMCPAgent(agent) && matches(agentSlug(firstString(agent.Meta, "parent_server_id"))+"-"+agentSlug(firstString(agent.Meta, "child_ref")))) {
+			return true
+		}
+	}
+	return false
+}
+
+// Invalid or newly conflicting persisted aliases do not claim a canonical URL.
+func (s *Server) validPublicBindingsLocked() map[string]any {
+	out := map[string]any{}
+	for slug, target := range mapValue(s.settings.Values["public_app_bindings"]) {
+		if !s.publicBindingCollidesLocked(slug) {
+			out[slug] = target
+		}
+	}
+	return out
+}
+
 func (s *Server) publicAgentsLocked(r *http.Request) []Agent {
 	agents := make([]Agent, 0, len(s.agents)+len(virtualMCPDefinitions)+1)
 	hub := s.hubAgentLocked()
@@ -5092,7 +5203,11 @@ func (s *Server) publicAgentsLocked(r *http.Request) []Agent {
 			agents = append(agents, s.withExposeMetaLocked(fileAgentForShell(member), r))
 		}
 	}
+	bindings := s.validPublicBindingsLocked()
 	usedSlugs := map[string]bool{}
+	for slug := range bindings {
+		usedSlugs[slug] = true
+	}
 	for _, a := range agents {
 		usedSlugs[exposedAgentSlug(a)] = true
 	}
@@ -5131,7 +5246,13 @@ func (s *Server) publicAgentsLocked(r *http.Request) []Agent {
 			if !preferBareLive && (childReferenceCounts[slug] > 1 || usedSlugs[slug]) {
 				slug = agentSlug(parent.AgentID) + "-" + slug
 			}
-			if usedSlugs[slug] {
+			for boundSlug, target := range bindings {
+				if target == child.AgentID {
+					slug = boundSlug
+					break
+				}
+			}
+			if usedSlugs[slug] && bindings[slug] != child.AgentID {
 				continue
 			}
 			child.Meta["public_mcp_slug"] = slug
@@ -6447,7 +6568,9 @@ func (s *Server) callHubTool(name string, args map[string]any) (map[string]any, 
 }
 
 func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[string]any) (map[string]any, int) {
-	if retired := retiredRootTool(name); retired != nil { return retired, http.StatusBadRequest }
+	if retired := retiredRootTool(name); retired != nil {
+		return retired, http.StatusBadRequest
+	}
 	r = requestWithInstructionContext(r, args)
 	if failure := s.requireFacadeInstructionContext(r, name, args); failure != nil {
 		return failure, http.StatusPreconditionRequired
@@ -6597,12 +6720,30 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 	case "settings_schema":
 		return map[string]any{"schema": hubSettingsSchema()}, http.StatusOK
 	case "settings_get":
-		return map[string]any{"settings": s.hubSettingsLocked(), "schema_version": 1}, http.StatusOK
+		return map[string]any{"settings": s.hubSettingsLocked(), "revision": s.settingsRevision, "schema_version": 1}, http.StatusOK
 	case "settings_set":
 		updates := args
 		if nested := mapValue(args["settings"]); len(nested) > 0 {
 			updates = nested
 		}
+		if raw, changingBindings := updates["public_app_bindings"]; changingBindings {
+			expected, ok := publicBindingExpectedRevision(args["expected_revision"])
+			if !ok || expected != s.settingsRevision {
+				return map[string]any{"error": "public app bindings require the current expected_revision", "revision": s.settingsRevision}, http.StatusConflict
+			}
+			value, err := validateHubSettingValue("public_app_bindings", raw)
+			if err != nil {
+				return map[string]any{"error": err.Error()}, http.StatusBadRequest
+			}
+			for slug := range value.(map[string]any) {
+				if s.publicBindingCollidesLocked(slug) {
+					return map[string]any{"error": "public app binding collides with a canonical target"}, http.StatusBadRequest
+				}
+			}
+		}
+		previousSettings := cloneMap(s.settings.Values)
+		previousRevision := s.settingsRevision
+		previousHistory := append([]settingsRevision(nil), s.settingsHistory...)
 		changed, err := s.applyHubSettingsLocked(updates)
 		if err != nil {
 			return map[string]any{"error": err.Error()}, http.StatusBadRequest
@@ -6611,9 +6752,15 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 			return map[string]any{"ok": true, "settings": s.hubSettingsLocked(), "revision": s.settingsRevision, "changed": changed}, http.StatusOK
 		}
 		revision := s.recordSettingsRevisionLocked(s.actorForRequest(r), "mcp_or_admin", changed)
-		removed := s.cleanupStaleMCPAgentsLocked()
+		var removed []string
+		if _, bindingChange := changed["public_app_bindings"]; !bindingChange {
+			removed = s.cleanupStaleMCPAgentsLocked()
+		}
 		s.addAuditLocked("hub_settings_changed", map[string]any{"revision": revision.Revision, "actor": revision.Actor, "changed": changed, "removed_stale_mcp": removed})
 		if err := s.saveRegistryStateLocked(); err != nil {
+			s.settings.Values = previousSettings
+			s.settingsRevision = previousRevision
+			s.settingsHistory = previousHistory
 			return map[string]any{"error": "failed to persist settings"}, http.StatusInternalServerError
 		}
 		return map[string]any{"ok": true, "settings": s.hubSettingsLocked(), "revision": revision, "changed": changed, "removed_stale_mcp": removed}, http.StatusOK
@@ -6625,12 +6772,28 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		if revisionID <= 0 {
 			return map[string]any{"error": "revision must be positive"}, http.StatusBadRequest
 		}
+		// Rollback is also a binding mutation and must not silently move a URL.
+		for _, prior := range s.settingsHistory {
+			priorBinding, present := prior.Values["public_app_bindings"]
+			if prior.Revision == revisionID && present && fmt.Sprint(priorBinding) != fmt.Sprint(s.hubSettingsLocked()["public_app_bindings"]) {
+				expected, ok := publicBindingExpectedRevision(args["expected_revision"])
+				if !ok || expected != s.settingsRevision {
+					return map[string]any{"error": "public app bindings require the current expected_revision", "revision": s.settingsRevision}, http.StatusConflict
+				}
+			}
+		}
+		previousSettings := cloneMap(s.settings.Values)
+		previousRevision := s.settingsRevision
+		previousHistory := append([]settingsRevision(nil), s.settingsHistory...)
 		revision, err := s.rollbackSettingsLocked(revisionID, s.actorForRequest(r), "rollback")
 		if err != nil {
 			return map[string]any{"error": err.Error()}, http.StatusNotFound
 		}
 		s.addAuditLocked("hub_settings_rollback", map[string]any{"target_revision": revisionID, "new_revision": revision.Revision, "actor": revision.Actor})
 		if err := s.saveRegistryStateLocked(); err != nil {
+			s.settings.Values = previousSettings
+			s.settingsRevision = previousRevision
+			s.settingsHistory = previousHistory
 			return map[string]any{"error": "failed to persist settings"}, http.StatusInternalServerError
 		}
 		return map[string]any{"ok": true, "settings": s.hubSettingsLocked(), "revision": revision}, http.StatusOK
@@ -6951,9 +7114,9 @@ func hubTools() []map[string]any {
 		{"name": "status", "description": "Return Hub status and where its logs are (journal namespace command)", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
 		{"name": "settings_schema", "description": "Describe the unified typed Hub settings registry", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_get", "description": "Read persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
-		{"name": "settings_set", "description": "Update one or more persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"settings": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"settings"}, "additionalProperties": false}},
+		{"name": "settings_set", "description": "Update one or more persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"settings": map[string]any{"type": "object", "additionalProperties": true}, "expected_revision": map[string]any{"type": "integer", "minimum": 0}}, "required": []string{"settings"}, "additionalProperties": false}},
 		{"name": "settings_history", "description": "List persisted Hub settings revisions", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
-		{"name": "settings_rollback", "description": "Rollback Hub settings to a prior revision", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"revision"}, "additionalProperties": false}},
+		{"name": "settings_rollback", "description": "Rollback Hub settings to a prior revision", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "integer", "minimum": 1}, "expected_revision": map[string]any{"type": "integer", "minimum": 0}}, "required": []string{"revision"}, "additionalProperties": false}},
 		{"name": "stale_cleanup_preview", "description": "Preview stale MCP cleanup candidates and protection reasons", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "stale_cleanup_run", "description": "Remove stale registrations and keep history/tombstones. Optional exact agent_ids bypass retention age only; protected, live and unfinished executors are never removed.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"agent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": 100}}, "additionalProperties": false}},
 		{"name": "agent_policy_get", "description": "Read cleanup protection/retention policy for one agent", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"agent_id": map[string]any{"type": "string"}}, "required": []string{"agent_id"}, "additionalProperties": false}},
@@ -7143,15 +7306,20 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.mu.Lock()
 		settings := s.hubSettingsLocked()
+		revision := s.settingsRevision
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "schema": hubSettingsSchema()})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "revision": revision, "schema": hubSettingsSchema()})
 	case http.MethodPut, http.MethodPost:
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid json"})
 			return
 		}
-		result, status := s.callHubToolForRequest(nonAgentWorkflow(r), "settings_set", map[string]any{"settings": req})
+		args := map[string]any{"settings": req}
+		if _, wrapped := req["settings"]; wrapped {
+			args = req
+		}
+		result, status := s.callHubToolForRequest(nonAgentWorkflow(r), "settings_set", args)
 		writeJSON(w, status, result)
 	default:
 		w.Header().Set("Allow", "GET, PUT, POST")
@@ -9433,6 +9601,25 @@ func (s *Server) resolveExposedAgent(slug string) (Agent, bool) {
 	wantCompact := compactSlug(slug)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if target, bound := s.validPublicBindingsLocked()[want]; bound {
+		id, valid := target.(string)
+		if !valid {
+			return Agent{}, false
+		}
+		for _, agent := range s.publicAgentsLocked(nil) {
+			if agent.AgentID != id {
+				continue
+			}
+			parent := s.agents[firstString(agent.Meta, "parent_server_id")]
+			if parent != nil && (parent.Status == "disabled" || parent.Status == "awaiting_approval") {
+				return Agent{}, false
+			}
+			if agent.Status != "disabled" && agent.Status != "awaiting_approval" {
+				return agent, true
+			}
+		}
+		return Agent{}, false
+	}
 	type slugCandidate struct {
 		agent Agent
 		score int

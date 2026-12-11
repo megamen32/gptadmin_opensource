@@ -313,6 +313,7 @@ jobs:
         suite:
         - legacy
         - member-outage
+        - public-app-binding
         - quorum-outages
         - quorum-fencing
         - quorum-storage

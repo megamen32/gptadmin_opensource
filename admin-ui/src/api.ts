@@ -902,20 +902,33 @@ export type HubSettings = Record<string, unknown> & { stale_mcp_retention_days: 
 export type HubSettingDefinition = { key: string; type: string; category: string; title: string; description: string; default: unknown; minimum?: number; maximum?: number; unit?: string; options?: string[]; restart_required: boolean; secret: boolean; advanced: boolean; dangerous: boolean; read_only: boolean; order: number; visible_when?: unknown };
 export type HubSettingsSchema = { version: number; settings: HubSettingDefinition[] };
 
-export async function getHubSettings(): Promise<{ settings: HubSettings; schema: HubSettingsSchema }> {
+export async function getHubSettings(): Promise<{ settings: HubSettings; schema: HubSettingsSchema; revision: number }> {
   const response = await request("/admin/api/settings");
   const value = asRecord(await responseJSON(response), "Сервер вернул некорректные настройки Hub.");
   const settings = asRecord(value.settings, "Сервер вернул неполные настройки Hub.");
   if (typeof settings.stale_mcp_retention_days !== "number") throw new ApiError(502, "Нет stale_mcp_retention_days.");
+  if (typeof value.revision !== "number" || !Number.isInteger(value.revision) || value.revision < 0) throw new ApiError(502, "Сервер не вернул revision Hub settings.");
   const schema = asRecord(value.schema, "Сервер не вернул schema Hub settings.") as HubSettingsSchema;
-  return { settings: settings as HubSettings, schema };
+  return { settings: settings as HubSettings, schema, revision: value.revision };
 }
 
-export async function setHubSettings(settingsPatch: Record<string, unknown>): Promise<HubSettings> {
-  const response = await request("/admin/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settingsPatch) });
+function parseSettingsRevision(value: unknown): number {
+  const candidate = typeof value === "number" ? value : asRecord(value, "Сервер не вернул revision Hub settings.").revision;
+  if (typeof candidate !== "number" || !Number.isInteger(candidate) || candidate < 0) {
+    throw new ApiError(502, "Сервер вернул некорректную revision Hub settings.");
+  }
+  return candidate;
+}
+
+export async function setHubSettings(settingsPatch: Record<string, unknown>, expectedRevision: number): Promise<{ settings: HubSettings; revision: number }> {
+  const response = await request("/admin/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings: settingsPatch, expected_revision: expectedRevision }),
+  });
   const value = asRecord(await responseJSON(response), "Сервер не подтвердил настройки Hub.");
   const settings = asRecord(value.settings, "Сервер вернул неполные настройки Hub.");
-  return settings as HubSettings;
+  return { settings: settings as HubSettings, revision: parseSettingsRevision(value.revision) };
 }
 
 export type SettingsRevision = { revision: number; time: string; actor: string; source: string; changes: Record<string, unknown>; values: Record<string, unknown> };
@@ -928,8 +941,12 @@ export async function getSettingsHistory(): Promise<{ revision: number; history:
   const value = asRecord(await responseJSON(response), "Сервер вернул некорректную историю Hub settings.");
   return { revision: Number(value.revision || 0), history: Array.isArray(value.history) ? value.history as SettingsRevision[] : [] };
 }
-export async function rollbackHubSettings(revision: number): Promise<HubSettings> {
-  const response = await request("/admin/api/settings/rollback", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision }) });
+export async function rollbackHubSettings(revision: number, expectedRevision: number): Promise<HubSettings> {
+  const response = await request("/admin/api/settings/rollback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ revision, expected_revision: expectedRevision }),
+  });
   const value = asRecord(await responseJSON(response), "Сервер не подтвердил rollback Hub settings.");
   return asRecord(value.settings, "Сервер вернул неполные настройки после rollback.") as HubSettings;
 }

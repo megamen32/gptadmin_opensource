@@ -1153,6 +1153,7 @@ function CapabilitiesScreen() {
   const [settingsSchema, setSettingsSchema] = useState<HubSettingDefinition[]>([]);
   const [settingsValues, setSettingsValues] = useState<Record<string, unknown>>({});
   const [settingsDraft, setSettingsDraft] = useState<Record<string, unknown>>({});
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const [savingSettings, setSavingSettings] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [settingsHistory, setSettingsHistory] = useState<SettingsRevision[]>([]);
@@ -1171,6 +1172,7 @@ function CapabilitiesScreen() {
       setSettingsSchema(ordered);
       setSettingsValues(hubSettings.settings);
       setSettingsDraft(hubSettings.settings);
+      setSettingsRevision(hubSettings.revision);
       setSettingsHistory(history.history.slice().reverse());
       setCleanupCandidates(maintenance.candidates);
       setTombstones(deleted.slice().reverse());
@@ -1217,13 +1219,16 @@ function CapabilitiesScreen() {
     if (dangerous.length && !window.confirm(`Изменяются потенциально опасные настройки: ${dangerous.map((item) => item.title).join(", ")}. Продолжить?`)) return;
     setSavingSettings(true); setMessage(null);
     try {
-      const settings = await setHubSettings(patch);
-      setSettingsValues(settings);
-      setSettingsDraft(settings);
+      const saved = await setHubSettings(patch, settingsRevision);
+      setSettingsValues(saved.settings);
+      setSettingsDraft(saved.settings);
+      setSettingsRevision(saved.revision);
       const restartRequired = settingsSchema.filter((def) => def.restart_required && def.key in patch);
       setMessage(restartRequired.length ? `Сохранено. Требуется restart: ${restartRequired.map((item) => item.title).join(", ")}.` : "Настройки сохранены в Hub.");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Не удалось сохранить настройки Hub.");
+      setMessage(error instanceof ApiError && error.status === 409
+        ? "Настройки Hub изменились. Нажмите «Обновить» и проверьте свои изменения перед повторной попыткой."
+        : error instanceof Error ? error.message : "Не удалось сохранить настройки Hub.");
     } finally { setSavingSettings(false); }
   }
 
@@ -1233,6 +1238,7 @@ function CapabilitiesScreen() {
     if (def.type === "boolean") return <input type="checkbox" checked={Boolean(value)} disabled={disabled} onChange={(event) => setSettingsDraft((current) => ({ ...current, [def.key]: event.target.checked }))} />;
     if (def.type === "enum") return <select value={String(value ?? "")} disabled={disabled} onChange={(event) => setSettingsDraft((current) => ({ ...current, [def.key]: event.target.value }))}>{(def.options || []).map((option) => <option key={option} value={option}>{option}</option>)}</select>;
     if (def.type === "integer") return <input type="number" min={def.minimum} max={def.maximum} value={Number(value ?? def.default)} disabled={disabled} onChange={(event) => setSettingsDraft((current) => ({ ...current, [def.key]: event.target.valueAsNumber }))} />;
+    if (def.type === "object") return <textarea aria-label={def.title || def.key} rows={4} value={JSON.stringify(value ?? def.default, null, 2) ?? ""} readOnly disabled={disabled} style={{ width: "100%", fontFamily: "monospace", resize: "vertical" }} />;
     return <input type={def.secret ? "password" : "text"} value={String(value ?? "")} disabled={disabled} onChange={(event) => setSettingsDraft((current) => ({ ...current, [def.key]: event.target.value }))} />;
   }
 
@@ -1255,8 +1261,8 @@ function CapabilitiesScreen() {
   async function rollbackRevision(revision: number): Promise<void> {
     if (!window.confirm(`Откатить Hub settings к revision ${revision}?`)) return;
     setMaintenanceBusy(true); setMessage(null);
-    try { const settings = await rollbackHubSettings(revision); setSettingsValues(settings); setSettingsDraft(settings); await load(); setMessage(`Settings откатаны к revision ${revision}.`); }
-    catch (error) { setMessage(error instanceof Error ? error.message : "Rollback failed."); }
+    try { const settings = await rollbackHubSettings(revision, settingsRevision); setSettingsValues(settings); setSettingsDraft(settings); await load(); setMessage(`Settings откатаны к revision ${revision}.`); }
+    catch (error) { setMessage(error instanceof ApiError && error.status === 409 ? "Revision настроек изменилась. Нажмите «Обновить» и проверьте целевую revision перед повторной попыткой." : error instanceof Error ? error.message : "Rollback failed."); }
     finally { setMaintenanceBusy(false); }
   }
 
