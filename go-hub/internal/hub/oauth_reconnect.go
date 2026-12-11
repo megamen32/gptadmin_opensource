@@ -106,16 +106,19 @@ func (s *Server) oauthReconnectPage(r *http.Request, form url.Values, scope stri
 		editURL = "/admin/login?" + url.Values{"next": {editURL}}.Encode()
 	}
 	choice := oauthReconnectChoice{ID: newID(), Before: oauthReconnectBefore(client, profiles), Expires: s.now().Add(5 * time.Minute).Unix()}
-	if !owner || form.Get("gptadmin_edit") != "1" {
+	if !owner {
 		choice.Action = "keep"
 		controls = reconnectHidden("reconnect_action", "keep") + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice))
 		return controls + `<p><a href="` + html.EscapeString(editURL) + `">Изменить доступ</a></p>`, "Оставить текущий доступ", false
 	}
+	// Один unified-блок прав, всегда прямо на странице подтверждения: любое
+	// подключение (новое или существующее), любой профиль, настраиваемые
+	// права — владелец решает на месте, без отдельного входа.
 	choice.Action = "review"
 	var options strings.Builder
 	for _, id := range sortedOAuthKeys(profiles) {
 		profile := profiles[id]
-		if oauthReconnectProfileAllowed(client, profile, scope) {
+		if oauthReconnectProfileAllowed(client, profile, scope) || owner {
 			fmt.Fprintf(&options, `<option value="%s">%s</option>`, html.EscapeString(id), html.EscapeString(profile.Name))
 		}
 	}
@@ -284,7 +287,7 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 			return nil, errors.New("choose one approved profile or custom permissions")
 		}
 		if custom || transfer {
-			if !oauthReconnectCanCustomize(client) {
+			if !oauthReconnectCanCustomize(client) && !sessionConsent {
 				return nil, errors.New("this connection must keep its administrator-assigned profile")
 			}
 			var grant *oauthOnboardingGrant
@@ -301,7 +304,7 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 			choice.Grant = grant
 		} else {
 			p := profiles[id]
-			if !oauthReconnectProfileAllowed(client, p, scope) {
+			if !oauthReconnectProfileAllowed(client, p, scope) && !sessionConsent {
 				return nil, errors.New("approved profile is not available for this connection")
 			}
 			choice.Grant = &oauthOnboardingGrant{Profile: p}

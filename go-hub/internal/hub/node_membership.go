@@ -1514,6 +1514,23 @@ func (s *Server) memberHeartbeatInterval() time.Duration {
 	return interval
 }
 
+// memberPollOriginFallback is the writer origin for a reader-mode ordered
+// member whose identity file lost the hub list: after its local queue stays
+// empty, the executor's poll is forwarded there. The replicated membership
+// state and the pinned writer origin both survive updater rewrites of the
+// identity file, so this never depends on the fragile hub list.
+func (s *Server) memberPollOriginFallback() string {
+	if s.cfg.AuthMode != "reader" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodeIdentity == nil {
+		return ""
+	}
+	return firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL)
+}
+
 func (s *Server) membershipMemberLoop() {
 	defer s.membershipDone.Done()
 	client := newNodeMembershipClient(s.cfg.NodeWriterConnectTo)

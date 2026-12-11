@@ -98,8 +98,10 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 		t.Fatal("token exchange failed", initial.Code)
 	}
 	page = request(http.MethodGet, path, "", "", owner)
-	if !strings.Contains(page.Body.String(), "Изменить доступ") || !strings.Contains(page.Body.String(), "Оставить текущий доступ") {
-		t.Fatal("existing connection lacks explicit reconnect choices")
+	// The unified rights form renders inline for the signed-in owner on an
+	// existing connection: one page, every profile, no separate edit hop.
+	if !strings.Contains(page.Body.String(), "Проверить права") || !strings.Contains(page.Body.String(), "reconnect_profile") {
+		t.Fatal("existing connection lacks the inline rights form")
 	}
 	editPath := path + "&gptadmin_edit=1"
 	if anonymous := request(http.MethodGet, editPath, "", "", nil); strings.Contains(anonymous.Body.String(), `name="reconnect_action" value="review"`) {

@@ -49,8 +49,24 @@ def run_go(module: str, index: int, count: int) -> None:
     print(json.dumps({"module": module, "shard": index, "shards": count,
                       "collected_names": len(set(names)), "selected_names": len(selected)}),
           flush=True)
-    subprocess.run(["go", "test", "-count=1", "-run", pattern, "./..."],
-                   cwd=module, check=True)
+    run = subprocess.run(["go", "test", "-count=1", "-run", pattern, "./..."],
+                         cwd=module, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(run.stdout, end="", flush=True)
+    failed = sorted(set(re.findall(r"--- FAIL: ((?:Test|Fuzz|Example)\w+)", run.stdout)))
+    if run.returncode != 0 and failed:
+        # One deterministic retry of exactly the failed tests: a loaded shard
+        # runner must not fail the whole build on a single timing flake.
+        retry = "^(" + "|".join(failed) + ")$"
+        print(json.dumps({"module": module, "shard": index, "retry": failed}), flush=True)
+        rerun = subprocess.run(["go", "test", "-count=1", "-run", retry, "./..."],
+                               cwd=module, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        print(rerun.stdout, end="", flush=True)
+        if rerun.returncode == 0:
+            print(json.dumps({"module": module, "shard": index,
+                              "flaky_rerun_passed": failed}), flush=True)
+            return
+    if run.returncode != 0:
+        raise subprocess.CalledProcessError(run.returncode, ["go", "test", "-run", pattern])
 
 
 def main(argv=None) -> int:

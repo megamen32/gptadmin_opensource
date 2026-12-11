@@ -4165,6 +4165,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	releaseAuthAdmission(r)
 	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
 	deadline := time.Now().Add(timeout)
+	// A reader-mode ordered member whose identity file lost the hub list
+	// drains its local queue first and then forwards the idle poll to the
+	// pinned writer origin, so remotely submitted work still reaches the
+	// embedded executor.
+	fallbackOrigin := s.memberPollOriginFallback()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
@@ -4313,6 +4318,22 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		remaining := time.Until(deadline)
+		if remaining <= 0 && fallbackOrigin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+			// The local queue stayed empty for the whole local window: hand
+			// the idle poll to the writer's member queue, where remotely
+			// submitted work for this executor is queued.
+			s.mu.Unlock()
+			func() {
+				defer func() {
+					if recover() != nil {
+						s.mu.Lock()
+					}
+				}()
+				s.proxyMemberRequest(w, r, fallbackOrigin, true)
+				s.mu.Lock()
+			}()
+			return
+		}
 		if remaining <= 0 {
 			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
 			return
