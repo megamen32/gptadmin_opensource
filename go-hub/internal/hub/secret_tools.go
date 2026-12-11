@@ -385,6 +385,7 @@ func mcpConfigHeaderSecretValues(tool string, args map[string]any) []string {
 	return mergeMCPSecretValues(
 		mcpHeaderMapSecretValues(config["headers"]),
 		mcpHeaderMapSecretValues(config["protected_headers"]),
+		mcpHeaderMapSecretValues(config["protected_env"]),
 	)
 }
 

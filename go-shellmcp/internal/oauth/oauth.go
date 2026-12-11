@@ -114,10 +114,11 @@ type pendingState struct {
 }
 
 type storeState struct {
-	Clients map[string]clientRecord     `json:"clients,omitempty"`
-	Tokens  map[string]tokenRecord      `json:"tokens,omitempty"`
-	Pending map[string]pendingState     `json:"pending,omitempty"`
-	Headers map[string]headerCredential `json:"headers,omitempty"`
+	Clients      map[string]clientRecord          `json:"clients,omitempty"`
+	Tokens       map[string]tokenRecord           `json:"tokens,omitempty"`
+	Pending      map[string]pendingState          `json:"pending,omitempty"`
+	Headers      map[string]headerCredential      `json:"headers,omitempty"`
+	Environments map[string]environmentCredential `json:"environments,omitempty"`
 }
 
 // Manager keeps child credentials in a private file separate from the MCP registry.

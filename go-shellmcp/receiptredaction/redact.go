@@ -72,6 +72,19 @@ func Values(value any, secrets []string) any {
 			out[i] = Values(item, secrets)
 		}
 		return out
+	case map[string]string:
+		// Native callers may provide typed maps before the JSON boundary.
+		// Use the same literal/binary policy and preserve the caller's map type.
+		normalized := make(map[string]any, len(current))
+		for key, item := range current {
+			normalized[key] = item
+		}
+		redacted := Values(normalized, secrets).(map[string]any)
+		out := make(map[string]string, len(redacted))
+		for key, item := range redacted {
+			out[key] = item.(string)
+		}
+		return out
 	case map[string]any:
 		out := make(map[string]any, len(current))
 		for key, item := range current {

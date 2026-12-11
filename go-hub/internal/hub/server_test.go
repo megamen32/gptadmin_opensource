@@ -82,7 +82,7 @@ func TestDiscoveryPublishesShellMCPChildAsDirectServer(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "browserclaw") || !strings.Contains(w.Body.String(), "/server/browserclaw/mcp") {
+	if !strings.Contains(w.Body.String(), "browserclaw") || !strings.Contains(w.Body.String(), "/server/shell-mac-mini-2012-lan-browserclaw/mcp") {
 		t.Fatalf("BrowserClaw direct endpoint missing from discovery: %s", w.Body.String())
 	}
 	if strings.Contains(w.Body.String(), `"server_id":"mcp:shell:mac-mini-2012.lan:DisabledMCP"`) || strings.Contains(w.Body.String(), `"public_mcp_slug":"disabled-mcp"`) {
@@ -92,7 +92,7 @@ func TestDiscoveryPublishesShellMCPChildAsDirectServer(t *testing.T) {
 	cardReq.Header.Set("Authorization", "Bearer ctl")
 	cardW := httptest.NewRecorder()
 	s.Handler().ServeHTTP(cardW, cardReq)
-	if cardW.Code != http.StatusOK || !strings.Contains(cardW.Body.String(), `"slug":"browserclaw"`) {
+	if cardW.Code != http.StatusOK || !strings.Contains(cardW.Body.String(), `"slug":"shell-mac-mini-2012-lan-browserclaw"`) {
 		t.Fatalf("BrowserClaw direct card mismatch: status=%d body=%s", cardW.Code, cardW.Body.String())
 	}
 }

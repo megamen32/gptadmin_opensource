@@ -49,6 +49,8 @@ type Agent struct {
 	Args []string `json:"args,omitempty"`
 	// Env is merged with os.Environ when the child is started.
 	Env map[string]string `json:"env,omitempty"`
+	// EnvCredential identifies a definition-bound environment in the protected store.
+	EnvCredential string `json:"env_credential,omitempty"`
 	// Cwd, if non-empty, sets the child's working directory.
 	Cwd string `json:"cwd,omitempty"`
 	// User is forwarded to systemd / launchd when present; the in-process
@@ -484,6 +486,10 @@ func (m *Manager) Start(ref string) error {
 		m.mu.Unlock()
 		return ErrUnknownRef
 	}
+	if a.EnvCredential != "" {
+		m.mu.Unlock()
+		return errors.New("protected MCP environments require protocol-managed stdio launch")
+	}
 	t, exists := m.process[ref]
 	if exists && t != nil && t.cmd != nil && t.cmd.Process != nil {
 		// Already running; nothing to do.
@@ -911,6 +917,9 @@ func sortStrings(s []string) bool {
 // The unit is suitable for `systemctl daemon-reload && systemctl enable --now
 // <unit>` after review. Description and service name derive from agent.Ref.
 func (m *Manager) InstallSystemdUnit(agent Agent, unitPath string) error {
+	if agent.EnvCredential != "" {
+		return errors.New("protected MCP environments require protocol-managed stdio launch")
+	}
 	if agent.Ref == "" {
 		return errors.New("supervisor: agent.Ref required for systemd unit")
 	}
@@ -953,6 +962,9 @@ RestartSec=2
 // InstallLaunchdPlist writes a minimal launchd plist for the agent. Does not
 // call launchctl; the caller is expected to `launchctl load` after review.
 func (m *Manager) InstallLaunchdPlist(agent Agent, plistPath string) error {
+	if agent.EnvCredential != "" {
+		return errors.New("protected MCP environments require protocol-managed stdio launch")
+	}
 	if agent.Ref == "" {
 		return errors.New("supervisor: agent.Ref required for launchd plist")
 	}

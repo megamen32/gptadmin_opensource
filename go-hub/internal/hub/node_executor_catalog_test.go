@@ -251,7 +251,7 @@ func TestMembershipExecutorCatalogRouteOnlyProjection(t *testing.T) {
 		t.Fatal("route-only catalog created a legacy registry parent")
 	}
 	child, ok := findAgentForReconcile(agents, "mcp:shell:peer:VibeMacMiniLocal")
-	if !ok || child.Status != "online" || exposedAgentSlug(child) != "vibemacminilocal" {
+	if !ok || child.Status != "online" || exposedAgentSlug(child) != "shell-peer-vibemacminilocal" {
 		t.Fatalf("route-only child was not exposed live: %+v found=%v", child, ok)
 	}
 	writer.mu.Lock()

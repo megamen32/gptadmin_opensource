@@ -591,12 +591,22 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 		if _, supplied := config["admin_attached"]; !supplied && previousErr == nil {
 			agent.AdminAttached = previous.AdminAttached
 		}
+		environmentInput, err := parseProtectedMCPEnvironmentInput(config)
+		if err != nil {
+			return nil, err
+		}
 		input, err := parseProtectedMCPHeaderInput(config)
 		if err != nil {
 			return nil, err
 		}
 		if input.Present && (!agent.AdminAttached || agent.URL == "") {
 			return nil, errors.New("protected headers require an attached remote MCP server")
+		}
+		if environmentInput.Present || environmentInput.Clear || previous.EnvCredential != "" {
+			if input.Present || previous.HeaderCredential != "" || agent.AdminAttached {
+				return nil, errors.New("protected stdio environment cannot be combined with remote attachment credentials")
+			}
+			return s.mcpUpsertProtectedEnvironment(agent, previous, environmentInput, expectedRevision)
 		}
 		var previousIdentity *protectedMCPHeaderIdentity
 		if previousErr == nil {
@@ -709,6 +719,9 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 			if err == nil && previous.HeaderCredential != "" && s.oauthManager != nil {
 				err = s.oauthManager.RemoveHeaders(previous.HeaderCredential)
 			}
+			if err == nil && previous.EnvCredential != "" && s.oauthManager != nil {
+				err = s.oauthManager.RemoveEnvironment(previous.EnvCredential)
+			}
 		}
 		if err == nil {
 			return mcpText("MCP definition removed", map[string]any{"action": action, "ref": ref, "config_revision": supervisor.ConfigRevisionAbsent, "unchanged": !changed}), nil
@@ -719,13 +732,13 @@ func (s *Server) mcpManageContext(ctx context.Context, args map[string]any) (map
 			return nil, agentErr
 		}
 		status := s.childMCP.Status(ref)
-		return mcpText("MCP status", map[string]any{"agent": redactMCPAgent(agent), "status": status, "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != ""}), nil
+		return mcpText("MCP status", map[string]any{"agent": redactMCPAgent(agent), "status": status, "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != "", "has_protected_env": agent.EnvCredential != ""}), nil
 	case "config":
 		agent, agentErr := s.supervisor.Agent(ref)
 		if agentErr != nil {
 			return nil, agentErr
 		}
-		return mcpText("MCP config", map[string]any{"agent": redactMCPAgent(agent), "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != ""}), nil
+		return mcpText("MCP config", map[string]any{"agent": redactMCPAgent(agent), "config_revision": supervisor.ConfigRevision(agent), "has_protected_headers": agent.HeaderCredential != "", "has_protected_env": agent.EnvCredential != ""}), nil
 	default:
 		return nil, fmt.Errorf("unknown mcp_manage action %s", action)
 	}
@@ -739,6 +752,7 @@ var secretMCPConfigKey = regexp.MustCompile(`(?i)(token|secret|password|passwd|a
 var mcpEnvReference = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
 
 func redactMCPAgent(agent supervisor.Agent) supervisor.Agent {
+	agent.EnvCredential = ""
 	agent.HeaderCredential = ""
 	agent.AdminAttached = false
 	agent.Command = redact.Secrets(agent.Command)

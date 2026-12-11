@@ -57,6 +57,7 @@ type Client struct {
 	frozenHeaders         bool
 	oauthResolver         OAuthResolver
 	protectedHeaders      func(supervisor.Agent) (map[string]string, error)
+	protectedEnvironment  func(supervisor.Agent) (map[string]string, error)
 }
 
 // OAuthResolver supplies a short-lived access token for one configured child.
@@ -81,23 +82,25 @@ type RuntimeStatus struct {
 }
 
 type stdioClient struct {
-	grouped          bool
-	terminateOnce    sync.Once
-	terminationMu    sync.Mutex
-	mu               sync.Mutex
-	stateMu          sync.Mutex
-	cmd              *exec.Cmd
-	stdin            io.WriteCloser
-	enc              *json.Encoder
-	dec              *json.Decoder
-	stderr           boundedBuffer
-	nextID           int64
-	startedAt        time.Time
-	exitedAt         time.Time
-	exitCode         int
-	initializeResult map[string]any
-	modern           bool
-	done             chan struct{}
+	grouped              bool
+	terminateOnce        sync.Once
+	terminationMu        sync.Mutex
+	mu                   sync.Mutex
+	stateMu              sync.Mutex
+	cmd                  *exec.Cmd
+	stdin                io.WriteCloser
+	enc                  *json.Encoder
+	dec                  *json.Decoder
+	stderr               boundedBuffer
+	nextID               int64
+	startedAt            time.Time
+	exitedAt             time.Time
+	exitCode             int
+	initializeResult     map[string]any
+	modern               bool
+	protectedEnvironment bool
+	protectedValues      []string
+	done                 chan struct{}
 }
 
 func New() *Client {
@@ -349,7 +352,7 @@ func (c *Client) session(ctx context.Context, agent supervisor.Agent, method str
 	}
 }
 
-func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, method string, params any) (map[string]any, error) {
+func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, method string, params any) (result map[string]any, resultErr error) {
 	// A queued call may recover a failed pipe, but cannot outlive an explicit Close.
 	generation := c.rememberStdioGeneration(agent.Ref)
 	var session *stdioClient
@@ -381,6 +384,9 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		break
 	}
 	defer session.mu.Unlock()
+	defer func() {
+		result, resultErr = redactProtectedStdioOutput(result, resultErr, session.protectedEnvironment, session.protectedValues)
+	}()
 	requestParams := params
 	if session.modern {
 		requestParams = modernRequestParams(params)
@@ -490,7 +496,19 @@ func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Age
 	c.starting[agent.Ref] = starting
 	c.mu.Unlock()
 
-	session, err := startStdioEnvironment(startCtx, agent, c.frozenEnv)
+	protectedValues, err := c.resolveProtectedStdioEnvironment(agent)
+	var session *stdioClient
+	if err == nil && agent.EnvCredential != "" {
+		c.mu.Lock()
+		currentGeneration, beforeStartValidator := c.generations[agent.Ref], c.validator
+		c.mu.Unlock()
+		if currentGeneration != generation || beforeStartValidator != nil && !beforeStartValidator(agent) {
+			err = errors.New("mcp child configuration changed before starting")
+		}
+	}
+	if err == nil {
+		session, err = startStdioResolvedEnvironment(startCtx, agent, c.frozenEnv, protectedValues)
+	}
 	valid := err == nil
 	c.mu.Lock()
 	validator := c.validator
@@ -526,7 +544,7 @@ func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Age
 	close(starting.done)
 	c.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return nil, protectedStdioError(err, agent.EnvCredential != "")
 	}
 	return session, nil
 }
@@ -536,6 +554,15 @@ func startStdio(ctx context.Context, agent supervisor.Agent) (*stdioClient, erro
 }
 
 func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEnv []string) (*stdioClient, error) {
+	return startStdioResolvedEnvironment(ctx, agent, frozenEnv, nil)
+}
+
+func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string) (session *stdioClient, err error) {
+	protectedValues, err = validatedProtectedStdioEnvironment(agent, protectedValues)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = protectedStdioError(err, agent.EnvCredential != "") }()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -553,10 +580,14 @@ func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEn
 	cmd.Env = frozenEnv
 	if frozenEnv == nil {
 		cmd.Env = os.Environ()
+		if agent.EnvCredential != "" {
+			cmd.Env = protectedStdioParentEnvironment(cmd.Env)
+		}
 		for k, v := range agent.Env {
 			cmd.Env = append(cmd.Env, k+"="+os.ExpandEnv(v))
 		}
 	}
+	cmd.Env = mergeProtectedStdioEnvironment(cmd.Env, protectedValues)
 	// A registered MCP's configured OS user is an authority boundary.
 	// Never silently run a child as the ShellMCP parent's (possibly root) UID.
 	if err := applyStdioUser(cmd, agent.User); err != nil {
@@ -570,7 +601,7 @@ func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEn
 	if err != nil {
 		return nil, err
 	}
-	session := &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(stdout), nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion}
+	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(stdout), nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion, protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
 	cmd.Stderr = &session.stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("mcp child %q start: %w", agent.Ref, err)

@@ -425,6 +425,13 @@ func New(cfg Config) *Server {
 	childMCP.SetProtectedHeaders(func(agent supervisor.Agent) (map[string]string, error) {
 		return oauthManager.Headers(agent.HeaderCredential, agent.Ref, agent.URL)
 	})
+	childMCP.SetProtectedEnvironment(func(agent supervisor.Agent) (map[string]string, error) {
+		binding, err := supervisor.ProtectedEnvironmentBinding(agent)
+		if err != nil {
+			return nil, err
+		}
+		return oauthManager.Environment(agent.EnvCredential, agent.Ref, binding)
+	})
 	childMCP.SetAgentValidator(func(candidate supervisor.Agent) bool {
 		current, err := mgr.Agent(candidate.Ref)
 		return err == nil && current.Enabled && reflect.DeepEqual(current, candidate)

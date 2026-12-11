@@ -109,6 +109,11 @@ func (c *Client) acquireScope(agent supervisor.Agent, scope string, contexts ...
 			return nil, agent, err
 		}
 	}
+	if agent.EnvCredential != "" {
+		if _, err := supervisor.ProtectedEnvironmentBinding(agent); err != nil {
+			return nil, agent, errors.New("protected MCP environment is unavailable")
+		}
+	}
 	scope = strings.ToLower(scope)
 	effective, environment, fingerprint := effectiveDefinition(agent)
 	key := agent.Ref + "\x00" + scope + "\x00" + fingerprint
@@ -196,6 +201,7 @@ func (c *Client) acquireScope(agent supervisor.Agent, scope string, contexts ...
 	child.frozenHeaders = true
 	child.oauthResolver = c.oauthResolver
 	child.protectedHeaders = c.protectedHeaders
+	child.protectedEnvironment = c.protectedEnvironment
 	child.SetAgentValidator(func(_ supervisor.Agent) bool {
 		c.mu.Lock()
 		currentGeneration := c.generations[agent.Ref]

@@ -152,6 +152,7 @@ func (s *Server) mcpAgentsForCapabilities() []map[string]any {
 			"ref":                       a.Ref,
 			"config_revision":           supervisor.ConfigRevision(a),
 			"has_protected_headers":     a.HeaderCredential != "",
+			"has_protected_env":         a.EnvCredential != "",
 			"name":                      a.Name,
 			"transport":                 a.Transport,
 			"command":                   safeAgent.Command,
