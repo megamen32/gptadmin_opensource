@@ -69,6 +69,12 @@ func (o *orderedControl) statusFresh() bool {
 	return err == nil && time.Since(info.ModTime()) <= orderedStatusFreshness
 }
 
+// coordinator is true only when the observed view names this node. Unlike
+// writable, it does not treat an empty or ownerless view as authority.
+func (o *orderedControl) coordinator() bool {
+	return o.view().Roles["coordinator"].Owner == o.id
+}
+
 func (o *orderedControl) writable() error {
 	if id := o.view().Roles["coordinator"].Owner; id != "" && id != o.id {
 		return fmt.Errorf("ordered writer is %s", id)

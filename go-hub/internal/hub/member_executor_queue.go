@@ -115,8 +115,10 @@ func (s *Server) executorOwnsQueueCredentialLocked(r *http.Request, name string)
 // An enrolled nonvoter presents its own node credential, never a voter's
 // certificate or a fleet-wide shell token. The endpoint exposes only its
 // own existing queue and verifies the physical executor pin on each poll.
+// The Raft leader and the ordered coordinator both own that queue; a reader
+// has none to give.
 func (s *Server) memberExecutorQueue(w http.ResponseWriter, r *http.Request) {
-	if s.quorumNode == nil {
+	if !s.servesExecutorQueues() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "quorum executor queue unavailable"})
 		return
 	}
