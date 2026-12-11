@@ -304,8 +304,27 @@ def run(front_binary, shell_binary, backend_binary, work_root=None):
             ack = admin_call(front, "hub", "settings_set", {"settings": {"mcp_offline_after_seconds": 15}})
             assert ack.get("ok") is True
             a = polling_worker(front, root, "node-100", shell_binary, backend_a)
+            wait_for_children(front, 1)
+            token = qa_credential(front)
+            def advertised_a():
+                rows = [row for row in child_rows(front) if (row.get("meta") or {}).get("parent_server_id") == a.target]
+                assert len(rows) == 1
+                return (rows[0].get("meta") or {}).get("public_mcp_slug")
+            stable_slug = "shell-node-100-agent-herder"
+            assert advertised_a() == stable_slug
+            unique_a = probe_route(token, front, backend_a, stable_slug)
             b = polling_worker(front, root, "node-44", shell_binary, backend_b)
             rows = wait_for_children(front, 2)
+            assert advertised_a() == stable_slug
+            assert probe_route(token, front, backend_a, stable_slug)["server_id"] == unique_a["server_id"]
+            a.stop()
+            wait("unbound node-100 absent", lambda: not front.registered("node-100", "online"))
+            assert advertised_a() == stable_slug
+            a.start()
+            wait("unbound node-100 restored", lambda: front.registered("node-100", "online"))
+            wait_for_children(front, 2)
+            assert advertised_a() == stable_slug
+            assert probe_route(token, front, backend_a, stable_slug)["server_id"] == unique_a["server_id"]
             rows = child_rows(front)
             b_row = next(
                 row for row in rows
@@ -314,7 +333,6 @@ def run(front_binary, shell_binary, backend_binary, work_root=None):
             b_slug = (b_row.get("meta") or {}).get("public_mcp_slug")
             assert b_slug and b_slug != SLUG, b_row
             revision = install_binding(front)
-            token = qa_credential(front)
             # Real backend-specific discovery proves which Node serves each route.
             initial_a = probe_route(token, front, backend_a, SLUG)
             initial_b = probe_route(token, front, backend_b, b_slug)
@@ -383,6 +401,8 @@ def run(front_binary, shell_binary, backend_binary, work_root=None):
                 "acceptance": "PASS",
                 "url": "/server/agent-herder/mcp",
                 "bound_id": TARGET,
+                "unbound_qualified_stable": stable_slug,
+                "unbound_unique_and_duplicate_backend": unique_a,
                 "settings_revision": revision,
                 "mirror_revision": mirror_revision,
                 "initial_a": initial_a,

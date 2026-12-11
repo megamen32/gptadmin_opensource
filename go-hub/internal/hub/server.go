@@ -5211,20 +5211,6 @@ func (s *Server) publicAgentsLocked(r *http.Request) []Agent {
 	for _, a := range agents {
 		usedSlugs[exposedAgentSlug(a)] = true
 	}
-	childReferenceCounts := map[string]int{}
-	childLiveReferenceCounts := map[string]int{}
-	for _, parent := range parents {
-		if !strings.HasPrefix(parent.AgentID, "shell:") {
-			continue
-		}
-		for _, child := range childMCPAgents(parent) {
-			ref := agentSlug(firstString(child.Meta, "child_ref"))
-			childReferenceCounts[ref]++
-			if child.Status == "online" {
-				childLiveReferenceCounts[ref]++
-			}
-		}
-	}
 	for _, parent := range parents {
 		if !strings.HasPrefix(parent.AgentID, "shell:") {
 			continue
@@ -5238,14 +5224,8 @@ func (s *Server) publicAgentsLocked(r *http.Request) []Agent {
 			if slug == "" {
 				continue
 			}
-			// When a stale legacy parent and a freshly enrolled Node report
-			// the same child ref, reserve the bare slug for the sole live
-			// child. The old qualified URL remains readable as a stale
-			// diagnostic, while the configured public URL reaches the live Node.
-			preferBareLive := child.Status == "online" && childLiveReferenceCounts[slug] == 1 && !usedSlugs[slug]
-			if !preferBareLive && (childReferenceCounts[slug] > 1 || usedSlugs[slug]) {
-				slug = agentSlug(parent.AgentID) + "-" + slug
-			}
+			// Advertised URLs identify the parent even before duplicates appear.
+			slug = agentSlug(parent.AgentID) + "-" + slug
 			for boundSlug, target := range bindings {
 				if target == child.AgentID {
 					slug = boundSlug
@@ -9641,6 +9621,14 @@ func (s *Server) resolveExposedAgent(slug string) (Agent, bool) {
 				continue
 			}
 		}
+		if isChildMCPAgent(a) {
+			// Keep previously issued bare child-ref URLs as liveness-ranked aliases.
+			ref := firstString(a.Meta, "child_ref")
+			if ref != "" && (strings.EqualFold(slug, ref) || want == agentSlug(ref) || wantCompact == compactSlug(ref)) {
+				byName = append(byName, slugCandidate{a, s.slugLivenessScore(a)})
+				continue
+			}
+		}
 		if strings.EqualFold(slug, a.Name) || want == agentSlug(a.Name) || wantCompact == compactSlug(a.Name) {
 			byName = append(byName, slugCandidate{a, s.slugLivenessScore(a)})
 		}
@@ -9674,6 +9662,9 @@ func (s *Server) slugLivenessScore(a Agent) int {
 	}
 	parent := s.agents[firstString(a.Meta, "parent_server_id")]
 	if parent == nil {
+		if strings.EqualFold(a.Status, "online") {
+			return 40
+		}
 		return 10
 	}
 	if strings.EqualFold(parent.Status, "online") {

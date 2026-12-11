@@ -94,8 +94,8 @@ func TestFreshRouteOnlyChildOwnsBareSlugOverStaleLegacyChild(t *testing.T) {
 	agents := server.publicAgentsLocked(nil)
 	server.mu.Unlock()
 	live, ok := findAgentForReconcile(agents, "mcp:shell:mac-mini-node:AgentBrowser")
-	if !ok || exposedAgentSlug(live) != "agentbrowser" {
-		t.Fatalf("fresh route-only child did not get bare slug: %+v found=%v", live, ok)
+	if !ok || exposedAgentSlug(live) != "shell-mac-mini-node-agentbrowser" {
+		t.Fatalf("fresh route-only child lost qualified slug: %+v found=%v", live, ok)
 	}
 	stale, ok := findAgentForReconcile(agents, "mcp:shell:mac-mini-2012.lan:AgentBrowser")
 	if !ok || exposedAgentSlug(stale) != "shell-mac-mini-2012-lan-agentbrowser" {
@@ -104,5 +104,39 @@ func TestFreshRouteOnlyChildOwnsBareSlugOverStaleLegacyChild(t *testing.T) {
 	resolved, ok := server.resolveExposedAgent("agentbrowser")
 	if !ok || resolved.AgentID != live.AgentID {
 		t.Fatalf("bare slug resolves to stale child: %+v found=%v", resolved, ok)
+	}
+}
+
+func TestUnboundChildAdvertisedEndpointStableAcrossDuplicateAndLiveness(t *testing.T) {
+	server := createChildSlugTestServer("qa-alpha")
+	defer server.Close()
+	target := "mcp:shell:qa-alpha:AgentBrowser"
+	expected := "shell-qa-alpha-agentbrowser"
+	check := func(stage string) {
+		server.mu.Lock()
+		agents := server.publicAgentsLocked(nil)
+		server.mu.Unlock()
+		child, ok := findAgentForReconcile(agents, target)
+		if !ok || exposedAgentSlug(child) != expected || firstString(child.Meta, "public_mcp_path") != "/server/"+expected+"/mcp" {
+			t.Fatalf("%s: unstable advertised child: %+v found=%v", stage, child, ok)
+		}
+		if got, ok := server.resolveExposedAgent(expected); !ok || got.AgentID != target {
+			t.Fatalf("%s: canonical route lost", stage)
+		}
+	}
+	check("unique")
+	second := createChildSlugTestServer("qa-bravo")
+	defer second.Close()
+	server.mu.Lock()
+	server.agents["shell:qa-bravo"] = second.agents["shell:qa-bravo"]
+	server.mu.Unlock()
+	check("duplicate")
+	server.mu.Lock()
+	server.agents["shell:qa-alpha"].Status = "stale"
+	server.mu.Unlock()
+	check("offline")
+	got, ok := server.resolveExposedAgent("agentbrowser")
+	if !ok || got.AgentID != "mcp:shell:qa-bravo:AgentBrowser" {
+		t.Fatalf("legacy bare route not retained: %+v %v", got, ok)
 	}
 }
