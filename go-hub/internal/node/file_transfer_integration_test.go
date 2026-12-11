@@ -146,13 +146,10 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 	if !bytes.Equal(downloaded, data) {
 		t.Fatal("real downloaded bytes differ")
 	}
-	// Shell parity: the owner caller reads any file on the machine; a scoped
-	// profile stays confined to its roots (see filesystem_acl tests).
 	r, raw := call(map[string]any{"action": "download_begin", "path": "/etc/hosts"})
-	if r == nil {
-		t.Fatalf("owner download outside the configured roots refused: %s", raw)
+	if r != nil || !strings.Contains(raw, "outside configured filesystem ACL roots") {
+		t.Fatalf("outside-root result: %s", raw)
 	}
-	must(map[string]any{"action": "download_abort", "path": "/etc/hosts", "transfer_id": r["transfer_id"]})
 	must(map[string]any{"action": "download_abort", "path": path, "transfer_id": snap["transfer_id"]})
 	t.Logf("Real authenticated MCP exec -> Hub queue -> Node -> filesystem -> download: bytes=%d sha256=%s", len(data), digest)
 }

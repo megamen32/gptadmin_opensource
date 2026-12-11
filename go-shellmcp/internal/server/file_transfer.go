@@ -67,9 +67,11 @@ func (s *Server) transferScope(ctx context.Context) (*fsacl.Policy, string) {
 		return &fsacl.Policy{ReadRoots: p.ReadRoots, WriteRoots: p.WriteRoots, RequireCanonicalRoots: true},
 			fmt.Sprintf("%s:%d:%s", p.ProfileID, p.ProfileVersion, p.RootsDigest)
 	}
-	// Shell parity: the hub admitted this job without a filesystem policy, so
-	// it runs under the OS permissions alone, exactly like shell_exec.
-	return nil, "authenticated-node-owner"
+	// A job without a filesystem policy keeps the executor's configured roots:
+	// fine-grained transfers stay contained, while owner-class file_share and
+	// fleet_transfer streams run unrestricted (see fileStreamPolicy).
+	roots := append([]string(nil), s.cfg.InspectRoots...)
+	return &fsacl.Policy{ReadRoots: &roots, WriteRoots: &roots, RequireCanonicalRoots: true}, "authenticated-node-owner"
 }
 
 func transferOpen(policy *fsacl.Policy, path string, write bool) (*os.Root, string, error) {
