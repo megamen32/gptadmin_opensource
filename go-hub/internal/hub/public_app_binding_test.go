@@ -170,7 +170,7 @@ func TestPublicAppBindingSchemaAvoidsGenericEditor(t *testing.T) {
 
 func TestPublicAppBindingNewCanonicalTargetTakesPrecedence(t *testing.T) {
 	s := createChildSlugTestServer("node-44")
-	alias := "shellserver100agentbrowser"
+	alias := compactSlug("shell:node-100:AgentBrowser")
 	_, status := s.callHubTool("settings_set", map[string]any{
 		"settings":          map[string]any{"public_app_bindings": map[string]any{alias: "mcp:shell:node-44:AgentBrowser"}},
 		"expected_revision": s.settingsRevision,

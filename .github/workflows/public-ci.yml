@@ -309,6 +309,8 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # Reserve one initial runner slot for the release publisher.
+      max-parallel: 6
       matrix:
         suite:
         - legacy

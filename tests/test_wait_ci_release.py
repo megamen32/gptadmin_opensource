@@ -333,7 +333,10 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
     total = 0
     for job in initial.values():
         matrix = job.get("strategy", {}).get("matrix", {})
-        total += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
+        expanded = len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
+        total += min(expanded, job.get("strategy", {}).get("max-parallel", expanded))
+    assert "public-app-binding" in jobs["failover-e2e"]["strategy"]["matrix"]["suite"]
+    assert jobs["failover-e2e"]["strategy"]["max-parallel"] == 6
     assert total == 19
     assert total + 1 <= 20
     assert jobs["go-unit-tests-linux"]["needs"] == "macos-release-packages"
@@ -353,7 +356,7 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    assert expanded_jobs == 39
+    assert expanded_jobs == 40
     native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())["jobs"]
     assert native["windows"]["needs"] == "windows-package"
 
