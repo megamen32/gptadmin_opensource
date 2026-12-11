@@ -731,30 +731,56 @@ done
 }
 
 func TestStdioCallCancellationClosesBlockedSession(t *testing.T) {
-	dir := t.TempDir()
-	script := filepath.Join(dir, "blocked-call.sh")
-	body := `#!/bin/sh
+	for _, blockedMethod := range []string{"initialize", "tools/list"} {
+		t.Run(blockedMethod, func(t *testing.T) {
+			dir := t.TempDir()
+			started := filepath.Join(dir, "request-received")
+			script := filepath.Join(dir, "blocked-call.sh")
+			body := `#!/bin/sh
 while IFS= read -r line; do
  case "$line" in
-  *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}' ;;
+  *'"method":"initialize"'*)
+    if [ "$BLOCK_METHOD" = "initialize" ]; then
+      touch "$STARTED_FILE"
+    else
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}'
+    fi ;;
   *'"method":"notifications/initialized"'*) ;;
-  *'"method":"tools/list"'*) : ;; # Never answer the call.
+  *'"method":"tools/list"'*) touch "$STARTED_FILE" ;; # Never answer the call.
  esac
 done
 `
-	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	c := New()
-	defer c.CloseAll()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	_, err := c.ListTools(ctx, supervisor.Agent{Ref: "blocked", Transport: "stdio", Command: script, Enabled: true})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("ListTools error=%v want deadline exceeded", err)
-	}
-	if status := c.Status("blocked"); status.Running {
-		t.Fatalf("blocked session still running after cancellation: %+v", status)
+			if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			c := New()
+			defer c.CloseAll()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.ListTools(ctx, supervisor.Agent{
+					Ref: "blocked", Transport: "stdio", Command: script, Enabled: true,
+					Env: map[string]string{"BLOCK_METHOD": blockedMethod, "STARTED_FILE": started},
+				})
+				done <- err
+			}()
+			// Cancel only after the actual child has received the selected request.
+			// Slow startup must not silently change which lifecycle phase is tested.
+			waitForFile(t, started)
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("ListTools error=%v want context canceled", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("canceled request did not release its child")
+			}
+			if status := c.Status("blocked"); status.Running {
+				t.Fatalf("blocked session still running after cancellation: %+v", status)
+			}
+		})
 	}
 }
 

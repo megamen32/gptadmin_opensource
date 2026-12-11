@@ -19,11 +19,11 @@ import (
 	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
-// The owner-class file stream: a caller authorized for unrestricted shell on
-// this machine may share files through admin-approved working directories that
-// the executor's configured inspect roots do not cover. Without a grant the
-// same request must keep failing.
-func TestRealFileShareThroughApprovedWorkingDirectory(t *testing.T) {
+// Shell parity for file streams: a caller the hub already authorizes for
+// unrestricted shell on the machine shares files anywhere on that machine,
+// far outside the executor's configured inspect roots, and the bytes land
+// exactly once.
+func TestRealFileShareOwnerParity(t *testing.T) {
 	t.Setenv("HUB_PUBLIC_URL", "https://hub.test")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -49,34 +49,15 @@ func TestRealFileShareThroughApprovedWorkingDirectory(t *testing.T) {
 	go func() { done <- executor.ListenAndServeContext(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	workDir := filepath.Join(dir, "ai-race")
-	if err = os.Mkdir(workDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "deep", "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	admin := func(method, path, body string) {
-		t.Helper()
-		request, _ := http.NewRequest(method, web.URL+path, strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer share-test-control-token")
-		request.Header.Set("Content-Type", "application/json")
-		response, e := http.DefaultClient.Do(request)
-		if e != nil {
-			t.Fatal(e)
-		}
-		raw, _ := io.ReadAll(response.Body)
-		response.Body.Close()
-		if response.StatusCode != 200 {
-			t.Fatalf("admin %s %s: HTTP %d %s", method, path, response.StatusCode, raw)
-		}
-	}
+	target := filepath.Join(dir, "deep", "nested", "history-import.tar.gz")
 	share := func(action, path string) (map[string]any, string) {
 		t.Helper()
-		extra := map[string]any{}
-		if action == "download_url" {
-			extra["hash"] = true
-		}
 		args := map[string]any{"action": action, "target": "file:" + name, "path": path, "ttl_seconds": 300}
-		for k, v := range extra {
-			args[k] = v
+		if action == "download_url" {
+			args["hash"] = true
 		}
 		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 			"params": map[string]any{"name": "file_share", "arguments": args}})
@@ -102,30 +83,15 @@ func TestRealFileShareThroughApprovedWorkingDirectory(t *testing.T) {
 		}
 		return envelope.Result.StructuredContent, string(raw)
 	}
-	target := filepath.Join(workDir, "history-import.tar.gz")
-	jsonField := func(raw []byte, name string) string {
-		var m map[string]any
-		if json.Unmarshal(raw, &m) != nil {
-			return ""
-		}
-		v, _ := m[name].(string)
-		return v
-	}
 
-	if structured, raw := share("upload_url", target); structured["status"] != "failed" ||
-		!strings.Contains(structured["error"].(string), "outside configured filesystem ACL roots") {
-		t.Fatalf("without a grant the share must stay refused: %s", raw)
-	}
-
-	admin("PUT", "/admin/api/filesystem-roots/"+name, `{"roots":["`+workDir+`"]}`)
-	structured, _ := share("upload_url", target)
-	link, ok := structured["url"].(string)
-	if !ok || !strings.HasPrefix(link, "https://hub.test/_file-share/") {
-		t.Fatalf("upload link missing: %v", structured)
-	}
 	data := []byte("history import payload")
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
+	structured, raw := share("upload_url", target)
+	link, ok := structured["url"].(string)
+	if !ok || !strings.HasPrefix(link, "https://hub.test/_file-share/") {
+		t.Fatalf("owner upload refused: %s", raw)
+	}
 	put, err := http.NewRequest(http.MethodPut, strings.Replace(link, "https://hub.test", web.URL, 1), bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
@@ -139,17 +105,15 @@ func TestRealFileShareThroughApprovedWorkingDirectory(t *testing.T) {
 	if response.StatusCode != 200 && response.StatusCode != http.StatusCreated {
 		t.Fatalf("upload PUT: HTTP %d %s", response.StatusCode, rawBody)
 	}
-	if got := jsonField(rawBody, "sha256"); got != digest {
-		t.Fatalf("upload receipt sha256=%s want %s", got, digest)
-	}
 	disk, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(disk, data) {
 		t.Fatalf("real file on disk differs: %v", err)
 	}
 	structured, _ = share("download_url", target)
-	// reuse the helper with an extra argument
-
 	downLink, _ := structured["url"].(string)
+	if structured["sha256"] != digest {
+		t.Fatalf("download digest=%v want %s", structured["sha256"], digest)
+	}
 	get, err := http.Get(strings.Replace(downLink, "https://hub.test", web.URL, 1))
 	if err != nil {
 		t.Fatal(err)
@@ -158,13 +122,5 @@ func TestRealFileShareThroughApprovedWorkingDirectory(t *testing.T) {
 	get.Body.Close()
 	if get.StatusCode != 200 || !bytes.Equal(got, data) {
 		t.Fatalf("download: HTTP %d bytes=%d", get.StatusCode, len(got))
-	}
-	if structured["sha256"] != digest {
-		t.Fatalf("digest=%v want %s", structured["sha256"], digest)
-	}
-	// The grant is scoped to its machine and its directories: a path outside
-	// the approved working directory stays refused for the same caller.
-	if structured, raw := share("upload_url", filepath.Join(dir, "outside.bin")); structured["status"] != "failed" {
-		t.Fatalf("outside the approved directory must stay refused: %s", raw)
 	}
 }

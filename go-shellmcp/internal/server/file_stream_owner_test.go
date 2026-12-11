@@ -1,41 +1,25 @@
 package server
 
 import (
-	"os"
 	"path/filepath"
 	"testing"
 )
 
-// An owner-class stream covers the machine's approved directories AND the
-// configured inspect roots; a scoped stream replaces them entirely, so profile
-// isolation and the symlink refusal stay intact.
-func TestFileStreamPolicyOwnerClassUnionsInspectRoots(t *testing.T) {
+// Owner-class streams and streams without delivered roots run unrestricted
+// under the OS permissions (shell parity); scoped profiles keep their exact
+// roots and the symlink refusal.
+func TestFileStreamPolicyOwnerClassRunsUnrestricted(t *testing.T) {
 	dir := t.TempDir()
-	granted := filepath.Join(dir, "ai-race")
-	inspect := filepath.Join(dir, "inspect")
-	for _, path := range []string{granted, inspect} {
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
+	s := New(Config{Name: "mac", InspectRoots: []string{filepath.Join(dir, "spool")}})
+	if policy := s.fileStreamPolicy(FileStreamSpec{OwnerClass: true}); policy != nil {
+		t.Fatalf("owner-class stream policy = %v, want unrestricted nil", policy)
 	}
-	s := New(Config{Name: "mac", InspectRoots: []string{inspect}})
-	approved := []string{granted}
-
-	scoped := s.fileStreamPolicy(FileStreamSpec{Roots: &approved})
-	if got := *scoped.ReadRoots; len(got) != 1 || got[0] != granted {
-		t.Fatalf("scoped roots=%v want only %s", got, granted)
+	if policy := s.fileStreamPolicy(FileStreamSpec{}); policy != nil {
+		t.Fatalf("roots-less stream policy = %v, want unrestricted nil", policy)
 	}
-	owner := s.fileStreamPolicy(FileStreamSpec{Roots: &approved, OwnerClass: true})
-	got := *owner.ReadRoots
-	if len(got) != 2 || got[0] != granted || got[1] != inspect {
-		t.Fatalf("owner roots=%v want [%s %s]", got, granted, inspect)
-	}
-	if same := *owner.WriteRoots; len(same) != 2 {
-		t.Fatalf("owner write roots=%v", same)
-	}
-	// The configured fallback still applies when no roots travel with the spec.
-	fallback := s.fileStreamPolicy(FileStreamSpec{OwnerClass: true})
-	if got := *fallback.ReadRoots; len(got) != 1 || got[0] != inspect {
-		t.Fatalf("fallback roots=%v want %s", got, inspect)
+	approved := filepath.Join(dir, "approved")
+	scoped := s.fileStreamPolicy(FileStreamSpec{Roots: &[]string{approved}})
+	if scoped == nil || scoped.ReadRoots == nil || len(*scoped.ReadRoots) != 1 || (*scoped.ReadRoots)[0] != approved {
+		t.Fatalf("scoped stream policy must keep its exact roots: %v", scoped)
 	}
 }

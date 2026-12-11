@@ -67,13 +67,25 @@ func (s *Server) transferScope(ctx context.Context) (*fsacl.Policy, string) {
 		return &fsacl.Policy{ReadRoots: p.ReadRoots, WriteRoots: p.WriteRoots, RequireCanonicalRoots: true},
 			fmt.Sprintf("%s:%d:%s", p.ProfileID, p.ProfileVersion, p.RootsDigest)
 	}
-	roots := append([]string(nil), s.cfg.InspectRoots...)
-	return &fsacl.Policy{ReadRoots: &roots, WriteRoots: &roots, RequireCanonicalRoots: true}, "authenticated-node-owner"
+	// Shell parity: the hub admitted this job without a filesystem policy, so
+	// it runs under the OS permissions alone, exactly like shell_exec.
+	return nil, "authenticated-node-owner"
 }
 
 func transferOpen(policy *fsacl.Policy, path string, write bool) (*os.Root, string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, "", errors.New("file_transfer requires a clean absolute path without traversal")
+	}
+	if policy == nil {
+		root, rel, err := transferReadOpen(path)
+		if err != nil {
+			return nil, "", err
+		}
+		if rel == "." {
+			root.Close()
+			return nil, "", errors.New("file_transfer requires a file")
+		}
+		return root, rel, nil
 	}
 	root, rel, err := policy.Open(path, write)
 	if err != nil {
@@ -93,6 +105,19 @@ func transferDigest(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+// transferReadOpen resolves one path for a read-only metadata or listing
+// operation. A nil policy runs unrestricted under the OS permissions, the
+// same class shell_exec has always had.
+func transferReadOpen(path string) (*os.Root, string, error) {
+	clean := filepath.Clean(path)
+	root, err := os.OpenRoot(filepath.Dir(clean))
+	if err != nil {
+		return nil, "", err
+	}
+	return root, filepath.Base(clean), nil
+}
+
 func transferReadAction(action string) bool { return strings.HasPrefix(action, "download_") }
 func (t *binaryTransfer) close() {
 	if t.timer != nil {
@@ -520,13 +545,25 @@ func (s *Server) transferStat(policy *fsacl.Policy, req transferArgs) (map[strin
 	if !filepath.IsAbs(req.Path) || filepath.Clean(req.Path) != req.Path {
 		return nil, errors.New("file_transfer requires a clean absolute path without traversal")
 	}
-	root, rel, err := policy.Open(req.Path, false)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	if err = fsacl.RejectSymlinkComponents(root, rel); err != nil {
-		return nil, err
+	var root *os.Root
+	var rel string
+	if policy == nil {
+		var err error
+		root, rel, err = transferReadOpen(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+	} else {
+		var err error
+		root, rel, err = policy.Open(req.Path, false)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if err = fsacl.RejectSymlinkComponents(root, rel); err != nil {
+			return nil, err
+		}
 	}
 	info, err := root.Lstat(rel)
 	if err != nil {
@@ -557,13 +594,25 @@ func (s *Server) transferList(policy *fsacl.Policy, req transferArgs) (map[strin
 	if !filepath.IsAbs(req.Path) || filepath.Clean(req.Path) != req.Path {
 		return nil, errors.New("file_transfer requires a clean absolute path without traversal")
 	}
-	root, rel, err := policy.Open(req.Path, false)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	if err = fsacl.RejectSymlinkComponents(root, rel); err != nil {
-		return nil, err
+	var root *os.Root
+	var rel string
+	if policy == nil {
+		var err error
+		root, rel, err = transferReadOpen(req.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+	} else {
+		var err error
+		root, rel, err = policy.Open(req.Path, false)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if err = fsacl.RejectSymlinkComponents(root, rel); err != nil {
+			return nil, err
+		}
 	}
 	info, err := root.Lstat(rel)
 	if err != nil {

@@ -405,18 +405,17 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		}
 	}()
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: requestParams}); err != nil {
+		contextErr := ctx.Err()
 		close(requestDone)
 		c.closeIfCurrent(agent.Ref, session)
-		return nil, err
+		return nil, stdioTransportError(err, contextErr)
 	}
 	res, err := readMatchingStdioResponse(session.dec, id)
 	close(requestDone)
 	if err != nil {
+		contextErr := ctx.Err()
 		c.closeIfCurrent(agent.Ref, session)
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("mcp child %q decode: %w (%s)", agent.Ref, err, strings.TrimSpace(session.stderr.String()))
+		return nil, stdioTransportError(fmt.Errorf("mcp child %q decode: %w (%s)", agent.Ref, err, strings.TrimSpace(session.stderr.String())), contextErr)
 	}
 	if res.Error != nil {
 		return nil, fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message)
@@ -549,6 +548,15 @@ func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Age
 	return session, nil
 }
 
+// stdioTransportError preserves the caller's cancellation cause when closing
+// the pipe to stop an I/O operation. A completed operation remains successful.
+func stdioTransportError(transportErr, contextErr error) error {
+	if transportErr != nil && contextErr != nil {
+		return contextErr
+	}
+	return transportErr
+}
+
 func startStdio(ctx context.Context, agent supervisor.Agent) (*stdioClient, error) {
 	return startStdioEnvironment(ctx, agent, nil)
 }
@@ -634,15 +642,17 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 		handshakeParams = modernRequestParams(nil)
 	}
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: 1, Method: handshakeMethod, Params: handshakeParams}); err != nil {
+		contextErr := ctx.Err()
 		session.terminate()
 		<-session.done
-		return session, err
+		return session, stdioTransportError(err, contextErr)
 	}
 	initRes, err := readMatchingStdioResponse(session.dec, 1)
 	if err != nil {
+		contextErr := ctx.Err()
 		session.terminate()
 		<-session.done
-		return session, err
+		return session, stdioTransportError(err, contextErr)
 	}
 	if initRes.Error != nil {
 		session.terminate()
@@ -659,9 +669,10 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 		return session, nil
 	}
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized", Params: map[string]any{}}); err != nil {
+		contextErr := ctx.Err()
 		session.terminate()
 		<-session.done
-		return session, err
+		return session, stdioTransportError(err, contextErr)
 	}
 	session.initializeResult = cloneMap(initRes.Result)
 	return session, nil

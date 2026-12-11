@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,28 +63,15 @@ type FileStreamSpec struct {
 	OwnerClass bool
 }
 
+// fileStreamPolicy resolves the stream containment. Owner-class streams and
+// streams without delivered roots run unrestricted under the OS permissions,
+// the same class shell_exec has always had; scoped profiles keep their exact
+// roots.
 func (s *Server) fileStreamPolicy(spec FileStreamSpec) *fsacl.Policy {
-	roots := spec.Roots
-	if spec.OwnerClass && len(s.cfg.InspectRoots) != 0 {
-		combined := append([]string(nil), derefRoots(roots)...)
-		for _, root := range s.cfg.InspectRoots {
-			if !slices.Contains(combined, root) {
-				combined = append(combined, root)
-			}
-		}
-		roots = &combined
-	}
-	if roots == nil {
-		roots = &s.cfg.InspectRoots
-	}
-	return &fsacl.Policy{ReadRoots: roots, WriteRoots: roots, RequireCanonicalRoots: true}
-}
-
-func derefRoots(roots *[]string) []string {
-	if roots == nil {
+	if spec.OwnerClass || spec.Roots == nil {
 		return nil
 	}
-	return *roots
+	return &fsacl.Policy{ReadRoots: spec.Roots, WriteRoots: spec.Roots, RequireCanonicalRoots: true}
 }
 
 // PrepareFileStream checks owner-local roots and snapshots download metadata.

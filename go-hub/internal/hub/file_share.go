@@ -198,11 +198,9 @@ func (s *Server) fileShareForTool(r *http.Request, args map[string]any, tool str
 		}
 		if acl == nil {
 			// Shell parity: a caller authorized for unrestricted shell on this
-			// machine streams files through its approved working directories.
-			if roots, ok := s.ownerFileRootsForRequest(r, target); ok {
-				grant.Roots = &roots
-				grant.OwnerClass = true
-			}
+			// machine streams files without a filesystem policy; the executor
+			// runs the stream under the OS permissions alone.
+			grant.OwnerClass = true
 		}
 		grant.Size, grant.Mtime, err = s.fileShareExecutor.PrepareFileStream(grant.spec())
 		if err != nil {

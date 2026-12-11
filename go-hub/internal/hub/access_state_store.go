@@ -350,12 +350,5 @@ func (s *Server) refreshAccessStateLocked() error {
 		s.accessProfiles = profiles
 		s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
 	}
-	if s.ordered != nil {
-		grants := map[string][]string{}
-		if err := overlayOrdered(s.ordered, "fsroots", grants); err != nil {
-			return err
-		}
-		s.fsRootGrants = grants
-	}
 	return nil
 }

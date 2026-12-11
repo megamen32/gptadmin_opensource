@@ -190,7 +190,7 @@ http {{
         # The reader must maintain itself; no snapshot exporter or cron is used.
         sys.path.insert(0, str(Path(__file__).resolve().parents[3]/"scripts"))
         from gptadmin_node_manage import http_json, perform_join
-        from live_canary_native import exact_stdout
+        from live_canary_native import exact_stdout, metadata, native_rpc
         os.environ["SSL_CERT_FILE"] = str(root/"nginx.crt")
         wait("enrollment ingress", lambda: http_json("GET", "https://localhost:4444/healthz", timeout=2)[0] == 200)
         stop(processes[1][1])
@@ -257,11 +257,28 @@ http {{
     wait("route replicated",lambda:route in ids(1))
     print("nginx primary: created one route",flush=True)
     def execute_member(phase):
-        marker = "ordered-member-" + phase
+        marker = "ordered-member-" + phase + "-" + secrets.token_hex(8)
+        accepted = None
         def completed():
-            result = ingress(dict(argv=["/usr/bin/printf", marker], timeout=5, run_as_user="root"),
-                             target="shell:b", tool="shell_exec")
-            assert exact_stdout(result) == marker, (phase, result)
+            nonlocal accepted
+            if accepted is None:
+                result = ingress(dict(argv=["/usr/bin/printf", marker], timeout=5, run_as_user="root"),
+                                 target="shell:b", tool="shell_exec")
+                if exact_stdout(result) is not None:
+                    assert exact_stdout(result) == marker, (phase, result)
+                    return True
+                # A returned task is already accepted. Read that exact task;
+                # polling must never submit the command again.
+                assert result.get("status") in ("running", "queued"), (phase, result)
+                accepted = result.get("job_id")
+                assert isinstance(accepted, str) and accepted, (phase, result)
+            task = native_rpc("https://localhost:4443/mcp", admins[0], "tasks/get",
+                              {"taskId": accepted, "_meta": metadata()}, 10)
+            assert task.get("taskId") == accepted, (phase, task)
+            if task.get("status") == "working":
+                return False
+            assert task.get("status") == "completed", (phase, task)
+            assert exact_stdout(task) == marker, (phase, task)
             return True
         wait("member shell operation: " + phase, completed)
         print("Native member shell operation: " + phase, flush=True)

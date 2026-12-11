@@ -271,12 +271,6 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err := s.loadAccessProfilesState(); err != nil {
 		return err
 	}
-	if err := s.loadFilesystemRootsState(); err != nil {
-		return err
-	}
-	if err := s.seedFilesystemRoots(); err != nil {
-		return err
-	}
 	s.mu.Lock()
 	err = s.applyOrderedEnrollmentsLocked()
 	s.mu.Unlock()
@@ -334,23 +328,6 @@ func (s *Server) startOrdered(ctx context.Context) error {
 				_ = s.pullOrdered(ctx, client, peer.InternalHubURL+orderedSyncPath)
 			}
 		}()
-	}
-	return nil
-}
-
-// seedFilesystemRoots publishes locally approved machine directories into the
-// ordered store so readers overlay the same grants.
-func (s *Server) seedFilesystemRoots() error {
-	s.mu.Lock()
-	grants := map[string][]string{}
-	for machine, roots := range s.fsRootGrants {
-		grants[machine] = roots
-	}
-	s.mu.Unlock()
-	for machine, roots := range grants {
-		if err := writeOrderedChanges(s.ordered, "fsroots", nil, map[string][]string{machine: roots}); err != nil {
-			return err
-		}
 	}
 	return nil
 }

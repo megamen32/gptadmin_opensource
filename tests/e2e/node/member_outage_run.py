@@ -234,17 +234,27 @@ async def execute(session, context, phase, node):
         detail = result.structuredContent or {}
     receipt = detail.get("result", {})
     error = detail.get("error") or {}
+    task_id = receipt.get("taskId") or receipt.get("task_id") or receipt.get("job_id")
     if error.get("code") == "nonterminal":
-        job = error["receipt"]["job_id"]
-        deadline = time.monotonic() + 25
-        while time.monotonic() < deadline:
-            reply = await session.call_tool("job", {"context": context, "id": job, "owner_target": node.target})
-            receipt = reply.structuredContent or {}
-            if receipt.get("status") not in ("queued", "running", "nonterminal"):
-                break
-            await asyncio.sleep(.2)
+        task_id = error["receipt"]["job_id"]
     elif result.isError or detail.get("status") != "completed":
         raise RuntimeError(f"{phase} {node.name}: exec {detail.get('status')} ({error.get('code')})")
+    if task_id and receipt.get("stdout") is None:
+        # An accepted call is never submitted again. Follow its owner-qualified
+        # native Task with the same MCP client and bearer until completion.
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            task = await task_call(session, context, "return await mcp.tasks.get(" + json.dumps(task_id) + ");")
+            if task.get("taskId") != task_id:
+                raise RuntimeError(f"{phase} {node.name}: task identity changed")
+            if task.get("status") == "completed":
+                receipt = task.get("result") or {}
+                break
+            if task.get("status") in ("failed", "cancelled"):
+                raise RuntimeError(f"{phase} {node.name}: accepted task {task.get('status')}")
+            await asyncio.sleep(.2)
+        else:
+            raise RuntimeError(f"{phase} {node.name}: accepted task did not finish")
     if receipt.get("stdout") != f"{nonce} {node.name}" or receipt.get("returncode") != 0:
         raise RuntimeError(f"{phase} {node.name}: incorrect executor output or incomplete receipt")
     node.expected.append(nonce)
