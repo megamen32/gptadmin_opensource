@@ -1155,3 +1155,25 @@ export async function getAccessAudit(since: number, offset = 0, signal?: AbortSi
   });
   return { events, total: typeof body.total === "number" && Number.isFinite(body.total) && body.total >= 0 ? body.total : null };
 }
+
+export type FilesystemRoots = Record<string, string[]>;
+
+export async function getFilesystemRoots(): Promise<FilesystemRoots> {
+  const response = await request("/admin/api/filesystem-roots", { cache: "no-store" });
+  const body = asRecord(await responseJSON(response), "Некорректный список одобренных директорий.");
+  const machines = asRecord(body.machines ?? {}, "Некорректный список одобренных директорий.");
+  const roots: FilesystemRoots = {};
+  for (const [machine, values] of Object.entries(machines)) {
+    roots[machine] = Array.isArray(values) ? values.filter((value): value is string => typeof value === "string") : [];
+  }
+  return roots;
+}
+
+export async function putFilesystemRoots(machine: string, roots: string[]): Promise<void> {
+  const response = await request(`/admin/api/filesystem-roots/${encodeURIComponent(machine)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ roots }),
+  });
+  await responseJSON(response);
+}

@@ -23,6 +23,7 @@ type fileShareGrant struct {
 	Roots                         *[]string
 	Size, Mtime, Expires, MaxSize int64
 	Upload, Overwrite, SingleUse  bool
+	OwnerClass                    bool
 }
 
 type fileShareStore struct {

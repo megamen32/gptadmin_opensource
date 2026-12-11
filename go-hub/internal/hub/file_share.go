@@ -66,7 +66,7 @@ type fileShareRequest struct {
 
 func (g fileShareGrant) spec() shell.FileStreamSpec {
 	return shell.FileStreamSpec{ID: g.ID, Path: g.Path, Roots: g.Roots, Size: g.Size, Mtime: g.Mtime, MaxSize: g.MaxSize,
-		Expires: time.Unix(g.Expires, 0), Upload: g.Upload, Overwrite: g.Overwrite, SHA256: g.Digest}
+		Expires: time.Unix(g.Expires, 0), Upload: g.Upload, Overwrite: g.Overwrite, SHA256: g.Digest, OwnerClass: g.OwnerClass}
 }
 
 func fileShareFailure(detail string, status int) (map[string]any, int) {
@@ -194,6 +194,14 @@ func (s *Server) fileShareForTool(r *http.Request, args map[string]any, tool str
 			grant.Roots = acl.ReadRoots
 			if upload {
 				grant.Roots = acl.WriteRoots
+			}
+		}
+		if acl == nil {
+			// Shell parity: a caller authorized for unrestricted shell on this
+			// machine streams files through its approved working directories.
+			if roots, ok := s.ownerFileRootsForRequest(r, target); ok {
+				grant.Roots = &roots
+				grant.OwnerClass = true
 			}
 		}
 		grant.Size, grant.Mtime, err = s.fileShareExecutor.PrepareFileStream(grant.spec())

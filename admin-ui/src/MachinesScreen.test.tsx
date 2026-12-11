@@ -167,3 +167,31 @@ it("honestly marks the catalog unavailable while the HTTP source opens the worki
   expect(screen.getByLabelText("Источник")).toHaveValue("url");
   expect(fetchMock.mock.calls.some(([, init]) => init?.body && JSON.parse(String(init.body)).action === "upsert")).toBe(false);
 });
+
+it("shows and edits the machine approved file directories", async () => {
+  const user = userEvent.setup();
+  const puts: Array<{ path: string; body: unknown }> = [];
+  const fetchMock = mockBackend((path, init) => {
+    if (path === "/admin/api/filesystem-roots" && (!init?.method || init.method === "GET")) {
+      return response({ machines: { "shell:alpha": ["/srv/imports"] } });
+    }
+    if (path === "/admin/api/filesystem-roots/shell%3Aalpha" && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as { roots: string[] };
+      puts.push({ path, body });
+      return response({ machine: "shell:alpha", roots: body.roots });
+    }
+    return undefined;
+  });
+  render(<MachinesScreen />);
+  await waitFor(() => expect(screen.getByText("/srv/imports")).toBeTruthy());
+  expect(fetchMock).toHaveBeenCalled();
+  const input = screen.getByLabelText("Новая одобренная директория");
+  await user.type(input, "/home/admin/ai-race");
+  await user.click(screen.getByRole("button", { name: "Одобрить" }));
+  await waitFor(() => expect(screen.getByText("/home/admin/ai-race")).toBeTruthy());
+  await waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0].body).toEqual({ roots: ["/srv/imports", "/home/admin/ai-race"] });
+  await user.click(screen.getByText("/srv/imports").closest("li")!.querySelector("button")!);
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1].body).toEqual({ roots: ["/home/admin/ai-race"] });
+});

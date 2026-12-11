@@ -733,6 +733,7 @@ type Server struct {
 	managedMCP                    map[string]managedMCPToken
 	oauthClients                  map[string]oauthClientMetadata
 	accessProfiles                map[string]AccessProfile
+	fsRootGrants                  map[string][]string
 	danglingAccessProfiles        []string
 	approvals                     map[string]*approvalRequest
 	autonomous                    map[string]*autonomousBudget
@@ -872,6 +873,7 @@ func New(cfg Config) *Server {
 		managedMCP:        map[string]managedMCPToken{},
 		oauthClients:      map[string]oauthClientMetadata{},
 		accessProfiles:    map[string]AccessProfile{},
+		fsRootGrants:      map[string][]string{},
 		approvals:         map[string]*approvalRequest{},
 		autonomous:        map[string]*autonomousBudget{},
 		security:          security,
@@ -2025,6 +2027,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/mcp/issue-token", s.requireCtl(s.trackAccessOperation(s.adminMCPIssueToken)))
 	mux.HandleFunc("/admin/api/mcp/tokens/", s.requireCtl(s.trackAccessOperation(s.adminMCPTokenAction)))
 	mux.HandleFunc("/admin/api/access-profiles", s.requireCtl(s.adminAccessProfiles))
+	mux.HandleFunc("/admin/api/filesystem-roots", s.requireCtl(s.adminFilesystemRoots))
+	mux.HandleFunc("/admin/api/filesystem-roots/", s.requireCtl(s.adminFilesystemRootMachine))
 	mux.HandleFunc("/admin/api/access-profiles/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))
 	mux.HandleFunc("/admin/api/access-profile-trees/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))
 	mux.HandleFunc("/admin/api/client-bindings/", s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))
@@ -4295,7 +4299,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			}
 			return
 		}
-		if origin := s.memberQuorumHubs.Current(); origin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+		origin := s.memberQuorumHubs.Current()
+		if origin == "" {
+			origin = s.memberPollOriginFallback()
+		}
+		if origin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
 			// proxyMemberRequest can panic ErrAbortHandler when the peer
 			// disconnects mid-poll. Release the mutex only around the proxy
 			// call and restore it even on panic, so the deferred unlock at

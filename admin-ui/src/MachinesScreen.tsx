@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { adminMcpAttachRequest, getMachinesOverview, getProfileToolCatalog, readServerResourceJob, sampleServerResources, type ProfileToolCatalog, type ResourceSampleResult } from "./api";
+import { adminMcpAttachRequest, getFilesystemRoots, getMachinesOverview, getProfileToolCatalog, putFilesystemRoots, readServerResourceJob, sampleServerResources, type ProfileToolCatalog, type ResourceSampleResult } from "./api";
 import AttachMcpPanel from "./AttachMcpPanel";
 import V2Dialog from "./V2Dialog";
 import { filterMachineMcps, machineStatusLabel, machineToolCount, mergeMachineMcps, parseMachineMcpInventory, parseMachineOverview, resourceGauges, runningMachineJobs, type MachineMcpInventory, type MachineOverview, type ResourceGauge } from "./machineData";
@@ -27,6 +27,76 @@ function Gauge({ gauge }: { gauge: ResourceGauge }) {
     </svg>
     <div><span className="v2-machine-gauge-label">{gauge.label}</span><strong className={gauge.percent === null ? "is-unavailable" : ""}>{gauge.value}</strong>{gauge.detail && <small>{gauge.detail}</small>}</div>
   </article>;
+}
+
+function MachineFileRoots({ machine }: { machine: string }) {
+  const [roots, setRoots] = useState<string[] | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setRoots(null);
+    setError(null);
+    void getFilesystemRoots().then((body) => {
+      if (!controller.signal.aborted) setRoots(body[machine] ?? []);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("Одобренные директории: нет данных. Не удалось прочитать текущий список.");
+    });
+    return () => controller.abort();
+  }, [machine]);
+
+  const save = async (next: string[]) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await putFilesystemRoots(machine, next);
+      setRoots(next);
+      setNotice("Список одобренных директорий обновлён.");
+    } catch {
+      setError("Не удалось сохранить одобренные директории. Проверьте путь и повторите.");
+    } finally { setBusy(false); }
+  };
+
+  const add = async () => {
+    const clean = draft.trim();
+    if (!clean) return;
+    if (!clean.startsWith("/") || clean.includes("//")) {
+      setError("Путь должен быть абсолютным и без лишних слэшей.");
+      return;
+    }
+    if (roots?.includes(clean)) { setDraft(""); return; }
+    setDraft("");
+    await save([...(roots ?? []), clean]);
+  };
+
+  return <section className="v2-machine-running" aria-labelledby="machine-roots-title">
+    <div className="v2-machine-section-heading"><h2 id="machine-roots-title">Рабочие директории для файлов</h2></div>
+    <p className="v2-muted">Одобренные пути разрешают передачу файлов (file_share и fleet_transfer) в эти директории этой машины. Изоляция профилей и проверка символических ссылок сохраняются.</p>
+    {error && <p className="v2-notice" role="status">{error}</p>}
+    {notice && !error && <p className="v2-muted" role="status">{notice}</p>}
+    {roots === null && <p className="v2-muted" role="status">Читаем одобренные директории…</p>}
+    {roots !== null && <>
+      {roots.length === 0 && <p className="v2-muted">Пока ничего не одобрено: передача файлов работает только в служебные директории машины.</p>}
+      {roots.length > 0 && <ul className="v2-machine-roots" aria-label="Одобренные директории">
+        {roots.map((root) => <li key={root}>
+          <code>{root}</code>
+          <button type="button" className="v2-text-button" disabled={busy}
+            onClick={() => { void save(roots.filter((item) => item !== root)); }}>Убрать</button>
+        </li>)}
+      </ul>}
+      <div className="v2-machine-roots-add">
+        <input aria-label="Новая одобренная директория" placeholder="/абсолютный/путь/к/директории"
+          value={draft} disabled={busy}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void add(); } }} />
+        <button type="button" className="v2-button" disabled={busy || !draft.trim()} onClick={() => { void add(); }}>Одобрить</button>
+      </div>
+    </>}
+  </section>;
 }
 
 export default function MachinesScreen() {
@@ -134,6 +204,7 @@ export default function MachinesScreen() {
           <div className="v2-machine-section-heading"><h2 id="machine-running-title">Сейчас выполняется</h2><a href={`#jobs?server_id=${encodeURIComponent(selected)}`} className="v2-text-button">Все задачи</a></div>
           {running && running.length > 0 ? <>{running.map((job) => <article key={job.id} className="v2-machine-job"><span className="v2-machine-job-mark" aria-hidden="true">⌘</span><div className="v2-machine-job-copy"><strong>{job.tool}</strong><span>Клиент: нет данных · Длительность: нет данных</span>{job.createdAt !== undefined && <span>Создано {formatTimestamp(job.createdAt)}</span>}</div><a className="v2-text-button" href={`#jobs?server_id=${encodeURIComponent(selected)}&job_id=${encodeURIComponent(job.id)}`} aria-label={`Открыть задачу ${job.tool}`}>Открыть</a></article>)}<p className="v2-machine-running-note">Остановка: нет данных</p></> : <div className="v2-machine-no-jobs">нет данных{running !== null && <span>В доступном снимке нет выполняющихся задач.</span>}</div>}
         </section>
+        <MachineFileRoots machine={selected} />
         <section className="v2-machine-mcps" aria-labelledby="machine-mcps-title">
           <div className="v2-machine-section-heading"><h2 id="machine-mcps-title">MCP на этой машине{mcps.length > 0 || scopedInventory?.data?.complete ? ` · ${mcps.length}` : ""}</h2><label className="v2-search"><span className="v2-visually-hidden">Поиск MCP и инструментов</span><input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Поиск MCP" /></label></div>
           {scopedInventory?.loading && <p className="v2-muted" role="status">Обновляем MCP…</p>}

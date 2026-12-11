@@ -77,3 +77,9 @@
   .v2-machine-add-sources small { grid-column: 2; }
   .v2-machine-attach .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+.v2-machine-roots { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.v2-machine-roots li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid #E8E8ED; border-radius: 8px; }
+.v2-machine-roots code { font-size: 13px; word-break: break-all; }
+.v2-machine-roots-add { display: flex; gap: 8px; margin-top: 8px; }
+.v2-machine-roots-add input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid #C7C7CC; border-radius: 8px; font: inherit; }

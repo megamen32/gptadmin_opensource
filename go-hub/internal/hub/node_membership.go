@@ -1514,6 +1514,17 @@ func (s *Server) memberHeartbeatInterval() time.Duration {
 	return interval
 }
 
+// memberPollOriginFallback is the poll-forwarding origin for a reader whose
+// identity file lost the hub list: only the local executor's queue polls use
+// it, never the new-work refusal or any other member route. The caller holds
+// s.mu.
+func (s *Server) memberPollOriginFallback() string {
+	if s.cfg.AuthMode != "reader" || s.nodeIdentity == nil {
+		return ""
+	}
+	return firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL)
+}
+
 func (s *Server) membershipMemberLoop() {
 	defer s.membershipDone.Done()
 	client := newNodeMembershipClient(s.cfg.NodeWriterConnectTo)

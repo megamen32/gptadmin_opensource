@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,14 +58,34 @@ type FileStreamSpec struct {
 	Size, Mtime, MaxSize int64
 	Expires              time.Time
 	Upload, Overwrite    bool
+	// OwnerClass marks a stream opened for a caller that may run unrestricted
+	// shell on this machine: the roots are additive to the configured inspect
+	// roots instead of replacing them.
+	OwnerClass bool
 }
 
 func (s *Server) fileStreamPolicy(spec FileStreamSpec) *fsacl.Policy {
 	roots := spec.Roots
+	if spec.OwnerClass && len(s.cfg.InspectRoots) != 0 {
+		combined := append([]string(nil), derefRoots(roots)...)
+		for _, root := range s.cfg.InspectRoots {
+			if !slices.Contains(combined, root) {
+				combined = append(combined, root)
+			}
+		}
+		roots = &combined
+	}
 	if roots == nil {
 		roots = &s.cfg.InspectRoots
 	}
 	return &fsacl.Policy{ReadRoots: roots, WriteRoots: roots, RequireCanonicalRoots: true}
+}
+
+func derefRoots(roots *[]string) []string {
+	if roots == nil {
+		return nil
+	}
+	return *roots
 }
 
 // PrepareFileStream checks owner-local roots and snapshots download metadata.
