@@ -4299,11 +4299,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			}
 			return
 		}
-		origin := s.memberQuorumHubs.Current()
-		if origin == "" {
-			origin = s.memberPollOriginFallback()
-		}
-		if origin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+		if origin := s.memberQuorumHubs.Current(); origin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
 			// proxyMemberRequest can panic ErrAbortHandler when the peer
 			// disconnects mid-poll. Release the mutex only around the proxy
 			// call and restore it even on panic, so the deferred unlock at
