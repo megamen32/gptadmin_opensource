@@ -1523,7 +1523,9 @@ func (s *Server) memberHeartbeatInterval() time.Duration {
 // state and the pinned writer origin both survive updater rewrites of the
 // identity file, so this never depends on the fragile hub list.
 func (s *Server) memberPollOriginFallback() string {
-	if s.cfg.AuthMode != "reader" {
+	// Static reader configuration survives promotion. The current coordinator
+	// owns the queue locally even while its enrolled writer URL remains saved.
+	if s.cfg.AuthMode != "reader" || (s.ordered != nil && s.ordered.coordinator()) {
 		return ""
 	}
 	s.mu.Lock()

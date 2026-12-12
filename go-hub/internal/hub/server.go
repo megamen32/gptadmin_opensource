@@ -4336,7 +4336,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			}
 			return
 		}
-		if origin := s.memberQuorumHubs.Current(); origin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+		if origin := s.memberQuorumHubs.Current(); origin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
 			// proxyMemberRequest can panic ErrAbortHandler when the peer
 			// disconnects mid-poll. Release the mutex only around the proxy
 			// call and restore it even on panic, so the deferred unlock at
@@ -4354,7 +4354,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		remaining := time.Until(deadline)
-		if remaining <= 0 && fallbackOrigin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+		// The role can change while this poll waits on its local queue. A
+		// newly elected coordinator must not use the former writer snapshot.
+		if remaining <= 0 && fallbackOrigin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
 			// The local queue stayed empty for the whole local window: hand
 			// the idle poll to the writer's member queue, where remotely
 			// submitted work for this executor is queued.

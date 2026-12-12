@@ -192,7 +192,7 @@ http {{
   proxy_http_version 1.1;
   proxy_set_header Upgrade $http_upgrade;
   proxy_set_header Connection $connection_upgrade;
-  log_format qa '$upstream_addr $upstream_status $uri $status $request_time';
+  log_format qa '$upstream_addr $upstream_status $uri $status $request_time $msec';
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
   upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
@@ -443,6 +443,30 @@ http {{
         if client_access:
             access.retry_on_promoted_writer()
             assert auth_state(1)["generation"] == generation_before
+        # Observe the embedded executor itself; its per-process queue token is
+        # deliberately different from SHELL_TOKEN. Keep the production 55s poll
+        # budget, and distinguish pre-promotion requests from new forwarding.
+        idle_start = time.time()
+        log_offset = (root/"access.log").stat().st_size
+        idle_deadline = time.monotonic() + 60
+        while time.monotonic() < idle_deadline:
+            assert processes[1][1].poll() is None, "promoted Node stopped during idle observation"
+            time.sleep(.25)
+        with (root/"access.log").open("rb") as log:
+            log.seek(log_offset)
+            idle_lines = log.read().decode().splitlines()
+        forwarded_idle = []
+        for line in idle_lines:
+            fields = line.split()
+            if "/admin/api/nodes/executor/queue/b" not in fields:
+                continue
+            # nginx records completion epoch after request duration. Ignore a
+            # request already sent while this node was still a reader.
+            if float(fields[-1]) - float(fields[-2]) >= idle_start:
+                forwarded_idle.append(line)
+        assert not forwarded_idle, ("promoted coordinator forwarded its idle queue", forwarded_idle)
+        execute_member("after-idle-promotion")
+        print("Promoted reader: 60s idle window without former-writer forwarding; executor still runs work", flush=True)
     i=0
     d=root/"a"
     observer = [mesh/"meshd", "--config", d/"meshd.toml"] if member_recovery else [mesh/"mesh-node", "--config", d/"mesh.json"]
