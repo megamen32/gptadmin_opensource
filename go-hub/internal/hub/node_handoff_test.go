@@ -382,6 +382,69 @@ func handlerRequest(t *testing.T, hub *Server, body map[string]any) (int, nodeHa
 	return recorder.Code, parsed
 }
 
+func TestNodeHandoffDoesNotBlockMCPOnDatabaseWriter(t *testing.T) {
+	live := startLiveHandoffServer(t, nil)
+	// Compile QuickJS before timing contention, as on an already serving writer.
+	read := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ro","arguments":{"code":"return 7;"}}}`)))
+		req.Header.Set("Authorization", "Bearer owner")
+		w := httptest.NewRecorder()
+		live.hub.Handler().ServeHTTP(w, req)
+		return w
+	}
+	check := func(w *httptest.ResponseRecorder) {
+		var reply struct {
+			Result struct{ StructuredContent struct{ Result int } }
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Result.StructuredContent.Result != 7 {
+			t.Fatalf("MCP read failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+	check(read())
+	if err := live.hub.withTaskDatabase(func(*taskTransaction) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openTaskDatabase(live.hub.taskDatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	finished := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/admin/api/node/handoff", bytes.NewReader([]byte(`{"action":"begin","operation_id":"db-writer-test","wait_seconds":2,"lease_seconds":60}`)))
+		req.Header.Set("Authorization", "Bearer owner")
+		w := httptest.NewRecorder()
+		live.hub.Handler().ServeHTTP(w, req)
+		finished <- w.Code
+	}()
+	deadline := time.Now().Add(time.Second)
+	for live.hub.handoff.snapshot().state == handoffIdle && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- read() }()
+	select {
+	case response := <-result:
+		check(response)
+	case <-time.After(time.Second):
+		t.Error("MCP blocked behind handoff database writer")
+	}
+	select {
+	case status := <-finished:
+		if status != http.StatusOK {
+			t.Errorf("handoff returned %d", status)
+		}
+	case <-time.After(time.Second):
+		t.Error("handoff blocked behind unrelated database writer")
+	}
+	_ = tx.Rollback()
+}
+
 func TestNodeHandoffReadyDoesNotWaitForDrainCounters(t *testing.T) {
 	live := startLiveHandoffServer(t, runtimeCountersStub{callbacks: 1})
 	started := time.Now()

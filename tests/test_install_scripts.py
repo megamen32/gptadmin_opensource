@@ -260,6 +260,29 @@ def test_linux_cli_materializes_handover_helper_and_standby(tmp_path):
     assert "DRAIN_SECONDS=${GPTADMIN_HANDOVER_DRAIN_SECONDS:-65}" in helper.read_text()
 
 
+def test_linux_node_install_writes_delegated_budget_unit(tmp_path):
+    if not sys.platform.startswith("linux"):
+        return
+    import runpy
+    ns = runpy.run_path(str(ROOT / "cli.py"), run_name="gptadmin_node_unit_contract")
+    write_hub = ns["write_hub_unit"]
+    g = write_hub.__globals__
+    g["UNIT_PATH_HUB"] = tmp_path / "gptadmin-hub.service"
+    g["IS_USER_INSTALL"] = False
+    g["env_read"] = lambda: {"GPTADMIN_INSTALL_ROLE": "node"}
+    g["process_hardening_for_env"] = lambda _env: ""
+    write_hub(True, False)
+    unit = g["UNIT_PATH_HUB"].read_text()
+    assert f"ExecStart={g['BIN_DIR']}/gptadmin-node" in unit
+    assert "Delegate=cpu memory" in unit
+    assert "Environment=GPTADMIN_NODE_BUDGET=1" in unit
+    g["IS_USER_INSTALL"] = True
+    write_hub(True, False)
+    unit = g["UNIT_PATH_HUB"].read_text()
+    assert "Delegate=cpu memory" in unit
+    assert "Environment=GPTADMIN_NODE_BUDGET=1" in unit
+
+
 def test_android_installer_fails_closed_without_registered_hub_credential():
     source = (DEPLOY / "install_android.sh").read_text(encoding="utf-8")
     assert "unregistered random credential" in source

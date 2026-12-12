@@ -1,6 +1,9 @@
 """Exercise the installed Linux socket handoff with real clients and kernel budgets."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from http.client import HTTPConnection
+from unittest.mock import patch
+from urllib.parse import urlsplit
 import json
 import os
 from pathlib import Path
@@ -54,6 +57,37 @@ def strict_rpc(hub, context, timeout=15):
     return call
 
 
+@contextmanager
+def idle_polls(hub, pool):
+    # Send both GETs synchronously after the canary, before fencing the listener.
+    begin = node.writer_handoff
+    polls = []
+
+    def receive(conn):
+        try:
+            response = conn.getresponse()
+            assert response.status == 200, response.status
+            return json.loads(response.read())
+        finally:
+            conn.close()
+
+    def handoff(*args, **kwargs):
+        assert not polls, 'unexpected second handoff'
+        for path, key in [('/queue/idle', 'SHELL_TOKEN'), ('/mcp-relay/poll/idle', 'MCP_RELAY_AGENT_TOKEN')]:
+            conn = HTTPConnection(urlsplit(hub.origin).netloc, timeout=15)
+            conn.request('GET', path + '?timeout=45', headers={'Authorization': 'Bearer ' + hub.env[key]})
+            polls.append(pool.submit(receive, conn))
+        for poll in polls:
+            if poll.done():
+                raise AssertionError(('expected an outstanding poll', poll.result()))
+        print('writer handoff', time.monotonic(), flush=True)
+        return begin(*args, **kwargs)
+
+    with patch.object(node, 'writer_handoff', handoff):
+        yield polls
+        assert len(polls) == 2, 'writer handoff was skipped'
+
+
 def traffic(call, kind, root, started, done, target='shell:fixture', after_switch=None, after_complete=None):
     records = []
     while not done.is_set():
@@ -67,7 +101,11 @@ def traffic(call, kind, root, started, done, target='shell:fixture', after_switc
             assert exact_stdout(value) == marker, value
             record.update(path=path, content=marker)
         else:
-            assert call(len(records), 'ro', 'return ' + json.dumps(marker)) == marker
+            try:
+                assert call(len(records), 'ro', 'return ' + json.dumps(marker)) == marker
+            except TimeoutError:
+                print('ro timeout', record['start'], time.monotonic(), 'switch end', after_switch, flush=True)
+                raise
         record['end'] = time.monotonic()
         records.append(record)
         started.set()
@@ -235,10 +273,7 @@ def run(package, previous=None):
                     manifest = node.verify_and_extract(package, 'amd64', stage)
                 started, done = [Event(), Event()], Event()
                 after_switch, after_complete = [None], [Event(), Event()]
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    polls = [pool.submit(hub.api, path + '?timeout=45', token=hub.env[key])
-                             for path, key in [('/queue/idle', 'SHELL_TOKEN'),
-                                               ('/mcp-relay/poll/idle', 'MCP_RELAY_AGENT_TOKEN')]]
+                with ThreadPoolExecutor(max_workers=4) as pool, idle_polls(hub, pool) as polls:
                     clients = [pool.submit(traffic, call, kind, writes, ready, done, 'shell:' + hub.name, after_switch, complete)
                                for kind, ready, complete in zip(('read', 'write'), started, after_complete)]
                     try:
@@ -246,9 +281,6 @@ def run(package, previous=None):
                             if not ready.wait(15):
                                 client.result(timeout=1)
                                 raise AssertionError('no successful request before switching')
-                        for poll in polls:
-                            if poll.done():
-                                raise AssertionError(('expected an outstanding poll', poll.result()))
                         switch_start = time.monotonic()
                         if direction == 'upgrade':
                             result = node.update_socket_controller(layout, runner, name=name, staging=stage,

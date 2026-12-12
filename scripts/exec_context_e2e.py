@@ -21,10 +21,6 @@ import time
 import urllib.error
 import urllib.request
 
-import tiktoken
-
-
-ENCODING = tiktoken.get_encoding("o200k_base")
 MARKERS = {
     "RARE_START": "RARE_START marker=START-EXACT request=fixture-000001",
     "MIDDLE-EXACT": "RARE_MIDDLE marker=MIDDLE-EXACT request=fixture-015001",
@@ -105,14 +101,16 @@ class MCP:
 
     @staticmethod
     def record(label: str, request: dict, response: dict, elapsed: float) -> dict:
+        import tiktoken
+        encoding = tiktoken.get_encoding("o200k_base")
         req = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
         resp = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
         return {
             "label": label,
             "request_bytes": len(req.encode()),
             "response_bytes": len(resp.encode()),
-            "request_tokens": len(ENCODING.encode(req)),
-            "response_tokens": len(ENCODING.encode(resp)),
+            "request_tokens": len(encoding.encode(req)),
+            "response_tokens": len(encoding.encode(resp)),
             "elapsed_ms": round(elapsed * 1000, 3),
         }
 
@@ -224,6 +222,7 @@ def resolve_schema(client, hit, tool, label):
 
 
 def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
+    import tiktoken
     with tempfile.TemporaryDirectory(prefix="gptadmin-exec-context-") as temp:
         root = Path(temp)
         root.chmod(0o700)

@@ -1771,6 +1771,8 @@ esac
             env = env_read()
             node = env.get('GPTADMIN_INSTALL_ROLE') == 'node'
             unit = UNIT_HUB.replace(f'ExecStart={BIN_DIR}/gptadmin_hub', f'ExecStart={BIN_DIR}/gptadmin-node') if node else UNIT_HUB
+            if node:
+                unit = unit.replace('[Service]\n', '[Service]\nDelegate=cpu memory\nEnvironment=GPTADMIN_NODE_BUDGET=1\n', 1)
             UNIT_PATH_HUB.write_text(render_unit_with_hardening(unit, process_hardening_for_env(env)))
             if not IS_USER_INSTALL and not node:
                 UNIT_PATH_HUB_STANDBY.write_text(render_unit_with_hardening(UNIT_HUB_STANDBY, process_hardening_for_env(env_read())))

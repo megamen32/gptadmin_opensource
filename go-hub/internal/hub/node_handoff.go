@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -464,15 +463,8 @@ func (s *Server) beginNodeHandoff(r *http.Request, req nodeHandoffRequest) (node
 		if keepAlives != nil {
 			keepAlives(false)
 		}
-		// Flush every live receipt before the writer is replaced. Persistence is
-		// deliberately fail-open here. The successor still starts and can
-		// reconcile the executor's durable receipt, while an unusual local
-		// persistence failure remains visible in the service log.
-		s.mu.Lock()
-		if err := s.saveTaskStateLocked(); err != nil {
-			log.Printf("node handoff receipt flush failed operation=%s err=%v", req.OperationID, err)
-		}
-		s.mu.Unlock()
+		// Task transitions commit before acknowledgement; unacknowledged
+		// executor receipts remain in its outbox for the successor.
 		// The pause alone fences this writer: PID 1 still owns the listening
 		// socket, so new connections queue in its backlog and the successor
 		// serves them. Deliberately NO drain here: the unified node's executor

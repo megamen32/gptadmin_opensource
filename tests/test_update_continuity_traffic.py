@@ -13,6 +13,35 @@ continuity = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(continuity)
 
 
+def test_idle_polls_are_sent_after_canary_and_before_real_handoff():
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    events = []
+    class Connection:
+        def __init__(self, origin, timeout):
+            assert timeout == 15
+        def request(self, method, path, headers):
+            events.append(path)
+        def getresponse(self):
+            assert released.wait(2)
+            return SimpleNamespace(status=200, read=lambda: b'{}')
+        def close(self):
+            pass
+    released = Event()
+    hub = SimpleNamespace(origin='http://localhost', env={'SHELL_TOKEN':'a', 'MCP_RELAY_AGENT_TOKEN':'b'})
+    def begin():
+        events.append('begin')
+        released.set()
+        return 'ready'
+    with ThreadPoolExecutor(2) as pool, patch.object(continuity, 'HTTPConnection', Connection), patch.object(continuity.node, 'writer_handoff', begin):
+        with continuity.idle_polls(hub, pool) as polls:
+            events.append('canary')
+            assert continuity.node.writer_handoff() == 'ready'
+            assert [p.result(timeout=2) for p in polls] == [{}, {}]
+    assert events == ['canary', '/queue/idle?timeout=45', '/mcp-relay/poll/idle?timeout=45', 'begin']
+
+
 def test_write_probe_requires_ack_and_records_unique_persisted_content(tmp_path):
     calls = []
     done = Event()

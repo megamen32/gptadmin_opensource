@@ -1,4 +1,6 @@
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -6,6 +8,13 @@ import pytest
 spec = importlib.util.spec_from_file_location('exec_context_e2e', Path(__file__).resolve().parents[1] / 'scripts' / 'exec_context_e2e.py')
 e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
+
+
+def test_schema_helper_import_needs_no_optional_benchmark_dependencies():
+    script = Path(__file__).resolve().parents[1] / 'scripts' / 'exec_context_e2e.py'
+    code = "import runpy,sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2])"
+    result = subprocess.run([sys.executable, '-S', '-c', code, str(script.parent), str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_schema_reference_is_resolved_and_validated():

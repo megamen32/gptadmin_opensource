@@ -100,6 +100,10 @@ check_unified_process() {
     systemctl is-active --quiet gptadmin-hub.service
     pid=$(systemctl show -p MainPID --value gptadmin-hub.service)
     test "$(readlink "/proc/$pid/exe")" = /opt/gptadmin/bin/gptadmin-node
+    cgroup=$(cut -d: -f3 /proc/$pid/cgroup)
+    test "$(cat "/sys/fs/cgroup$cgroup/memory.max")" = 1073741824
+    test "$(cat "/sys/fs/cgroup$cgroup/cpu.max")" = "100000 100000"
+    curl --fail --silent --show-error --max-time 5 http://127.0.0.1:9001/healthz >/dev/null
     ! systemctl is-active --quiet shellmcp.service || exit 1
     grep -qx GPTADMIN_INSTALL_ROLE=node /etc/gptadmin/gptadmin.env
   '
