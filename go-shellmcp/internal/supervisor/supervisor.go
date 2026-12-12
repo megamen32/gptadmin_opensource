@@ -30,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 )
 
@@ -507,12 +508,7 @@ func (m *Manager) Start(ref string) error {
 		cmd.Dir = a.Cwd
 	}
 	cmd.Env = mergeChildEnv(os.Environ(), a.Env, runtime.GOOS)
-	// We deliberately don't set SysProcAttr here: stdlib-only with no platform
-	// fork, and an in-process supervisor is fine to kill just the child PID.
-	// If we ever need proper detachment we can add a small per-OS file with a
-	// build tag — but tests in -race mode must not require it.
-
-	if err := cmd.Start(); err != nil {
+	if err := nodebudget.Start(cmd); err != nil {
 		return fmt.Errorf("supervisor: start %q: %w", ref, err)
 	}
 

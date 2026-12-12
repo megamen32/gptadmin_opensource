@@ -330,6 +330,12 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
         self.assertEqual(autoupdate.select_update_mode(manager, 'node-44'),
                          'legacy-drain')
 
+    def test_socket_address_is_exact_and_preserves_address_family(self):
+        for host, expected in [('127.0.0.1','127.0.0.1:9001'),('0.0.0.0','0.0.0.0:9001'),('::1','[::1]:9001')]:
+            self.assertEqual(node.socket_bind({'GPTADMIN_HUB_HOST':host}),expected)
+        with self.assertRaises(ValueError):
+            node.socket_bind({'GPTADMIN_HUB_HOST':'127.0.0.1\nListenStream=9002'})
+
     def test_autoupdate_source_passes_expected_revision(self):
         source = pathlib.Path(autoupdate.__file__).read_text()
         self.assertIn("'--expected-revision',live_versions[name]['git_commit']", source)

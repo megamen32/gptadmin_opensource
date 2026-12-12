@@ -1166,7 +1166,16 @@ def socket_unit_path(name: str) -> Path:
 
 
 def socket_bind(env: dict) -> str:
-    return f"{env.get('GPTADMIN_HUB_HOST', '127.0.0.1')}:{env.get('GPTADMIN_HUB_PORT', '9001')}"
+    host = env.get('GPTADMIN_HUB_HOST', '127.0.0.1')
+    if host == 'localhost':
+        host = '127.0.0.1'
+    if '%' in host:
+        raise ValueError('socket address must be an unscoped IP literal')
+    address = ipaddress.ip_address(host.removeprefix('[').removesuffix(']'))
+    port = int(env.get('GPTADMIN_HUB_PORT', '9001'))
+    if not 1 <= port <= 65535:
+        raise ValueError('socket port out of range')
+    return f'[{address}]:{port}' if address.version == 6 else f'{address}:{port}'
 
 
 def socket_unit_ready_for(runner, name: str, env: dict) -> bool:
@@ -1175,7 +1184,7 @@ def socket_unit_ready_for(runner, name: str, env: dict) -> bool:
     if active.returncode != 0 or active.stdout.strip() != 'active':
         return False
     listening = runner.run(['systemctl', 'show', unit, '-p', 'Listen', '--value'], timeout=5)
-    return listening.returncode == 0 and socket_bind(env) in listening.stdout
+    return listening.returncode == 0 and socket_bind(env) in listening.stdout.split()
 
 
 def socket_activation_enabled(runner, origin: str | None = None,
@@ -1284,9 +1293,19 @@ def verify_inherited_socket_for(runner, name: str, env: dict, origin: str, token
             'executable': identity.get('executable'), 'git_commit': version.get('git_commit'), 'handoff': handoff}
 
 
+def release_slot(layout: Layout, staging: Path, commit: str, rollback: bool) -> Path:
+    if rollback:
+        if staging.is_symlink() or staging.resolve().parent != layout.versions_root().resolve():
+            raise PreflightError('rollback slot must be an installed version')
+        return staging
+    final = next_version_dir(layout.versions_root(), commit)
+    os.rename(staging, final)
+    return final
+
+
 def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                      manifest: dict, env: dict, token: str,
-                                     expected_revision: str | None = None) -> dict:
+                                     expected_revision: str | None = None, rollback: bool = False) -> dict:
     """Socket-primary release state machine. Caller owns lifecycle_lock."""
     origin = origin_from_env(env)
     if not socket_activation_enabled(runner, origin, token):
@@ -1304,8 +1323,7 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
     target_commit = str(manifest.get('git_commit', ''))
     if not re.fullmatch(r'[0-9a-f]{40}', previous_commit) or not re.fullmatch(r'[0-9a-f]{40}', target_commit):
         raise PreflightError('release commits are not canonical full SHA values')
-    final = next_version_dir(layout.versions_root(), target_commit)
-    os.rename(staging, final)
+    final = release_slot(layout, staging, target_commit, rollback)
     write_release_receipt(layout, {'phase': 'staged', 'previous_dir': current.name,
                                    'previous_commit': previous_commit,
                                    'target_dir': final.name, 'target_commit': target_commit})
@@ -1379,12 +1397,12 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
 
 def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path,
                              manifest: dict, env: dict, token: str,
-                             expected_revision: str | None = None) -> dict:
+                             expected_revision: str | None = None, rollback: bool = False) -> dict:
     """Release any named node through its systemd-owned listening socket."""
     if name == 'primary':
         return update_primary_socket_controller(layout, runner, staging=staging,
                                                 manifest=manifest, env=env, token=token,
-                                                expected_revision=expected_revision)
+                                                expected_revision=expected_revision, rollback=rollback)
     origin = origin_from_env(env)
     if not socket_unit_ready_for(runner, name, env):
         raise PreflightError(f'{name} is not running through its canonical socket')
@@ -1399,8 +1417,7 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
     previous_manifest = _manifest_for_dir(current)
     previous_commit = str(previous_manifest.get('git_commit', ''))
     target_commit = str(manifest.get('git_commit', ''))
-    final = next_version_dir(layout.versions_root(), target_commit)
-    os.rename(staging, final)
+    final = release_slot(layout, staging, target_commit, rollback)
     write_release_receipt(layout, {'phase': 'staged', 'instance': name,
                                    'previous_dir': current.name, 'previous_commit': previous_commit,
                                    'target_dir': final.name, 'target_commit': target_commit})
@@ -1577,6 +1594,8 @@ User=root
 EnvironmentFile=-{layout.config_root}/%i/grepmesh-browser.env
 EnvironmentFile={layout.config_root}/%i/gptadmin.env
 Environment=CREDENTIALS_DIRECTORY={layout.config_root}/credentials
+Delegate=memory
+Environment=GPTADMIN_NODE_BUDGET=1
 ExecStart={layout.opt_root}/current/bin/gptadmin-node
 Restart=on-failure
 RestartSec=3
@@ -2081,6 +2100,8 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
     final = next_version_dir(versions_root, manifest['git_commit'])
     os.rename(staging, final)
     unit = layout.unit_instance(args.name)
+    new_listener = args.name != 'primary' and existing_env is None
+    listener_installed = False
     try:
         # The unit's ExecStart resolves through the current symlink; switch it
         # before the first start or systemd spawns against a missing binary.
@@ -2148,12 +2169,21 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
                 atomic_write(invitation_path, invitation.strip() + '\n', 0o600)
                 post_env['GPTADMIN_ORDERED_INVITATION'] = str(invitation_path)
             write_env_file(env_path, post_env)
+        if new_listener:
+            if any(p.exists() for p in node_socket_files(args.name, values)):
+                raise PreflightError('listener files already exist; inspect before installing')
+            install_node_socket_activation(runner, args.name, values)
+            listener_installed = True
         systemctl(runner, 'start', unit)
         origin = origin_from_env(values)
         wait_healthy(origin, manifest['git_commit'])
+        if new_listener:
+            verify_inherited_socket_for(runner, args.name, values, origin, token, manifest['git_commit'], final)
     except (RuntimeFailure, PreflightError, OSError) as error:
         # Keep nothing half-installed, but never touch an existing state directory.
         systemctl(runner, 'stop', unit, check=False)
+        if listener_installed:
+            remove_node_socket_activation(runner, args.name, values)
         systemctl(runner, 'disable', unit, check=False)
         if prior_target is not None and prior_target.is_dir():
             try:
@@ -3023,9 +3053,8 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     # mutation, so a helper that cannot be written fails the update closed.
     refresh_installed_helpers(staging)
 
-    # Canonical socket-primary releases never enter the ordinary drain path.
-    if socket_unit_path(name).is_file() and (socket_activation_enabled(runner, origin, token) if name == 'primary'
-                                             else socket_unit_ready_for(runner, name, env)):
+    # Never fall back to a stop/start update if the configured listener is down.
+    if socket_unit_path(name).is_file():
         result = update_socket_controller(layout, runner, name=name, staging=staging,
                                            manifest=manifest, env=env, token=token,
                                            expected_revision=expected_revision)
@@ -3142,6 +3171,12 @@ def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
         raise UsageError(f'{target.name} is already the current version')
     target_manifest = manifest_summary(target) or {}
     unit = layout.unit_instance(name)
+    if socket_unit_path(name).is_file():
+        result = update_socket_controller(layout, runner, name=name, staging=target,
+            manifest=target_manifest, env=env, token=token, rollback=True,
+            expected_revision=_manifest_for_dir(current)['git_commit'])
+        print(json.dumps({**result, 'command': 'rollback', 'unit': unit}, sort_keys=True))
+        return
     switch_current(layout, target)
     try:
         systemctl(runner, 'restart', unit)
@@ -3167,6 +3202,8 @@ def cmd_uninstall(args, layout: Layout, runner: Runner) -> None:
         raise UsageError('--purge requires typed confirmation flag --purge-and-delete-data')
     name = resolve_instance_name(args.name, layout)
     unit = layout.unit_instance(name)
+    if name != 'primary' and socket_unit_path(name).is_file():
+        remove_node_socket_activation(runner, name, read_installed_env(layout, name))
     systemctl(runner, 'stop', unit, check=False)
     systemctl(runner, 'disable', unit, check=False)
     removed = {'versions': False, 'current_link': False, 'unit_template': False,
@@ -3430,25 +3467,51 @@ def install_primary_socket_activation(runner) -> None:
     systemctl(runner, 'daemon-reload')
 
 
-def install_node_socket_activation(runner, name: str, env: dict) -> None:
-    """Install a templated instance socket without stopping its service."""
+def node_socket_files(name: str, env: dict) -> dict[Path, str]:
+    validate_name(name)
+    if name == 'primary':
+        raise PreflightError('primary uses its own socket controller')
     unit = socket_unit_name(name)
     socket_path = socket_unit_path(name)
     text = (f'[Unit]\nDescription=GPTAdmin Node {name} listener\n\n[Socket]\n'
             f'Service=gptadmin-node@{name}.service\n'
             f'ListenStream={socket_bind(env)}\nBacklog=4096\nNoDelay=true\n\n'
             '[Install]\nWantedBy=sockets.target\n')
-    if socket_path.exists() and socket_path.read_text() != text:
-        raise PreflightError(f'{unit} exists with different contents')
-    atomic_write(socket_path, text, 0o644)
     dropin_dir = Path('/etc/systemd/system') / f'gptadmin-node@{name}.service.d'
     dropin = dropin_dir / 'zzzzzz-node-socket.conf'
     dropin_text = (f'[Unit]\nRequires={unit}\nAfter={unit}\n\n'
                    '[Service]\nKillMode=mixed\nTimeoutStopSec=75\nEnvironment=GPTADMIN_SHUTDOWN_GRACE_SECS=70\n')
-    dropin_dir.mkdir(parents=True, exist_ok=True)
-    if dropin.exists() and dropin.read_text() != dropin_text:
-        raise PreflightError('node socket drop-in drift')
-    atomic_write(dropin, dropin_text, 0o644)
+    return {socket_path: text, dropin: dropin_text}
+
+
+def install_node_socket_activation(runner, name: str, env: dict) -> None:
+    """Prepare the listener without disturbing the current writer."""
+    files = node_socket_files(name, env)
+    for path, text in files.items():
+        if path.is_symlink() or (path.exists() and path.read_text() != text):
+            raise PreflightError(f'{path.name} exists with different contents')
+    created = []
+    try:
+        for path, text in files.items():
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(path, text, 0o644)
+                created.append(path)
+        systemctl(runner, 'daemon-reload')
+    except Exception:
+        for path in created:
+            path.unlink(missing_ok=True)
+        systemctl(runner, 'daemon-reload', check=False)
+        raise
+
+
+def remove_node_socket_activation(runner, name: str, env: dict) -> None:
+    files = node_socket_files(name, env)
+    if any(p.is_symlink() or not p.is_file() or p.read_text() != text for p, text in files.items()):
+        raise PreflightError('listener configuration changed; refusing to remove it')
+    systemctl(runner, 'stop', socket_unit_name(name), layout_unit_instance(name))
+    for path in files:
+        path.unlink()
     systemctl(runner, 'daemon-reload')
 
 

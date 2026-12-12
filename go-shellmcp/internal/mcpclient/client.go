@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
 
@@ -611,7 +612,7 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 	}
 	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(stdout), nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion, protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
 	cmd.Stderr = &session.stderr
-	if err := cmd.Start(); err != nil {
+	if err := nodebudget.Start(cmd); err != nil {
 		return nil, fmt.Errorf("mcp child %q start: %w", agent.Ref, err)
 	}
 	go func() {

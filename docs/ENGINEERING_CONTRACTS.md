@@ -1,0 +1,210 @@
+# GPTAdmin: требования по областям
+
+Открывайте раздел перед изменением соответствующего компонента. Общие правила — в [AGENTS.md](../AGENTS.md).
+
+<!-- owner-working-product-first:begin -->
+## Priority 0: functional product before plan completion
+
+For GPTAdmin's ШТАТНО incident workflow, protect the already working path: Notice Place incident → serious-impact decision → one authorized Herder AI session + autopilot → optional Telegram question and same-session answer → independently verified restoration → incident resolution.
+
+- A regression in this path is higher priority than new plans, refactors, broad audits or a green test suite. Restore the working production path by a minimal scoped fix or safe rollback before doing unrelated work.
+- An incident-agent task is complete only after the owned fix is published and deployed, the installed executable/config version is verified and an isolated real end-to-end incident demonstrates its intended effect. Webhook accepted, shell exited zero, HTTP 200, mocks and plan checkboxes alone do not establish recovery.
+- Keep security gates and owner STOP; repair config/credential mismatches without removing authorization or exposing secrets. Do not replay accepted, unknown or historical failed incident launches in bulk. Test only the changed behavior and a narrowly scoped, automated QA scenario without human phone calls or owner-assisted steps. If a transition fails, fix that transition instead of growing the testing plan.
+<!-- owner-working-product-first:end -->
+
+<!-- owner-mcp-modernization:begin -->
+## MCP: этапы перехода и совместимость (владелец, 2026-11-06)
+
+Владелец называет актуальный протокол «MCP 2.0», а старых клиентов —
+«legacy 1.0». Для точной реализации использовать датированные версии MCP:
+зафиксированный ориентир — спецификация `2026-07-28`; перед началом работы
+сверить её с последней официальной стабильной редакцией и явно записать
+выбранную версию. Это обозначения этапов, а не доказательство существования
+официальной версии протокола 1.0 или 2.0.
+
+**Начало реализации:** по новому прямому поручению владельца работа начата
+6 ноября 2026 года; ранее планировалось 13 ноября. Если в
+проекте уже идёт работа в этой области, сначала проверить её владельца,
+состояние и совместимость с этой спецификацией; не перезаписывать её.
+
+### Этап 1. Современный MCP — приоритет
+
+1. Сверить спецификацию, обязательные требования и опциональные расширения с
+   реальным Hub, Node и поддерживаемыми клиентами. Отдельно учитывать входящие
+   клиентские подключения и исходящие подключения к дочерним MCP. Заявлять
+   только проверенные возможности; неподдерживаемые методы не выдавать за
+   работающие. Вести матрицу версий, возможностей и результатов проверки.
+2. Сделать стандартное расширение `io.modelcontextprotocol/tasks` основным
+   публичным контрактом асинхронных операций, где это соответствует MCP.
+   Проверить объявление capability и согласование клиента, создание задачи,
+   получение состояния и результата, обновление требуемого ввода, отмену,
+   ошибки, истечение и сохранность состояния после перезапуска. Сопоставить
+   внутренние задания и их владельца с MCP Tasks: использовать один источник
+   истины и адаптеры, сохранить действующие ID, права, историю и семантику;
+   не создавать параллельную независимую систему задач и не удалять данные.
+   Поддержку объявлять только для реально реализованных сценариев.
+3. Реализовать подписки `subscriptions/listen` и поддерживаемые типы событий
+   согласно выбранной спецификации и расширению Tasks. Проверить объявление
+   возможностей, согласование типов, доступ и изоляцию клиентов, доставку
+   событий задач и изменений списков там, где они поддерживаются, поведение
+   при переподключении и разрыве, отмену и очистку ресурсов. Не обещать
+   гарантию доставки или воспроизведение событий без их реализации и проверки.
+   Подписка — приоритет вместе со стандартными задачами.
+4. Проверить transport, потоковые сообщения и длительные операции на реальных
+   клиентах, включая отмену, таймауты и ограничение буферов. SSE в частном
+   `/exec/live` само по себе не доказывает потоковую поддержку MCP.
+5. Для больших результатов предусмотреть ограниченный ответ, выборочное чтение
+   и поиск с явной полнотой или усечением, лимитами, временем жизни и
+   изоляцией доступа. Использовать стандартизованные MCP-возможности там, где
+   они применимы; специфичное для GPTAdmin хранилище обозначать отдельно.
+   Не обещать, что весь документ никогда не загружается в память или контекст,
+   пока это не подтверждено измерениями.
+6. Измерить RAM, CPU, размер данных и задержки на Hub и клиентской ноде,
+   включая узел с 1 ГиБ RAM. Установить и проверить явные ограниченные
+   бюджеты очередей, подписок и результатов без ухудшения существующих задач.
+   Максимальную эффективность не объявлять без воспроизводимых измерений.
+
+### Этап 2. Legacy MCP 1.0 — поддержка и миграция
+
+- Поддерживать существующих внутренних legacy-клиентов минимум до 6 мая 2027
+  года **и не менее шести месяцев после доступности проверенного современного
+  пути для соответствующих клиентов**, если это позднее. Для конкретных
+  deprecated-возможностей также соблюдать применимый официальный срок;
+  релиз MCP от 28 июля 2026 предусматривает минимум 12 месяцев для указанных
+  в нём возможностей, то есть не ранее 28 июля 2027 для них. Это не общий
+  официальный дедлайн отключения всех старых версий.
+- Реализовать единое внутреннее поведение задач и событий с адаптацией к
+  согласованной версии клиента. Формат и методы ответа должны соответствовать
+  версии, возможностям и транспорту клиента; не выдавать одинаковый wire-ответ
+  там, где протоколы требуют разных форматов. Старый клиент не должен терять
+  результат, доступ или историю из-за миграции.
+- До удаления каждого legacy-пути составить перечень потребителей, обеспечить
+  им рабочую замену, проверить реальные подключения и договорённый срок,
+  уведомить владельцев и предусмотреть обратный переход. Не удалять `initialize`,
+  старый SSE или адаптеры по одному признаку «legacy»; не удалять рабочие
+  механизмы авторизации. По истечении срока удаление — отдельное решение на
+  основании фактической миграции, а не автоматическая команда.
+
+**Приёмка:** проверить реальный установленный артефакт и обычные пути новых и
+legacy клиентов: задача от создания до результата и отмены, событие подписки,
+переподключение, разграничение доступа, большой результат и измеренная нагрузка.
+Раздельно фиксировать ревизию исходников, сборку, установленную версию и
+результат клиента. Моки и HTTP 200 не являются подтверждением всего сценария.
+Официальные источники: https://modelcontextprotocol.io/specification/2026-07-28,
+https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks,
+https://blog.modelcontextprotocol.io/posts/2026-07-28/.
+<!-- owner-mcp-modernization:end -->
+
+<!-- owner-node-composition-boundary:begin -->
+## Node: единый процесс с разделением ответственности (владелец, 2026-11-10)
+
+GPTAdmin Node объединяет Hub и локальный клиент-исполнитель в один процесс
+для развёртывания и управления ролью при failover. Встроенный импорт
+`go-shellmcp/runtime` — штатная архитектура; отдельный рабочий сервис ShellMCP
+для локального исполнителя ноды не требуется. Историческое имя библиотеки
+не означает, что Hub и исполнитель снова должны работать раздельными демонами.
+
+- **Hub** владеет авторизацией и политикой доступа, маршрутизацией, допуском
+  задач, их единственным состоянием, историей и событиями.
+- **Клиент-исполнитель (`go-shellmcp`)** исполняет разрешённые команды и
+  файловые операции, управляет дочерними процессами и отменой, применяет
+  локальные ограничения доступа и доставляет результаты через существующий
+  механизм квитанций/outbox.
+- **Node (`go-hub/internal/node`)** связывает эти компоненты, listener,
+  регистрацию локального исполнителя и их жизненный цикл. Не переносить сюда
+  бизнес-логику Hub или исполнителя и не создавать вторую очередь, историю
+  задач либо независимый источник истины.
+
+При изменении роли Hub, failover, обновлении и восстановлении сохранять эти
+границы: единая упаковка не смешивает полномочия компонентов и владельцев
+задач. Проверять путь через реальные API/очередь и авторизацию; локальный
+импорт не разрешает обходить их прямым вызовом исполнения.
+
+Обслуживание собственной ноды выполнять штатным контроллером из native shell
+или отдельного systemd unit с release lease, проверкой текущей ревизии и
+квитанцией результата. Цепочка `stop; ...; start` внутри останавливаемого
+исполнителя может уничтожить команду до обратного запуска. Порядок и границы
+проверки: [GPTADMIN_SELF_MAINTENANCE.md](GPTADMIN_SELF_MAINTENANCE.md).
+<!-- owner-node-composition-boundary:end -->
+
+## Architecture invariants
+
+- GPTAdmin node-100 production authority is Order It ID (ordered mesh), not Raft. Verify `mesh_mode` and `ordered` at the live `/healthz`, the supervised `meshd` process, and the affected real consumer flow; `/version` capability flags or `quorum` package names do not establish active authority. See [Ordered mesh](ORDERED_MESH.md). Do not merge or deploy the paused Raft transient-auth experiment, switch the production authority mode, or route around it to certify recovery.
+- Architecture decisions are recorded in [docs/adr/](adr/README.md).
+- GPTAdmin Node is the unified control plane, router and embedded executor.
+  Its role is selected by configuration.
+- Standalone ShellMCP is a separate `go-shellmcp/` executor-only product.
+  It can be managed, but it can never manage anything because control-plane
+  code is absent from its binary, not merely disabled by configuration.
+- A fresh full install is one unified Node. A separate Hub plus ShellMCP is a
+  historical migration layout and is not an install-flow option.
+- Keep physical artifact, network topology and authority as independent axes.
+  Peer, central, nested and standalone links use the same general mechanism.
+- `access_profiles` with `plan_tree`/`apply_tree` and `GPTADMIN_NODE_PEERS`
+  already provide delegated authority and peer routing. Do not invent modes.
+- Agent setup is MCP-first. Explain cause and next action, with a ready
+  command or link where possible.
+- Shell isolation also depends on execution policy and the operating system
+  when arbitrary network-enabled shell access is allowed.
+
+<!-- owner-topology-rollout:begin -->
+## Installation, topology and authority
+
+- Install the unified `gptadmin-node` for a host that accepts clients or routes requests. Use standalone ShellMCP for a managed executor. Both use the existing Go executor, task queue and receipt format.
+- Keep the installation role, membership topology and operator permissions independent. A peer link or a queue credential grants no authority to publish shared instructions or to change another operator's access. Enrollment must use device-scoped credentials. Updates retain the role and identity selected at installation.
+- A self-hosting agent should discover the supported choices through MCP, map the operator's intent to the installed version and OS, apply it through authorized interfaces, and verify the effective access using the caller's credential.
+- For each proposed Raft dependency, identify the shared record and the invariant it protects. Local execution and result retrieval belong to their owner. Check allowed operations during a control-plane outage, including how authorization freshness, revocation and uncertain delivery are handled.
+- Test organizational hierarchies with a parent, at least two sibling groups and an executor. Changes to delegated authority must stay within the parent's scope. Check effective permissions after removing or moving a group.
+
+See the [deployment roadmap and acceptance criteria](TOPOLOGY_ROADMAP.md).
+<!-- owner-topology-rollout:end -->
+
+## Single-history completion
+
+A GPTAdmin change is complete only as one reviewed history. Before declaring a task done, inspect the whole current dirty tree and relevant recent history, including changes left by other agents or earlier work. Test the integrated state, then commit the agreed complete tree, push that commit, deploy that same commit, and validate the live product. Do not silently leave files uncommitted merely because the current agent did not author them. If an existing change cannot be understood or safely validated, stop and report that blocker instead of creating a partial history.
+
+## Reality-first testing
+
+Mocks, fakes, stubs, simulated services, fake health responses, and monkeypatched
+process/network boundaries are allowed only for narrow unit tests where the claim
+is explicitly limited to local logic. They are never acceptable evidence that a
+runtime, integration, installation, update, failover, deployment, or release
+works.
+
+For every user-visible or cross-component claim, prefer the real executable path:
+real candidate artifacts, real installer, real service manager, real processes,
+real protocol/authentication flow, and a harmless real operation whose output or
+side effect is verified. A green status, HTTP 200, process existence, schema
+listing, mocked response, or fake transport is not proof of end-to-end behavior
+when a real execution can be performed.
+
+Acceptance and release gates must fail closed when the real path cannot be
+exercised. Never replace an unavailable real dependency with a fake and then
+report the corresponding integration as verified; report the gap instead. Use a
+test double only when exercising the real dependency is impossible or would be
+destructive, and keep that test explicitly below the acceptance/release layer.
+
+## Public mirror CI
+
+- GitHub Actions must remain disabled in the private repository. Never dispatch private CI or release workflows. Use only the sanitized public repository for CI and release builds.
+- Every push targeting private `main` (including from linked worktrees and explicit HEAD/refspec pushes) runs the local `.git/hooks/pre-push` publisher,
+  which creates a sanitized snapshot in `megamen32/gptadmin_opensource`
+  (`.gitpublic/config`, `push_branches = main`).
+- GitHub Actions and CI are enabled in the public mirror. Check CI runs in
+  `megamen32/gptadmin_opensource` after a push; this is independent of Actions
+  settings in the private repository. The private sync workflow is deliberately
+  excluded from the mirror because the publisher token has no workflow scope.
+
+For scoped curl transfers through GPTAdmin, see [File sharing](FILE_SHARE.md).
+
+<!-- owner-rule:functional-style:2026-12-10:begin -->
+## ПРАВИЛО ВЛАДЕЛЬЦА: функциональный стиль (functional core, imperative shell)
+Действует для всех агентов и воркеров (Claude, Codex, OpenCode, ChatGPT) и для нового кода во всех репозиториях проекта; в herder это прежде всего Rust (`crates/herder`).
+
+1. Решения (отмена, повтор, маршрут, fallback, парсинг, классификация ошибок, состояние, выбор следующего шага) принимают чистые функции: данные на входе, значение-решение на выходе. Без I/O, без чтения часов и окружения, без случайности внутри. Время (`now_ms`), конфигурация и наблюдения передаются аргументами.
+2. Эффекты (процессы, сеть, файлы, БД, браузер, время, случайность, логи) живут только на краях в тонких адаптерах: прочитать -> вызвать чистую функцию -> применить результат. Адаптер не содержит ветвлений бизнес-логики.
+3. Каждая чистая функция покрыта юнит-тестом без I/O: таблица входов и ожидаемых результатов, без tempdir, сети, процессов, `sleep` и фейковых таймеров.
+4. Интеграционные тесты с настоящими процессами, сетью или файлами минимальны, по одному на сквозной путь. Каждый использует свой уникальный временной каталог (никаких общих путей), не зависит от порядка и не опирается на таймауты как на синхронизацию.
+5. Правя старый код со смешанной логикой, сначала вынеси решение в чистую функцию за прежним интерфейсом, зафиксируй текущее поведение тестом, затем меняй. Одно правило за изменение.
+6. Новый код, нарушающий это правило, не мержим. Исполнитель обязан передать это правило каждому своему воркеру в брифе. Подробности и список долга: https://github.com/megamen32/agent-herder/blob/main/docs/functional-core.md и https://github.com/megamen32/agent-herder/blob/main/docs/plans/functional-refactor.md
+<!-- owner-rule:functional-style:2026-12-10:end -->

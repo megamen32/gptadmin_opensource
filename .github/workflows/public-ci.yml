@@ -195,6 +195,10 @@ jobs:
         ARCH: ${{ matrix.arch }}
       run: |
         python3 tools/build_node.py --platform "$PLATFORM" --arch "$ARCH"
+    - name: Gate Linux Node on uninterrupted MCP handoff and isolated 1 GiB Hub budget
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 5
+      run: sudo python3 -B tests/e2e/node/update_continuity.py .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz
     - name: Gate publication on OAuth and direct MCP on the packaged Node
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 2

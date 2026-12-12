@@ -15,6 +15,9 @@ import (
 )
 
 func main() {
+	if err := shell.EnableNodeBudget(); err != nil {
+		log.Fatalf("configure Node memory budget: %v", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg := hub.FromEnv()

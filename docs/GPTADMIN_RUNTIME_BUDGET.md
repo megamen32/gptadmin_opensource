@@ -1,5 +1,17 @@
 # GPTAdmin node-100 budget and acceptance
 
+## Linux Node contract (December 2026)
+
+Use cgroup v2 with `Delegate=memory` and `GPTADMIN_NODE_BUDGET=1`.
+Check the running PID's `hub` leaf, not the aggregate systemd unit:
+`memory.max=1073741824`, `memory.swap.max=0`. Go targets at most 640 MiB.
+External commands and supervised workloads run in the sibling `work` group.
+The kernel can kill an over-budget Hub; the ceiling is not an availability guarantee.
+Keep the systemd listener open across upgrades and rollbacks. The backlog queues
+new connections during the single-writer switch; it cannot replay established streams.
+Run `tests/e2e/node/update_continuity.py` as root with the clean Linux amd64 archive.
+The figures below are historical, not current configuration instructions.
+
 ## HTTP migration continuation, 2026-10-12
 
 The historical candidate/refusal sections below are retained. The selected
