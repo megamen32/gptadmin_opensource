@@ -222,7 +222,7 @@ jobs:
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
-          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
+          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
     - name: Gate publication on rolling upgrade from exact public 1228
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 10
@@ -239,14 +239,14 @@ jobs:
         sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery \
           --upgrade-from "$old/bin/gptadmin-node"
-    - name: Gate publication on browser OAuth consent and delegated issuance
+    - name: Gate publication on browser OAuth, delegated issuance and atomic access recovery
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 5
       run: |
         venv="$RUNNER_TEMP/gptadmin-oauth-venv"
         python3 -m venv "$venv"
         "$venv/bin/python" -m pip install 'playwright==1.61.0'
-        "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
+        PLAYWRIGHT_SKIP_BROWSER_GC=1 "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         native_user="$(id -un)"
@@ -259,6 +259,11 @@ jobs:
         }
         run_consent
         run_consent --issuance-only
+        sudo unshare -n -- /bin/sh -eu -c \
+          'ip link set lo up; actor="$1"; shift; exec sudo -H -u "$actor" -- "$@"' \
+          sh "$native_user" "$venv/bin/python" \
+          "$GITHUB_WORKSPACE/tests/e2e/node/client_access_run.py" \
+          "$fixture/bin/gptadmin-node" "$fixture/bin/shellmcp"
     - name: Validate named and guided CLI against the exact Node package
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 12

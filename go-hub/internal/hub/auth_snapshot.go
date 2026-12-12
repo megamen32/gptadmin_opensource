@@ -24,22 +24,25 @@ const authSnapshotMaxBudget = 10 << 20
 // These are the existing stores, not identities, keys, task state or history.
 // A null profiles section explicitly declares that optional store absent.
 type authSnapshot struct {
-	Version    int                   `json:"version"`
-	WriterID   string                `json:"writer_id"`
-	Generation uint64                `json:"generation"`
-	Tokens     *managedMCPTokenState `json:"tokens"`
-	Clients    *oauthClientsState    `json:"clients"`
-	Profiles   *accessProfilesState  `json:"profiles"`
+	Version      int                   `json:"version"`
+	WriterID     string                `json:"writer_id"`
+	Generation   uint64                `json:"generation"`
+	Tokens       *managedMCPTokenState `json:"tokens"`
+	Clients      *oauthClientsState    `json:"clients"`
+	Profiles     *accessProfilesState  `json:"profiles"`
+	ClientAccess *clientAccessJournal  `json:"client_access,omitempty"`
 }
 
 type authSnapshotState struct {
-	WriterID        string `json:"writer_id"`
-	Generation      uint64 `json:"generation"`
-	Slot            int    `json:"slot"`
-	Digest          string `json:"digest"`
-	Pending         bool   `json:"pending"`
-	ReadOnly        bool   `json:"read_only"`
-	ProfilesPresent bool   `json:"profiles_present"`
+	WriterID            string `json:"writer_id"`
+	Generation          uint64 `json:"generation"`
+	Slot                int    `json:"slot"`
+	Digest              string `json:"digest"`
+	Pending             bool   `json:"pending"`
+	ReadOnly            bool   `json:"read_only"`
+	ProfilesPresent     bool   `json:"profiles_present"`
+	ClientAccessPresent bool   `json:"client_access_present,omitempty"`
+	ClientAccessDigest  string `json:"client_access_digest,omitempty"`
 }
 
 func (s *Server) authContinuityEnabled() bool {
@@ -371,6 +374,8 @@ func (s *Server) acquireAuthSnapshotAdmission(r *http.Request, guard *authAdmiss
 }
 
 func authSnapshotDigest(bundle authSnapshot) string {
+	// Receipts are non-authorizing metadata; old readers ignore this extension.
+	bundle.ClientAccess = nil
 	data, _ := json.Marshal(bundle)
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
@@ -407,6 +412,22 @@ func (s *Server) readAuthSlot(state authSnapshotState) (authSnapshot, error) {
 	} else if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return bundle, errors.New("unexpected optional auth profile store")
 	}
+	if state.ClientAccessPresent {
+		path := filepath.Join(dir, clientAccessJournalFilename)
+		if err := regularAuthPath(path, false); err != nil {
+			return bundle, err
+		}
+		bundle.ClientAccess = &clientAccessJournal{}
+		if err := readAccessStateJSON(path, authSnapshotMaxBudget, bundle.ClientAccess); err != nil {
+			return bundle, err
+		}
+		if clientAccessJournalDigest(bundle.ClientAccess) != state.ClientAccessDigest {
+			return bundle, errors.New("client access receipt digest mismatch")
+		}
+		if err := validateClientAccessJournal(bundle.ClientAccess); err != nil {
+			return bundle, err
+		}
+	}
 	return bundle, nil
 }
 
@@ -415,6 +436,9 @@ func (s *Server) validateAuthSnapshot(bundle authSnapshot) error {
 }
 
 func validateAuthSnapshotValues(bundle authSnapshot, budget int, ctlToken string, instructionSetExists func(string) bool) error {
+	if err := validateClientAccessJournal(bundle.ClientAccess); err != nil {
+		return err
+	}
 	if bundle.Version != 1 || strings.TrimSpace(bundle.WriterID) == "" || bundle.Generation == 0 || bundle.Tokens == nil || bundle.Clients == nil {
 		return errors.New("incomplete auth snapshot manifest")
 	}
@@ -527,6 +551,9 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 		return err
 	}
 	files := map[string]any{"mcp_tokens_state.json": bundle.Tokens, oauthClientsStateFilename: bundle.Clients}
+	if bundle.ClientAccess != nil {
+		files[clientAccessJournalFilename] = bundle.ClientAccess
+	}
 	if bundle.Profiles != nil {
 		files[accessProfilesStateFilename] = bundle.Profiles
 	}
@@ -551,7 +578,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 			return err
 		}
 	}
-	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: reader, ProfilesPresent: bundle.Profiles != nil}
+	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: reader, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess)}
 	if err := writeAccessStateJSON(s.authStatePath(), next, 4096); err != nil {
 		return err
 	}

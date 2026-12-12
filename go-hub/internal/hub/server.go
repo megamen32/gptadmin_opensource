@@ -2035,6 +2035,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/access-profiles/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))
 	mux.HandleFunc("/admin/api/access-profile-trees/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))
 	mux.HandleFunc("/admin/api/client-bindings/", s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))
+	mux.HandleFunc("/admin/api/client-access/", s.requireCtl(s.adminClientAccess))
 	mux.HandleFunc("/admin/api/mcp/resources/list", s.requireCtl(s.adminMCPResourcesList))
 	mux.HandleFunc("/admin/api/mcp/resources/read", s.requireCtl(s.adminMCPResourceRead))
 	mux.HandleFunc("/admin/api/auth/rotate-oauth", s.requireCtl(s.adminRotateOAuth))
@@ -2056,7 +2057,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/telemetry", s.requireCtl(s.adminTelemetry))
 	mux.HandleFunc("/admin/api/telemetry/event", s.requireCtl(s.adminTelemetry))
 	mux.HandleFunc("/admin/api/clients/revoke-all", s.requireCtl(s.adminClientsRevokeAll))
-	mux.HandleFunc("/admin/api/clients/", s.requireCtl(s.trackAccessOperation(s.adminClientDelete)))
+	mux.HandleFunc("/admin/api/clients/", s.requireCtl(s.adminClientDeleteDispatch))
 	mux.HandleFunc("/admin/api/overview", s.requireCtl(s.adminOverview))
 	mux.HandleFunc("/admin/api/servers/resources", s.requireCtl(s.adminServerResources))
 	mux.HandleFunc("/admin/api/instruction-sets/default", s.requireCtl(s.adminDefaultInstructionSet))
@@ -7501,7 +7502,7 @@ func (s *Server) adminClientDelete(w http.ResponseWriter, r *http.Request) {
 		s.managedMCP[id] = record
 		err = s.saveManagedMCPStateLocked()
 	}
-	if client, registered := s.oauthClients[id]; !ok && registered && client.Onboarded {
+	if client, registered := s.oauthClients[id]; !ok && registered {
 		ok = true
 		client.Revoked = true
 		s.oauthClients[id] = client
@@ -8297,35 +8298,53 @@ func replaceEnvValue(filename, key, value string) error {
 }
 
 func (s *Server) adminClients(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "connections" {
+		s.adminLogicalConnections(w, r)
+		return
+	}
+	if r.URL.Query().Get("view") == "credentials" {
+		s.adminConnectionCredentials(w, r)
+		return
+	}
 	if err := s.refreshAccessState(); err != nil {
 		writeJSON(w, 503, map[string]any{"detail": "access state unavailable"})
 		return
 	}
+	control := s.ownerMayGrantFullInspection(r)
 	s.mu.Lock()
 	clients := s.managedMCPClientsLocked()
 	if oauthOnboardedRequest(r) {
 		actor, delegation := s.oauthDelegateLocked(r)
 		if delegation == nil {
 			s.mu.Unlock()
-			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "connection management is not delegated"})
+			writeJSON(w, 403, map[string]any{"detail": "connection management is not delegated"})
 			return
 		}
-		clients = slices.DeleteFunc(clients, func(record managedMCPToken) bool {
-			return !s.delegatedTargetAllowedLocked(actor, record.ID)
-		})
+		clients = slices.DeleteFunc(clients, func(record managedMCPToken) bool { return !s.delegatedTargetAllowedLocked(actor, record.ID) })
 	}
-	s.mu.Unlock()
+	bundle := authSnapshot{Tokens: &managedMCPTokenState{Tokens: s.managedMCP}, Clients: &oauthClientsState{Clients: s.oauthClients}, Profiles: &accessProfilesState{Profiles: s.accessProfiles}}
+	now := s.now().Unix()
+	owner := clientAccessOwnerActor(s.bindingOwnerLocked(r, control), bundle, requestAccessMode(r) == accessModeReadonly, now) != ""
+	writer := s.authContinuityEnabled() && s.authInitialized && !s.authState.Pending && s.authWriteErrorLocked() == nil
 	inventory := make([]struct {
 		managedMCPToken
-		BindingRevision uint64 `json:"binding_revision"`
+		BindingRevision uint64                         `json:"binding_revision"`
+		Capabilities    *clientAccessCapabilitiesValue `json:"capabilities,omitempty"`
 	}, 0, len(clients))
 	for _, client := range clients {
+		var capabilities *clientAccessCapabilitiesValue
+		if client.TokenKind != "oauth_refresh" && client.TokenKind != "legacy_ctl" {
+			value := clientAccessCapabilities(bundle, client.ID, owner, writer, control, now)
+			capabilities = &value
+		}
 		inventory = append(inventory, struct {
 			managedMCPToken
-			BindingRevision uint64 `json:"binding_revision"`
-		}{client, client.BindingRevision})
+			BindingRevision uint64                         `json:"binding_revision"`
+			Capabilities    *clientAccessCapabilitiesValue `json:"capabilities,omitempty"`
+		}{client, client.BindingRevision, capabilities})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"clients": inventory, "client_count": len(inventory)})
+	s.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"clients": inventory, "client_count": len(inventory)})
 }
 
 func (s *Server) managedMCPClientsLocked() []managedMCPToken {
@@ -9414,7 +9433,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	}
 	token, err := s.issueOAuthAccessToken(data.ClientID, resource, data.Scope)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
 	redirect := ""
@@ -9498,7 +9517,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 	accessToken, err := s.issueOAuthAccessToken(record.ClientID, record.Audience, record.Scope)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
 	newRefreshToken, newRecord, err := newOAuthRefreshToken(record.ClientID, record.Audience, record.Scope, s.now())
@@ -9524,8 +9543,11 @@ func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string
 	stateErr := s.refreshOAuthClientsStateLocked()
 	client := s.oauthClients[clientID]
 	s.mu.Unlock()
-	if stateErr != nil || client.Revoked || client.FirstGrant {
-		return "", errors.New("OAuth connection is not active")
+	if stateErr != nil {
+		return "", fmt.Errorf("%w: %v", errOAuthClientStateUnavailable, stateErr)
+	}
+	if client.Revoked || client.FirstGrant {
+		return "", errOAuthConnectionInactive
 	}
 	if client.ProfileID != "" {
 		claims["profile_id"] = client.ProfileID

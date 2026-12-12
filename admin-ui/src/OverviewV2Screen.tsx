@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  getAccessAudit, getAccessProfiles, getClients, getMachinesOverview, getOverviewJobs,
+  ApiError, getAccessAudit, getAccessProfiles, getClients, getMachinesOverview, getOverviewJobs,
   type AccessProfile, type ClientInventoryItem,
 } from "./api";
 import { machineStatusLabel } from "./machineData";
 import { accessLevelForConnection } from "./accessLevels";
-import { AccessMutationError, changeAccessLevel, restoreAccess, type AccessSnapshot } from "./accessMutations";
+import { AccessMutationError, changeAccessLevel, pendingAccessChange, restoreAccess, type AccessSnapshot } from "./accessMutations";
 import { canManageConnection } from "./connectionData";
 import { logicalConnections, type Connection } from "./connections";
 import {
@@ -64,7 +64,7 @@ function ownerProfileExists(profiles: AccessProfile[] | null): boolean {
 
 function updatedClients(records: ClientInventoryItem[], connection: ClientInventoryItem): ClientInventoryItem[] {
   return records.map((record) => (record.token_kind === "oauth" ? record.client_id === connection.id : record.id === connection.id)
-    ? { ...record, profile_id: connection.profile_id, role: connection.role, access_mode: connection.access_mode }
+    ? { ...record, profile_id: connection.profile_id, role: connection.role, access_mode: connection.access_mode, binding_revision: connection.binding_revision, status: connection.status }
     : record);
 }
 
@@ -181,7 +181,7 @@ export default function OverviewV2Screen() {
   const shownRunning = runningClient === null ? running : running?.filter((job) => job.who === runningClient) ?? null;
   const denialClientId = accessAction?.auditClientId ?? denials.clientId;
   const denialConnection = exactConnection(snapshot?.clients ?? null, denialClientId, accessAction);
-  const canGrantOwner = denialConnection !== null && canManageConnection(denialConnection)
+  const canGrantOwner = denialConnection !== null && canManageConnection(denialConnection) && denialConnection.capabilities?.allowed_levels.includes("owner") && !pendingAccessChange(denialConnection.id)
     && ownerProfileExists(snapshot?.profiles ?? null) && accessLevelForConnection(denialConnection, snapshot?.profiles ?? []) !== "owner";
   const denialSummary = accessAction?.summary ?? (denials.count === null ? "нет данных" : denials.count === 0 ? `Отказов ${selectedPeriod.caption} нет` : `${metricValue(denials)} ${selectedPeriod.caption}${denials.partial ? " · в доступной выборке" : ""}`);
   const denialReasons = accessAction?.reasons ?? denials.reasons;
@@ -197,7 +197,7 @@ export default function OverviewV2Screen() {
   }
 
   function recordFailure(context: AccessAction, error: unknown): void {
-    const uncertain = error instanceof AccessMutationError && (error.rollbackFailed || error.outcomeUnknown);
+    const uncertain = (error instanceof AccessMutationError && error.refreshRequired) || (error instanceof ApiError && [409, 412, 428].includes(error.status));
     recordAction({ ...context, phase: context.undo ? "applied" : "ready", error: error instanceof Error ? error.message : "Не удалось изменить доступ.", requiresReload: context.requiresReload || uncertain });
   }
 
@@ -219,11 +219,12 @@ export default function OverviewV2Screen() {
       if (!fresh || !canManageConnection(fresh)) throw new Error("Подключение больше недоступно для изменения. Доступ не изменён.");
       if (!ownerProfileExists(profiles)) throw new Error("Готовый профиль «Владелец»: нет данных. Доступ не изменён.");
       if (accessLevelForConnection(fresh, profiles) === "owner") throw new Error("Подключение уже использует уровень «Владелец». Доступ не изменён.");
+      if (fresh.binding_revision !== denialConnection.binding_revision || profiles.find((p) => p.id === "owner-superuser")?.version !== snapshot?.profiles?.find((p) => p.id === "owner-superuser")?.version) throw new ApiError(412, "Доступ изменился после загрузки. Обновите состояние и проверьте его.");
       const result = await changeAccessLevel({ connection: fresh, level: "owner", profiles });
       if (!mounted.current) return;
       publishAccess(updatedClients(clients, result.connection), profiles);
       recordAction({ ...context, phase: "applied", undo: result.undo,
-        expected: { clientId: result.connection.id, profileId: result.connection.profile_id, role: result.connection.role ?? "owner" },
+        expected: { clientId: result.connection.id, profileId: result.connection.profile_id, role: result.connection.role!, appliedRevision: result.undo.appliedRevision, operationId: result.undo.operationId },
         notice: "✓ Применено" });
     } catch (error) { if (mounted.current && !controller.signal.aborted) recordFailure(context, error); }
     finally { accessVersion.current += 1; mutationLock.current = false; preflight.current = null; if (mounted.current) setMutating(false); }
@@ -299,7 +300,7 @@ export default function OverviewV2Screen() {
           {accessAction?.notice && <span className="ov3-access-notice" role="status">{accessAction.notice}</span>}
           {accessAction?.error && <span className="ov3-access-error" role="alert">{accessAction.error}</span>}
         </div>
-        {accessAction?.requiresReload ? <button key="access-reload" className="v2-button v2-primary" type="button" disabled={mutating} onClick={requestRefresh}>Обновить состояние</button>
+        {denialConnection && pendingAccessChange(denialConnection.id) ? <a className="v2-button v2-primary" href={"#clients?client=" + encodeURIComponent(denialConnection.id)}>Проверить операцию</a> : accessAction?.requiresReload ? <button key="access-reload" className="v2-button v2-primary" type="button" disabled={mutating} onClick={requestRefresh}>Обновить состояние</button>
           : accessAction?.phase === "applied" && accessAction.undo ? <button key="access-undo" className="v2-button v2-primary" type="button" disabled={mutating} onClick={() => void undoOwner()}>Отменить</button>
             : canGrantOwner ? <button key="access-grant" className="v2-button v2-primary" type="button" disabled={mutating} onClick={() => void grantOwner()}>{mutating ? "Применяем…" : "Дать уровень «Владелец»"}</button>
               : <a key="access-open" className="v2-button v2-primary" href="#clients">Проверить доступ</a>}

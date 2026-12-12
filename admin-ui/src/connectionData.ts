@@ -91,7 +91,7 @@ export function connectionStatus(connection: Connection): string {
 }
 
 export function canManageConnection(connection: Connection): boolean {
-  return connection.registered && ["oauth", "managed_jwt", "durable"].includes(connection.token_kind)
+  return connection.registered && connection.capabilities?.atomic_access === true && connection.capabilities.allowed_levels.length > 0 && ["oauth", "managed_jwt", "durable"].includes(connection.token_kind)
     && !connection.revoked_at && !["revoked", "expired"].includes(connection.status)
     && ["owner", "admin", "client"].includes(connection.role || "");
 }

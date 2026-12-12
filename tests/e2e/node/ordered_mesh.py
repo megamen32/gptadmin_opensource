@@ -47,10 +47,12 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     if previous_binary is not None:
         assert member_recovery and ws_recovery and previous_binary != binary
+    if client_access:
+        assert member_recovery and previous_binary is None
     initial_binary = previous_binary or binary
     run("ip", "link", "set", "lo", "up")
     run("ip","link","add","lan","type","bridge")
@@ -306,6 +308,13 @@ http {{
             result=json.load(response)
         assert "result" in result, "MCP initialize failed"
     wait("nginx ready",lambda: ingress(dict(action="list"))["exposures"] == [])
+    if client_access:
+        from client_access_ordered import AtomicAccess
+        access = AtomicAccess(token, context)
+        access.prepare()
+        wait("ordered access receipt replicated", access.verify)
+        generation_before = auth_state(0)["generation"]
+        wait("ordered access generation replicated", lambda: auth_state(1)["generation"] == generation_before)
     route=ingress(dict(action="create",target="a",port=8100))["id"]
     initialize()
     assert "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1]
@@ -417,7 +426,11 @@ http {{
                 wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
             recovery.cycle(phase)
             recovery.receipt(retained, phase + "-old-task")
+            if client_access:
+                wait("access receipt after " + phase, access.verify)
         recovery.sticky_ingress_cycle(ingress_link)
+        if client_access:
+            wait("access receipt after sticky ingress", access.verify)
     for p in processes[0]: stop(p)
     wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
     assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
@@ -427,6 +440,9 @@ http {{
     if member_recovery:
         execute_member("during-outage")
         wait("native coordinator authority promotion", lambda: not auth_state(1)["read_only"])
+        if client_access:
+            access.retry_on_promoted_writer()
+            assert auth_state(1)["generation"] == generation_before
     i=0
     d=root/"a"
     observer = [mesh/"meshd", "--config", d/"meshd.toml"] if member_recovery else [mesh/"mesh-node", "--config", d/"mesh.json"]
@@ -449,6 +465,9 @@ http {{
         with urlopen(request, context=context, timeout=10) as response:
             assert "result" in json.load(response)
         print("Same-generation reader recovery and original MCP caller verified", flush=True)
+        if client_access:
+            wait("access receipt after primary return", access.verify)
+            print("Native ordered access receipt survived both restarts, failover and primary return", flush=True)
 
 
 if __name__ == "__main__":
@@ -459,12 +478,16 @@ if __name__ == "__main__":
     parser.add_argument("--member-recovery", action="store_true")
     parser.add_argument("--ws-recovery", action="store_true")
     parser.add_argument("--upgrade-from", type=Path)
+    parser.add_argument("--client-access", action="store_true")
     args = parser.parse_args()
     if args.ws_recovery and not args.member_recovery:
         parser.error("--ws-recovery requires --member-recovery")
     if args.upgrade_from and not args.ws_recovery:
         parser.error("--upgrade-from requires --ws-recovery")
+    if args.client_access and (not args.member_recovery or args.upgrade_from):
+        parser.error("--client-access requires --member-recovery and both upgraded nodes")
     with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
         main(Path(tmp), resources, args.binary.resolve(strict=True), args.mesh.resolve(strict=True),
              member_recovery=args.member_recovery, ws_recovery=args.ws_recovery,
-             previous_binary=args.upgrade_from.resolve(strict=True) if args.upgrade_from else None)
+             previous_binary=args.upgrade_from.resolve(strict=True) if args.upgrade_from else None,
+             client_access=args.client_access)

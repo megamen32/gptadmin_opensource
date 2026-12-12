@@ -24,6 +24,11 @@ func (s *Server) pinAccessProfileTargets(profile, previous AccessProfile) Access
 	s.mu.Lock()
 	agents := targetAgentMap(s.publicAgentsLocked(nil))
 	s.mu.Unlock()
+	return pinAccessProfileTargetsFromAgents(profile, previous, agents)
+}
+
+// Pure device identity pinning shared by profile creation and atomic presets.
+func pinAccessProfileTargetsFromAgents(profile, previous AccessProfile, agents map[string]Agent) AccessProfile {
 	profile = cloneAccessProfile(profile)
 	profile.TargetIdentities = make(map[string]string)
 	targets := append([]string(nil), profile.AllowedTargets...)

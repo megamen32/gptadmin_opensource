@@ -14,6 +14,8 @@ export type AccessLevelPickerProps = {
   onChange: (level: AccessLevel) => void;
   disabled?: boolean;
   ownerAvailable?: boolean;
+  allowedLevels?: readonly string[];
+  unavailableReasons?: Record<string, string>;
   layout?: "cards" | "rows";
   label?: string;
   idPrefix?: string;
@@ -25,6 +27,8 @@ export default function AccessLevelPicker({
   onChange,
   disabled = false,
   ownerAvailable = true,
+  allowedLevels,
+  unavailableReasons,
   layout = "cards",
   label = "Уровень доступа",
   idPrefix,
@@ -36,9 +40,9 @@ export default function AccessLevelPicker({
     <div className={`access-level-picker access-level-picker--${layout}`} role="radiogroup" aria-label={label}>
       {ACCESS_LEVELS.map(({ id, label: levelLabel }) => {
         const appearance = appearances[id];
-        const unavailable = disabled || (id === "owner" && !ownerAvailable);
+        const unavailable = disabled || (id === "owner" && !ownerAvailable) || (allowedLevels !== undefined && !allowedLevels.includes(id));
         return (
-          <label className={`access-level-option access-level-option--${id}`} key={id}>
+          <label className={`access-level-option access-level-option--${id}`} key={id} title={unavailableReasons?.[id]}>
             <input
               className="access-level-input"
               type="radio"

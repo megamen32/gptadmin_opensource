@@ -67,12 +67,15 @@ func (s *Server) preflightReaderAuthSnapshot(bundle authSnapshot) error {
 	slot := 1 - s.authState.Slot
 	dir := s.authSlotDir(slot)
 	files := map[string]any{"mcp_tokens_state.json": bundle.Tokens, oauthClientsStateFilename: bundle.Clients}
+	if bundle.ClientAccess != nil {
+		files[clientAccessJournalFilename] = bundle.ClientAccess
+	}
 	if bundle.Profiles != nil {
 		files[accessProfilesStateFilename] = bundle.Profiles
 	}
 	pending := s.authState
 	pending.Pending = true
-	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: true, ProfilesPresent: bundle.Profiles != nil}
+	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: true, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess)}
 	values := []any{pending, next}
 	var dirs, locks uint64
 	destinations := []string{s.authBaseDir()}

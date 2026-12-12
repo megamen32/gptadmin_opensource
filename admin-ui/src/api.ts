@@ -175,6 +175,10 @@ export type ProxyRouteScreenProps = {
 };
 
 export type ClientInventoryItem = {
+  capabilities?: ClientAccessCapabilities;
+  credentials_count?: number;
+  last_seen_at?: number | null;
+  last_seen_coverage?: string;
   role?: string;
   binding_revision?: number;
   id: string;
@@ -582,6 +586,10 @@ function parseClient(body: unknown): ClientInventoryItem {
   if (typeof status !== "string") throw new ApiError(502, "Сервер вернул некорректный статус клиента.");
   return {
     ...(typeof value.role === "string" ? { role: value.role } : {}),
+    ...(value.capabilities === undefined ? {} : { capabilities: parseClientAccessCapabilities(value.capabilities) }),
+    ...(typeof value.credentials_count === "number" ? { credentials_count: value.credentials_count } : {}),
+    ...(value.last_seen_at === undefined ? {} : { last_seen_at: numeric("last_seen_at") }),
+    ...(typeof value.last_seen_coverage === "string" ? { last_seen_coverage: value.last_seen_coverage } : {}),
     ...(value.binding_revision === undefined ? {} : { binding_revision: numeric("binding_revision") ?? undefined }),
     id: value.id,
     client_id: value.client_id,
@@ -1177,4 +1185,115 @@ export async function putFilesystemRoots(machine: string, roots: string[]): Prom
     body: JSON.stringify({ roots }),
   });
   await responseJSON(response);
+}
+
+export type ClientAccessCapabilities = {
+  atomic_access: boolean;
+  allowed_levels: string[];
+  available_profiles: { id: string; version: number }[];
+  editable_constraints: string[];
+  requires_reconnect: boolean;
+  unavailable_reasons: Record<string, string>;
+  can_revoke_connection: boolean;
+  revocation_scope: string;
+  running_operations: string;
+};
+export type ClientAccessState = {
+  client_id: string; kind: string; role: string; profile_id: string;
+  profile_version: number; binding_revision: number; access_mode: AccessMode; state: string;
+};
+export type ClientAccessConstraints = {
+  allowed_targets?: string[];
+  read_roots?: string[] | null;
+  write_roots?: string[] | null;
+};
+export type ClientAccessRequest = {
+  request_key: string; binding_revision: number; confirm: true;
+  level?: string; profile_id?: string; profile_version?: number;
+  constraints?: ClientAccessConstraints; undo_of?: string; preset_targets?: string[];
+};
+export type ClientAccessOperation = {
+  operation_id: string; request_key: string; client_id: string; outcome: "applied";
+  access: ClientAccessState; previous_access: ClientAccessState; current_access: ClientAccessState;
+  profile: AccessProfile | null; applied_at: number; replayed: boolean;
+};
+export type ConnectionPage = {
+  clients: ClientInventoryItem[]; total: number; total_exact: true; snapshot: string; next_cursor: string | null;
+};
+function parseClientAccessCapabilities(body: unknown): ClientAccessCapabilities {
+  const value = asRecord(body, "Сервер не сообщил возможности подключения.");
+  if (typeof value.atomic_access !== "boolean" || typeof value.can_revoke_connection !== "boolean" || typeof value.requires_reconnect !== "boolean" || !Array.isArray(value.available_profiles)) throw new ApiError(502, "Неполные возможности подключения.");
+  const reasons = asRecord(value.unavailable_reasons, "Некорректные причины недоступности действий.");
+  if (Object.values(reasons).some((item) => typeof item !== "string")) throw new ApiError(502, "Некорректные причины недоступности действий.");
+  return {
+    atomic_access: value.atomic_access,
+    allowed_levels: parseStringList(value.allowed_levels, "allowed_levels"),
+    editable_constraints: parseStringList(value.editable_constraints, "editable_constraints"),
+    available_profiles: value.available_profiles.map((item) => {
+      const row = asRecord(item, "Некорректный доступный профиль.");
+      if (typeof row.id !== "string" || !Number.isSafeInteger(row.version) || Number(row.version) < 1) throw new ApiError(502, "Некорректная версия доступного профиля.");
+      return { id: row.id, version: Number(row.version) };
+    }),
+    requires_reconnect: value.requires_reconnect,
+    unavailable_reasons: reasons as Record<string, string>,
+    can_revoke_connection: value.can_revoke_connection,
+    revocation_scope: typeof value.revocation_scope === "string" ? value.revocation_scope : "",
+    running_operations: typeof value.running_operations === "string" ? value.running_operations : "",
+  };
+}
+function parseClientAccessState(body: unknown): ClientAccessState {
+  const value = asRecord(body, "Сервер не подтвердил сохранённый доступ.");
+  if (["client_id", "kind", "role", "profile_id", "state"].some((key) => typeof value[key] !== "string") ||
+      !Number.isSafeInteger(value.binding_revision) || Number(value.binding_revision) < 0 ||
+      !Number.isSafeInteger(value.profile_version) || Number(value.profile_version) < 0 ||
+      (value.access_mode !== "full" && value.access_mode !== "readonly")) throw new ApiError(502, "Некорректная ревизия сохранённого доступа.");
+  return value as ClientAccessState;
+}
+function parseClientAccessOperation(body: unknown): ClientAccessOperation {
+  const value = asRecord(body, "Сервер не подтвердил результат операции.");
+  if (value.ok !== true || value.outcome !== "applied" || typeof value.operation_id !== "string" || typeof value.request_key !== "string" || typeof value.client_id !== "string" || typeof value.applied_at !== "number" || typeof value.replayed !== "boolean") throw new ApiError(502, "Сервер вернул неполный результат операции.");
+  const access = parseClientAccessState(value.access);
+  const previous = parseClientAccessState(value.previous_access);
+  const current = parseClientAccessState(value.current_access);
+  if ([access, previous, current].some((item) => item.client_id !== value.client_id)) throw new ApiError(502, "Результат относится к другому подключению.");
+  return { operation_id: value.operation_id, request_key: value.request_key, client_id: value.client_id, outcome: "applied", access, previous_access: previous, current_access: current, profile: value.profile == null ? null : parseAccessProfile(value.profile), applied_at: value.applied_at, replayed: value.replayed };
+}
+export async function getClientAccess(id: string): Promise<{ access: ClientAccessState; capabilities: ClientAccessCapabilities }> {
+  const response = await request(`/admin/api/client-access/${encodeURIComponent(id)}`, { cache: "no-store" });
+  const body = asRecord(await responseJSON(response), "Сервер не сообщил доступ подключения.");
+  const access = parseClientAccessState(body.access);
+  if (access.client_id !== id) throw new ApiError(502, "Сервер вернул другое подключение.");
+  return { access, capabilities: parseClientAccessCapabilities(body.capabilities) };
+}
+export async function putClientAccess(id: string, input: ClientAccessRequest): Promise<ClientAccessOperation> {
+  const response = await request(`/admin/api/client-access/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+  return parseClientAccessOperation(await responseJSON(response));
+}
+export async function getClientAccessOperation(id: string, key: string): Promise<ClientAccessOperation> {
+  const query = new URLSearchParams({ request_key: key });
+  const response = await request(`/admin/api/client-access/${encodeURIComponent(id)}?${query}`, { cache: "no-store" });
+  return parseClientAccessOperation(await responseJSON(response));
+}
+export async function revokeConnectionAccess(id: string, input: ClientAccessRequest): Promise<ClientAccessOperation> {
+  const response = await request(`${clientsEndpoint}/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+  return parseClientAccessOperation(await responseJSON(response));
+}
+export async function getConnectionPage(options: { state?: "active" | "inactive" | "all"; query?: string; cursor?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ConnectionPage> {
+  const query = new URLSearchParams({ view: "connections", state: options.state ?? "active", limit: String(options.limit ?? 100) });
+  if (options.query) query.set("q", options.query);
+  if (options.cursor) query.set("cursor", options.cursor);
+  const response = await request(`${clientsEndpoint}?${query}`, { cache: "no-store", signal: options.signal });
+  return parseConnectionPage(await responseJSON(response));
+}
+function parseConnectionPage(value: unknown): ConnectionPage {
+  const body = asRecord(value, "Некорректная страница подключений.");
+  if (!Array.isArray(body.clients) || !Number.isSafeInteger(body.total) || Number(body.total) < 0 || body.total_exact !== true || typeof body.snapshot !== "string" || (body.next_cursor !== undefined && typeof body.next_cursor !== "string")) throw new ApiError(502, "Сервер не подтвердил полноту страницы подключений.");
+  return { clients: body.clients.map(parseClient), total: Number(body.total), total_exact: true, snapshot: body.snapshot, next_cursor: typeof body.next_cursor === "string" ? body.next_cursor : null };
+}
+
+export async function getConnectionCredentialsPage(clientId: string, options: { cursor?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ConnectionPage> {
+  const query = new URLSearchParams({ view: "credentials", client_id: clientId, limit: String(options.limit ?? 100) });
+  if (options.cursor) query.set("cursor", options.cursor);
+  const response = await request(`${clientsEndpoint}?` + query, { cache: "no-store", signal: options.signal });
+  return parseConnectionPage(await responseJSON(response));
 }

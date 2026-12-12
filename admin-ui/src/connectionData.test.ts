@@ -8,6 +8,7 @@ const connection: Connection = {
   id: "chatgpt-1", client_id: "chatgpt-1", token_kind: "oauth", status: "registered", role: "client",
   profile_id: "custom", access_mode: null, scope: null, redirect_uris: [], issued_at: null, created_at: null,
   expires_at: null, revoked_at: null, label: "ChatGPT", registered: true, credentials: [],
+  capabilities: { atomic_access: true, allowed_levels: ["owner", "worker", "readonly", "custom"], available_profiles: [], editable_constraints: [], requires_reconnect: false, unavailable_reasons: {}, can_revoke_connection: true, revocation_scope: "connection_access_and_refresh_credentials", running_operations: "already_admitted_operations_continue" },
 };
 const host = (id: string, name = id, reachable = true) => ({ target: `shell:${id}`, name, reachable, state: reachable ? "online" : "offline", local: false });
 
@@ -157,6 +158,9 @@ describe("folder access summary", () => {
 describe("connection action eligibility", () => {
   it("allows supported live credentials only when their registration and role are known", () => {
     expect(canManageConnection(connection)).toBe(true);
+    expect(canManageConnection({ ...connection, capabilities: undefined })).toBe(false);
+    expect(canManageConnection({ ...connection, capabilities: { ...connection.capabilities!, allowed_levels: [] } })).toBe(false);
+    expect(canManageConnection({ ...connection, capabilities: { ...connection.capabilities!, atomic_access: false } })).toBe(false);
     expect(canManageConnection({ ...connection, token_kind: "managed_jwt", role: "owner" })).toBe(true);
     expect(canManageConnection({ ...connection, token_kind: "durable", role: "admin" })).toBe(true);
     expect(canManageConnection({ ...connection, role: undefined })).toBe(false);

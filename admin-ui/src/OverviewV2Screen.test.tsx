@@ -32,6 +32,7 @@ const profiles = { profiles: [
   { id: "preset-worker", name: "Работник", access_mode: "full", allowed_targets: ["hub"], allowed_tools: ["*"], external_workspace_refs: [], version: 1, updated_at: null },
   { id: "custom", name: "Свой", access_mode: "readonly", allowed_targets: [], allowed_tools: [], external_workspace_refs: [], version: 1, updated_at: null },
 ] };
+const accessCapabilities = { atomic_access: true, allowed_levels: ["owner", "worker", "readonly", "custom"], available_profiles: profiles.profiles.map(({ id, version }) => ({ id, version })), editable_constraints: ["allowed_targets", "read_roots", "write_roots"], requires_reconnect: false, unavailable_reasons: {}, can_revoke_connection: true, revocation_scope: "connection_access_and_refresh_credentials", running_operations: "already_admitted_operations_continue" };
 const clients = { clients: [
   { id: "chat", client_id: "chat", token_kind: "oauth", status: "registered", role: "owner", profile_id: "owner-superuser", redirect_uris: ["https://chatgpt.com/oauth/callback"] },
   { id: "refresh1", client_id: "chat", token_kind: "oauth_refresh", status: "active", role: "owner", profile_id: "owner-superuser" },
@@ -58,52 +59,52 @@ function deferred<T>() {
 }
 
 function managedConnectionApi(options: { roleStatus?: number; revokeBeforeClick?: boolean } = {}) {
-  let bound = "preset-worker";
-  let role = "client";
-  let revision = 9;
-  let clientReads = 0;
+  let bound = "preset-worker", role = "client", revision = 9, clientReads = 0;
   const writes: { url: string; body: Record<string, unknown> }[] = [];
+  const receipts = new Map<string, Record<string, unknown>>();
+  const state = () => ({ client_id: "chat", kind: "oauth", role, profile_id: bound, profile_version: 1, binding_revision: revision, access_mode: profiles.profiles.find((p) => p.id === bound)!.access_mode, state: "active" });
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === "/admin/api/clients") {
       clientReads += 1;
       return json({ clients: clients.clients.map((client) => client.id === "chat" ? {
-        ...client, profile_id: bound, role, binding_revision: revision,
+        ...client, profile_id: bound, role, binding_revision: revision, capabilities: accessCapabilities,
         ...(options.revokeBeforeClick && clientReads > 1 ? { status: "revoked", revoked_at: now / 1000 } : {}),
       } : client) });
     }
     if (url.startsWith("/admin/api/audit?")) return json({ ...audit, events: audit.events.map((event) => ({ ...event, fields: { ...event.fields, client_id: "chat" } })) });
-    if (url.startsWith("/admin/api/access-profiles/")) {
-      const profile = profiles.profiles.find((item) => item.id === decodeURIComponent(url.split("/").at(-1)!));
-      if (!profile) throw new Error("Unknown profile in mutation test");
-      return new Response(JSON.stringify(profile), { headers: { "Content-Type": "application/json", ETag: '"v1"' } });
+    if (url.startsWith("/admin/api/client-access/chat?") && !init?.method) {
+      const key = new URL(url, "https://example.test").searchParams.get("request_key")!;
+      const saved = receipts.get(key);
+      return saved ? json({ ...saved, current_access: state(), replayed: true }) : json({ detail: "No committed operation" }, 404);
     }
-    if (url === "/admin/api/client-bindings/chat" && init?.method === "PUT") {
+    if (url === "/admin/api/client-access/chat" && init?.method === "PUT") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       writes.push({ url, body });
+      if (options.roleStatus) return json({ detail: "Access transaction rejected" }, options.roleStatus);
       expect(body.confirm).toBe(true);
-      expect(body.profile_version).toBe(1);
       expect(body.binding_revision).toBe(revision);
-      bound = String(body.profile_id);
+      const before = state();
+      if (body.undo_of) {
+        const original = [...receipts.values()].find((r) => r.operation_id === body.undo_of)!;
+        const old = original.previous_access as ReturnType<typeof state>;
+        bound = old.profile_id; role = old.role;
+      } else {
+        expect(body.profile_version).toBe(1);
+        bound = String(body.profile_id); role = body.level === "owner" ? "owner" : "client";
+      }
       revision += 1;
-      return json({ client_id: "chat", profile_id: bound });
-    }
-    if (url === "/admin/api/client-roles/chat" && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      writes.push({ url, body });
-      if (body.role === "owner" && options.roleStatus) return json({ detail: "Role rejected" }, options.roleStatus);
-      role = String(body.role);
-      return json({ ok: true });
+      const reply = { ok: true, outcome: "applied", operation_id: "access_" + body.request_key, request_key: body.request_key, client_id: "chat", access: state(), current_access: state(), previous_access: before, profile: profiles.profiles.find((p) => p.id === bound), applied_at: now / 1000, replayed: false };
+      receipts.set(String(body.request_key), reply);
+      return json(reply);
     }
     return responseFor(input);
   });
-  return {
-    spy, writes, state: () => ({ bound, role, revision }),
-    changeOutsideOverview: () => { bound = "custom"; role = "client"; revision += 1; },
-  };
+  return { spy, writes, state: () => ({ bound, role, revision }), changeOutsideOverview: () => { bound = "custom"; role = "client"; revision += 1; } };
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(now);
 });
@@ -232,48 +233,43 @@ describe("Overview v2", () => {
     await screen.findByRole("button", { name: "Отменить" });
     expect(api.state()).toMatchObject({ bound: "owner-superuser", role: "owner", revision: 10 });
     expect(api.writes).toEqual([
-      { url: "/admin/api/client-bindings/chat", body: { profile_id: "owner-superuser", profile_version: 1, binding_revision: 9, confirm: true } },
-      { url: "/admin/api/client-roles/chat", body: { role: "owner" } },
+      { url: "/admin/api/client-access/chat", body: { level: "owner", profile_id: "owner-superuser", profile_version: 1, binding_revision: 9, confirm: true, request_key: expect.any(String) } },
     ]);
     await userEvent.click(screen.getByRole("button", { name: "Час" }));
     await userEvent.click(await screen.findByRole("button", { name: "Отменить" }));
     await waitFor(() => expect(api.state()).toMatchObject({ bound: "preset-worker", role: "client", revision: 11 }));
-    expect(api.writes.slice(2)).toEqual([
-      { url: "/admin/api/client-bindings/chat", body: { profile_id: "preset-worker", profile_version: 1, binding_revision: 10, confirm: true } },
-      { url: "/admin/api/client-roles/chat", body: { role: "client" } },
+    expect(api.writes.slice(1)).toEqual([
+      { url: "/admin/api/client-access/chat", body: { undo_of: expect.stringMatching(/^access_/), binding_revision: 10, confirm: true, request_key: expect.any(String) } },
     ]);
   });
 
-  it("rolls the binding back if the role is rejected and reports the failure", async () => {
+  it("leaves access unchanged when the atomic transaction is rejected", async () => {
     const api = managedConnectionApi({ roleStatus: 403 });
     render(<OverviewV2Screen />);
     await userEvent.click(await screen.findByRole("button", { name: "Дать уровень «Владелец»" }));
-    await screen.findByText(/Прежний профиль восстановлен/);
+    await screen.findByText(/Access transaction rejected/);
     expect(api.writes.map((write) => write.body)).toEqual([
-      { profile_id: "owner-superuser", profile_version: 1, binding_revision: 9, confirm: true },
-      { role: "owner" },
-      { profile_id: "preset-worker", profile_version: 1, binding_revision: 10, confirm: true },
+      { level: "owner", profile_id: "owner-superuser", profile_version: 1, binding_revision: 9, confirm: true, request_key: expect.any(String) },
     ]);
     expect(api.state()).toMatchObject({ bound: "preset-worker", role: "client" });
     expect(screen.queryByRole("button", { name: "Отменить" })).not.toBeInTheDocument();
   });
 
-  it("requires an explicit reload after an unknown write outcome", async () => {
+  it("keeps an unknown operation recoverable across overview refreshes without a new write", async () => {
     const api = managedConnectionApi({ roleStatus: 503 });
     render(<OverviewV2Screen />);
     await userEvent.click(await screen.findByRole("button", { name: "Дать уровень «Владелец»" }));
-    await screen.findByText(/Состояние роли неизвестно/);
-    const next = screen.queryByRole("button", { name: "Дать уровень «Владелец»" });
-    expect(next === null || next.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Обновить состояние" })).toBeEnabled();
-    expect(api.writes).toHaveLength(3);
+    await screen.findByText(/Результат операции пока неизвестен/);
+    expect(screen.queryByRole("button", { name: "Дать уровень «Владелец»" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Проверить операцию" })).toHaveAttribute("href", "#clients?client=chat");
+    expect(api.writes).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Час" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Обновить" })).toBeEnabled());
-    expect(screen.getByRole("button", { name: "Обновить состояние" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Дать уровень «Владелец»" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Обновить состояние" }));
-    await screen.findByRole("button", { name: "Дать уровень «Владелец»" });
-    expect(api.writes).toHaveLength(3);
+    expect(screen.getByRole("link", { name: "Проверить операцию" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Обновить" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Обновить" })).toBeEnabled());
+    expect(screen.getByRole("link", { name: "Проверить операцию" })).toBeInTheDocument();
+    expect(api.writes).toHaveLength(1);
   });
 
   it("does not grant access if the target connection is revoked before the click is processed", async () => {
@@ -293,7 +289,7 @@ describe("Overview v2", () => {
     await userEvent.click(screen.getByRole("button", { name: "Отменить" }));
     await screen.findByText(/Доступ подключения уже изменён/);
     expect(api.state()).toMatchObject({ bound: "custom", role: "client" });
-    expect(api.writes).toHaveLength(2);
+    expect(api.writes).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Обновить состояние" })).toBeEnabled();
   });
 });
