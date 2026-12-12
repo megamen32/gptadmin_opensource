@@ -396,11 +396,11 @@ describe("Profiles", () => {
     await userEvent.click(screen.getByRole("link", { name: "Профили" }));
     await userEvent.click(await screen.findByRole("button", { name: "Создать профиль" }));
 
-    await userEvent.type(screen.getByLabelText("Идентификатор профиля"), "qa23-folderwrite-fix-20261023");
-    await userEvent.type(screen.getByLabelText("Название профиля"), "QA23 folder write save reproduction");
+    fireEvent.change(screen.getByLabelText("Идентификатор профиля"), { target: { value: "qa23-folderwrite-fix-20261023" } });
+    fireEvent.change(screen.getByLabelText("Название профиля"), { target: { value: "QA23 folder write save reproduction" } });
     await userEvent.click(screen.getByText("Расширенные", { exact: true }));
-    await userEvent.type(screen.getByLabelText("Разрешённые цели"), "file:admin-node-100");
-    await userEvent.type(screen.getByLabelText("Разрешённые инструменты"), "file_editor");
+    fireEvent.change(screen.getByLabelText("Разрешённые цели"), { target: { value: "file:admin-node-100" } });
+    fireEvent.change(screen.getByLabelText("Разрешённые инструменты"), { target: { value: "file_editor" } });
     await userEvent.click(screen.getByRole("button", { name: "Добавить рабочее пространство" }));
     fireEvent.change(screen.getByLabelText("Рабочее пространство 1: machine id"), { target: { value: "admin-node-100" } });
     fireEvent.change(screen.getByLabelText("Рабочее пространство 1: путь"), { target: { value: ".tmp/admin-ux-20261023/qa23d/qa23-folderwrite-a" } });

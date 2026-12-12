@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 )
@@ -217,6 +218,37 @@ func (s *Server) proxyMemberResult(w http.ResponseWriter, r *http.Request, name,
 	return true
 }
 
+// Ordered readers serve their embedded executor's local queue first, then
+// the writer queue. Bound BOTH idle windows: waiting the full configured
+// long-poll twice starves local work and can exceed the executor HTTP budget.
+// The remote timeout is in whole seconds; keep one second as its lower bound.
+func memberFallbackPollWindows(timeout time.Duration) (local time.Duration, remoteSeconds int) {
+	local = minDuration(timeout/2, time.Second)
+	remoteSeconds = max(1, int(minDuration(timeout-local, 5*time.Second)/time.Second))
+	return local, remoteSeconds
+}
+
+// A queue poll and its receipt must follow the same physical writer route
+// as member heartbeats. A public origin can resolve to the reader itself.
+// Never apply the writer's TCP pin to another quorum voter or arbitrary peer.
+func (s *Server) memberQueuePeerClient(origin string, executor bool) *http.Client {
+	if !executor || s.quorumNode != nil || net.ParseIP(s.cfg.NodeWriterConnectTo) == nil {
+		return s.nodePeerClient
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodeIdentity == nil || origin != firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL) {
+		return s.nodePeerClient
+	}
+	route := nodePeerRoute{URL: origin, ConnectTo: s.cfg.NodeWriterConnectTo}
+	client := s.nodePeerPinnedClients[route]
+	if client == nil {
+		client = newPinnedNodePeerClient(s.cfg.DefaultTimeout+10*time.Second, route)
+		s.nodePeerPinnedClients[route] = client
+	}
+	return client
+}
+
 func (s *Server) proxyMemberRequest(w http.ResponseWriter, r *http.Request, origin string, executor bool) {
 	s.proxyMemberRequestWithFallback(w, r, origin, executor, nil)
 }
@@ -230,7 +262,7 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 		return
 	}
 	var delivery proxyDelivery
-	proxy := &httputil.ReverseProxy{Transport: s.nodePeerClient.Transport, Rewrite: func(p *httputil.ProxyRequest) {
+	proxy := &httputil.ReverseProxy{Transport: s.memberQueuePeerClient(origin, executor).Transport, Rewrite: func(p *httputil.ProxyRequest) {
 		if fallback != nil {
 			delivery.track(p.Out)
 		}

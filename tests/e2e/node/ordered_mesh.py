@@ -2,8 +2,11 @@
 Run in a fresh network namespace: sudo unshare -n python3 ordered_mesh.py NODE MESH_BIN_DIR
 Add --member-recovery for meshd, native enrollment and same-generation reader recovery.
 """
+import argparse
 from contextlib import ExitStack, contextmanager
 import ctypes
+import base64
+import http.client
 import json
 import ssl
 import os
@@ -44,8 +47,11 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
+    if previous_binary is not None:
+        assert member_recovery and ws_recovery and previous_binary != binary
+    initial_binary = previous_binary or binary
     run("ip", "link", "set", "lo", "up")
     run("ip","link","add","lan","type","bridge")
     run("ip","addr","add","192.0.2.1/24","dev","lan")
@@ -122,14 +128,24 @@ def main(root, stack, binary, mesh, member_recovery=False):
         if member_recovery:
             cfg.update(mesh_socket=str(d/"core.sock"), service_socket=str(d/"control.sock"))
         (d/"ordered.json").write_text(json.dumps(cfg))
+        if ws_recovery:
+            env.update(SHELL_DEFAULT_HOME=str(d), SHELL_DEFAULT_CWD=str(d),
+                       SHELL_DEFAULT_USER="root")
+            # Optional short local poll window for comparing exact releases.
+            # The normal production-length window is the default.
+            if "GPTADMIN_QA_POLL_MAX" in os.environ:
+                env["MCP_RELAY_POLL_MAX_TIMEOUT"] = os.environ["GPTADMIN_QA_POLL_MAX"]
+            if i == 1:
+                from ordered_ws_recovery import child_config
+                env["SHELLMCP_MCP_CONFIG"] = str(child_config(d))
         env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
         if member_recovery:
-            env.update(GPTADMIN_NODE_PUBLIC_URL=f"https://localhost:{4444+i}",
+            env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
                        GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
-        processes.append((meshd, launch([binary],d,env)))
+        processes.append((meshd, launch([initial_binary],d,env)))
         configs.append(env)
         if i == 0:
             identity = d / "shellmcp_identity.json"
@@ -159,6 +175,12 @@ def main(root, stack, binary, mesh, member_recovery=False):
         return data["response"]
     def ids(i):
         return [x["id"] for x in call(i,dict(action="list"))["exposures"]]
+    ws_location = ""
+    if ws_recovery:
+        from ordered_ws_recovery import UpgradeLink
+        link = UpgradeLink(("127.0.0.1", 4446), ("192.0.2.2", 4300))
+        stack.callback(link.close)
+        ws_location = "location = /admin/api/nodes/connect { proxy_pass http://127.0.0.1:4446; }"
     config = root/"nginx.conf"
     config.write_text(f'''pid {root}/nginx.pid;
 events {{ worker_connections 64; }}
@@ -167,14 +189,16 @@ http {{
   proxy_http_version 1.1;
   proxy_set_header Upgrade $http_upgrade;
   proxy_set_header Connection $connection_upgrade;
-  log_format qa '$upstream_addr $upstream_status';
+  log_format qa '$upstream_addr $upstream_status $uri $status $request_time';
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
   upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
-  server {{ listen 127.0.0.1:4443 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+  server {{ listen 127.0.0.1:4443 ssl; listen 192.0.2.1:4443 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    {ws_location}
     location / {{ proxy_pass http://nodes; }}
   }}
   server {{ listen 127.0.0.1:4444 ssl; listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    {ws_location}
     location / {{ proxy_pass http://192.0.2.2:4300; }}
   }}
   server {{ listen 127.0.0.1:4445 ssl; listen 192.0.2.1:4445 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
@@ -197,19 +221,44 @@ http {{
         status, grant = http_json("POST", "https://localhost:4444/admin/api/nodes/grant",
                                  token=token, body=dict(name="shell:b", ttl_minutes=5))
         assert status == 200, ("owner grant", status)
-        joined = perform_join("https://localhost:4444", grant["grant"],
+        # The durable writer route is the same failover ingress used by clients.
+        # A returning coordinator must recover the member WS without a restart.
+        joined = perform_join("https://localhost:4443", grant["grant"],
                               root/"b"/"node-identity.json", "b",
                               ["https://localhost:4445"], "192.0.2.1", None)
         assert joined["writer_id"] == source
         i = 1
-        processes[1] = (processes[1][0], launch([binary], root/"b", configs[1]))
+        processes[1] = (processes[1][0], launch([initial_binary], root/"b", configs[1]))
         def reader_ready():
             state = auth_state(1)
             return state["writer_id"] == source and state["read_only"] and not state["pending"] and state["generation"] > 0
         wait("enrolled ordered reader maintains its own snapshot", reader_ready)
         generation_before = auth_state(0)["generation"]
         assert auth_state(1)["generation"] == generation_before
-        print("Native enrollment: authenticated heartbeat bootstrapped the ordered reader", flush=True)
+        # Use the actual enrolled node credential against the reader's actual
+        # TLS endpoint. A replicated membership must never accept this loop.
+        identity = json.loads((root/"b"/"node-identity.json").read_text())
+        def reader_rejects_member_connection():
+            connection = http.client.HTTPSConnection("localhost", 4445, timeout=5,
+                             context=ssl.create_default_context(cafile=str(root/"nginx.crt")))
+            try:
+                connection.request("GET", "/admin/api/nodes/connect", headers={
+                    "Authorization": "Bearer " + identity["node_key"],
+                    "Connection": "Upgrade", "Upgrade": "websocket",
+                    "Sec-WebSocket-Version": "13",
+                    "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()})
+                response = connection.getresponse()
+                if response.status == 401:
+                    return False  # ordered membership replication is still bootstrapping
+                assert response.status == 503, ("ordered reader accepted member connection", response.status)
+                return True
+            finally:
+                connection.close()
+        if previous_binary is None:
+            wait("ordered reader rejects member WebSocket", reader_rejects_member_connection)
+            print("Native enrollment and reader WebSocket ownership fence verified", flush=True)
+        else:
+            print("Native enrollment on previous release verified", flush=True)
     else:
         sync_script=Path(__file__).resolve().parents[3]/"scripts/gptadmin_auth_sync.py"
         sync_env=dict(common, GPTADMIN_AUTH_SYNC_WRITER_TOKEN=token, CTL_TOKEN=token, SSL_CERT_FILE=str(root/"nginx.crt"))
@@ -282,8 +331,65 @@ http {{
             return True
         wait("member shell operation: " + phase, completed)
         print("Native member shell operation: " + phase, flush=True)
-    if member_recovery:
+    if member_recovery and not ws_recovery:
         execute_member("before-outage")
+    if ws_recovery:
+        from ordered_ws_recovery import Recovery
+        recovery = Recovery(root, admins[0], token, ingress, lambda: processes[1][1],
+                            lambda: processes[0][1], link)
+        def local_executor_ready():
+            with in_node(1):
+                status, inventory = http_json("GET", "http://127.0.0.1:4301/servers",
+                                              token=token, timeout=5)
+            if status != 200:
+                return False
+            rows = [row for row in inventory["servers"] if row["server_id"] == "shell:b"]
+            return len(rows) == 1 and rows[0]["status"] == "online" and rows[0]["meta"].get("approved") is True
+        try:
+            wait("enrolled reader physical executor ready", local_executor_ready)
+        except AssertionError:
+            for index in (0, 1):
+                with in_node(index):
+                    status, inventory = http_json("GET", f"http://127.0.0.1:{4300+index}/servers",
+                                                  token=token, timeout=5)
+                print("inventory", index, "HTTP", status, "rows",
+                      [{"server_id": row.get("server_id"), "status": row.get("status"),
+                        "approved": row.get("meta", {}).get("approved")}
+                       for row in inventory.get("servers", []) if row.get("server_id") == "shell:b"], flush=True)
+            print("member queue HTTP observations:", [line for line in (root/"access.log").read_text().splitlines()
+                  if "/admin/api/nodes/executor/queue/" in line][-12:], flush=True)
+            for index in (0, 1):
+                log = root / nodes[index]["name"] / "dev.log"
+                print("queue errors", index, [line.split("queue poll failed:", 1)[-1][:300]
+                      for line in log.read_text().splitlines() if "queue poll failed:" in line][-8:], flush=True)
+            raise
+        recovery.bind_child()
+        from ordered_ws_recovery import wait_event
+        wait_event("initial authenticated writer WebSocket", recovery.connected, 75)
+        # The old release may have the child delivery defect. Start one real
+        # shell Task on it and preserve the accepted ID across both upgrades.
+        retained = recovery.start("pre-restart-retained")
+        recovery.receipt(retained, "pre-restart")
+        if previous_binary is None:
+            recovery.cycle("initial")
+        # A Node-only restart preserves the signed roster and task ledger.
+        # With --upgrade-from the two replacements use the exact candidate
+        # binary rather than restarting the same image.
+        suffix = "upgrade" if previous_binary is not None else "restart"
+        for index, phase in ((1, "reader-" + suffix), (0, "writer-" + suffix)):
+            stop(processes[index][1])
+            i = index
+            processes[index] = (processes[index][0],
+                                launch([binary], root/nodes[index]["name"], configs[index]))
+            def exact_image():
+                process = processes[index][1]
+                return process.poll() is None and Path(f"/proc/{process.pid}/exe").resolve() == binary
+            wait("exact replacement image " + phase, exact_image)
+            wait("reader authority after " + phase, reader_ready)
+            if index == 1 and previous_binary is not None:
+                wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
+            recovery.cycle(phase)
+            recovery.receipt(retained, phase + "-old-task")
     for p in processes[0]: stop(p)
     wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
     assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
@@ -319,6 +425,18 @@ http {{
 
 if __name__ == "__main__":
     os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("mesh", type=Path)
+    parser.add_argument("--member-recovery", action="store_true")
+    parser.add_argument("--ws-recovery", action="store_true")
+    parser.add_argument("--upgrade-from", type=Path)
+    args = parser.parse_args()
+    if args.ws_recovery and not args.member_recovery:
+        parser.error("--ws-recovery requires --member-recovery")
+    if args.upgrade_from and not args.ws_recovery:
+        parser.error("--upgrade-from requires --ws-recovery")
     with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
-        main(Path(tmp),resources,Path(sys.argv[1]).resolve(),Path(sys.argv[2]).resolve(),
-             member_recovery="--member-recovery" in sys.argv[3:])
+        main(Path(tmp), resources, args.binary.resolve(strict=True), args.mesh.resolve(strict=True),
+             member_recovery=args.member_recovery, ws_recovery=args.ws_recovery,
+             previous_binary=args.upgrade_from.resolve(strict=True) if args.upgrade_from else None)

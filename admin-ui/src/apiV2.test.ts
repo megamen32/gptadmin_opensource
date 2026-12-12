@@ -117,7 +117,7 @@ describe("existing audit endpoint", () => {
     const event = { time: "2026-12-10T18:00:00+03:00", name: "tool_policy_decision", fields: { client_id: "chatgpt", policy_decision: "deny", reason: "папка не разрешена" } };
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ events: [event], total: 1301 }));
     const signal = new AbortController().signal;
-    await expect(getAccessAudit(1796907600, 500, signal)).resolves.toEqual({ events: [event], total: 1301 });
+    await expect(getAccessAudit(1796907600, 500, signal)).resolves.toEqual({ events: [event], total: 1301, total_exact: false });
     const [url, options] = fetchMock.mock.calls[0];
     const query = new URL(String(url), "https://example.test").searchParams;
     expect(query.get("limit")).toBe("500");
@@ -129,7 +129,7 @@ describe("existing audit endpoint", () => {
 
   it("keeps missing totals unknown and does not fabricate event fields", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ events: [{ time: "2026-12-10T15:00:00Z", name: "tool_policy_decision" }] }));
-    await expect(getAccessAudit(0)).resolves.toEqual({ events: [{ time: "2026-12-10T15:00:00Z", name: "tool_policy_decision", fields: {} }], total: null });
+    await expect(getAccessAudit(0)).resolves.toEqual({ events: [{ time: "2026-12-10T15:00:00Z", name: "tool_policy_decision", fields: {} }], total: null, total_exact: false });
   });
 
   it.each([-1, "1", null])("keeps invalid audit totals unknown: %j", async (total) => {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -17,7 +18,6 @@ import (
 
 // This is intentionally a read-only, bounded view of the GPTAdmin Hub unit.
 // Never accept a service name, command, cursor or filesystem path from the UI.
-const consoleUnit = "gptadmin-hub.service"
 const consoleMaxBytes = 2 << 20
 
 type consoleEntry struct {
@@ -59,7 +59,8 @@ func consolePriority(raw string) string {
 	}
 }
 
-func parseConsoleEntries(input []byte) []consoleEntry {
+func parseConsoleEntries(input []byte, unit string) ([]consoleEntry, bool) {
+	partial := false
 	results := make([]consoleEntry, 0)
 	scanner := bufio.NewScanner(bytes.NewReader(input))
 	scanner.Buffer(make([]byte, 0, 8192), 512*1024)
@@ -70,6 +71,7 @@ func parseConsoleEntries(input []byte) []consoleEntry {
 			Microseconds string `json:"__REALTIME_TIMESTAMP"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &raw) != nil || raw.Message == "" {
+			partial = true
 			continue
 		}
 		stamp := ""
@@ -80,10 +82,10 @@ func parseConsoleEntries(input []byte) []consoleEntry {
 			Time:    stamp,
 			Level:   consolePriority(raw.Priority),
 			Message: redactConsoleMessage(raw.Message),
-			Unit:    consoleUnit,
+			Unit:    unit,
 		})
 	}
-	return results
+	return results, partial || scanner.Err() != nil
 }
 
 func (s *Server) adminConsole(w http.ResponseWriter, r *http.Request) {
@@ -103,30 +105,43 @@ func (s *Server) adminConsole(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 
+	source := currentHubJournalSource(os.Getenv)
+	if !source.Available {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal source unavailable", "status": "unavailable", "reason_code": source.Reason, "source": source})
+		return
+	}
+	fail := func(reason string) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal unavailable", "status": "unavailable", "reason_code": reason, "source": source})
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "journalctl", "--unit="+consoleUnit,
-		"--lines="+strconv.Itoa(limit), "--output=json", "--no-pager", "--quiet")
+	command := exec.CommandContext(ctx, "journalctl", source.journalArgs(strconv.Itoa(limit))...)
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
 	stdout, err := command.StdoutPipe()
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal unavailable"})
+		fail("journal_read_failed")
 		return
 	}
 	if err = command.Start(); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal unavailable"})
+		fail("journal_read_failed")
 		return
 	}
 	output, err := io.ReadAll(io.LimitReader(stdout, consoleMaxBytes+1))
 	if err != nil || len(output) > consoleMaxBytes {
 		_ = command.Process.Kill()
 		_ = command.Wait()
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal result exceeded safe limit"})
+		fail("journal_output_limit")
 		return
 	}
-	if err = command.Wait(); err != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "journal unavailable"})
+	if err = command.Wait(); err != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) || stderr.Len() != 0 {
+		fail("journal_read_failed")
 		return
 	}
-	entries := parseConsoleEntries(output)
-	writeJSON(w, http.StatusOK, map[string]any{"unit": consoleUnit, "entries": entries, "count": len(entries)})
+	entries, partial := parseConsoleEntries(output, source.Unit)
+	status := "available"
+	if partial || len(entries) >= limit {
+		status = "partial"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"unit": source.Unit, "namespace": source.Namespace, "source": source, "status": status, "entries": entries, "count": len(entries)})
 }

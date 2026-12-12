@@ -72,16 +72,18 @@ func TestHubLogsHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := systemdUnitFromCgroup(string(raw))
-	if unit == "" {
-		unit = "gptadmin-hub"
+	plain, namespaced := "", ""
+	if hubJournalUnit.MatchString(unit) {
+		plain = "journalctl -u " + unit
+		namespaced = "journalctl --namespace=application -u " + unit
 	}
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
 		want string
 	}{
-		{"namespaced", map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": " application "}, "journalctl --namespace=application -u " + unit},
-		{"plain", map[string]string{"INVOCATION_ID": "x"}, "journalctl -u " + unit},
+		{"namespaced", map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": " application "}, namespaced},
+		{"plain", map[string]string{"INVOCATION_ID": "x"}, plain},
 		{"outside-systemd", nil, ""},
 		{"explicit-override", map[string]string{"GPTADMIN_LOGS_HINT": " tail -f /tmp/hub.log \n"}, "tail -f /tmp/hub.log"},
 		{"override-systemd", map[string]string{"INVOCATION_ID": "x", "GPTADMIN_LOG_NAMESPACE": "application", "GPTADMIN_LOGS_HINT": "custom logs"}, "custom logs"},

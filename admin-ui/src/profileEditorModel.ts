@@ -65,9 +65,14 @@ export function profileToolSources(profile: AccessProfile, catalog: ProfileToolC
 
 export type RootChip = { key: string; label: string; allowed: boolean | null };
 
+/** Older servers may not declare the capability; preserve their explicit override behavior. */
+export function supportsProfileRootTools(profile: AccessProfile | null, catalog: ProfileToolCatalog | null): boolean {
+  return catalog?.root_tools_supported ?? (profile?.root_tools !== undefined);
+}
+
 /** Expand known wildcard members, retaining unknown/offline entries visibly. */
 export function profileRootChips(profile: AccessProfile, catalog: ProfileToolCatalog | null): RootChip[] {
-  if (profile.root_tools === undefined) return [];
+  if (!supportsProfileRootTools(profile, catalog)) return [];
   const roots = rootSelection(profile.root_tools, catalog?.default_root_tools ?? [], catalog?.eligible_default_root_tools ?? []);
   const chips = new Map<string, RootChip>();
   for (const entry of roots) {

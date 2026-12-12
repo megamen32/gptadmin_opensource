@@ -247,6 +247,10 @@ func (s *Server) nodeBearerAdmissionResult(r *http.Request, token string) ([]byt
 // shared-signer reader may separately verify a JWT during a transport outage;
 // it never falls back to unsigned claims or another credential/host.
 func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[string]any, error) {
+	return s.verifyNodeWriterBearerAttempt(r, token, true)
+}
+
+func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, mayRefresh bool) (map[string]any, error) {
 	unavailable := func(reason nodeBearerUnavailableReason) *nodeBearerAdmissionError {
 		return &nodeBearerAdmissionError{unavailable: true, reason: reason}
 	}
@@ -272,10 +276,17 @@ func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[stri
 	}
 	select {
 	case s.nodeBearerAdmissionSlots <- struct{}{}:
-		defer func() { <-s.nodeBearerAdmissionSlots }()
 	default:
 		return nil, unavailable(nodeBearerReasonCapacity)
 	}
+	slotHeld := true
+	releaseSlot := func() {
+		if slotHeld {
+			<-s.nodeBearerAdmissionSlots
+			slotHeld = false
+		}
+	}
+	defer releaseSlot()
 	body, _ := json.Marshal(map[string]string{"token": token})
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -334,11 +345,19 @@ func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[stri
 	if proof.WriterID != identity.WriterID {
 		return nil, unavailable(nodeBearerReasonSource)
 	}
-	if proof.Generation != state.Generation {
-		return nil, unavailable(nodeBearerReasonGeneration)
-	}
-	if proof.AuthorityDigest != state.Digest {
-		return nil, unavailable(nodeBearerReasonProof)
+	if proof.Generation != state.Generation || proof.AuthorityDigest != state.Digest {
+		reason := nodeBearerReasonProof
+		if proof.Generation != state.Generation {
+			reason = nodeBearerReasonGeneration
+		}
+		if mayRefresh {
+			_ = response.Body.Close()
+			releaseSlot()
+			if s.refreshNodeBearerSnapshot(r, state, identity.WriterURL) {
+				return s.verifyNodeWriterBearerAttempt(r, token, false)
+			}
+		}
+		return nil, unavailable(reason)
 	}
 	return proof.Claims, nil
 }
@@ -392,4 +411,67 @@ func writeNodeBearerUnavailable(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "1")
 	}
 	writeJSON(w, status, map[string]any{"error": "enrolled writer bearer admission unavailable", "code": code, "reason_code": reason, "stage": "writer_bearer_admission", "retryable": retry, "executed": false})
+}
+
+// refreshNodeBearerSnapshot runs only after a response from the pinned writer
+// has matched the original token and control source. A version/digest conflict
+// is resolved by the existing authenticated snapshot apply, never by trusting
+// the conflicting proof. No operation has been dispatched at this point.
+func (s *Server) refreshNodeBearerSnapshot(r *http.Request, before authSnapshotState, writer string) bool {
+	guard, guarded := r.Context().Value(authAdmissionReleaseKey{}).(*authAdmissionGuard)
+	if !guarded || guard == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	// Applying a snapshot needs the exclusive gate. Other callers join the
+	// same refresh without retaining their reader gate or admission slot.
+	releaseAuthAdmission(r)
+	s.memberAuthRefreshMu.Lock()
+	done := s.memberAuthRefreshDone
+	leader := done == nil
+	if leader {
+		done = make(chan struct{})
+		s.memberAuthRefreshDone = done
+	}
+	s.memberAuthRefreshMu.Unlock()
+	if leader {
+		func() {
+			defer func() {
+				s.memberAuthRefreshMu.Lock()
+				close(done)
+				s.memberAuthRefreshDone = nil
+				s.memberAuthRefreshMu.Unlock()
+			}()
+			s.mu.Lock()
+			current := s.authState
+			s.mu.Unlock()
+			if current.WriterID == before.WriterID && current.Generation == before.Generation && current.Digest == before.Digest {
+				client := newNodeBearerAdmissionClient(s.cfg.NodeWriterConnectTo)
+				defer client.CloseIdleConnections()
+				s.membershipApplyControlSnapshotContext(ctx, client, writer)
+			}
+		}()
+	} else {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	next, err := s.acquireAuthSnapshotAdmission(r, guard)
+	if err != nil {
+		return false
+	}
+	// The outer gate's final defer follows this replacement, and subsequent
+	// claims/profile checks stay protected by the newly acquired generation.
+	*r = *next
+	s.mu.Lock()
+	current := s.authState
+	s.mu.Unlock()
+	return current.WriterID == before.WriterID && !current.Pending &&
+		(current.Generation != before.Generation || current.Digest != before.Digest)
 }

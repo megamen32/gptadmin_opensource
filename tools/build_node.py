@@ -100,7 +100,7 @@ def verify_go_binary_metadata(binary: Path, *, command_path: str,
             'goarch': settings.get('GOARCH'), 'buildvcs': 'disabled'}
 
 
-def probe_node_binary(binary: Path, *, commit: str, version: int) -> dict:
+def probe_node_binary(binary: Path, *, commit: str, version: int, instructions: bytes | None = None) -> dict:
     """Boot the native Node in a synthetic root and bind /version to the manifest."""
     base = ROOT / '.tmp' / 'node-provenance'
     base.mkdir(parents=True, exist_ok=True)
@@ -166,9 +166,16 @@ def probe_node_binary(binary: Path, *, commit: str, version: int) -> dict:
                 payload = json.loads(error.read(65536))
                 if error.code != 412 or 'activated listener' not in str(payload.get('detail', '')):
                     raise RuntimeError(f'handoff capability probe failed: HTTP {error.code} {payload!r}')
-            return {'git_commit': observed['git_commit'],
-                    'build_version': str(observed['build_version']),
-                    'handoff_capable': True}
+            receipt = {'git_commit': observed['git_commit'],
+                       'build_version': str(observed['build_version']),
+                       'handoff_capable': True}
+            if instructions is not None:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        origin + '/actions/instructions.md', timeout=2) as response:
+                    if response.headers.get_content_type() != 'text/markdown' or response.read(len(instructions) + 1) != instructions:
+                        raise RuntimeError('native Node Custom GPT instructions do not match the release document')
+                receipt['instructions_verified'] = True
+            return receipt
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -205,7 +212,17 @@ def ordered_tools(stage: Path) -> dict[str, Path]:
     return files
 
 
+def verify_custom_gpt_instructions() -> None:
+    source = ROOT / 'public/custom-gpt-instructions.md'
+    bundled = ROOT / 'go-hub/internal/hub/custom_gpt_instructions.md'
+    if (source.is_symlink() or bundled.is_symlink() or not source.is_file()
+            or not bundled.is_file() or not source.stat().st_size
+            or source.read_bytes() != bundled.read_bytes()):
+        raise RuntimeError('embedded Custom GPT instructions are missing or differ from the public source')
+
+
 def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platform: str = 'linux') -> dict:
+    verify_custom_gpt_instructions()
     temp_root = ROOT / '.tmp' / 'node-build'
     temp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f'{arch}-', dir=temp_root) as td:
@@ -235,7 +252,8 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
                                   command_path='github.com/megamen32/gptadmin/go-shellmcp/cmd/gptadmin-mcp-bridge',
                                   goos=platform, goarch=arch)
         if platform == 'linux' and arch == native_arch():
-            probe_node_binary(binary, commit=commit, version=version)
+            probe_node_binary(binary, commit=commit, version=version,
+                              instructions=(ROOT / 'public/custom-gpt-instructions.md').read_bytes())
         files = {'bin/gptadmin-node': binary, BRIDGE_PACKAGE_FILE: bridge_binary}
         if platform == 'linux' and arch == 'amd64':
             files.update(ordered_tools(stage))

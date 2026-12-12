@@ -187,6 +187,12 @@ func (s *Server) nodeConnectHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.writerRedirect(w, r) {
 		return
 	}
+	// A replicated membership store does not make an ordered reader the
+	// connection owner. Ingress can temporarily route a member back to itself.
+	if s.ordered != nil && !s.ordered.coordinator() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "ordered coordinator required"})
+		return
+	}
 	member := s.nodeMemberAuth(r)
 	if member == nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "node credential required"})
@@ -194,6 +200,13 @@ func (s *Server) nodeConnectHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if member.State == nodeStateDisabled {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "node is disabled"})
+		return
+	}
+	s.mu.Lock()
+	self := s.selfNodeIDLocked()
+	s.mu.Unlock()
+	if self != "" && member.NodeID == self {
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "node cannot connect to itself"})
 		return
 	}
 	// The endpoint authenticates by bearer, not by browser origin.
@@ -226,7 +239,8 @@ func (s *Server) nodeConnReadLoop(conn *nodeConn, name string) {
 			case <-conn.done:
 				return
 			case <-ticker.C:
-				if s.quorumNode != nil && !s.quorumNode.Status().Leader {
+				if (s.quorumNode != nil && !s.quorumNode.Status().Leader) ||
+					(s.ordered != nil && !s.ordered.coordinator()) {
 					conn.close()
 					return
 				}

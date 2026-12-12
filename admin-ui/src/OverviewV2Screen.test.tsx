@@ -182,7 +182,7 @@ describe("Overview v2", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       if (String(input).startsWith("/admin/api/audit?")) {
         audits += 1;
-        return audits === 1 ? first.promise : json({ events: [], total: 0 });
+        return audits === 1 ? first.promise : json({ events: [], total: 0, total_exact: true, coverage: { complete: true } });
       }
       return responseFor(input);
     });

@@ -2,10 +2,12 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -401,6 +403,69 @@ func TestNodeBearerUnavailableHTTPContract(t *testing.T) {
 			if json.Unmarshal(w.Body.Bytes(), &body) != nil || w.Code != tc.status || body["code"] != tc.code || body["retryable"] != tc.retry || body["executed"] != false || strings.Contains(w.Body.String(), "SECRET_") || w.Header().Get("WWW-Authenticate") != "" {
 				t.Fatalf("wrong safe admission response: status=%d body=%s", w.Code, w.Body.String())
 			}
+		})
+	}
+}
+
+func TestNodeBearerAdmissionRefreshesChangedAuthorityBeforeDispatch(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		name, wantStatus, wantCalls := "allow", http.StatusOK, int32(1)
+		if revoke {
+			name, wantStatus, wantCalls = "revoke", http.StatusForbidden, 0
+		}
+		t.Run(name, func(t *testing.T) {
+			writer, member, token, _ := bearerAdmissionNodes(t)
+			before := member.authState.Generation
+			_, err := writer.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+				p := profiles["fixture"]
+				p.Name = "changed between reader heartbeats"
+				p.Version++
+				if revoke {
+					p.AllowedTools = []string{"fs_read"}
+				}
+				profiles["fixture"] = p
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			handler := member.authSnapshotGate(http.HandlerFunc(member.requireCtl(func(w http.ResponseWriter, r *http.Request) {
+				if AccessProfileIDFromRequest(r) != "fixture" {
+					t.Error("original caller profile lost")
+				}
+				if err := authorizeToolCall(r, "shell:member-a", "shell_exec"); err != nil {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				calls.Add(1)
+				w.WriteHeader(http.StatusOK)
+			})))
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp-relay/call", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal("automatic snapshot recovery did not finish", err)
+			}
+			_ = resp.Body.Close()
+			server.Close()
+			if resp.StatusCode != wantStatus || calls.Load() != wantCalls {
+				t.Fatalf("status=%d calls=%d want status=%d calls=%d", resp.StatusCode, calls.Load(), wantStatus, wantCalls)
+			}
+			if member.authState.Generation <= before {
+				t.Fatal("reader did not apply the authenticated newer snapshot")
+			}
+			if !member.authMu.TryLock() {
+				t.Fatal("refreshed admission leaked its generation lock")
+			}
+			member.authMu.Unlock()
 		})
 	}
 }

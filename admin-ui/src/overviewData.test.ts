@@ -5,7 +5,7 @@ import { overviewConnections, overviewDenials, overviewFleet, overviewRunning, u
 const since = Date.parse("2026-12-10T00:00:00Z");
 const until = since + 86_400_000;
 const auditEvent = (fields: Record<string, unknown>, time = "2026-12-10T06:00:00Z", name = "tool_policy_decision"): AccessAuditEvent => ({ time, name, fields });
-const audit = (events: AccessAuditEvent[], total: number | null = events.length): OverviewAudit => ({ events, total, since, until });
+const audit = (events: AccessAuditEvent[], total: number | null = events.length): OverviewAudit => ({ events, total, total_exact: true, since, until });
 const client = (id: string, patch: Partial<ClientInventoryItem> = {}): ClientInventoryItem => ({
   id, client_id: id, token_kind: "durable", status: "active", role: "client", access_mode: "full", profile_id: "preset-worker", scope: null,
   redirect_uris: [], issued_at: 1, created_at: 1, expires_at: null, revoked_at: null, ...patch,
@@ -56,6 +56,8 @@ describe("overview metrics", () => {
     expect(overviewDenials(audit([auditEvent({ policy_decision: "deny" }, "bad date")]))).toMatchObject({ count: null, series: null, partial: true });
     expect(overviewDenials(audit([auditEvent({ status: 403 }, "2026-12-10T00:00:00Z", "http_error")]))).toMatchObject({ count: null, partial: true });
     expect(overviewDenials(audit([]))).toMatchObject({ count: 0, partial: false, series: Array(24).fill(0) });
+    expect(overviewDenials({ ...audit([]), total_exact: false })).toMatchObject({ count: null, partial: true, series: null });
+    expect(overviewDenials({ ...audit([auditEvent({ policy_decision: "deny" })]), total_exact: false })).toMatchObject({ count: 1, partial: true, series: null });
     expect(overviewDenials({ ...audit([]), until: since })).toMatchObject({ count: null, partial: true });
   });
 

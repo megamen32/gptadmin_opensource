@@ -123,3 +123,52 @@ func TestAccessOperationsReadsOnlyBoundedTail(t *testing.T) {
 		t.Fatalf("did not read bounded operations tail: %d %.300s", w.Code, w.Body.String())
 	}
 }
+
+// A complete *page* of the bounded tail is not a complete time interval.
+// This fixture puts a rare denial outside the event limit.
+func TestAdminAuditBoundedWindowDoesNotCertifyZero(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(file)
+	event := auditEvent{Time: "2026-12-10T10:00:00Z", Name: "tool_policy_decision",
+		Fields: map[string]any{"client_id": "test-client", "policy_decision": "deny"}}
+	if err := enc.Encode(event); err != nil {
+		t.Fatal(err)
+	}
+	event.Fields["policy_decision"] = "allow"
+	for i := 0; i < 5100; i++ {
+		if err := enc.Encode(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{ConfigDir: t.TempDir(), AuditStateFile: path})
+	defer s.Close()
+	w := httptest.NewRecorder()
+	s.adminAudit(w, httptest.NewRequest("GET", "/admin/api/audit?recent=1&name=tool_policy_decision&limit=500", nil))
+	var page struct {
+		Events     []auditEvent `json:"events"`
+		Status     string       `json:"status"`
+		TotalExact bool         `json:"total_exact"`
+		Coverage   struct {
+			Complete bool   `json:"complete"`
+			Reason   string `json:"reason_code"`
+		} `json:"coverage"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+		t.Fatalf("audit page unavailable: %d", w.Code)
+	}
+	if page.Status != "partial" || page.TotalExact || page.Coverage.Complete || page.Coverage.Reason != "bounded_audit_window" || len(page.Events) != 500 {
+		t.Fatalf("bounded history was not marked partial: status=%q exact=%v coverage=%+v events=%d", page.Status, page.TotalExact, page.Coverage, len(page.Events))
+	}
+	for _, event := range page.Events {
+		if event.Fields["policy_decision"] == "deny" {
+			t.Fatal("fixture's rare deny should be outside the bounded tail")
+		}
+	}
+}

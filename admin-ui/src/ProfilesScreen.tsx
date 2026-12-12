@@ -11,7 +11,7 @@ import { machineSources } from "./profileToolTreeModel";
 import { changeAccess, changeMachineAccess, changeSelection, rootSelection } from "./profileToolSelection";
 import {
   copyProfile, emptyWorkspace, isReadyProfile, newProfile, profileRootChips,
-  profileToolSources, readyProfiles, setFolderAclEnabled,
+  profileToolSources, readyProfiles, setFolderAclEnabled, supportsProfileRootTools,
 } from "./profileEditorModel";
 import "./ProfilesScreen.css";
 
@@ -55,7 +55,7 @@ function ProfileEditor({ draft, saved, creating, state, message, saving, catalog
   const dirty = saved === null || JSON.stringify(draft) !== JSON.stringify(saved);
   const validId = Boolean(draft.id.trim()) && !(!saved && isReadyProfile(draft.id.trim()));
   const canSave = validId && Boolean(draft.name.trim()) && dirty && !disabled && !rulesError;
-  const rootSupported = draft.root_tools !== undefined;
+  const rootSupported = supportsProfileRootTools(draft, catalog);
   const root = rootSelection(draft.root_tools, catalog?.default_root_tools ?? [], catalog?.eligible_default_root_tools ?? []);
   const sources = catalog ? profileToolSources(draft, catalog, machines) : [];
   const hub = sources.find((source) => source.target === "hub");
@@ -120,7 +120,8 @@ function ProfileEditor({ draft, saved, creating, state, message, saving, catalog
       {!saved && draft.id && isReadyProfile(draft.id.trim()) && <p className="p2-error" role="alert">Этот идентификатор занят готовым уровнем.</p>}
       <div className="p2-usage"><span className="p2-muted">Используют:</span>{using === null ? <span className="p2-muted">нет данных</span> : using.length ? using.map((client) => <a className="p2-client-chip" key={client.id} href="#clients" title={client.client_id}>{client.label}</a>) : <span className="p2-muted">нет подключений</span>}</div>
       <div className="p2-root-preview"><h3>Наверху у клиента{rootSupported && rootChips.length > 0 ? ` · ${rootChips.length}` : ""}</h3>
-        {!rootSupported || (!catalog && draft.root_tools === null) ? <span className="p2-muted">нет данных</span>
+        {rootSupported && <label>Корневые инструменты<select aria-label="Режим корневых инструментов" disabled={disabled || !catalog} value={draft.root_tools == null ? "inherit" : draft.root_tools.length === 0 ? "empty" : "explicit"} onChange={(event) => onChange({ ...draft, root_tools: event.target.value === "inherit" ? null : event.target.value === "empty" ? [] : [...root] })}><option value="inherit">Наследовать</option><option value="explicit">Явный список</option><option value="empty">Пустой список</option></select></label>}
+        {!rootSupported || (!catalog && draft.root_tools == null) ? <span className="p2-muted">нет данных</span>
           : rootChips.length ? <div className="p2-chip-list">{rootChips.map((chip) => <code key={chip.key} className={`p2-root-chip ${chip.allowed === false ? "is-denied" : ""}`} title={`${chip.key}${chip.allowed === false ? " · доступ не разрешён" : ""}`}>{chip.label}</code>)}</div>
             : <span className="p2-muted">Ничего не выбрано</span>}
       </div>
@@ -245,7 +246,7 @@ export default function ProfilesScreen() {
   function startCreate(source?: AccessProfile): void {
     requestNumber.current += 1;
     setCreating(true); setSelectedId(null); setSaved(null); setEtag("*"); setProfileState("ready"); setMessage(null); setEditorVersion((current) => current + 1);
-    setDraft(source ? copyProfile(source, profiles.map((profile) => profile.id)) : newProfile(saved?.root_tools !== undefined || profiles.some((profile) => profile.root_tools !== undefined)));
+    setDraft(source ? copyProfile(source, profiles.map((profile) => profile.id)) : newProfile(catalog?.root_tools_supported ?? (saved?.root_tools !== undefined || profiles.some((profile) => profile.root_tools !== undefined))));
   }
 
   async function saveProfile(): Promise<void> {

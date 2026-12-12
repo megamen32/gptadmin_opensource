@@ -47,3 +47,86 @@ Binary and test-source revision: 8940c9e9d5d8affd093f6dce37bb6a90185f3c54. Packa
 - Isolated ordinary member-outage SDK scenario: all four executors before outage, surviving executors after the 90-second lease expiry, original and fresh clients after recovery, retained writer Task and exactly one invocation: PASS.
 - Isolated OAuth/PKCE + MCP initialize/list/ro/exec gate run as the native non-root build user: PASS. Initial wrapper attempts failed because runpy omitted the sibling import path, then because the root wrapper did not match the non-root fixture execution user; both were corrected without changing the product or weakening assertions.
 - Go mcpclient suite and integrated membership/filesystem-root suites: PASS. Public mirror CI remains the release-wide gate.
+
+
+## Follow-up: persistent connections and stale bearer admission
+
+Observed after the coordinator restart: a member dial reached the failover ingress while it routed to that same member. The member accepted its own persistent connection and kept it after the coordinator returned. The original heartbeat fix does not close such a connection.
+
+- Reject ordered-reader and ownerless-view WebSocket admission; reject a node's own enrollment even while coordinator.
+- Close established writer-side connections when ordered coordinator ownership is lost.
+- Preserve the existing unknown-delivery receipt; no written operation is retried through another transport.
+- The native ordered fixture now enrolls through the failover ingress and verifies reader-side WebSocket refusal with its real node credential.
+- RED: public Node 1223 (3097e35004587283a8305a2a73811cd5358002ec) accepted the native reader probe with HTTP 101 after membership replication. The new reader-ownership assertion fails. Component tests separately reproduce reader, ownerless, and self-connection admission before the fix.
+- GREEN component: real WebSocket tests, including coordinator demotion and unknown-delivery behavior, pass under the Go race detector.
+
+A second race occurred when writer metadata changed before the reader's next control snapshot. A proof could contain the changed authority digest with an older published generation.
+
+- Only a proof matching the original bearer and pinned writer may trigger refresh.
+- Release admission capacity and the request generation guard, coalesce concurrent refreshes, fetch the existing authenticated control snapshot, reacquire the guard, and verify the original bearer once more before dispatch.
+- The generation guard is shared across request clones. Authorization denial, foreign-token/source proofs, unchanged snapshots and cancellation remain closed; accepted commands are never resubmitted.
+- RED: real HTTP allow/revoke requests failed with stale authority; a cloned-request regression exposed a retained generation lock.
+- GREEN component: allow executes once, revoked access executes zero times, four concurrent callers share one refresh, conflicting/foreign proofs remain denied, cancellation releases work and capacity. These tests pass under the race detector.
+
+Final clean-package native acceptance and public CI are pending at this source checkpoint.
+
+## Native acceptance completed before the 2026-12-12 integration
+
+Clean binary/package source: f99c35def32baf652ea68f48392b309db0107795, build 1225.
+Tar SHA-256: 793bf5ca16ceb0bb310cdb358cf940b3cba80fa7919be91eb20963eab5e94b7f.
+Every one of the 16 manifest file hashes was checked. The binary was built before
+the OAuth fixture changes in this commit; the fixture revision is separate evidence.
+
+- Native ordered mesh with shared ingress, real enrollment, reader WebSocket refusal,
+  before/during/after outage shell calls and same-generation recovery: PASS.
+- Native OAuth token issuance, idempotency, immutable readonly scope and stale profile
+  version refusal: PASS.
+- Full browser OAuth/PKCE: default consent, owner controls, forged consent/PKCE refusal,
+  scoped file read/edit and outside denial, commands on/off, pending/new machines,
+  delegation ceiling/reload/revocation, and preserved existing profile/role on reauth: PASS.
+- Packaged admin APIs: exact embedded instruction bytes, declared root capability,
+  inherited versus explicitly empty root tools, explicitly partial audit, unavailable
+  journal outside systemd, and served frontend assets: PASS.
+
+The OAuth fixture now follows the owner-confirmed binding contract using the current
+profile version and binding revision. A delegated caller remains unable to rebind an
+existing connection; the owner performs the authorized update. Reconnect selects the
+actual keep-access button. No security assertion was removed.
+
+The 1225 candidate was not deployed. Production advanced independently to 1229 while
+this session's ChatGPT connection was unavailable. Integrate the current main and repeat
+the changed native OAuth path before opening the PR; public CI and final deployment
+remain pending.
+
+## Current-main native acceptance (2026-12-12, candidate 1230)
+
+Integrated base: 73fc0ebd7620a135874dc6c05deb0ac23bbe8482 (production 1229).
+Clean binary source: 0b6b7a5a5f24508c4f971804d8b147f2e91a4954.
+Package SHA-256: 371129de5f2586718ac347a7bd56ff3c93cc37750b1662f8a3e0f4a3110e1787.
+All 16 manifest file hashes and sizes were verified.
+
+- Native ordered mesh: PASS (reader WebSocket ownership, authenticated enrollment,
+  one ingress route, exact commands before/during/after coordinator failure, and
+  same-generation recovery using the original MCP caller).
+- Full native browser OAuth: PASS (two-screen password/rights flow, default rights,
+  preserved reconnect profile/role, forged consent/PKCE refusal, file/command scope,
+  pending and future machines, delegation, reload, refresh and revocation).
+- Native delegated issuance: PASS (owner issuance, HTTP and MCP delegation,
+  one commit for concurrent duplicate ID, persisted readonly profile revision,
+  stale revision denial and privilege/credential isolation).
+- Focused Go race run passed the authentication, connection ownership, OAuth,
+  polling, console, audit and root-catalog tests; its sole failure was an older
+  instructions test still expecting 404. After updating that assertion to the
+  embedded document contract, both instruction regressions passed under -race.
+- The package build includes the current frontend. The unchanged delivery-A
+  native API checks were already accepted on 1225 as recorded above.
+
+The browser fixture was updated for the integrated Russian UI and password-first
+consent. It continues to assert every access boundary; hidden reconnect controls
+are checked under the selected keep-access choice. Its SHA-256 is 3d26744dff0f482e8f8337587d5daa609b8b77dd6b78d0eaf54635f3defa559e.
+Public Product CI now runs both browser consent and delegated issuance on the
+exact Linux amd64 package, as a non-root user in separate private network
+namespaces. Chromium installation occurs before network isolation. YAML parsing
+and shell syntax validation pass. No private Actions or LLM agents were started.
+
+Public CI, merge and final installed-product acceptance are the next delivery gates.

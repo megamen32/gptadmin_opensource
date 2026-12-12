@@ -709,6 +709,8 @@ type Server struct {
 	membershipStopOnce            sync.Once
 	membershipStop                chan struct{}
 	membershipDone                sync.WaitGroup
+	memberAuthRefreshMu           sync.Mutex
+	memberAuthRefreshDone         chan struct{}
 	membershipLoadErr             error
 	nodeIdentity                  *nodeIdentity
 	membership                    *nodeMembershipState
@@ -2759,11 +2761,19 @@ func (s *Server) actionsOpenAPI(w http.ResponseWriter, r *http.Request) {
 // current prompt instead of a stale local file.
 func (s *Server) actionsInstructions(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(s.cfg.PublicDir, "custom-gpt-instructions.md")
-	if _, err := os.Stat(path); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Custom GPT instructions file was not found"})
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		http.ServeContent(w, r, "custom-gpt-instructions.md", time.Time{}, strings.NewReader(embeddedCustomGPTInstructions))
+		return
+	} else if err != nil {
+		status := http.StatusInternalServerError
+		if os.IsPermission(err) {
+			status = http.StatusForbidden
+		}
+		writeJSON(w, status, map[string]any{"detail": "Custom GPT instructions file is unavailable"})
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	http.ServeFile(w, r, path)
 }
@@ -4168,7 +4178,6 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	// Executor authentication precedes dispatch; idle polls must not pin auth.
 	releaseAuthAdmission(r)
 	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
-	deadline := time.Now().Add(timeout)
 	// A reader-mode ordered member whose identity file lost the hub list
 	// drains its local queue first and then forwards the idle poll to the
 	// pinned writer origin, so remotely submitted work still reaches the
@@ -4176,6 +4185,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	fallbackOrigin := s.memberPollOriginFallback()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	localWindow, remoteSeconds := timeout, 0
+	if fallbackOrigin != "" && s.localExecutors["shell:"+name] != nil &&
+		tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+		localWindow, remoteSeconds = memberFallbackPollWindows(timeout)
+	}
+	deadline := time.Now().Add(localWindow)
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 		return
@@ -4333,7 +4348,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 						s.mu.Lock()
 					}
 				}()
-				s.proxyMemberRequest(w, r, fallbackOrigin, true)
+				remote := r.Clone(r.Context())
+				query := remote.URL.Query()
+				query.Set("timeout", strconv.Itoa(remoteSeconds))
+				remote.URL.RawQuery = query.Encode()
+				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
 				s.mu.Lock()
 			}()
 			return
@@ -8009,7 +8028,10 @@ func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
 			items = append(items, filtered[total-1-i])
 		}
 	}
-	response := map[string]any{"events": items, "count": len(items), "total": total, "offset": offset, "audit_log": "durable-jsonl", "clients": clientCounts}
+	response := map[string]any{"events": items, "count": len(items), "total": total, "offset": offset, "audit_log": "durable-jsonl", "clients": clientCounts,
+		"as_of": time.Now().UTC().Format(time.RFC3339Nano), "status": "partial", "total_exact": false,
+		"coverage": map[string]any{"complete": false, "reason_code": "bounded_audit_window"},
+	}
 	if end < total {
 		response["next_offset"] = end
 	}

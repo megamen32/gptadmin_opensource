@@ -1873,8 +1873,9 @@ func TestActionsInstructionsServesPublicPrompt(t *testing.T) {
 	missing := New(Config{CtlToken: "ctl", PublicDir: t.TempDir(), DefaultTimeout: time.Second, PollMaxTimeout: time.Second})
 	w2 := httptest.NewRecorder()
 	missing.Handler().ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/actions/instructions.md", nil))
-	if w2.Code != http.StatusNotFound {
-		t.Fatalf("missing instructions file: status=%d body=%s", w2.Code, w2.Body.String())
+	if w2.Code != http.StatusOK || w2.Body.String() != embeddedCustomGPTInstructions ||
+		!strings.HasPrefix(w2.Header().Get("Content-Type"), "text/markdown") {
+		t.Fatalf("embedded instructions fallback: status=%d body=%s", w2.Code, w2.Body.String())
 	}
 }
 
@@ -2304,7 +2305,9 @@ func TestAppsSDKMetadataAndWidget(t *testing.T) {
 		t.Fatal(err)
 	}
 	tools := make([]any, 0, len(appsSDKTools()))
-	for _, tool := range appsSDKTools() { tools = append(tools, tool) }
+	for _, tool := range appsSDKTools() {
+		tools = append(tools, tool)
+	}
 	expectedToolNames := map[string]bool{
 		"ui": true, "resource_receipt": true, "discover": true, "approve_pending_server": true, "settings_schema": true, "settings_get": true, "settings_set": true,
 		"schema": true, "inspect": true, "fleetExec": true, "job": true, "expand": true,

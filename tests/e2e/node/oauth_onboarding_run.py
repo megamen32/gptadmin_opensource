@@ -100,9 +100,15 @@ def main(node, executor, issuance_only=False):
 
         refresh_tokens = {}
 
-        def submit(client, verifier):
+        def submit(client, verifier, reconnect=False):
+            if reconnect:
+                assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
+            authorize = page.get_by_role("button", name="Подтвердить и подключить", exact=True)
+            if authorize.count() != 1:
+                raise AssertionError({"consent_buttons": page.get_by_role("button").all_text_contents(),
+                                      "consent_body": page.locator("body").inner_text()[:2500]})
             with page.expect_response(lambda response: response.url == hub.origin + "/oauth/authorize" and response.request.method == "POST") as submitted:
-                page.get_by_role("button", name="Authorize").click()
+                authorize.click()
             response = submitted.value
             assert response.status == 302, (response.status, response.text() if response.status >= 400 else "")
             page.wait_for_url(callback + "?*")
@@ -118,7 +124,7 @@ def main(node, executor, issuance_only=False):
                 return tokens["access_token"]
 
         def customize():
-            page.get_by_text("Choose what this connection can do", exact=True).click()
+            page.get_by_text("Что может это подключение", exact=True).click()
             page.locator("#customize").check()
 
         def hidden_form(query):
@@ -134,6 +140,14 @@ def main(node, executor, issuance_only=False):
             status, details = hub.request("/admin/api/access-profiles/" + id, body, method="PUT", headers={"If-Match": etag})
             assert status == 200, (status, details)
 
+        def bind_owner(client_id, profile_id):
+            path = "/admin/api/client-bindings/" + client_id
+            binding, = [row for row in api(200, hub.owner, "/admin/api/clients")["clients"] if row["id"] == client_id]
+            chosen = api(200, hub.owner, "/admin/api/access-profiles/" + profile_id)
+            return api(200, hub.owner, path, "PUT", {
+                "profile_id": profile_id, "profile_version": chosen["version"],
+                "binding_revision": binding["binding_revision"], "confirm": True})
+
         if issuance_only:
             issue = "/admin/api/mcp/issue-token"
             read_profile = {"name": "Exact folder read", "access_mode": "readonly", "allowed_targets": [selected.target],
@@ -146,9 +160,9 @@ def main(node, executor, issuance_only=False):
             verifier, _ = start(delegate)
             customize()
             page.locator("#manage").check()
-            assert "issue new read-only connections" not in page.locator("#access-effect").inner_text()
+            assert "выдавать новые подключения только для чтения" not in page.locator("#access-effect").inner_text()
             page.locator("#delegated-profile").select_option(label="Exact folder read")
-            assert "issue new read-only connections under that exact revision" in page.locator("#access-effect").inner_text()
+            assert "выдавать новые подключения только для чтения в рамках этой редакции" in page.locator("#access-effect").inner_text()
             manager = submit(delegate, verifier)
             valid = {"client_id": "delegated-reader", "profile_id": "reader", "ttl_days": 2}
             denied_ids = set()
@@ -190,7 +204,9 @@ def main(node, executor, issuance_only=False):
             api(403, manager, "/admin/api/mcp/tokens/" + token_id + "/value")
             api(403, manager, "/admin/api/mcp/tokens/" + owner_issued["token_id"] + "/value")
             api(403, child, issue, "POST", dict(valid, client_id="nested"))
-            api(409, hub.owner, "/admin/api/client-bindings/" + token_id, "DELETE")
+            pinned, = [row for row in api(200, hub.owner, "/admin/api/clients")["clients"] if row["id"] == token_id]
+            api(409, hub.owner, "/admin/api/client-bindings/" + token_id, "DELETE",
+                {"binding_revision": pinned["binding_revision"], "confirm": True})
 
             hub.stop()
             hub.start()
@@ -211,8 +227,8 @@ def main(node, executor, issuance_only=False):
 
         default = register()
         verifier, query = start(default)
-        assert "Can run commands and edit allowed files. Cannot manage access." in page.locator("#access-effect").inner_text()
-        assert "host rules still apply" in page.locator("#access-effect").inner_text()
+        assert "Может запускать команды и изменять разрешённые файлы. Не может управлять доступом." in page.locator("body").inner_text()
+        assert "Действуют правила сервера и машин." in page.locator("body").inner_text()
         forged = dict(hidden_form(query), customize_access="on", manage_connections="on", file_access="none")
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=forged, headers={"Origin": "https://foreign.invalid"}), 403)
         expect(guest.request.post(hub.origin + "/oauth/authorize", form=dict(forged, password=password), headers={"Origin": hub.origin}), 403)
@@ -221,28 +237,34 @@ def main(node, executor, issuance_only=False):
         assert normal.locator('[name=manage_connections]').count() == 0
         login_page = browser.new_context().new_page()
         expect(login_page.goto(page.url), 200)
-        login_page.get_by_role("link", name="Sign in to choose permissions").click()
+        assert login_page.get_by_role("heading", name="Вход в GPTAdmin", exact=True).is_visible()
         login_page.locator('input[name=password]').fill(password)
-        login_page.locator('button[type=submit]').click()
-        assert login_page.get_by_text("Choose what this connection can do", exact=True).is_visible()
+        with login_page.expect_response(lambda response: response.url == hub.origin + "/oauth/authorize" and response.request.method == "POST") as signed_in:
+            login_page.get_by_role("button", name="Продолжить", exact=True).click()
+        assert signed_in.value.status == 303
+        assert urlsplit(login_page.url).path == "/oauth/authorize"
+        assert login_page.get_by_text("Что может это подключение", exact=True).is_visible()
+        assert login_page.get_by_role("button", name="Подтвердить и подключить", exact=True).is_visible()
         login_page.context.close()
         normal.close()
         default_token = submit(default, verifier)
         api(403, default_token, "/admin/api/clients")
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=forged, headers={"Origin": hub.origin}), 403)
         start(default)
-        assert page.locator('[name=manage_connections]').count() == 0
+        assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
+        assert page.locator("#reconnect-custom").is_hidden()
 
         legacy = register()
         verifier, _ = start(legacy)
         submit(legacy, verifier)
         profile("legacy-profile", {"name": "Legacy admin profile", "access_mode": "full", "allowed_targets": ["hub"], "allowed_tools": ["access_clients"]})
-        api(200, hub.owner, "/admin/api/client-bindings/" + legacy, "PUT", {"profile_id": "legacy-profile"})
+        bind_owner(legacy, "legacy-profile")
         api(200, hub.owner, "/admin/api/client-roles/" + legacy, "PUT", {"role": "admin"})
         verifier, _ = start(legacy)
-        assert "Where access applies: Legacy admin profile" in page.locator("#access-effect").inner_text()
-        assert page.locator('[name=manage_connections]').count() == 0
-        legacy_token = submit(legacy, verifier)
+        assert "Где действует: Legacy admin profile" in page.locator("#access-effect").inner_text()
+        assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
+        assert page.locator("#reconnect-custom").is_hidden()
+        legacy_token = submit(legacy, verifier, reconnect=True)
         api(200, legacy_token, "/admin/api/clients")
 
         scoped = register()
@@ -255,7 +277,7 @@ def main(node, executor, issuance_only=False):
         assert page.locator("#future-machines-warning").is_hidden()
         page.get_by_label("Shell: selected", exact=True).check()
         page.locator(".machine-folders textarea:visible").fill(str(private))
-        assert "Only in the selected folders" in page.locator("#access-effect").inner_text()
+        assert "Только в выбранных папках" in page.locator("#access-effect").inner_text()
         invalid = dict(hidden_form(query), customize_access="on", file_access="edit", file_scope="folders", folders=str(private))
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(invalid, machine_scope="fleet"), headers={"Origin": hub.origin}), 403)
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(invalid, machine_scope="selected", run_commands="on"), headers={"Origin": hub.origin}), 403)
@@ -272,7 +294,7 @@ def main(node, executor, issuance_only=False):
         page.locator("#file-scope").select_option("all")
         page.get_by_label("Shell: selected", exact=True).check()
         page.locator("#delegated-profile").select_option(label="Selected-machine folder read")
-        assert "Can list and revoke other ordinary connections" in page.locator("#access-effect").inner_text()
+        assert "Может видеть и отзывать другие обычные подключения" in page.locator("#access-effect").inner_text()
         posted = dict(hidden_form(query), customize_access="on", manage_connections="on", file_access="none")
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(posted, client_id=legacy), headers={"Origin": hub.origin}), 403)
         pending = expect(owner.request.post(hub.origin + "/oauth/authorize", form=posted, headers={"Origin": hub.origin}, max_redirects=0), 302)
@@ -294,7 +316,8 @@ def main(node, executor, issuance_only=False):
         api(403, delegated_token, "/admin/api/client-roles/" + default, "PUT", {"role": "owner"})
         api(403, delegated_token, "/admin/api/client-bindings/" + default, "PUT", {"profile_id": "anything"})
         api(403, delegated_token, "/admin/api/client-bindings/" + legacy, "PUT", {"profile_id": "delegable"})
-        api(200, delegated_token, "/admin/api/client-bindings/" + default, "PUT", {"profile_id": "delegable"})
+        api(403, delegated_token, "/admin/api/client-bindings/" + default, "PUT", {"profile_id": "delegable"})
+        bind_owner(default, "delegable")
         api(403, delegated_token, "/admin/api/settings")
         api(403, delegated_token, "/admin/api/mcp/issue-token", "POST", {})
 
@@ -306,7 +329,7 @@ def main(node, executor, issuance_only=False):
         page.locator("#fleet").check()
         page.locator("#run-commands").check()
         assert page.locator("#future-machines-warning").is_visible()
-        assert "including future ones" in page.locator("#access-effect").inner_text()
+        assert "включая новые" in page.locator("#access-effect").inner_text()
         unconfirmed = dict(hidden_form(query), customize_access="on", file_access="edit", file_scope="all", machine_scope="fleet")
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=unconfirmed, headers={"Origin": hub.origin}), 403)
         page.locator("#future-machines-ack").check()

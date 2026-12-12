@@ -1,0 +1,283 @@
+"""Fault injection for the real ordered Node fixture; not a product transport.
+
+Only the HTTP upgrade path is routed through this proxy. Heartbeats, polling,
+auth snapshots and public MCP keep their ordinary routes while it is cut.
+"""
+import json
+import select
+import shlex
+import socket
+import socketserver
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.error import URLError
+
+CHILD = r'''import json, sys
+from pathlib import Path
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "ordered-child-fixture", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "echo", "inputSchema": {"type": "object",
+                  "properties": {"value": {"type": "string"}}, "required": ["value"]}}]}
+    elif method == "tools/call":
+        value = request["params"]["arguments"]["value"]
+        identity_file = Path(sys.argv[1])
+        identity = identity_file.read_text()
+        with identity_file.with_name("child-invocations").open("a") as out:
+            out.write(value + "\n")
+        result = {"content": [{"type": "text", "text": value + " " + identity}]}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+'''
+
+
+def child_config(directory):
+    identity = directory / "executor-name"
+    identity.write_text("b")
+    config = directory / "shellmcp-mcp.json"
+    config.write_text(json.dumps([{"ref": "agent-herder", "name": "agent-herder",
+                                  "transport": "stdio", "command": sys.executable,
+                                  "args": ["-u", "-c", CHILD, str(identity)],
+                                  "enabled": True}]))
+    return config
+
+
+class UpgradeLink(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, listen, upstream):
+        self.upstream = upstream
+        self.lock = threading.Lock()
+        self.blocked = False
+        self.pairs = set()
+        super().__init__(listen, UpgradeHandler)
+        self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.thread.start()
+
+    def cut(self):
+        with self.lock:
+            self.blocked = True
+            assert self.pairs, "fault proxy has no live upgrade connection"
+            for pair in list(self.pairs):
+                for sock in pair:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    def restore(self):
+        with self.lock:
+            self.blocked = False
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
+        self.thread.join(timeout=3)
+
+
+class UpgradeHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        link = self.server
+        with link.lock:
+            if link.blocked:
+                return
+        try:
+            with socket.create_connection(link.upstream, timeout=3) as upstream:
+                pair = (self.request, upstream)
+                with link.lock:
+                    if link.blocked:
+                        return
+                    link.pairs.add(pair)
+                try:
+                    for sock in pair:
+                        sock.settimeout(3)
+                    while True:
+                        readable, _, _ = select.select(pair, [], [], 1)
+                        for source in readable:
+                            chunk = source.recv(65536)
+                            if not chunk:
+                                return
+                            destination = upstream if source is self.request else self.request
+                            destination.sendall(chunk)
+                finally:
+                    with link.lock:
+                        link.pairs.discard(pair)
+        except OSError:
+            return
+
+
+def wait_event(label, predicate, timeout=45):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.2)
+    raise AssertionError("deadline: " + label)
+
+
+class Recovery:
+    def __init__(self, root, bearer, ctl, ingress, reader_process, writer_process, link):
+        from live_canary_native import native_rpc, metadata, exact_stdout, CanaryFailure
+        self.rpc, self.metadata, self.exact_stdout = native_rpc, metadata, exact_stdout
+        self.transport_error = CanaryFailure
+        self.root, self.bearer, self.ctl, self.ingress = root, bearer, ctl, ingress
+        self.reader_process, self.writer_process = reader_process, writer_process
+        self.link = link
+        self.serial = 100
+        self.origin = "https://localhost:4443"
+        self.shell_url = self.origin + "/mcp"
+        self.child_url = self.origin + "/server/agent-herder/mcp"
+
+    def request(self, url, method, params):
+        self.serial += 1
+        return self.rpc(url, self.bearer, method, {**params, "_meta": self.metadata()}, self.serial)
+
+    def start(self, phase, gated=False):
+        import secrets
+        nonce = phase + "-" + secrets.token_hex(8)
+        directory = self.root / "b"
+        marker = directory / (nonce + ".invocations")
+        release = directory / (nonce + ".release")
+        finished = directory / (nonce + ".finished")
+        q = lambda path: shlex.quote(str(path))
+        cmd = "printf '%s\\n' " + shlex.quote(nonce) + " >> " + q(marker)
+        if gated:
+            cmd += "; while [ ! -f " + q(release) + " ]; do sleep 0.1; done"
+        cmd += "; printf '%s ' " + shlex.quote(nonce) + "; cat " + q(directory / "executor-name")
+        cmd += "; : > " + q(finished)
+        call = {"target": "shell:b", "tool": "shell_exec", "args": {"cmd": cmd, "timeout": 90}}
+        code = "return await mcp.tasks.start(" + json.dumps(call["target"]) + ", 'shell_exec', " + json.dumps(call["args"]) + ");"
+        outcome = self.request(self.shell_url, "tools/call", {"name": "exec", "arguments": {"code": code}})
+        detail = outcome.get("structuredContent") or {}
+        assert not outcome.get("isError") and detail.get("status") == "completed", (phase, detail.get("status"), detail.get("error"))
+        task_id = (detail.get("result") or {}).get("taskId")
+        assert isinstance(task_id, str) and task_id, (phase, "no native task identity")
+        return task_id, nonce, marker, release, finished
+
+    def receipt(self, task, phase):
+        task_id, nonce, marker, _, finished = task
+        def completed():
+            # Read the accepted ID only; never resubmit a command.
+            value = self.request(self.shell_url, "tasks/get", {"taskId": task_id})
+            assert value.get("taskId") == task_id, (phase, "task identity changed")
+            if value.get("status") == "working":
+                return False
+            assert value.get("status") == "completed", (phase, value.get("status"))
+            assert self.exact_stdout(value) == nonce + " b", (phase, "wrong stdout or return code")
+            return True
+        wait_event(phase + " accepted task receipt", completed, 45)
+        assert finished.exists() and marker.read_text().splitlines() == [nonce], (phase, "execution count")
+        print(f"WS {phase}: exact stdout, executor=b, rc=0, taskId={task_id}, executions=1", flush=True)
+
+    def shell(self, phase):
+        self.receipt(self.start(phase), phase)
+
+    def connected(self):
+        from gptadmin_node_manage import http_json
+        try:
+            status, mesh = http_json("GET", "https://localhost:4444/admin/api/nodes",
+                                     token=self.ctl, timeout=5)
+        except (URLError, ConnectionError, TimeoutError):
+            return False
+        if status in (502, 503):
+            return False
+        assert status == 200, ("writer membership read", status)
+        rows = [row for row in mesh["nodes"] if row["name"] == "shell:b"]
+        if not rows or rows[0].get("outbound_ws") is not True:
+            return False
+        assert len(rows) == 1, "duplicate enrolled member"
+        # Ordered memberRoutingReady requires a live connection in nodeConns,
+        # not merely a ready lease, for an outbound WS member.
+        return rows[0]["routing_ready"]
+
+    def child(self, phase, wait=False):
+        if wait:
+            def listed():
+                try:
+                    listing = self.request(self.child_url, "tools/list", {})
+                    return any(t["name"] == "echo" for t in listing.get("tools", []))
+                except self.transport_error:
+                    return False
+            wait_event("public child tool catalog", listed, 45)
+        value = "ws-child-" + phase
+        reply = self.request(self.child_url, "tools/call", {"name": "echo", "arguments": {"value": value}})
+        assert reply.get("resultType") == "task", (phase, "child did not return a native task")
+        if reply.get("resultType") == "task":
+            task_id = reply["taskId"]
+            def completed():
+                nonlocal reply
+                task = self.request(self.child_url, "tasks/get", {"taskId": task_id})
+                assert task.get("taskId") == task_id, (phase, "child task identity changed")
+                if task.get("status") == "working":
+                    return False
+                assert task.get("status") == "completed", (phase, "child task", task.get("status"))
+                reply = task["result"]
+                return True
+            try:
+                wait_event(phase + " child receipt", completed, 45)
+            except AssertionError:
+                invocation = self.root / "b" / "child-invocations"
+                print("child invocation on reader:", invocation.read_text().splitlines() if invocation.exists() else [], flush=True)
+                access = self.root / "access.log"
+                if access.exists():
+                    print("member queue HTTP observations:", [line for line in access.read_text().splitlines()
+                          if "/admin/api/nodes/executor/queue/" in line][-12:], flush=True)
+                reader_log = self.root / "b" / "dev.log"
+                if reader_log.exists():
+                    print("reader queue errors:", [line.split("queue poll failed:", 1)[-1][:300]
+                          for line in reader_log.read_text().splitlines() if "queue poll failed:" in line][-8:], flush=True)
+                raise
+        assert not reply.get("isError"), (phase, "child isError")
+        # A native Tasks receipt for a child tool contains the existing
+        # shell job envelope, not the direct legacy child content.
+        payload = reply.get("structuredContent") or {}
+        if payload.get("status") == "completed":
+            assert payload.get("server_id") == "shell:b", (phase, "wrong child executor")
+            assert payload.get("task_id") == task_id, (phase, "wrong child task receipt")
+            child = payload["response"]["structuredContent"]["result"]["structuredContent"]
+            assert child["ref"] == "agent-herder" and child["name"] == "echo"
+            reply = child["result"]
+        assert not reply.get("isError"), (phase, "child upstream isError")
+        assert reply.get("content") == [{"type": "text", "text": value + " b"}], (phase, "wrong child response")
+        invocations = (self.root / "b" / "child-invocations").read_text().splitlines()
+        assert invocations.count(value) == 1, (phase, "child executed more or less than once")
+        print(f"WS {phase}: unchanged /server/agent-herder/mcp reached child on b, executions=1", flush=True)
+
+    def bind_child(self):
+        before = self.ingress({}, target="hub", tool="settings_get")
+        ack = self.ingress({"settings": {"public_app_bindings": {"agent-herder": "mcp:shell:b:agent-herder"}},
+                            "expected_revision": before["revision"]}, target="hub", tool="settings_set")
+        assert ack.get("ok") is True, "fixture binding was not persisted"
+
+    def cycle(self, phase):
+        wait_event(phase + " initial websocket", self.connected, 45)
+        self.shell(phase + "-before")
+        self.child(phase + "-before", wait=True)
+        accepted = self.start(phase + "-inflight", gated=True)
+        _, _, marker, release, finished = accepted
+        try:
+            wait_event("accepted command actually running on reader", marker.exists, 30)
+            self.link.cut()
+            wait_event("writer removed disconnected websocket", lambda: not self.connected(), 20)
+            assert self.reader_process().poll() is None and self.writer_process().poll() is None, "fault stopped a Node"
+            release.touch()
+            wait_event("accepted command finished during disconnected websocket", finished.exists, 30)
+        finally:
+            release.touch()
+            self.link.restore()
+        wait_event(phase + " automatic websocket reconnection", self.connected, 75)
+        self.receipt(accepted, phase + "-retained")
+        self.shell(phase + "-after")
+        self.child(phase + "-after", wait=True)
+

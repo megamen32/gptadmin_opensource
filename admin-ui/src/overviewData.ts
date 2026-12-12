@@ -4,7 +4,7 @@ import { logicalConnections } from "./connections";
 import { machineForTarget, parseMachineOverview, type MachineOverview } from "./machineData";
 
 export type OverviewMetric = { count: number | null; series: number[] | null; partial: boolean };
-export type OverviewAudit = { events: AccessAuditEvent[]; total: number | null; since: number; until: number };
+export type OverviewAudit = { events: AccessAuditEvent[]; total: number | null; total_exact?: boolean; since: number; until: number };
 export type OverviewDenials = OverviewMetric & { clientId: string | null; reasons: string[] };
 export type OverviewConnections = { total: number; segments: { id: AccessLevel; label: string; count: number; color: string }[] };
 export type OverviewMachine = { id: string; name: string; status: string; cpu: number | null; mcpCount: number | null };
@@ -44,7 +44,7 @@ export function overviewDenials(audit: OverviewAudit | null): OverviewDenials {
   });
   // total is the number of ALL matching policy records, not the deny count.
   // Without every valid record a missing interval must not become a zero bin.
-  const complete = audit.total !== null && Number.isInteger(audit.total) && audit.total >= 0
+  const complete = audit.total_exact === true && audit.total !== null && Number.isInteger(audit.total) && audit.total >= 0
     && audit.total === audit.events.length && valid.length === audit.events.length;
   const denied = valid.filter(({ event, time }) => event.fields.policy_decision === "deny" && time >= audit.since && time <= audit.until);
   const byClient = new Map<string, number>();

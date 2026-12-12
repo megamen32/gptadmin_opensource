@@ -63,3 +63,33 @@
 
 ## Как сдавать
 Результат — патч `git format-patch` от коммита `9c469e9` (main) или zip изменённых файлов `admin-ui/`, вложением в ответ. К нему короткий отчёт: что сделано, что не сделано, какие данные заглушены.
+
+
+## API follow-up — delivery A (2026-12-11)
+
+Integration base: `a2eee8ec3753b61c6f3a0244c366e2682ef68da9`.
+Task branch: `fix/admin-ui-api-a-20261211`.
+
+- API-11: serve the version-matched embedded Custom GPT document if the legacy public file is absent. The Node build rejects a missing or divergent source. This preserves the existing package file whitelist and update format. Distinguish missing/forbidden/network errors in UI.
+- API-11: resolve the actual GPTAdmin systemd unit and namespace for both the hint and the bounded console. Only known GPTAdmin units are accepted. Unknown/unreadable journals are unavailable, not empty.
+- API-04 (root portion): declare capability in the existing tool catalog and distinguish inherit, explicit list, and explicit empty list. Preserve the existing access policy and legacy server behavior.
+- API-01 (minimum coverage portion): bounded audit pages are explicitly partial. The UI requires affirmative server coverage before it reports a complete time interval or exact zero. Stable snapshot/cursor, retention coverage, and server aggregates remain follow-up work.
+
+Validation (2026-12-11): the integrated frontend suite passes 372/372 tests in 36 files with one worker; build and lint pass. The two slow interaction fixtures now exercise only the controls relevant to their assertions. Current-main backend regressions pass for the document fallback, journal source, bounded audit and root-catalog behavior; all seven build-provenance tests pass. A clean native package and live acceptance are the next gates. No production/browser acceptance is claimed by these component results.
+
+The integration also includes ordered member connection ownership and one bounded authenticated bearer-snapshot refresh. The existing public CI builds the native artifact and exercises the member recovery fixture. API stages B-F remain separate work: atomic access assignment, compact fleet/jobs, complete audit/aggregates, native consent/approval actions, and profile lifecycle.
+
+Native delivery-A acceptance on clean package f99c35def32baf652ea68f48392b309db0107795
+(build 1225) passed: instruction bytes, root capability/inheritance, partial audit,
+journal-unavailable semantics, and packaged frontend. The ordered and full browser
+OAuth scenarios also passed; exact provenance is in
+[ordered-member-recovery QA](../qa/ordered-member-recovery-20261211.md).
+Production has independently advanced to 1229. Current-main integration, public CI,
+and final installed-product acceptance are still required. Deliveries B-F remain open.
+
+Candidate 1230 integrates main 73fc0ebd (production 1229). The verified clean
+package passed native ordered outage/return, full browser OAuth and delegated
+issuance; both browser scenarios are now required by the canonical public CI.
+The instruction regression uses the embedded fallback contract and passes under
+-race. Exact binary, package and fixture provenance is recorded in the existing QA
+document. Public CI, PR integration and final deployment remain pending.

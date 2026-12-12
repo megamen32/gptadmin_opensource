@@ -243,14 +243,31 @@ func (s *Server) authWriterHTTP(w http.ResponseWriter) bool {
 
 type authAdmissionReleaseKey struct{}
 
+// The same guard follows request clones. A pre-dispatch refresh replaces its
+// lock, so the outer handler must release the current lock, not the old one.
+type authAdmissionGuard struct {
+	mu     sync.Mutex
+	unlock func()
+}
+
+func (g *authAdmissionGuard) release() {
+	g.mu.Lock()
+	unlock := g.unlock
+	g.unlock = nil
+	g.mu.Unlock()
+	if unlock != nil {
+		unlock()
+	}
+}
+
 // Authentication attaches claims and a profile value to the request under the
 // generation gate. Execution keeps that admission snapshot, but must not hold
 // the gate while waiting on an executor or upstream. Authority mutations retain
 // the gate through completion. Accepted jobs are not cancelled by later revoke.
 func releaseAuthAdmission(r *http.Request) {
 	if r != nil {
-		if release, ok := r.Context().Value(authAdmissionReleaseKey{}).(func()); ok {
-			release()
+		if guard, ok := r.Context().Value(authAdmissionReleaseKey{}).(*authAdmissionGuard); ok && guard != nil {
+			guard.release()
 		}
 	}
 }
@@ -298,49 +315,53 @@ func (s *Server) authSnapshotGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// Keep the generation coherent through authentication and local fallback
-		// selection. Dispatchers release this one-shot gate before executor,
-		// search or stream waits; the final defer covers errors and local writes.
-		// The hub mutex protects only the state copy, never the handler.
-		s.authMu.RLock()
-		var once sync.Once
-		release := func() { once.Do(s.authMu.RUnlock) }
-		defer release()
-		r = r.WithContext(context.WithValue(r.Context(), authAdmissionReleaseKey{}, release))
-		s.mu.Lock()
-		initialized := s.authInitialized
-		state := s.authState
-		s.mu.Unlock()
 		var err error
-		var bundle authSnapshot
-		if !initialized || state.Pending || state.Generation == 0 {
-			err = errors.New("auth snapshot is not ready")
-		} else {
-			// A former writer that fell back to reader (lost quorum, or ordered
-			// mode disabled the legacy voters) keeps serving its own last
-			// committed snapshot; mutations stay refused by authWriteErrorLocked.
-			if s.effectiveAuthMode() == "reader" && state.WriterID != s.cfg.AuthSourceID && state.WriterID != s.authLocalID {
-				err = errors.New("auth source differs from enrolled writer")
-			} else {
-				bundle, err = s.readAuthSlot(state)
-				if err == nil && s.effectiveAuthMode() == "reader" && (state.ReadOnly || state.WriterID != s.authLocalID) && authSnapshotDigest(bundle) != state.Digest {
-					err = errors.New("auth generation was modified outside snapshot apply")
-				}
-			}
-		}
+		r, err = s.acquireAuthSnapshotAdmission(r, &authAdmissionGuard{})
 		if err != nil {
-			release()
-			writeJSON(w, 503, map[string]any{"detail": err.Error()})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": err.Error()})
 			return
 		}
-		if offlineShellMCP(r) {
-			r = r.WithContext(context.WithValue(r.Context(), memberOfflineSnapshotKey{}, memberOfflineSnapshot{state: state, bundle: bundle}))
-		}
-		if s.quorumControlOnly() {
-			r = r.WithContext(context.WithValue(r.Context(), localShellAuthStateKey{}, state))
-		}
+		// A pre-dispatch refresh can replace the one-shot generation gate.
+		defer func() { releaseAuthAdmission(r) }()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// acquireAuthSnapshotAdmission is shared by the initial gate and one bounded
+// pre-dispatch refresh. The caller must release the gate on the returned request.
+func (s *Server) acquireAuthSnapshotAdmission(r *http.Request, guard *authAdmissionGuard) (*http.Request, error) {
+	s.authMu.RLock()
+	guard.mu.Lock()
+	guard.unlock = s.authMu.RUnlock
+	guard.mu.Unlock()
+	r = r.WithContext(context.WithValue(r.Context(), authAdmissionReleaseKey{}, guard))
+	s.mu.Lock()
+	initialized := s.authInitialized
+	state := s.authState
+	s.mu.Unlock()
+	var err error
+	var bundle authSnapshot
+	if !initialized || state.Pending || state.Generation == 0 {
+		err = errors.New("auth snapshot is not ready")
+	} else if s.effectiveAuthMode() == "reader" && state.WriterID != s.cfg.AuthSourceID && state.WriterID != s.authLocalID {
+		err = errors.New("auth source differs from enrolled writer")
+	} else {
+		bundle, err = s.readAuthSlot(state)
+		if err == nil && s.effectiveAuthMode() == "reader" && (state.ReadOnly || state.WriterID != s.authLocalID) && authSnapshotDigest(bundle) != state.Digest {
+			err = errors.New("auth generation was modified outside snapshot apply")
+		}
+	}
+	if err != nil {
+		guard.release()
+		return r, err
+	}
+	if offlineShellMCP(r) {
+		r = r.WithContext(context.WithValue(r.Context(), memberOfflineSnapshotKey{}, memberOfflineSnapshot{state: state, bundle: bundle}))
+	}
+	if s.quorumControlOnly() {
+		r = r.WithContext(context.WithValue(r.Context(), localShellAuthStateKey{}, state))
+	}
+	return r, nil
 }
 
 func authSnapshotDigest(bundle authSnapshot) string {

@@ -852,7 +852,7 @@ func (s *Server) writeAccessToolTree(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defaults := []string{"hub/discover", "hub/search", "hub/schema", "hub/exec", "hub/ro", "hub/job", "hub/expand", "hub/secret_request", "hub/file_share", "hub/fleet_transfer"}
-	writeJSON(w, http.StatusOK, map[string]any{"sources": sources, "truncated": truncated, "default_root_tools": defaults, "eligible_default_root_tools": []string{"hub/expose_service"}})
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources, "truncated": truncated, "root_tools_supported": true, "default_root_tools": defaults, "eligible_default_root_tools": []string{"hub/expose_service"}})
 }
 
 func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {

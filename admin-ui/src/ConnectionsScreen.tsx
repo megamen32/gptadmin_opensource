@@ -15,7 +15,7 @@ import NewConnectionSheet from "./NewConnectionSheet";
 import V2Dialog from "./V2Dialog";
 
 type Inventory = ReturnType<typeof connectionInventory>;
-type Audit = { events: AccessAuditEvent[]; total: number | null; since: number; until: number };
+type Audit = { events: AccessAuditEvent[]; total: number | null; total_exact?: boolean; since: number; until: number };
 
 function errorText(error: unknown): string { return error instanceof Error ? error.message : "Не удалось сохранить изменение."; }
 function selectedFromHash(): string { return new URLSearchParams(window.location.hash.split("?")[1] || "").get("client") || ""; }
@@ -106,7 +106,8 @@ export default function ConnectionsScreen() {
   const visible = clients.filter((client) => `${client.label} ${client.id} ${accessLevelLabel(accessLevelForConnection(client, profiles))}`.toLocaleLowerCase("ru-RU").includes(query.trim().toLocaleLowerCase("ru-RU")));
   const customProfiles = profiles.filter((item) => !isBuiltinProfile(item));
   const denials = audit && selected ? connectionDenials(audit.events, selected, audit.since, audit.until) : [];
-  const auditComplete = audit !== null && audit.total !== null && audit.events.length >= audit.total;
+  const auditComplete = audit !== null && audit.total_exact === true && audit.total !== null && audit.events.length === audit.total;
+  const auditHasMore = audit !== null && audit.total !== null && audit.events.length < audit.total;
   const canRevoke = Boolean(selected && ["managed_jwt", "durable"].includes(selected.token_kind) && !selected.revoked_at && !["revoked", "expired"].includes(selected.status));
 
   function chooseClient(id: string) {
@@ -189,7 +190,7 @@ export default function ConnectionsScreen() {
     const current = generation.current;
     try {
       const page = await getAccessAudit(Math.floor(audit.since / 1000), audit.events.length);
-      if (generation.current === current) setAudit({ ...audit, events: [...audit.events, ...page.events], total: page.total });
+      if (generation.current === current) setAudit({ ...audit, events: [...audit.events, ...page.events], total: page.total, total_exact: false });
     } catch (failure) { if (generation.current === current) setAuditError(errorText(failure)); }
     finally { paginationLock.current = false; setMoreAudit(false); }
   }
@@ -237,7 +238,7 @@ export default function ConnectionsScreen() {
           {audit && denials.length === 0 && <p className="v2-empty">{auditComplete ? "Отказов нет" : "В загруженной части отказов нет"}</p>}
           {denials.map((denial) => <div className="v2-denial-row" key={JSON.stringify([denial.target, denial.tool, denial.reason])}><span className="v2-denial-count">×{denial.count}</span><code>{denial.target}{denial.tool ? ` · ${denial.tool}` : ""}</code><span>{denial.reason}</span></div>)}
           {auditError && <p className="v2-muted">{auditError}</p>}
-          {audit && !auditComplete && <div className="v2-denial-pagination"><span className="v2-muted">Часть журнала: {audit.events.length}{audit.total === null ? " событий" : ` из ${audit.total}`}</span><button className="v2-text-button" type="button" disabled={moreAudit} onClick={() => void loadMoreAudit()}>{moreAudit ? "Загружаем…" : "Загрузить ещё"}</button></div>}
+          {audit && !auditComplete && <div className="v2-denial-pagination"><span className="v2-muted">Часть журнала: {audit.events.length}{audit.total === null ? " событий" : ` из ${audit.total}`}</span>{auditHasMore && <button className="v2-text-button" type="button" disabled={moreAudit} onClick={() => void loadMoreAudit()}>{moreAudit ? "Загружаем…" : "Загрузить ещё"}</button>}</div>}
         </div>
         <div className="v2-detail-actions"><a href="#activity">История вызовов →</a><button type="button" className="v2-text-button v2-danger" onClick={() => setDisconnectOpen(true)} disabled={!canRevoke || busy || requiresRefresh}>Отключить подключение</button></div>
         {selected.token_kind === "oauth" && <p className="v2-disconnect-note">Отзыв OAuth-подключения недоступен в текущем API.</p>}

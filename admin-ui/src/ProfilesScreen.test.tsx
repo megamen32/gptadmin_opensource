@@ -40,6 +40,7 @@ afterEach(cleanup);
 
 describe("Profiles v2", () => {
   it("keeps inherited roots independent from permission chips and preserves opaque ACL fields", async () => {
+    vi.mocked(getProfileToolCatalog).mockResolvedValue({ ...catalog, sources: catalog.sources.slice(0, 1) });
     render(<ProfilesScreen />);
     const chip = await screen.findByRole("button", { name: "Наверху: hub/search" });
     expect(screen.getByRole("button", { name: "Доступ: hub/discover" })).toHaveAttribute("aria-pressed", "true");
@@ -60,6 +61,20 @@ describe("Profiles v2", () => {
     expect(screen.queryByRole("checkbox", { name: /^В корне:/ })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Наверху у клиента" }).parentElement).toHaveTextContent("нет данных");
     await userEvent.click(access);
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    await screen.findByText("Профиль сохранён");
+    expect(vi.mocked(putAccessProfile).mock.calls[0][0]).not.toHaveProperty("root_tools");
+  });
+
+  it("shows inherited roots when the server declares support but the profile omits the override", async () => {
+    const inherited = { ...profile };
+    delete inherited.root_tools;
+    vi.mocked(getAccessProfile).mockResolvedValue({ value: inherited, etag: '"v3"' });
+    vi.mocked(getProfileToolCatalog).mockResolvedValue({ ...catalog, root_tools_supported: true });
+    render(<ProfilesScreen />);
+    expect(await screen.findByRole("button", { name: "Наверху: hub/discover" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Режим корневых инструментов")).toHaveValue("inherit");
+    await userEvent.click(screen.getByRole("button", { name: "Доступ: hub/search" }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
     await screen.findByText("Профиль сохранён");
     expect(vi.mocked(putAccessProfile).mock.calls[0][0]).not.toHaveProperty("root_tools");

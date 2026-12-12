@@ -1914,12 +1914,16 @@ func (s *Server) membershipPullView(client *http.Client, writer string) {
 // control bundle. A rejected or oversized snapshot leaves the last accepted
 // generation serving, matching the stale-reader contract.
 func (s *Server) membershipApplyControlSnapshot(client *http.Client, writer string) {
+	s.membershipApplyControlSnapshotContext(context.Background(), client, writer)
+}
+
+func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, client *http.Client, writer string) {
 	if s.ordered != nil && s.effectiveAuthMode() == "writer" {
 		return
 	}
 	limit := s.cfg.AuthSnapshotBudget + nodeControlEnvelopeHeadroom
-	response, err := getNodeJSON(client, writer+"/admin/api/nodes/control-snapshot",
-		"Bearer "+s.memberNodeKey(), limit)
+	response, err := doNodeJSONContext(ctx, client, http.MethodGet, writer+"/admin/api/nodes/control-snapshot",
+		"Bearer "+s.memberNodeKey(), nil, limit)
 	if err != nil {
 		log.Printf("control snapshot pull failed writer=%s err=%v", writer, err)
 		return
@@ -2066,11 +2070,15 @@ type nodeHTTPError struct {
 func (e *nodeHTTPError) Error() string { return fmt.Sprintf("status %d: %s", e.status, e.detail) }
 
 func doNodeJSON(client *http.Client, method, url, bearer string, body []byte, limit int) ([]byte, error) {
+	return doNodeJSONContext(context.Background(), client, method, url, bearer, body, limit)
+}
+
+func doNodeJSONContext(ctx context.Context, client *http.Client, method, url, bearer string, body []byte, limit int) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
 	}
-	request, err := http.NewRequestWithContext(context.Background(), method, url, reader)
+	request, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
 		return nil, err
 	}

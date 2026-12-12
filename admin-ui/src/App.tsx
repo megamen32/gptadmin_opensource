@@ -164,7 +164,7 @@ function InstructionsScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [gptPrompt, setGptPrompt] = useState<string | null>(null);
-  const [gptPromptError, setGptPromptError] = useState(false);
+  const [gptPromptError, setGptPromptError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -174,9 +174,9 @@ function InstructionsScreen() {
       return text.split("{{OPENAPI_URL}}").join(`${origin}/actions/openapi.yaml`).split("{{MCP_URL}}").join(`${origin}/mcp`);
     };
     fetch("/actions/instructions.md")
-      .then((response) => (response.ok ? response.text() : Promise.reject(new Error(String(response.status)))))
+      .then((response) => { if (response.ok) return response.text(); throw new Error(response.status === 404 ? "Документ инструкций отсутствует (404)." : response.status === 403 ? "Доступ к документу запрещён (403)." : "Ошибка Hub (HTTP " + response.status + ")."); })
       .then((text) => { if (!cancelled) setGptPrompt(fillPlaceholders(text)); })
-      .catch(() => { if (!cancelled) setGptPromptError(true); });
+      .catch((error: unknown) => { if (!cancelled) setGptPromptError(error instanceof TypeError ? "Сетевая ошибка при загрузке инструкций." : error instanceof Error ? error.message : "Не удалось получить документ."); });
     return () => { cancelled = true; };
   }, []);
 
@@ -255,7 +255,7 @@ function InstructionsScreen() {
           <div className="editor-card card">
             <div className="card-heading"><div><h3>Custom GPT</h3><p className="muted">Готовый текст для редактора Custom GPT в ChatGPT: скопируйте и вставьте в Instructions</p></div><span className="chip">Actions only</span></div>
             {gptPrompt === null ? (
-              <div className="state-panel" role="status"><strong>{gptPromptError ? "Не удалось загрузить текст инструкций" : "Загрузка текста…"}</strong>{gptPromptError && <span>Hub не вернул /actions/instructions.md.</span>}</div>
+              <div className="state-panel" role="status"><strong>{gptPromptError ? "Не удалось загрузить текст инструкций" : "Загрузка текста…"}</strong>{gptPromptError && <span>{gptPromptError}</span>}</div>
             ) : (
               <>
                 <label className="editor-label" htmlFor="custom-gpt-prompt">Текст инструкций Custom GPT</label>

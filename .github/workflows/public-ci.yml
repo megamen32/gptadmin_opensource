@@ -150,7 +150,7 @@ jobs:
   node-artifact:
     name: Exact Node package (${{ matrix.platform }}/${{ matrix.arch }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -202,16 +202,52 @@ jobs:
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
         python3 tests/e2e/node/mcp_release_run.py "$fixture/bin/gptadmin-node"
-    - name: Gate publication on ordered member outage and return
+    - name: Gate publication on ordered member outage, WebSocket recovery and restart
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
-      timeout-minutes: 5
+      timeout-minutes: 8
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y --no-install-recommends nginx-light iproute2
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
-          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery
+          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
+    - name: Gate publication on rolling upgrade from exact public 1228
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 10
+      run: |
+        fixture="$(mktemp -d)"
+        old="$(mktemp -d)"
+        trap 'rm -rf -- "$fixture" "$old"' EXIT
+        curl --fail --location --retry 2 --max-time 120 \
+          https://github.com/megamen32/gptadmin_opensource/releases/download/node-v1228-54761033ad31/gptadmin-node-linux-amd64.tar.gz \
+          --output "$old/1228.tar.gz"
+        printf '%s  %s\n' 543221a83e7189742365ee29a37b7328aa9863ba8ba071ba985a3025e8c496ca "$old/1228.tar.gz" | sha256sum --check
+        tar -xzf "$old/1228.tar.gz" -C "$old" bin/gptadmin-node
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
+          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery \
+          --upgrade-from "$old/bin/gptadmin-node"
+    - name: Gate publication on browser OAuth consent and delegated issuance
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 5
+      run: |
+        venv="$RUNNER_TEMP/gptadmin-oauth-venv"
+        python3 -m venv "$venv"
+        "$venv/bin/python" -m pip install 'playwright==1.61.0'
+        "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
+        fixture="$(mktemp -d)"
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        native_user="$(id -un)"
+        run_consent() {
+          sudo unshare -n -- /bin/sh -eu -c \
+            'ip link set lo up; actor="$1"; shift; exec sudo -H -u "$actor" -- "$@"' \
+            sh "$native_user" "$venv/bin/python" \
+            "$GITHUB_WORKSPACE/tests/e2e/node/oauth_onboarding_run.py" \
+            "$fixture/bin/gptadmin-node" "$fixture/bin/shellmcp" "$@"
+        }
+        run_consent
+        run_consent --issuance-only
     - name: Validate named and guided CLI against the exact Node package
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 12

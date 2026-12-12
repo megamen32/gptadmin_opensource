@@ -473,3 +473,73 @@ func TestNodeConnFileStreamCapabilitySurvivesHeartbeat(t *testing.T) {
 		t.Fatalf("heartbeat status=%d stream_version=%v transfer_version=%v", w.Code, meta["file_stream_version"], meta["file_transfer_version"])
 	}
 }
+
+func TestOrderedNodeConnRejectsReaderAndOwnIdentity(t *testing.T) {
+	for _, kind := range []string{"reader", "no-coordinator", "self"} {
+		t.Run(kind, func(t *testing.T) {
+			writer := nodeConnWriterNode(t, "writer")
+			owner := "writer-mesh"
+			if kind == "self" {
+				owner = "member-mesh"
+			}
+			if kind == "no-coordinator" {
+				owner = ""
+			}
+			orderedMemberFixtureView(t, writer, owner)
+			key := strings.Repeat("q", 32)
+			writer.membership.Nodes["edge"] = &nodeMember{NodeID: "edge", Name: "shell:edge", KeyHash: hashNodeSecret(key),
+				State: nodeStateReady, LeaseExpires: time.Now().Add(time.Minute)}
+			if kind == "self" {
+				writer.nodeIdentity = &nodeIdentity{NodeID: "edge"}
+			}
+			web := httptest.NewServer(writer.Handler())
+			defer web.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			ws, resp, err := websocket.Dial(ctx, nodeConnDialURL(web.URL), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}}})
+			if ws != nil {
+				_ = ws.CloseNow()
+			}
+			want := http.StatusServiceUnavailable
+			if kind == "self" {
+				want = http.StatusConflict
+			}
+			if err == nil || resp == nil || resp.StatusCode != want {
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+				}
+				t.Fatalf("%s connection: status=%d err=%v; want refusal %d", kind, status, err, want)
+			}
+			if writer.nodeConns.get("shell:edge") != nil {
+				t.Fatal("refused member entered live registry")
+			}
+		})
+	}
+}
+
+func TestOrderedNodeConnClosesAfterCoordinatorChange(t *testing.T) {
+	writer := nodeConnWriterNode(t, "writer")
+	setOwner := orderedMemberFixtureView(t, writer, "member-mesh")
+	key := strings.Repeat("q", 32)
+	writer.membership.Nodes["edge"] = &nodeMember{NodeID: "edge", Name: "shell:edge", KeyHash: hashNodeSecret(key),
+		State: nodeStateReady, LeaseExpires: time.Now().Add(time.Minute)}
+	web := httptest.NewServer(writer.Handler())
+	defer web.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), nodeConnPingInterval+5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, nodeConnDialURL(web.URL), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	waitForNodeConn(t, writer, "shell:edge")
+	setOwner("returned-writer")
+	_, _, err = ws.Read(ctx)
+	if err == nil || websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("demoted coordinator retained connection: %v", err)
+	}
+	if writer.nodeConns.get("shell:edge") != nil {
+		t.Fatal("demoted coordinator retained live route")
+	}
+}

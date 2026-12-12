@@ -45,6 +45,7 @@ export type AccessProfile = {
 export type ProfileToolCatalog = {
   sources: { target: string; name: string; status: string; cache_status: string; tools: { name: string }[] }[];
   truncated: boolean;
+  root_tools_supported?: boolean;
   default_root_tools: string[];
   eligible_default_root_tools: string[];
 };
@@ -63,7 +64,7 @@ export async function getProfileToolCatalog(): Promise<ProfileToolCatalog> {
     });
     return { target: source.target, name: source.name, status: source.status, cache_status: source.cache_status, tools };
   });
-  return { sources, truncated: body.truncated, default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
+  return { sources, truncated: body.truncated, ...(typeof body.root_tools_supported === "boolean" ? { root_tools_supported: body.root_tools_supported } : {}), default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
 }
 
 /** The same overview used by the legacy agents and jobs screens. */
@@ -1140,7 +1141,7 @@ export async function getAccessInventory(signal?: AbortSignal): Promise<AccessIn
 }
 
 export type AccessAuditEvent = { time: string; name: string; fields: Record<string, unknown> };
-export type AccessAuditPage = { events: AccessAuditEvent[]; total: number | null };
+export type AccessAuditPage = { events: AccessAuditEvent[]; total: number | null; total_exact?: boolean };
 
 export async function getAccessAudit(since: number, offset = 0, signal?: AbortSignal): Promise<AccessAuditPage> {
   const query = new URLSearchParams({ limit: "500", offset: String(offset), recent: "1", since: String(since), name: "tool_policy_decision" });
@@ -1153,7 +1154,7 @@ export async function getAccessAudit(since: number, offset = 0, signal?: AbortSi
     if (Array.isArray(event.fields)) throw new ApiError(502, "Некорректные поля журнала.");
     return { time: event.time, name: event.name, fields: event.fields === undefined ? {} : asRecord(event.fields, "Некорректные поля журнала.") };
   });
-  return { events, total: typeof body.total === "number" && Number.isFinite(body.total) && body.total >= 0 ? body.total : null };
+  return { events, total: typeof body.total === "number" && Number.isFinite(body.total) && body.total >= 0 ? body.total : null, total_exact: body.total_exact === true && body.coverage !== null && typeof body.coverage === "object" && (body.coverage as Record<string, unknown>).complete === true };
 }
 
 export type FilesystemRoots = Record<string, string[]>;
