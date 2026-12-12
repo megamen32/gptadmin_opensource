@@ -46,7 +46,7 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	page := request(http.MethodGet, path, "", "", owner)
 	if !strings.Contains(page.Body.String(), "Доступ к файлам") || !strings.Contains(page.Body.String(), `value="selected" checked`) ||
 		!strings.Contains(page.Body.String(), "Весь флот, включая новые машины") || !strings.Contains(page.Body.String(), `name="future_machines_ack"`) ||
-		!strings.Contains(page.Body.String(), "Cannot manage access") {
+		!strings.Contains(page.Body.String(), "Не может управлять доступом") {
 		t.Fatalf("owner did not see onboarding controls/default effect (HTTP %d)", page.Code)
 	}
 	if normal := request(http.MethodGet, path, "", "", nil); strings.Contains(normal.Body.String(), `name="manage_connections"`) {

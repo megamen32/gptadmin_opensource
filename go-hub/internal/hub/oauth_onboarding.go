@@ -24,6 +24,10 @@ type oauthDelegation struct {
 type oauthOnboardingGrant struct {
 	Profile  AccessProfile
 	Delegate *oauthDelegation
+	// FullOwner is the owner's explicit "full access" choice for an existing
+	// connection: no profile, the owner role, every machine. It is exactly
+	// what a new registration has before any profile is bound.
+	FullOwner bool `json:"full_owner,omitempty"`
 }
 
 func copyOAuthForm(form url.Values) url.Values {
@@ -68,54 +72,54 @@ func (s *Server) snapshotOAuthConsent(clientID string) *oauthConsentSnapshot {
 
 func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope string, snapshot *oauthConsentSnapshot) (string, string) {
 	if snapshot == nil {
-		return "The assigned access could not be verified.", ""
+		return "Назначенный доступ не удалось проверить.", ""
 	}
 	client := snapshot.client
 	profile, bound := snapshot.profiles[client.ProfileID]
 	owner := s.authenticatedAdminCookie(r)
 	if client.Revoked {
-		return "This connection has been revoked.", ""
+		return "Подключение отозвано.", ""
 	}
 	if !owner && (client.ProfileID != "" || client.Delegate != nil || !ordinaryConnectionRole(client.Role)) {
-		return "This connection keeps its assigned permissions. Sign in to view them. Server and host rules still apply.", ""
+		return "Подключение сохраняет назначенные права. Войдите, чтобы увидеть их. Действуют правила сервера и машин.", ""
 	}
 	policy := requestWithAuthClaims(r, map[string]any{"scope": scope})
-	where := "No profile is assigned. Server and host rules still apply."
+	where := "Профиль не назначен. Действуют правила сервера и машин."
 	if bound {
 		policy = requestWithAccessProfile(policy, profile)
-		where = "Where access applies: " + html.EscapeString(profile.Name) + ". Its machines, tools and file rules still apply."
+		where = "Где действует: " + html.EscapeString(profile.Name) + ". Машины, инструменты и файловые правила профиля продолжают действовать."
 	} else if client.ProfileID != "" {
-		return "The assigned access profile could not be verified.", ""
+		return "Назначенный профиль доступа не удалось проверить.", ""
 	}
 	mode := requestAccessMode(policy)
-	effect := "Can run commands and edit allowed files."
+	effect := "Может запускать команды и изменять разрешённые файлы."
 	if client.Onboarded && bound {
-		commandEffect := "Cannot run commands."
+		commandEffect := "Не может запускать команды."
 		if mode == accessModeFull && containsString(profile.AllowedTools, "shell_exec") && !filesystemACLActive(profile) {
-			commandEffect = "Can run commands."
+			commandEffect = "Может запускать команды."
 		}
-		fileEffect := "No direct file access."
+		fileEffect := "Без прямого доступа к файлам."
 		if containsString(profile.AllowedTools, "file_editor") {
-			fileEffect = "Can read allowed files."
+			fileEffect = "Может читать разрешённые файлы."
 			if mode == accessModeFull && (profile.WriteRoots != nil || (!filesystemACLActive(profile) && len(profile.ToolRules) == 0)) {
-				fileEffect = "Can read and edit allowed files."
+				fileEffect = "Может читать и изменять разрешённые файлы."
 			}
 		}
 		effect = commandEffect + " " + fileEffect
 	} else if mode == accessModeReadonly {
-		effect = "Can read allowed data. Cannot run commands or edit files."
+		effect = "Может читать разрешённые данные. Не может запускать команды или изменять файлы."
 	} else if bound {
-		effect = "Can use only the assigned profile’s allowed commands and file actions."
+		effect = "Может использовать только команды и действия с файлами из назначенного профиля."
 	}
-	management := "Cannot manage access."
+	management := "Не может управлять доступом."
 	if client.Delegate != nil {
-		management = "Can list and revoke other ordinary connections."
+		management = "Может видеть и отзывать другие обычные подключения."
 		p := snapshot.profiles[client.Delegate.ProfileID]
 		if p.Version == client.Delegate.ProfileVersion && oauthDelegableProfile(p) {
-			management += " Can apply the owner-approved profile and issue new read-only connections under that exact revision."
+			management += " Может применять одобренный владельцем профиль и выдавать новые подключения только для чтения в рамках этой редакции."
 		}
 	} else if mode == accessModeFull && (client.Role == "admin" || client.Role == "owner") && profileAllowsTool(policy, "access_clients") && profileAllowsTarget(policy, "hub") {
-		management = "Keeps existing access administration, including saved credential access where permitted."
+		management = "Сохраняет управление доступом, включая доступ к сохранённым учётным данным там, где это разрешено."
 	}
 	summary := effect + " " + management + "<br>" + where
 	if s.cfg.AdminPassword == "" || !client.FirstGrant || !oauthProfileUntouched(client) || !oauthOnboardingPKCE(form) || !slices.Contains(client.RedirectURIs, form.Get("redirect_uri")) {
@@ -123,7 +127,7 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	}
 	if !owner {
 		loginQuery := url.Values{"next": {"/oauth/authorize?" + form.Encode()}}
-		return summary, `<p><a href="/admin/login?` + html.EscapeString(loginQuery.Encode()) + `">Sign in to choose permissions</a></p>`
+		return summary, `<p><a href="/admin/login?` + html.EscapeString(loginQuery.Encode()) + `">Войти, чтобы выбрать права</a></p>`
 	}
 	return summary, s.renderOAuthOnboardingControls(r, form, mode, snapshot.agents, snapshot.profiles)
 }
@@ -137,7 +141,7 @@ func (s *Server) renderOAuthOnboardingControls(r *http.Request, form url.Values,
 		}
 	}
 	if machines.Len() == 0 {
-		machines.WriteString(`<p>No verified machines are available.</p>`)
+		machines.WriteString(`<p>Подтверждённых машин нет.</p>`)
 	}
 	for _, id := range sortedOAuthKeys(profiles) {
 		if p := profiles[id]; oauthDelegableProfile(p) {
@@ -426,14 +430,14 @@ func (s *Server) completeOAuthOnboarding(code oauthCode) (result error) {
 }
 
 const oauthOnboardingControls = `<input type="hidden" name="onboarding_token" value="%s">
-<details><summary>Choose what this connection can do</summary>
-<label><input id="customize" type="checkbox" name="customize_access"> Use these permissions for this connection</label>
+<details><summary>Что может это подключение</summary>
+<label><input id="customize" type="checkbox" name="customize_access"> Использовать эти права для этого подключения</label>
 <fieldset id="connection-permissions" data-write-scope="%t" disabled>
-<label><input id="run-commands" type="checkbox" name="run_commands"> Run commands</label>
-<p>Commands can read and edit files as the executor. To run commands, choose Read + edit and «Все доступные файлы». Commands cannot be limited to selected folders.</p>
-<p id="read-scope-note" hidden>This app requested read access. Commands and file editing are unavailable; manage other connections only through the GPTAdmin access API.</p>
+<label><input id="run-commands" type="checkbox" name="run_commands"> Запускать команды</label>
+<p>Команды выполняются от имени исполнителя и могут читать и изменять файлы. Для запуска команд выберите «Чтение и изменение» и «Все доступные файлы»; ограничить команды отдельными папками нельзя.</p>
+<p id="read-scope-note" hidden>Приложение запросило только чтение. Команды и изменение файлов недоступны; управлять другими подключениями можно только через API доступа GPTAdmin.</p>
 <fieldset><legend>Доступ к файлам</legend>
-<label>File actions <select id="file-access" name="file_access"><option value="none">None</option><option value="read">Read</option><option value="edit">Read + edit</option></select></label>
+<label>Действия с файлами <select id="file-access" name="file_access"><option value="none">Нет</option><option value="read">Чтение</option><option value="edit">Чтение и изменение</option></select></label>
 <label>Файлы <select id="file-scope" name="file_scope"><option value="folders">Выбранные папки на каждой машине</option><option value="all">Все доступные файлы</option></select></label>
 <fieldset><legend>На каких машинах</legend>
 <label><input id="selected-machines" type="radio" name="machine_scope" value="selected" checked> Выбранные машины</label>
@@ -442,9 +446,9 @@ const oauthOnboardingControls = `<input type="hidden" name="onboarding_token" va
 <p>Весь флот доступен только с вариантом «Все доступные файлы».</p>
 <div id="future-machines-warning" hidden><label><input id="future-machines-ack" type="checkbox" name="future_machines_ack" disabled> Я понимаю, что подключение получит доступ ко всем доступным файлам и на новых машинах сразу после их одобрения, без дополнительного подтверждения.</label></div>
 </fieldset></fieldset>
-<label><input id="manage" type="checkbox" name="manage_connections"> Manage other connections and their permissions</label>
-<p>Can list and revoke other ordinary connections. With an approved profile, it can apply that profile and issue new read-only connections. It cannot change its own access, act on privileged connections, read saved credentials, or change Hub settings.</p>
-<label>Profile this connection can apply or issue <select id="delegated-profile" name="delegated_profile"><option value="">None — list and revoke only</option>%s</select></label>
+<label><input id="manage" type="checkbox" name="manage_connections"> Управлять другими подключениями и их правами</label>
+<p>Позволяет видеть и отзывать другие обычные подключения. С одобренным профилем — применять его и выдавать новые подключения только для чтения. Подключение не может менять свои права, действовать от имени привилегированных подключений, читать сохранённые учётные данные или менять настройки хаба.</p>
+<label>Профиль, который это подключение может применять или выдавать <select id="delegated-profile" name="delegated_profile"><option value="">Нет — только просмотр и отзыв</option>%s</select></label>
 </fieldset></details>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
@@ -478,13 +482,13 @@ document.addEventListener('DOMContentLoaded', () => {
    }
    field('delegated-profile').disabled = !manage.checked;
    const invalid = commands.checked && (files.value !== 'edit' || scope.value !== 'all');
-   commands.setCustomValidity(invalid ? 'Commands require Read + edit and all available files.' : '');
+   commands.setCustomValidity(invalid ? 'Для запуска команд нужны «Чтение и изменение» и «Все доступные файлы».' : '');
    if (!customize.checked) { effect.innerHTML = original; return; }
-   const fileEffect = {none: 'No direct file access.', read: 'Can read allowed files.', edit: 'Can read and edit allowed files.'};
-   const location = files.value === 'none' ? '' : fleet.checked ? ' On all approved machines, including future ones.' : ' On selected verified machines only.';
-   const folderEffect = files.value !== 'none' && scope.value === 'folders' ? ' Only in the selected folders.' : '';
-   const management = manage.checked ? ' Can list and revoke other ordinary connections.' + (field('delegated-profile').value ? ' Can apply the selected profile and issue new read-only connections under that exact revision.' : '') : ' Cannot manage access.';
-   effect.textContent = (commands.checked && !invalid ? 'Can run commands. ' : 'Cannot run commands. ') + fileEffect[files.value] + location + folderEffect + management + ' Server and host rules still apply.';
+   const fileEffect = {none: 'Без прямого доступа к файлам.', read: 'Может читать разрешённые файлы.', edit: 'Может читать и изменять разрешённые файлы.'};
+   const location = files.value === 'none' ? '' : fleet.checked ? ' На всех подтверждённых машинах, включая новые.' : ' Только на выбранных подтверждённых машинах.';
+   const folderEffect = files.value !== 'none' && scope.value === 'folders' ? ' Только в выбранных папках.' : '';
+   const management = manage.checked ? ' Может видеть и отзывать другие обычные подключения.' + (field('delegated-profile').value ? ' Может применять выбранный профиль и выдавать новые подключения только для чтения в рамках этой редакции.' : '') : ' Не может управлять доступом.';
+   effect.textContent = (commands.checked && !invalid ? 'Может запускать команды. ' : 'Не может запускать команды. ') + fileEffect[files.value] + location + folderEffect + management + ' Действуют правила сервера и машин.';
  };
  document.querySelector('form').addEventListener('change', update);
  update();

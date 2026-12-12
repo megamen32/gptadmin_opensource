@@ -253,6 +253,66 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatalf("reconnect token exchange failed: HTTP %d", status)
 	}
 
+	// Live 2026-12-12: a connection with an administrator-assigned profile
+	// showed one profile and no way to set rights by hand. The signed-in owner
+	// sees every usable profile and the manual block, and the fleet
+	// acknowledgement is asked only for a fleet-wide profile.
+	if _, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+		profiles["assigned"] = AccessProfile{ID: "assigned", Name: "Назначен", Version: 1, AccessMode: accessModeReadonly}
+		profiles["fleet"] = AccessProfile{ID: "fleet", Name: "Весь флот", Version: 1, AccessMode: accessModeFull, ApprovalMode: approvalModeUnrestricted, AllowedTargets: []string{"hub"}, AllowedTools: []string{"ro", "discover", "schema", "job", "exec"}, TargetIdentities: map[string]string{}, ApprovedFleet: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	assigned := s.oauthClients[clientID]
+	assigned.ProfileID = "assigned"
+	s.oauthClients[clientID] = assigned
+	s.mu.Unlock()
+	ownerView := rightsScreen()
+	for _, wanted := range []string{`value="fleet" data-fleet="true"`, `name="reconnect_choice" value="custom"`, `name="customize_access"`} {
+		if !strings.Contains(ownerView, wanted) {
+			t.Fatalf("the owner cannot choose %s on an assigned connection", wanted)
+		}
+	}
+	if !regexp.MustCompile(`<div id="reconnect-fleet"[^>]*hidden`).MatchString(ownerView) {
+		t.Fatal("the fleet acknowledgement is asked before a fleet-wide profile is chosen")
+	}
+	if fleet := regexp.MustCompile(`<div id="reconnect-fleet"[^>]*>(.*?)</div>`).FindStringSubmatch(ownerView); len(fleet) != 2 || !strings.Contains(fleet[1], `name="reconnect_fleet_ack"`) {
+		t.Fatal("the fleet acknowledgement checkbox is missing")
+	}
+	// The ready-made "full owner access" entry is first and explains itself;
+	// it covers new machines too, so it asks for the same acknowledgement.
+	first := regexp.MustCompile(`<select id="reconnect-profile-select"[^>]*><option value="([^"]+)"`).FindStringSubmatch(ownerView)
+	if len(first) != 2 || first[1] != oauthReconnectOwner || !strings.Contains(ownerView, "Полный доступ владельца") || !strings.Contains(ownerView, "все машины флота, включая новые") {
+		t.Fatal("full owner access is not the first ready-made entry")
+	}
+	if !strings.Contains(ownerView, `data-profile="assigned"`) {
+		t.Fatal("the chosen profile has no plain-language description")
+	}
+	// A fleet-wide profile needs the acknowledgement; with it the choice applies.
+	if refused := b.submit(ownerView, map[string]string{"check:reconnect_choice": "profile", "reconnect_profile": "fleet"}); refused.Code != http.StatusOK || !strings.Contains(refused.Body.String(), "всему флоту") {
+		t.Fatalf("a fleet-wide profile was applied without the acknowledgement: HTTP %d", refused.Code)
+	}
+	if status, _ := exchange(b.code(b.submit(ownerView, map[string]string{"check:reconnect_choice": "profile", "reconnect_profile": "fleet", "check:reconnect_fleet_ack": "on"}))); status != http.StatusOK {
+		t.Fatalf("the fleet-wide profile choice broke the token exchange: HTTP %d", status)
+	}
+	// The full owner access entry gives the connection the owner role and no
+	// profile, exactly like a fresh registration.
+	ownerStep := b.submit(rightsScreen(), map[string]string{"check:reconnect_choice": "profile", "reconnect_profile": oauthReconnectOwner, "check:reconnect_fleet_ack": "on"})
+	if note := regexp.MustCompile(`<p class="error" role="alert">([^<]*)</p>`).FindStringSubmatch(ownerStep.Body.String()); len(note) == 2 {
+		t.Fatalf("the full owner access choice was refused: HTTP %d %s", ownerStep.Code, note[1])
+	}
+	if status, _ := exchange(b.code(ownerStep)); status != http.StatusOK {
+		t.Fatalf("the full owner access choice broke the token exchange: HTTP %d", status)
+	}
+	s.mu.Lock()
+	full := s.oauthClients[clientID]
+	s.mu.Unlock()
+	if full.Role != "owner" || full.ProfileID != "" || full.Delegate != nil {
+		t.Fatalf("full owner access was not applied: role=%q profile=%q", full.Role, full.ProfileID)
+	}
+
 	// 4. Change the rights to an approved profile from the same screen. An
 	// empty choice is explained on the screen and is on record: the failed
 	// reconnect of 2026-12-11 left nothing to read back.
@@ -301,5 +361,39 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	}
 	if refreshWorks(firstRefresh) || refreshWorks(extra) {
 		t.Fatal("a superseded refresh grant stayed valid")
+	}
+}
+
+// oauthProfileSummary is pure: the lines of one profile, table-driven, no I/O.
+func TestOAuthProfileSummaryIsPlainLanguage(t *testing.T) {
+	agents := map[string]Agent{
+		"shell:node-44": {Name: "node-44"}, "file:node-44": {Name: "node-44"},
+		"shell:node-100": {Name: "node-100"}, "file:node-100": {Name: "node-100"},
+	}
+	full := AccessProfile{ID: "p", Version: 1, AccessMode: accessModeFull, ApprovalMode: approvalModeUnrestricted,
+		AllowedTargets: []string{"hub", "shell:node-44", "file:node-44", "shell:node-100", "file:node-100"},
+		AllowedTools:   []string{"ro", "shell_exec", "file_editor", "access_clients"}}
+	reader := full
+	reader.AccessMode = accessModeReadonly
+	reader.AllowedTools = []string{"ro", "file_editor"}
+	reader.AllowedTargets = []string{"hub", "shell:node-44", "file:node-44"}
+	fleet := full
+	fleet.ApprovedFleet, fleet.AllowedTargets, fleet.AllowedTools = true, []string{"hub"}, []string{"ro"}
+	hubOnly := AccessProfile{ID: "h", Version: 1, AccessMode: accessModeReadonly, AllowedTools: []string{"ro"}, AllowedTargets: []string{"hub"}}
+	for _, tc := range []struct {
+		name    string
+		profile AccessProfile
+		want    oauthRightsSummary
+	}{
+		{"full on two machines", full, oauthRightsSummary{"запускать", "читать и изменять", "node-44, node-100", "управляет", false}},
+		{"read only on one machine", reader, oauthRightsSummary{"не запускать", "только читать", "node-44", "не управляет", false}},
+		{"fleet wide without commands", fleet, oauthRightsSummary{"не запускать", "нет доступа", "все машины флота, включая новые", "не управляет", true}},
+		{"hub only", hubOnly, oauthRightsSummary{"не запускать", "нет доступа", "без доступа к машинам", "не управляет", false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := oauthProfileSummary(tc.profile, agents); got != tc.want {
+				t.Fatalf("summary = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

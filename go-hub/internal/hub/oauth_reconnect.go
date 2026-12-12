@@ -96,49 +96,130 @@ func scopeCanExec(scope string) bool {
 // rights screen. One decision, three mutually exclusive choices: keep the
 // current rights (default), pick an approved profile, or set them by hand.
 // The signed token pins the connection state the owner is looking at.
+// oauthReconnectControls renders the rights of an existing connection on the
+// rights screen. One decision, three mutually exclusive choices: keep the
+// current rights (default), pick an approved profile, or set them by hand.
+// The signed-in owner is the administrator, so every usable profile and the
+// manual block are offered even when a profile was assigned to the
+// connection. The signed token pins the connection state the owner sees.
+// oauthRightsSummary is pure: the plain-language lines of one profile as the
+// rights screen shows them.
+type oauthRightsSummary struct {
+	Commands, Files, Machines, Manage string
+	Fleet                             bool
+}
+
+func oauthProfileSummary(profile AccessProfile, agents map[string]Agent) oauthRightsSummary {
+	allows := func(tool string) bool {
+		return slices.Contains(profile.AllowedTools, "*") || slices.Contains(profile.AllowedTools, tool) ||
+			slices.ContainsFunc(profile.AllowedTools, func(entry string) bool { return strings.HasSuffix(entry, "/"+tool) || strings.HasSuffix(entry, "/*") })
+	}
+	readOnly := profile.AccessMode == accessModeReadonly || profile.ApprovalMode == approvalModeReadOnly
+	summary := oauthRightsSummary{Commands: "не запускать", Files: "нет доступа", Manage: "не управляет", Fleet: profile.ApprovedFleet}
+	if allows("shell_exec") {
+		summary.Commands = "запускать"
+	}
+	if allows("file_editor") || allows("file_transfer") || allows("system_inspect") {
+		summary.Files = "читать и изменять"
+		if readOnly || slices.ContainsFunc(profile.ToolRules, func(rule AccessToolRule) bool {
+			return rule.Tool == "file_editor" && len(rule.Actions) != 0
+		}) {
+			summary.Files = "только читать"
+		}
+	}
+	if allows("access_clients") {
+		summary.Manage = "управляет"
+	}
+	summary.Machines = oauthProfileMachines(profile, agents)
+	return summary
+}
+
+func oauthProfileMachines(profile AccessProfile, agents map[string]Agent) string {
+	if profile.ApprovedFleet {
+		return "все машины флота, включая новые"
+	}
+	var names []string
+	for _, target := range profile.AllowedTargets {
+		machine := strings.TrimPrefix(strings.TrimPrefix(target, "shell:"), "file:")
+		if machine == "hub" || machine == "*" || slices.Contains(names, machine) {
+			continue
+		}
+		if agent, known := agents[target]; known && agent.Name != "" {
+			machine = agent.Name
+		} else if machine == strings.TrimPrefix(target, "file:") && strings.HasPrefix(target, "file:") {
+			continue
+		}
+		names = append(names, machine)
+	}
+	if len(names) == 0 {
+		return "без доступа к машинам"
+	}
+	return strings.Join(names, ", ")
+}
+
+// oauthReconnectControls renders the rights of an existing connection on the
+// rights screen. One decision, three mutually exclusive choices: keep the
+// current rights (default), pick a ready-made access (full owner access is
+// always first), or set the rights by hand. The signed-in owner is the
+// administrator, so every usable profile and the manual block are offered
+// even when a profile was assigned to the connection. The signed token pins
+// the connection state the owner sees.
 func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope string, snapshot *oauthConsentSnapshot) string {
 	client, profiles, agents := snapshot.client, snapshot.profiles, snapshot.agents
 	choice := oauthReconnectChoice{ID: newID(), Action: oauthReconnectChange, Before: oauthReconnectBefore(client, profiles), Expires: s.now().Add(5 * time.Minute).Unix()}
-	var options strings.Builder
+	rightsTable := func(summary oauthRightsSummary) string {
+		return `<table class="rights"><tr><td>Машины</td><td>` + html.EscapeString(summary.Machines) + `</td></tr><tr><td>Команды</td><td>` + html.EscapeString(summary.Commands) +
+			`</td></tr><tr><td>Файлы</td><td>` + html.EscapeString(summary.Files) + `</td></tr><tr><td>Другие подключения</td><td>` + html.EscapeString(summary.Manage) + `</td></tr></table>`
+	}
+	var options, descriptions strings.Builder
+	fmt.Fprintf(&options, `<option value="%s" data-fleet="true">Полный доступ владельца</option>`, oauthReconnectOwner)
+	descriptions.WriteString(`<div class="profile-desc" data-profile="` + oauthReconnectOwner + `">` + rightsTable(oauthRightsSummary{Commands: "запускать", Files: "читать и изменять, без ограничения по папкам", Machines: "все машины флота, включая новые", Manage: "управляет", Fleet: true}) + `</div>`)
 	for _, id := range sortedOAuthKeys(profiles) {
 		profile := profiles[id]
-		if oauthReconnectProfileAllowed(client, profile, scope) {
-			fmt.Fprintf(&options, `<option value="%s">%s</option>`, html.EscapeString(id), html.EscapeString(profile.Name))
+		if profile.Version < 1 {
+			continue
 		}
+		fmt.Fprintf(&options, `<option value="%s" data-fleet="%t">%s</option>`, html.EscapeString(id), profile.ApprovedFleet, html.EscapeString(profile.Name))
+		descriptions.WriteString(`<div class="profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + rightsTable(oauthProfileSummary(profile, agents)) + `</div>`)
 	}
-	if options.Len() == 0 {
-		// The administrator assigned profile is the ceiling of this client.
-		if profile, bound := profiles[client.ProfileID]; bound {
-			fmt.Fprintf(&options, `<option value="%s">%s</option>`, html.EscapeString(client.ProfileID), html.EscapeString(profile.Name))
-		}
+	mode := accessModeReadonly
+	if scopeCanExec(scope) {
+		mode = accessModeFull
 	}
 	controls := reconnectHidden("reconnect_action", oauthReconnectChange) + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice)) +
-		`<h2>Права подключения</h2><p>Текущие права показаны выше. Их можно оставить или изменить — они применятся сразу после подтверждения.</p>
+		`<p>Текущие права показаны выше. Оставьте их или выберите другое — новое подействует сразу после подтверждения.</p>
 <fieldset><legend>Что сделать с правами</legend>
 <label><input type="radio" name="reconnect_choice" value="keep" checked> Оставить текущие права</label>
-<label><input type="radio" name="reconnect_choice" value="profile"> Выбрать готовый профиль</label>
-<div id="reconnect-profile" hidden><label>Профиль (режим, инструменты, машины и папки) <select name="reconnect_profile" disabled><option value="">Выберите профиль</option>` + options.String() + `</select></label>
-<label><input type="checkbox" name="reconnect_fleet_ack" disabled> Профиль даёт доступ ко всему флоту, включая новые машины, сразу после их одобрения</label></div>`
-	if oauthReconnectCanCustomize(client) {
-		mode := accessModeReadonly
-		if scopeCanExec(scope) {
-			mode = accessModeFull
-		}
-		controls += `<label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label><div id="reconnect-custom" hidden>` +
-			s.renderOAuthOnboardingControls(r, form, mode, agents, profiles) + renderOAuthTransferControls(agents, mode == accessModeFull) + `</div>`
-	}
-	controls += `</fieldset>
+<label><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль</label>
+<div id="reconnect-profile" hidden><label>Профиль <select id="reconnect-profile-select" name="reconnect_profile" disabled>` + options.String() + `</select></label>
+<div id="reconnect-profile-about" hidden>` + descriptions.String() + `</div>
+<div id="reconnect-fleet" hidden><label><input type="checkbox" name="reconnect_fleet_ack" disabled> Профиль охватывает все машины флота: новые машины получат доступ сразу после одобрения, без нового подтверждения. Подтверждаю.</label></div></div>
+<label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label>
+<div id="reconnect-custom" hidden><p>Отметьте «Использовать эти права для этого подключения» и задайте права ниже — они заменят текущие.</p>` +
+		s.renderOAuthOnboardingControls(r, form, mode, agents, profiles) + renderOAuthTransferControls(agents, mode == accessModeFull) + `</div>
+</fieldset>
 <p class="error" id="reconnect-error" role="alert" hidden></p>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
  const profile = document.getElementById('reconnect-profile');
+ const select = document.getElementById('reconnect-profile-select');
  const custom = document.getElementById('reconnect-custom');
+ const fleet = document.getElementById('reconnect-fleet');
  const chosen = () => Array.from(document.querySelectorAll('input[name="reconnect_choice"]')).find(input => input.checked);
+ const explain = text => { const note = document.getElementById('reconnect-error'); note.textContent = text; note.hidden = false; };
  const show = () => {
   if (!chosen()) return;
   const mode = chosen().value;
   profile.hidden = mode !== 'profile';
   for (const field of profile.querySelectorAll('select,input')) field.disabled = profile.hidden;
+  const picked = select.selectedOptions[0];
+  for (const block of document.querySelectorAll('.profile-desc')) block.hidden = !picked || block.dataset.profile !== picked.value;
+  document.getElementById('reconnect-profile-about').hidden = !picked || picked.value === '';
+  const wide = !profile.hidden && picked && picked.dataset.fleet === 'true';
+  fleet.hidden = !wide;
+  const ack = fleet.querySelector('input');
+  ack.disabled = !wide; ack.required = !!wide;
+  if (!wide) ack.checked = false;
   if (custom) {
    custom.hidden = mode !== 'custom';
    if (mode !== 'custom') document.getElementById('customize').checked = false;
@@ -147,18 +228,16 @@ document.addEventListener('DOMContentLoaded', () => {
  document.querySelector('form').addEventListener('change', show);
  document.querySelector('form').addEventListener('submit', event => {
   const mode = chosen() ? chosen().value : 'keep';
-  if (mode === 'profile' && profile.querySelector('select').value === '') {
+  if (mode === 'profile' && select.value === '') {
    event.preventDefault();
-   const note = document.getElementById('reconnect-error');
-   note.textContent = 'Выберите профиль или вернитесь к текущим правам.';
-   note.hidden = false;
+   explain('Выберите профиль или вернитесь к текущим правам.');
   }
-  const transferBox = document.getElementById('reconnect_transfer');
-  if (mode === 'custom' && custom && !(transferBox && transferBox.checked) && !document.getElementById('customize').checked) {
-   event.preventDefault();
-   const note = document.getElementById('reconnect-error');
-   note.textContent = 'Отметьте «Use these permissions for this connection» или набор прав для передачи файлов.';
-   note.hidden = false;
+  if (mode === 'custom') {
+   const transfer = document.getElementById('reconnect_transfer');
+   if (!(transfer && transfer.checked) && !document.getElementById('customize').checked) {
+    event.preventDefault();
+    explain('Отметьте «Использовать эти права для этого подключения» или набор прав для передачи файлов.');
+   }
   }
  });
  show();
@@ -321,6 +400,20 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 		if mode == oauthReconnectKeep {
 			return &choice, nil
 		}
+		// The ready-made full owner access is the first entry of the list.
+		if mode == oauthReconnectProfile && id == oauthReconnectOwner {
+			mode = oauthReconnectOwner
+		}
+		if mode == oauthReconnectOwner {
+			if !sessionConsent {
+				return nil, errors.New("full owner access needs the signed-in owner")
+			}
+			if form.Get("reconnect_fleet_ack") != "on" {
+				return nil, errors.New("confirm that the fleet grant includes newly approved machines")
+			}
+			choice.Grant = &oauthOnboardingGrant{FullOwner: true}
+			return &choice, nil
+		}
 		if mode == oauthReconnectProfile {
 			p := profiles[id]
 			if !oauthReconnectProfileAllowed(client, p, scope) && !sessionConsent {
@@ -364,6 +457,8 @@ const (
 	oauthReconnectProfile = "profile"
 	oauthReconnectCustom  = "custom"
 	oauthReconnectChange  = "change"
+	// oauthReconnectOwner is the ready-made "full owner access" entry.
+	oauthReconnectOwner = "owner-full"
 )
 
 // oauthReconnectDecision is pure: the radio value wins when present; a form
@@ -384,6 +479,8 @@ func oauthReconnectDecision(radio, profile string, custom, transfer bool) (strin
 				return "", errors.New("choose one approved profile or custom permissions")
 			}
 			return oauthReconnectCustom, nil
+		case oauthReconnectOwner:
+			return oauthReconnectOwner, nil
 		}
 		return "", errors.New("unknown reconnect choice")
 	}
@@ -456,7 +553,7 @@ func (s *Server) completeOAuthReconnect(code oauthCode) (result error) {
 			result = errors.New("access change recorded but completion history unavailable; inspect before retry")
 		}
 	}()
-	if !choice.Existing {
+	if !choice.Existing && !grant.FullOwner {
 		if _, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -512,6 +609,12 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 	grant := choice.Grant
 	if grant == nil {
 		return nil
+	}
+	if grant.FullOwner {
+		client.Role, client.ProfileID, client.Delegate = "owner", "", nil
+		client.Onboarded, client.ConsentProfileID, client.ConsentRevision = false, "", newID()
+		s.oauthClients[code.ClientID] = client
+		return s.saveOAuthClientsStateLocked()
 	}
 	p := grant.Profile
 	if oauthReconnectFingerprint(profiles[p.ID]) != oauthReconnectFingerprint(p) {
