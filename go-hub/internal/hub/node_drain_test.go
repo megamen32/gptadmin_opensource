@@ -414,5 +414,13 @@ func TestNativeMemberDrainWithStaleAuth(t *testing.T) {
 			t.Fatalf("host=%s remote=%s header=%s: HTTP %d drain=%t", test.host, test.remote, test.header, response.Code, got)
 		}
 		member.CancelNodeDrain()
+		probe := httptest.NewRequest(http.MethodGet, "http://"+test.host+"/admin/api/node/handoff", nil)
+		probe.RemoteAddr, probe.Header = test.remote, request.Header.Clone()
+		result := httptest.NewRecorder()
+		member.Handler().ServeHTTP(result, probe)
+		// This fixture has no inherited listener. Only the local owner may reach that check.
+		if (result.Code == http.StatusPreconditionFailed) != test.allowed || result.Code == http.StatusOK {
+			t.Fatalf("handoff host=%s remote=%s header=%s: HTTP %d", test.host, test.remote, test.header, result.Code)
+		}
 	}
 }

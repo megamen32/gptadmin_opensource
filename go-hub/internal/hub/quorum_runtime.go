@@ -348,15 +348,20 @@ func (s *Server) withQuorumAdmission(next http.Handler) http.Handler {
 				return
 			}
 		}
-		// Native drain is a physical, local operation. Keep the configured
+		// Drain and listener handoff are local to this process. Keep the configured
 		// credential's ordinary deadline and audit independent of a stale
 		// enrolled reader slot, for voters and ordinary members alike.
-		if r.URL.Path == "/admin/api/node/drain" && (s.quorumNode != nil || s.cfg.AuthMode == "reader") &&
+		handoff := r.URL.Path == "/admin/api/node/handoff"
+		if (handoff || r.URL.Path == "/admin/api/node/drain") && (s.quorumNode != nil || s.cfg.AuthMode == "reader") &&
 			isLoopbackServiceHost(stripPort(r.Host)) && isLoopbackServiceHost(stripPort(r.RemoteAddr)) &&
 			r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-GPTAdmin-Quorum-Forwarded") == "" &&
 			r.Header.Get(nodePeerHopHeader) == "" && r.Header.Get(memberIngressHeader) == "" &&
 			s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken) {
-			s.requireCtl(s.nodeDrainHTTP)(w, r)
+			if handoff {
+				s.requireCtl(s.nodeHandoffHTTP)(w, r)
+			} else {
+				s.requireCtl(s.nodeDrainHTTP)(w, r)
+			}
 			return
 		}
 		if publicActionsSchemaRead(r) {
