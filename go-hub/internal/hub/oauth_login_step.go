@@ -120,6 +120,14 @@ func oauthDenialText(err error) string {
 		"specify at least one folder for each selected file transfer action":                                           "Для каждого выбранного действия укажите хотя бы одну папку.",
 		"choose an existing bounded profile that can be delegated":                                                     "Выберите существующий профиль, который можно передавать.",
 		"operation history unavailable; no change applied":                                                             "Журнал операций недоступен, права не изменены. Повторите позже.",
+		"unknown file access level":                                                                                    "Неизвестный уровень доступа к файлам.",
+		"folders need a file access level":                                                                             "Для папок выберите уровень доступа к файлам.",
+		"commands need file editing and all files":                                                                     "Для запуска команд нужны «читать и изменять» и «все файлы»: папки не ограничивают команды.",
+		"folders must be canonical absolute paths below the filesystem root":                                           "Папки — абсолютные пути без «..» и лишних слэшей, например /srv/project.",
+		"a selected machine is no longer verified":                                                                     "Одна из машин больше не подтверждена. Обновите страницу.",
+		"a selected machine does not enforce folder limits":                                                            "Одна из машин не поддерживает ограничение по папкам.",
+		"enter at least one folder for a folder limit":                                                                 "Укажите хотя бы одну папку.",
+		"select at least one machine or the new machines":                                                              "Выберите хотя бы одну машину или включите новые машины флота.",
 		"previous OAuth grants could not be safely replaced; no consent change applied":                                "Не удалось заменить прежние ключи подключения. Повторите подключение.",
 	} {
 		if err.Error() == text {

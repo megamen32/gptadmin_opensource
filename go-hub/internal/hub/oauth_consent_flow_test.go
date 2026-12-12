@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -233,8 +234,8 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	// shows the current rights and three choices; "keep" ends in the redirect
 	// directly — no review page, no second password.
 	again := rightsScreen()
-	for _, wanted := range []string{"Права переподключения", `name="reconnect_choice" value="keep" checked`, `name="reconnect_choice" value="profile"`,
-		`name="reconnect_choice" value="custom"`, "Текущие права"} {
+	for _, wanted := range []string{"Сейчас у этого подключения", "Что сделать", `name="reconnect_choice" value="keep" checked`, `name="reconnect_choice" value="profile"`,
+		`name="reconnect_choice" value="custom"`} {
 		if !strings.Contains(again, wanted) {
 			t.Fatalf("the reconnect rights screen lacks %s", wanted)
 		}
@@ -244,10 +245,10 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 			t.Fatalf("the reconnect rights screen still asks for %s", unwanted)
 		}
 	}
-	// The browser also sends the fields of the collapsed custom block; the
-	// explicit "keep" choice ignores them.
-	if strings.Contains(oauthPageForm(again, nil).Encode(), "customize_access") {
-		t.Fatal("the collapsed custom block is submitted as chosen")
+	// The default submission of the screen keeps the current rights; the
+	// fields of the folded tree ride along and the explicit choice ignores them.
+	if got := oauthPageForm(again, nil).Get("reconnect_choice"); got != "keep" {
+		t.Fatalf("the default choice of the reconnect screen is %q", got)
 	}
 	if status, second := exchange(b.code(b.submit(again, nil))); status != http.StatusOK || second == "" || second == firstRefresh {
 		t.Fatalf("reconnect token exchange failed: HTTP %d", status)
@@ -395,5 +396,154 @@ func TestOAuthProfileSummaryIsPlainLanguage(t *testing.T) {
 				t.Fatalf("summary = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The rights tree as the owner drives it on the real screens (2026-12-12):
+// a new connection starts with full access; the owner then limits it with
+// the tree — the rule for every machine, a separate rule for one machine —
+// and finally changes the profile instead of creating another one.
+func TestOAuthRightsTreeFromTheScreen(t *testing.T) {
+	const origin = "https://hub.example"
+	const redirect = "https://app.example/callback"
+	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "pw", OAuthClientSecret: "secret", PublicOrigin: origin, MCPResource: origin})
+	for target, agent := range treeMachines() {
+		copied := agent
+		s.agents[target] = &copied
+	}
+	agents := targetAgentMap(s.publicAgentsLocked(nil))
+	macIdentity := oauthMachineIdentity("shell:mac", agents)
+	b := newOAuthBrowser(t, s.Handler(), origin)
+	registrationRequest := httptest.NewRequest(http.MethodPost, origin+"/register", strings.NewReader(`{"redirect_uris":["`+redirect+`"],"role":"owner"}`))
+	registrationRequest.Header.Set("Content-Type", "application/json")
+	var registered map[string]any
+	if registration := b.send(registrationRequest); registration.Code != http.StatusCreated || json.Unmarshal(registration.Body.Bytes(), &registered) != nil {
+		t.Fatal("dynamic registration failed")
+	}
+	clientID := firstString(registered, "client_id")
+	verifier := strings.Repeat("b", 43)
+	authorize := "/oauth/authorize?" + url.Values{
+		"client_id": {clientID}, "redirect_uri": {redirect}, "resource": {origin}, "scope": {"gptadmin.read gptadmin.exec"},
+		"state": {"tree"}, "code_challenge": {pkceChallenge(verifier)}, "code_challenge_method": {"S256"},
+	}.Encode()
+	exchange := func(code string) string {
+		r := httptest.NewRequest(http.MethodPost, origin+"/oauth/token", strings.NewReader(url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID},
+			"redirect_uri": {redirect}, "resource": {origin}, "code": {code}, "code_verifier": {verifier}}.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		answer := b.send(r)
+		if answer.Code != http.StatusOK {
+			return fmt.Sprintf("HTTP %d %s", answer.Code, firstLines(answer.Body.String(), 300))
+		}
+		return ""
+	}
+	rightsScreen := func() string {
+		page := b.get(authorize)
+		if page.Code != http.StatusOK {
+			t.Fatalf("rights screen: HTTP %d", page.Code)
+		}
+		return page.Body.String()
+	}
+	connected := func(page string, edits map[string]string) {
+		t.Helper()
+		answer := b.submit(page, edits)
+		if answer.Code != http.StatusFound {
+			note := regexp.MustCompile(`<p class="error" role="alert">([^<]*)</p>`).FindStringSubmatch(answer.Body.String())
+			lastReason := ""
+			s.mu.Lock()
+			for _, event := range s.audit {
+				if event.Name == "oauth_authorize_denied" {
+					lastReason, _ = event.Fields["reason"].(string)
+				}
+			}
+			s.mu.Unlock()
+			t.Fatalf("the rights tree was not accepted: HTTP %d note=%q reason=%q", answer.Code, strings.Join([]string{func() string {
+				if len(note) == 2 {
+					return note[1]
+				}
+				return ""
+			}()}, ""), lastReason)
+		}
+		if failure := exchange(b.code(answer)); failure != "" {
+			s.mu.Lock()
+			lastReason := ""
+			for _, event := range s.audit {
+				if event.Name == "oauth_authorize_denied" {
+					lastReason, _ = event.Fields["reason"].(string)
+				}
+			}
+			s.mu.Unlock()
+			t.Fatalf("token exchange after the rights tree failed (save=%q name=%q): %s [%s]", edits["rights_save"], edits["rights_name"], failure, lastReason)
+		}
+	}
+	boundProfile := func() (AccessProfile, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		client := s.oauthClients[clientID]
+		profile, bound := s.accessProfiles[client.ProfileID]
+		return profile, bound && client.ProfileID != ""
+	}
+
+	if step := b.submit(b.get(authorize).Body.String(), map[string]string{"password": "pw"}); step.Code != http.StatusSeeOther {
+		t.Fatalf("password screen: HTTP %d", step.Code)
+	}
+	// 1. A new connection shows the tree, folded, and starts unrestricted.
+	first := rightsScreen()
+	for _, wanted := range []string{`id="rights-tree"`, `name="rights_commands"`, `name="rights_new_machines"`, `id="rights-machines"`, `data-name="node-44"`, `data-name="mac"`, `name="rights_save" value="new"`} {
+		if !strings.Contains(first, wanted) {
+			t.Fatalf("the new-connection screen lacks %s", wanted)
+		}
+	}
+	connected(first, nil)
+	if profile, bound := boundProfile(); bound || profile.ID != "" {
+		t.Fatal("a connection without a restriction got a profile")
+	}
+
+	// 2. The rule for every machine becomes a new profile of the connection.
+	second := rightsScreen()
+	connected(second, map[string]string{"check:reconnect_choice": "custom", "rights_name": "Дерево", "check:rights_manage": "on"})
+	tree, bound := boundProfile()
+	if !bound || tree.Name != "Дерево" || !strings.HasPrefix(tree.ID, "oauth-") || tree.AccessMode != accessModeFull {
+		t.Fatalf("the tree did not become the profile of the connection: %+v", tree)
+	}
+	if lines := oauthProfileMachineRights(tree, agents); len(lines) != 3 || !strings.Contains(lines[2].Rule, "команды: запуск") {
+		t.Fatalf("every machine must follow the rule: %+v", lines)
+	}
+	if !oauthProfileAllows(tree, "shell:node-44", "access_clients") && !oauthProfileAllows(tree, "hub", "access_clients") {
+		t.Fatal("the connection cannot manage other connections")
+	}
+
+	// 3. One machine gets its own rule; the others keep the rule of the tree.
+	third := rightsScreen()
+	connected(third, map[string]string{"check:reconnect_choice": "custom", "rights_name": "Дерево с Mac", "check:own_" + macIdentity: "on",
+		"check:m_" + macIdentity + "_commands": "off", "check:m_" + macIdentity + "_files": oauthFilesRead, "check:m_" + macIdentity + "_where": "folders",
+		"m_" + macIdentity + "_folders": "/Users/user/Documents"})
+
+	separate, _ := boundProfile()
+	lines := oauthProfileMachineRights(separate, agents)
+	macLine, serverLine := "", ""
+	for _, line := range lines {
+		if line.Name == "mac" {
+			macLine = line.Rule
+		}
+		if line.Name == "node-44" {
+			serverLine = line.Rule
+		}
+	}
+	if !strings.Contains(macLine, "команды: нет") || !strings.Contains(macLine, "файлы: только читать") || !strings.Contains(macLine, "/Users/user/Documents") ||
+		!strings.Contains(serverLine, "команды: запуск") || !strings.Contains(serverLine, "читать и изменять") {
+		t.Fatalf("the separate rule of the Mac was not applied: mac=%q server=%q", macLine, serverLine)
+	}
+
+	// 4. The owner changes that profile instead of adding another one: same
+	// profile, next version, reading only everywhere.
+	fourth := rightsScreen()
+	connected(fourth, map[string]string{"check:reconnect_choice": "custom", "rights_save": separate.ID,
+		"check:rights_commands": "off", "check:rights_files": oauthFilesRead, "check:m_" + macIdentity + "_commands": "off", "check:m_" + macIdentity + "_files": oauthFilesRead})
+	changed, bound := boundProfile()
+	if !bound || changed.ID != separate.ID || changed.Version != separate.Version+1 || changed.AccessMode != accessModeReadonly {
+		t.Fatalf("the profile was not changed in place: %+v", changed)
+	}
+	if oauthProfileAllows(changed, "shell:node-44", "shell_exec") {
+		t.Fatal("commands survived a reading-only tree")
 	}
 }

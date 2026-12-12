@@ -44,13 +44,13 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	path := "/oauth/authorize?" + form.Encode()
 	owner := &http.Cookie{Name: adminSessionCookieName, Value: s.signAdminSession(time.Now().Add(time.Hour))}
 	page := request(http.MethodGet, path, "", "", owner)
-	if !strings.Contains(page.Body.String(), "Доступ к файлам") || !strings.Contains(page.Body.String(), `value="selected" checked`) ||
-		!strings.Contains(page.Body.String(), "Весь флот, включая новые машины") || !strings.Contains(page.Body.String(), `name="future_machines_ack"`) ||
-		!strings.Contains(page.Body.String(), "Не может управлять доступом") {
-		t.Fatalf("owner did not see onboarding controls/default effect (HTTP %d)", page.Code)
+	// The owner restricts a new connection with the rights tree.
+	if !strings.Contains(page.Body.String(), `name="rights_files"`) || !strings.Contains(page.Body.String(), `name="rights_new_machines"`) ||
+		!strings.Contains(page.Body.String(), `id="rights-machines"`) || !strings.Contains(page.Body.String(), "Не может управлять доступом") {
+		t.Fatalf("owner did not see the rights tree (HTTP %d)", page.Code)
 	}
-	if normal := request(http.MethodGet, path, "", "", nil); strings.Contains(normal.Body.String(), `name="manage_connections"`) {
-		t.Fatal("unauthenticated page offered delegation")
+	if normal := request(http.MethodGet, path, "", "", nil); strings.Contains(normal.Body.String(), `name="rights_files"`) {
+		t.Fatal("unauthenticated page offered the rights tree")
 	}
 	match := regexp.MustCompile(`name="consent" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
 	if len(match) != 2 {
@@ -80,7 +80,7 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	if denied := request(http.MethodPost, "/oauth/token", form.Encode(), "", nil); denied.Code != http.StatusBadRequest {
 		t.Fatalf("bad PKCE status = %d", denied.Code)
 	}
-	if page := request(http.MethodGet, path, "", "", owner); !strings.Contains(page.Body.String(), "На каких машинах") {
+	if page := request(http.MethodGet, path, "", "", owner); !strings.Contains(page.Body.String(), `name="rights_files"`) {
 		t.Fatal("failed PKCE consumed onboarding")
 	}
 	authorized = request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)

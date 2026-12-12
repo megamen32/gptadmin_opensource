@@ -837,6 +837,22 @@ class NodeAutoupdateTests(unittest.TestCase):
         update.validate_release_freshness(1024,'1'*40,1024,['1'*40])
         update.validate_release_freshness(1025,'2'*40,1024,['1'*40])
 
+    def test_node_ahead_of_the_public_release_is_a_calm_no_op(self):
+        # 2026-12-12: a locally installed repair newer than the public release
+        # ended every timer run in a traceback and a failed unit on both nodes.
+        self.assertEqual(update.public_release_disposition(1227,1229,['1'*40],'2'*40),'ahead')
+        for version,baseline in ((1230,1229),(None,1229),('1227',1229),(1227,None)):
+            self.assertEqual(update.public_release_disposition(version,baseline,['1'*40],'2'*40),None)
+        # The same private repair published later as the public release of the
+        # same version: the installed local build differs from the release source.
+        self.assertEqual(update.public_release_disposition(1229,1229,['1'*40],'2'*40),'local_build')
+        self.assertIsNone(update.public_release_disposition(1229,1229,['1'*40],'1'*40))
+        self.assertIsNone(update.public_release_disposition(1230,1229,['1'*40],'2'*40))
+        self.assertEqual(update.ahead_receipt(1229,1229,['a'],'local_build')['reason'],'node_on_local_build_of_release_version')
+        receipt=update.ahead_receipt(1227,1229,['node-44','node-100'])
+        self.assertEqual(receipt,{'updated':False,'complete':True,'reason':'node_ahead_of_public_release',
+                                  'public_build':1227,'active_build':1229,'instances':['node-44','node-100']})
+
     def test_higher_live_build_retires_the_older_configured_source_baseline(self):
         config={'minimum_build_version':1027,'minimum_sources':['f'*40]}
         live={'primary':{'build_version':1028,'git_commit':'9'*40}}

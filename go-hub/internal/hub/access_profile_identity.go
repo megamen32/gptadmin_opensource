@@ -109,6 +109,12 @@ func (s *Server) resolveAccessProfileTargets(profile AccessProfile) AccessProfil
 		allowed = slices.Compact(allowed)
 	}
 	profile.AllowedTargets = allowed
+	for i := range profile.DeniedTools {
+		// A denial follows its machine like an allowance does: losing it on a
+		// renamed machine would widen the rights of the tree.
+		target, tool, _ := strings.Cut(profile.DeniedTools[i], "/")
+		profile.DeniedTools[i] = resolve(target) + "/" + tool
+	}
 	if len(profile.TargetFolders) != 0 {
 		identities := make(map[string]string, len(resolved))
 		for original, current := range resolved {

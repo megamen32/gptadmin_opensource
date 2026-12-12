@@ -1,0 +1,365 @@
+package hub
+
+import (
+	"fmt"
+	"html"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+)
+
+// The rights tree of the rights screen (agreed with the owner 2026-12-12):
+// other connections, one rule for every machine, new machines on demand,
+// and a folded list of machines, each with "configure separately".
+// Everything below renders; what the fields mean is decided by
+// parseOAuthRightsTree and oauthRightsProfile.
+
+type oauthTreeOption struct {
+	Value, Label string
+	Disabled     bool
+}
+
+// oauthTreeSegment is pure: one row of switches as named radios.
+func oauthTreeSegment(name, label, value string, options ...oauthTreeOption) string {
+	var out strings.Builder
+	out.WriteString(`<span class="row"><b>` + label + `</b><span class="seg" data-field="` + html.EscapeString(name) + `">`)
+	for _, option := range options {
+		fmt.Fprintf(&out, `<label><input type="radio" name="%s" value="%s"%s%s>%s</label>`,
+			html.EscapeString(name), html.EscapeString(option.Value), checked(option.Value == value), disabled(option.Disabled), html.EscapeString(option.Label))
+	}
+	out.WriteString(`</span></span>`)
+	return out.String()
+}
+
+func checked(on bool) string {
+	if on {
+		return " checked"
+	}
+	return ""
+}
+
+func disabled(on bool) string {
+	if on {
+		return " disabled"
+	}
+	return ""
+}
+
+func oauthTreeWhere(rule oauthMachineRule) string {
+	if len(rule.Folders) != 0 {
+		return "folders"
+	}
+	return "all"
+}
+
+// oauthTreeRuleHTML is pure: the three questions of one rule under the field
+// prefix of its scope. Without the write scope commands and editing are off.
+func oauthTreeRuleHTML(scope string, writable bool, initial oauthMachineRule) string {
+	return `<div class="rule" data-scope="` + html.EscapeString(scope) + `">` +
+		oauthTreeSegment(scope+"commands", "Команды", boolValue(initial.Commands), oauthTreeOption{"off", "не запускать", false}, oauthTreeOption{"on", "запускать", !writable}) +
+		oauthTreeSegment(scope+"files", "Файлы", initial.Files, oauthTreeOption{oauthFilesNone, "нет", false}, oauthTreeOption{oauthFilesRead, "читать", false}, oauthTreeOption{oauthFilesEdit, "читать и изменять", !writable}) +
+		oauthTreeSegment(scope+"where", "Где", oauthTreeWhere(initial), oauthTreeOption{"all", "все файлы", false}, oauthTreeOption{"folders", "папки", false}) +
+		fmt.Sprintf(`<textarea class="folders" name="%s" rows="2" placeholder="/home/user/project">%s</textarea>`, html.EscapeString(scope+"folders"), html.EscapeString(strings.Join(initial.Folders, "\n"))) +
+		`</div>`
+}
+
+func boolValue(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// oauthTreeMachine is one machine of the folded list.
+type oauthTreeMachine struct {
+	Identity, Name, OS string
+}
+
+// oauthTreeMachines lists the verified machines as the screen shows them.
+func oauthTreeMachines(agents map[string]Agent) []oauthTreeMachine {
+	var machines []oauthTreeMachine
+	for _, identity := range oauthTreeIdentities(agents) {
+		target, err := oauthMachineTarget(identity, agents)
+		if err != nil {
+			continue
+		}
+		agent := agents[target]
+		name := agent.Name
+		if name == "" {
+			name = strings.TrimPrefix(target, "shell:")
+		}
+		os := firstNonEmpty(textOf(agent.Meta["platform"]), textOf(agent.Meta["os"]), textOf(agent.Meta["goos"]))
+		machines = append(machines, oauthTreeMachine{Identity: identity, Name: name, OS: os})
+	}
+	return machines
+}
+
+func textOf(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+// oauthTreeSaveChoices is pure: "a new profile" and every usable profile
+// the owner may change instead.
+func oauthTreeSaveChoices(profiles map[string]AccessProfile) string {
+	var out strings.Builder
+	out.WriteString(`<label class="save"><input type="radio" name="` + oauthTreeSave + `" value="` + oauthTreeSaveNew + `" checked> Новый профиль <input type="text" name="rights_name" maxlength="80" placeholder="Название профиля"></label>`)
+	for _, id := range sortedOAuthKeys(profiles) {
+		profile := profiles[id]
+		if profile.Version < 1 {
+			continue
+		}
+		fmt.Fprintf(&out, `<label class="save"><input type="radio" name="%s" value="%s"> Изменить профиль «%s» (версия %d) <span class="muted">— повлияет на все подключения с ним</span></label>`,
+			oauthTreeSave, html.EscapeString(id), html.EscapeString(profile.Name), profile.Version)
+	}
+	return out.String()
+}
+
+// oauthTreeDelegateChoices is pure: the profiles a connection that manages
+// other connections may be given as its ceiling. Only a read-only profile of
+// pinned machines can be delegated, pinned to the revision the owner sees.
+func oauthTreeDelegateChoices(profiles map[string]AccessProfile) string {
+	var out strings.Builder
+	out.WriteString(`<option value="">Нет — только просмотр и отзыв</option>`)
+	for _, id := range sortedOAuthKeys(profiles) {
+		profile := profiles[id]
+		if oauthDelegableProfile(profile) {
+			fmt.Fprintf(&out, `<option value="%s:%d">%s (версия %d)</option>`, html.EscapeString(id), profile.Version, html.EscapeString(profile.Name), profile.Version)
+		}
+	}
+	return out.String()
+}
+
+// renderOAuthRightsTree is the rights tree with its behaviour.
+func (s *Server) renderOAuthRightsTree(r *http.Request, form url.Values, scope string, agents map[string]Agent, profiles map[string]AccessProfile) string {
+	writable := scopeCanExec(scope)
+	top := oauthMachineRule{Files: oauthFilesRead}
+	if writable {
+		top = oauthMachineRule{Commands: true, Files: oauthFilesEdit}
+	}
+	var machines strings.Builder
+	for _, machine := range oauthTreeMachines(agents) {
+		id := html.EscapeString(machine.Identity)
+		title := html.EscapeString(machine.Name)
+		if machine.OS != "" {
+			title += ` <span class="os">` + html.EscapeString(machine.OS) + `</span>`
+		}
+		machines.WriteString(`<details class="fold machine" data-identity="` + id + `" data-name="` + html.EscapeString(machine.Name) + `"><summary>` + title +
+			` <span class="muted own-note"></span></summary><div class="inherited"></div>` +
+			`<label class="fine"><input type="checkbox" name="machine_` + id + `" checked> У подключения есть доступ к этой машине</label>` +
+			`<label class="fine"><input type="checkbox" name="own_` + id + `"> Настроить эту машину отдельно</label>` +
+			`<div class="own">` + oauthTreeRuleHTML("m_"+machine.Identity+"_", writable, top) + `</div></details>`)
+	}
+	none := ""
+	if oauthTreeMachines(agents) == nil {
+		none = `<p class="muted">Подтверждённых машин нет.</p>`
+	}
+	return reconnectHidden("onboarding_token", s.oauthOnboardingToken(r, form)) + `<div id="rights-tree">
+<div class="level">1 · Другие подключения</div>
+<label class="fine"><input type="checkbox" name="` + oauthTreeManage + `"> Управлять другими подключениями и их правами</label>
+<label class="fine delegate" id="rights-delegate" hidden>Профиль, который это подключение может применять или выдавать <select name="` + oauthTreeDelegate + `" id="rights_delegate" disabled>` +
+		oauthTreeDelegateChoices(profiles) + `</select></label>
+<div class="level">2 · Права</div>
+<div class="box common">` + oauthTreeRuleHTML(oauthTreePrefix, writable, top) + `<p class="muted">Команды видят все файлы машины — папки их не ограничивают.</p>
+<label class="fine"><input type="checkbox" name="` + oauthTreeNew + `"> Применять и к новым машинам флота — доступ появится сразу после их одобрения</label></div>
+<details class="fold" id="rights-machines"><summary>Машины — <span id="rights-machine-count"></span> <span class="muted">по умолчанию действуют права сверху</span></summary>` + none + machines.String() + `</details>
+<div class="level">3 · Куда сохранить</div>` + oauthTreeSaveChoices(profiles) + `
+<div class="hint" id="rights-effect"></div>
+<p class="error" id="rights-error" role="alert" hidden></p>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+ const root = document.getElementById('rights-tree');
+ if (!root) return;
+ const writable = ` + fmt.Sprint(writable) + `;
+ const top = root.querySelector('[data-scope="rights_"]');
+ const seg = (rule, field) => rule.querySelector('.seg[data-field="' + rule.dataset.scope + field + '"]');
+ const value = el => { const on = el.querySelector('input:checked'); return on ? on.value : ''; };
+ const pick = (el, v) => { for (const input of el.querySelectorAll('input')) input.checked = input.value === v; };
+ const ruleText = rule => {
+  const c = value(seg(rule, 'commands')) === 'on', f = value(seg(rule, 'files')), w = value(seg(rule, 'where'));
+  const files = {none: 'файлы: нет', read: 'файлы: читать', edit: 'файлы: читать и изменять'}[f] + (f !== 'none' && w === 'folders' ? ' (папки)' : ', все файлы');
+  return (c ? 'команды: запуск' : 'команды: нет') + ' · ' + files;
+ };
+ const syncRule = rule => {
+  const cmds = seg(rule, 'commands'), files = seg(rule, 'files'), where = seg(rule, 'where');
+  const c = value(cmds), f = value(files), w = value(where);
+  const all = f === 'edit' && w === 'all';
+  for (const i of cmds.querySelectorAll('input')) i.disabled = i.value === 'on' && (!writable || !all);
+  for (const i of files.querySelectorAll('input')) i.disabled = (i.value === 'edit' && !writable) || (c === 'on' && i.value !== 'edit');
+  for (const i of where.querySelectorAll('input')) i.disabled = c === 'on' && i.value === 'folders';
+  const area = rule.querySelector('textarea');
+  area.hidden = !(f !== 'none' && w === 'folders');
+  area.disabled = area.hidden;
+ };
+ const show = () => {
+  syncRule(top);
+  const manage = root.querySelector('input[name="` + oauthTreeManage + `"]').checked;
+  const delegate = root.querySelector('#rights_delegate');
+  delegate.disabled = !manage;
+  root.querySelector('#rights-delegate').hidden = !manage;
+  const included = [], own = [];
+  for (const machine of root.querySelectorAll('.machine')) {
+   const has = machine.querySelector('input[name^="machine_"]').checked;
+   const separate = has && machine.querySelector('input[name^="own_"]').checked;
+   const rule = machine.querySelector('.rule');
+   machine.classList.toggle('excluded', !has);
+   machine.querySelector('input[name^="own_"]').disabled = !has;
+   if (!separate) machine.querySelector('input[name^="own_"]').checked = false;
+   for (const field of ['commands', 'files', 'where']) for (const i of seg(rule, field).querySelectorAll('input')) i.disabled = true;
+   rule.querySelector('textarea').disabled = true;
+   if (separate) syncRule(rule);
+   machine.querySelector('.inherited').textContent = separate ? 'Отдельная настройка этой машины' : 'Права сверху: ' + ruleText(top);
+   machine.querySelector('.own-note').textContent = separate ? '· отдельно' : '';
+   if (has) (separate ? own : included).push(machine.dataset.name);
+  }
+  const total = root.querySelectorAll('.machine').length;
+  const noun = (n, one, few, many) => n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many;
+  root.querySelector('#rights-machine-count').textContent = total + ' ' + noun(total, 'машина', 'машины', 'машин') + ', отдельно: ' + own.length;
+  const list = items => '<ul>' + items.map(i => '<li>' + i + '</li>').join('') + '</ul>';
+  let tree = '';
+  if (included.length) tree += '<li><b>Все машины</b> (' + included.length + '): ' + ruleText(top) + list(included) + '</li>';
+  else if (!own.length) tree += '<li><b>Все машины</b>: ' + ruleText(top) + '</li>';
+  for (const machine of root.querySelectorAll('.machine')) {
+   if (machine.querySelector('input[name^="machine_"]').checked && machine.querySelector('input[name^="own_"]').checked) tree += '<li><b>' + machine.dataset.name + '</b> — отдельно' + list([ruleText(machine.querySelector('.rule'))]) + '</li>';
+  }
+  if (root.querySelector('input[name="` + oauthTreeNew + `"]').checked) tree += '<li><b>Новые машины флота</b>' + list([ruleText(top)]) + '</li>';
+  const ceiling = manage && delegate.value ? ', новые подключения — не шире профиля «' + delegate.selectedOptions[0].textContent + '»' : '';
+  tree += '<li><b>Другие подключения</b>' + list([manage ? 'управляет' + ceiling : 'не управляет']) + '</li>';
+  root.querySelector('#rights-effect').innerHTML = 'Итог<ul>' + tree + '</ul>';
+ };
+ root.addEventListener('change', event => {
+  const input = event.target;
+  if (input.name && input.name.startsWith('own_')) {
+   const rule = input.closest('.machine').querySelector('.rule');
+   if (input.checked) for (const field of ['commands', 'files', 'where']) pick(seg(rule, field), value(seg(top, field)));
+  }
+  show();
+ });
+ show();
+});
+</script>`
+}
+
+// oauthMachineRightsLine is one machine of the "now" table.
+type oauthMachineRightsLine struct {
+	Name string
+	Rule string
+}
+
+// oauthProfileRule is pure: the rule the profile names for one target/tool
+// pair; an exact pair wins over a wildcard pair.
+func oauthProfileRule(profile AccessProfile, target, tool string) (AccessToolRule, bool) {
+	for _, rule := range profile.ToolRules {
+		if rule.Target == target && rule.Tool == tool {
+			return rule, true
+		}
+	}
+	for _, rule := range profile.ToolRules {
+		if (rule.Target == target || rule.Target == "*") && (rule.Tool == tool || rule.Tool == "*") {
+			return rule, true
+		}
+	}
+	return AccessToolRule{}, false
+}
+
+// oauthProfileAllows is pure: does the profile let this target call this tool?
+// With rules present every call needs one; a per-machine denial wins.
+func oauthProfileAllows(profile AccessProfile, target, tool string) bool {
+	if slices.Contains(profile.DeniedTools, target+"/"+tool) {
+		return false
+	}
+	allowed := slices.Contains(profile.AllowedTools, "*") || slices.Contains(profile.AllowedTools, tool) ||
+		slices.Contains(profile.AllowedTools, target+"/"+tool) || slices.Contains(profile.AllowedTools, target+"/*")
+	if !allowed {
+		return false
+	}
+	_, named := oauthProfileRule(profile, target, tool)
+	return len(profile.ToolRules) == 0 || named
+}
+
+// oauthProfileMachineRights is pure: the per-machine lines of a rights tree
+// profile as the "now" table lists them; nil for a profile without rules.
+func oauthProfileMachineRights(profile AccessProfile, agents map[string]Agent) []oauthMachineRightsLine {
+	if len(profile.ToolRules) == 0 {
+		return nil
+	}
+	var lines []oauthMachineRightsLine
+	line := func(name, target string) {
+		commands, files := "команды: нет", "файлы: нет"
+		if oauthProfileAllows(profile, target, "shell_exec") {
+			commands = "команды: запуск"
+		}
+		if oauthProfileAllows(profile, target, "file_editor") {
+			files = "файлы: читать и изменять, все файлы"
+			if rule, named := oauthProfileRule(profile, target, "file_editor"); named && len(rule.Actions) != 0 {
+				files = "файлы: только читать"
+			}
+		}
+		if folders := profile.TargetFolders[profile.TargetIdentities[target]]; len(folders) != 0 {
+			files += ", папки: " + strings.Join(folders, ", ")
+		}
+		lines = append(lines, oauthMachineRightsLine{Name: name, Rule: commands + " · " + files})
+	}
+	for _, target := range profile.AllowedTargets {
+		if !strings.HasPrefix(target, "shell:") {
+			continue
+		}
+		name := strings.TrimPrefix(target, "shell:")
+		if agent, known := agents[target]; known && agent.Name != "" {
+			name = agent.Name
+		}
+		line(name, target)
+	}
+	if profile.ApprovedFleet {
+		line("Новые машины флота", "*")
+	}
+	return lines
+}
+
+// oauthProfileRows is pure: what a profile lets its connection do, one row
+// per line. Machines that differ are listed one by one — an average would
+// misstate them; a uniform profile gets its four short lines.
+func oauthProfileRows(profile AccessProfile, agents map[string]Agent) string {
+	row := func(name, value string) string {
+		return `<tr><td>` + html.EscapeString(name) + `</td><td>` + html.EscapeString(value) + `</td></tr>`
+	}
+	summary := oauthProfileSummary(profile, agents)
+	rows := row("Машины", summary.Machines) + row("Команды", summary.Commands) + row("Файлы", summary.Files) + row("Другие подключения", summary.Manage)
+	if perMachine := oauthProfileMachineRights(profile, agents); len(perMachine) != 0 {
+		rows = row("Другие подключения", summary.Manage)
+		for _, machine := range perMachine {
+			rows += row(machine.Name, machine.Rule)
+		}
+	}
+	return rows
+}
+
+// oauthProfileDescription is pure: the table that describes a ready-made
+// profile on the rights screen.
+func oauthProfileDescription(profile AccessProfile, agents map[string]Agent) string {
+	return `<table class="rights">` + oauthProfileRows(profile, agents) + `</table>`
+}
+
+// oauthCurrentRights is pure: the "now" table of a connection — a connection
+// without a profile has the full access of its registration.
+func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessProfile, agents map[string]Agent) string {
+	row := func(name, value string) string {
+		return `<tr><td>` + html.EscapeString(name) + `</td><td>` + html.EscapeString(value) + `</td></tr>`
+	}
+	table := func(rows string) string { return `<table class="rights">` + rows + `</table>` }
+	if client.ProfileID == "" {
+		manage := "не управляет"
+		if client.Role == "owner" || client.Role == "admin" {
+			manage = "управляет"
+		}
+		return table(row("Другие подключения", manage) + row("Машины", "все, включая новые") +
+			row("Команды", "запускать") + row("Файлы", "читать и изменять, все файлы"))
+	}
+	profile, bound := profiles[client.ProfileID]
+	if !bound {
+		return table(row("Профиль", "назначенный профиль не найден"))
+	}
+	return table(row("Профиль", profile.Name) + oauthProfileRows(profile, agents))
+}

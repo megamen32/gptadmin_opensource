@@ -17,9 +17,12 @@ import (
 )
 
 type oauthReconnectChoice struct {
-	ID       string                `json:"id"`
-	Action   string                `json:"action"`
-	Before   string                `json:"before"`
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	Before string `json:"before"`
+	// After: the same fingerprint once a changed profile replaced the old
+	// one; the binding compares against it when the owner changed a profile.
+	After    string                `json:"after,omitempty"`
 	Expires  int64                 `json:"expires"`
 	Grant    *oauthOnboardingGrant `json:"grant,omitempty"`
 	Existing bool                  `json:"existing,omitempty"`
@@ -180,23 +183,19 @@ func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope 
 			continue
 		}
 		fmt.Fprintf(&options, `<option value="%s" data-fleet="%t">%s</option>`, html.EscapeString(id), profile.ApprovedFleet, html.EscapeString(profile.Name))
-		descriptions.WriteString(`<div class="profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + rightsTable(oauthProfileSummary(profile, agents)) + `</div>`)
+		descriptions.WriteString(`<div class="profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + oauthProfileDescription(profile, agents) + `</div>`)
 	}
-	mode := accessModeReadonly
-	if scopeCanExec(scope) {
-		mode = accessModeFull
-	}
+	current := oauthCurrentRights(client, profiles, agents)
 	controls := reconnectHidden("reconnect_action", oauthReconnectChange) + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice)) +
-		`<p>Текущие права показаны выше. Оставьте их или выберите другое — новое подействует сразу после подтверждения.</p>
-<fieldset><legend>Что сделать с правами</legend>
+		`<h2>Сейчас у этого подключения</h2>` + current + `<h2>Что сделать</h2>
+<fieldset><legend>Права подключения</legend>
 <label><input type="radio" name="reconnect_choice" value="keep" checked> Оставить текущие права</label>
 <label><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль</label>
 <div id="reconnect-profile" hidden><label>Профиль <select id="reconnect-profile-select" name="reconnect_profile" disabled>` + options.String() + `</select></label>
 <div id="reconnect-profile-about" hidden>` + descriptions.String() + `</div>
 <div id="reconnect-fleet" hidden><label><input type="checkbox" name="reconnect_fleet_ack" disabled> Профиль охватывает все машины флота: новые машины получат доступ сразу после одобрения, без нового подтверждения. Подтверждаю.</label></div></div>
 <label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label>
-<div id="reconnect-custom" hidden><p>Отметьте «Использовать эти права для этого подключения» и задайте права ниже — они заменят текущие.</p>` +
-		s.renderOAuthOnboardingControls(r, form, mode, agents, profiles) + renderOAuthTransferControls(agents, mode == accessModeFull) + `</div>
+<div id="reconnect-custom" hidden>` + reconnectHidden("customize_access", "on") + s.renderOAuthRightsTree(r, form, scope, agents, profiles) + `</div>
 </fieldset>
 <p class="error" id="reconnect-error" role="alert" hidden></p>
 <script>
@@ -220,10 +219,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const ack = fleet.querySelector('input');
   ack.disabled = !wide; ack.required = !!wide;
   if (!wide) ack.checked = false;
-  if (custom) {
-   custom.hidden = mode !== 'custom';
-   if (mode !== 'custom') document.getElementById('customize').checked = false;
-  }
+  if (custom) custom.hidden = mode !== 'custom';
  };
  document.querySelector('form').addEventListener('change', show);
  document.querySelector('form').addEventListener('submit', event => {
@@ -231,13 +227,6 @@ document.addEventListener('DOMContentLoaded', () => {
   if (mode === 'profile' && select.value === '') {
    event.preventDefault();
    explain('Выберите профиль или вернитесь к текущим правам.');
-  }
-  if (mode === 'custom') {
-   const transfer = document.getElementById('reconnect_transfer');
-   if (!(transfer && transfer.checked) && !document.getElementById('customize').checked) {
-    event.preventDefault();
-    explain('Отметьте «Использовать эти права для этого подключения» или набор прав для передачи файлов.');
-   }
   }
  });
  show();
@@ -248,30 +237,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
 func reconnectHidden(name, value string) string {
 	return `<input type="hidden" name="` + name + `" value="` + html.EscapeString(value) + `">`
-}
-
-func renderOAuthTransferControls(agents map[string]Agent, writable bool) string {
-	var machines strings.Builder
-	for _, target := range sortedOAuthKeys(agents) {
-		agent := agents[target]
-		id := oauthMachineIdentity(target, agents)
-		if id == "" || intFromAny(agent.Meta["filesystem_acl_version"]) < 1 {
-			continue
-		}
-		fmt.Fprintf(&machines, `<fieldset><legend>%s</legend><label><input type="checkbox" name="reconnect_stat" value="%s"> file_transfer: stat (чтение)</label>`, html.EscapeString(agent.Name), id)
-		if writable {
-			fmt.Fprintf(&machines, `<label><input type="checkbox" name="reconnect_upload" value="%s"> file_transfer: загрузка файлов на машину</label>`, id)
-		}
-		fmt.Fprintf(&machines, `<label><input type="checkbox" name="reconnect_resources" value="%s"> system_resource_summary: состояние машины</label></fieldset>`, id)
-	}
-	if machines.Len() == 0 {
-		return ""
-	}
-	writeRoots := ""
-	if writable {
-		writeRoots = `<label>Папки для загрузки файлов <textarea name="reconnect_write_roots" rows="2"></textarea></label>`
-	}
-	return `<details><summary>Точный доступ к передаче файлов и сведениям о машинах</summary><label><input type="checkbox" name="reconnect_transfer"> Использовать этот набор прав</label>` + machines.String() + `<p>Абсолютные папки, по одной на строку. Каждый список применяется только к машинам с выбранным действием.</p><label>Папки для stat <textarea name="reconnect_read_roots" rows="2"></textarea></label>` + writeRoots + `</details>`
 }
 
 func oauthTransferProfile(form url.Values, agents map[string]Agent, scope string) (*oauthOnboardingGrant, error) {
@@ -426,9 +391,12 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 				return nil, errors.New("this connection must keep its administrator-assigned profile")
 			}
 			var grant *oauthOnboardingGrant
-			if transfer {
+			switch {
+			case form.Has("rights_files"):
+				grant, err = s.oauthTreeGrant(form, scope)
+			case transfer:
 				grant, err = oauthTransferProfile(form, agents, scope)
-			} else {
+			default:
 				grant, err = s.oauthOnboardingProfile(r, scope)
 			}
 			if err != nil {
@@ -436,6 +404,11 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 			}
 			grant.Profile = cloneAccessProfile(grant.Profile)
 			choice.Grant = grant
+			if grant.Replace != nil {
+				replaced := cloneAccessProfiles(profiles)
+				replaced[grant.Replace.ID] = grant.Profile
+				choice.After = oauthReconnectBefore(client, replaced)
+			}
 		}
 		// One screen: the password was entered on the first screen and the
 		// session proves it, so the confirmation below issues the code at once.
@@ -563,8 +536,17 @@ func (s *Server) completeOAuthReconnect(code oauthCode) (result error) {
 			if choice.Before != oauthReconnectBefore(s.oauthClients[code.ClientID], profiles) {
 				return errOAuthReconnectChanged
 			}
-			if _, exists := profiles[p.ID]; exists {
-				return errOAuthReconnectChanged
+			if grant.Replace == nil {
+				if _, exists := profiles[p.ID]; exists {
+					return errOAuthReconnectChanged
+				}
+			} else {
+				// The owner changes an existing profile: only the revision
+				// the owner saw may be replaced.
+				current, exists := profiles[grant.Replace.ID]
+				if !exists || oauthReconnectFingerprint(current) != grant.Replace.Fingerprint || p.Version != current.Version+1 {
+					return errOAuthReconnectChanged
+				}
 			}
 			profiles[p.ID] = p
 			return nil
@@ -602,8 +584,10 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 		return err
 	}
 	client := s.oauthClients[code.ClientID]
+	before := oauthReconnectBefore(client, profiles)
+	changedProfile := choice.Grant != nil && choice.Grant.Replace != nil && choice.After == before
 	if client.Revoked || client.FirstGrant || !slices.Contains(client.RedirectURIs, code.RedirectURI) ||
-		choice.Before != oauthReconnectBefore(client, profiles) {
+		(choice.Before != before && !changedProfile) {
 		return errOAuthReconnectChanged
 	}
 	grant := choice.Grant

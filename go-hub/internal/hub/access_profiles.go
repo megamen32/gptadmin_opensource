@@ -61,10 +61,14 @@ type AccessProfile struct {
 	ReadRoots        *[]string           `json:"read_roots,omitempty"`
 	WriteRoots       *[]string           `json:"write_roots,omitempty"`
 	TargetFolders    map[string][]string `json:"target_folders,omitempty"`
-	InspectAllFiles  bool                `json:"inspect_all_files,omitempty"`
-	WorkspaceRefs    []WorkspaceRef      `json:"workspace_refs"`
-	Version          int64               `json:"version"`
-	UpdatedAt        time.Time           `json:"updated_at"`
+	// DeniedTools are exact "target/tool" pairs a machine of a rights tree
+	// does not get although the profile allows the tool everywhere (the
+	// rule for new machines). A denial always wins over an allowance.
+	DeniedTools     []string       `json:"denied_tools,omitempty"`
+	InspectAllFiles bool           `json:"inspect_all_files,omitempty"`
+	WorkspaceRefs   []WorkspaceRef `json:"workspace_refs"`
+	Version         int64          `json:"version"`
+	UpdatedAt       time.Time      `json:"updated_at"`
 }
 
 // AccessToolRule narrows one exact target/tool pair already allowed by the profile.
@@ -140,6 +144,7 @@ func cloneAccessProfile(profile AccessProfile) AccessProfile {
 	}
 	profile.AllowedTargets = append([]string(nil), profile.AllowedTargets...)
 	profile.AllowedTools = append([]string(nil), profile.AllowedTools...)
+	profile.DeniedTools = append([]string(nil), profile.DeniedTools...)
 	profile.RootTools = cloneStringSlicePointer(profile.RootTools)
 	profile.WorkspaceRefs = append([]WorkspaceRef(nil), profile.WorkspaceRefs...)
 	profile.ToolRules = append([]AccessToolRule(nil), profile.ToolRules...)
@@ -585,7 +590,11 @@ func normalizeWorkspaceRefs(refs []WorkspaceRef) ([]WorkspaceRef, error) {
 }
 
 func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
-	if profile.ApprovedFleet && (filesystemACLActive(profile) || containsString(profile.AllowedTargets, "*")) {
+	// New machines always use the server file rules: a fleet-wide profile may
+	// carry global roots only when they are empty. Folders of single machines
+	// (TargetFolders) limit those machines only.
+	if profile.ApprovedFleet && ((profile.ReadRoots != nil && len(*profile.ReadRoots) != 0) ||
+		(profile.WriteRoots != nil && len(*profile.WriteRoots) != 0) || containsString(profile.AllowedTargets, "*")) {
 		return AccessProfile{}, errors.New("approved fleet access requires server file rules and no wildcard targets")
 	}
 	id, err := normalizeAccessProfileString(profile.ID, "id", true)
@@ -637,6 +646,10 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	if err != nil {
 		return AccessProfile{}, err
 	}
+	deniedTools, err := normalizeDeniedTools(profile.DeniedTools)
+	if err != nil {
+		return AccessProfile{}, err
+	}
 	rootTools, err := normalizeRootTools(profile.RootTools)
 	if err != nil {
 		return AccessProfile{}, err
@@ -654,10 +667,16 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 		if readRoots == nil || len(*readRoots) != 0 || (writeRoots != nil && len(*writeRoots) != 0) || len(profile.TargetFolders) > accessProfileMaxListItems {
 			return AccessProfile{}, errors.New("per-machine folders require empty global roots and bounded, pinned targets")
 		}
+		// Folders limit exactly the machines they are named for. The other
+		// machines of the profile keep all their files and their commands
+		// (a rights tree, 2026-12-12); every folder list still needs the
+		// approved identity of an allowed machine target.
 		folders := make(map[string][]string, len(profile.TargetFolders))
-		for target, identity := range profile.TargetIdentities {
-			roots, ok := profile.TargetFolders[identity]
-			if !ok || !containsString(allowedTargets, target) || (!strings.HasPrefix(target, "shell:") && !strings.HasPrefix(target, "file:")) {
+		for identity, roots := range profile.TargetFolders {
+			pinned := slices.ContainsFunc(profile.AllowedTargets, func(target string) bool {
+				return profile.TargetIdentities[target] == identity && (strings.HasPrefix(target, "shell:") || strings.HasPrefix(target, "file:"))
+			})
+			if !pinned {
 				return AccessProfile{}, errors.New("per-machine folders need an approved identity for each target")
 			}
 			normalized, err := normalizeFilesystemRoots(&roots, "target_folders")
@@ -665,9 +684,6 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 				return AccessProfile{}, errors.New("choose canonical absolute folder paths for every selected machine")
 			}
 			folders[identity] = *normalized
-		}
-		if len(folders) != len(profile.TargetFolders) {
-			return AccessProfile{}, errors.New("per-machine folders contain an unbound identity")
 		}
 		profile.TargetFolders = folders
 	}
@@ -686,7 +702,26 @@ func normalizeAccessProfile(profile AccessProfile) (AccessProfile, error) {
 	profile.RootTools = rootTools
 	profile.ReadRoots = readRoots
 	profile.WriteRoots = writeRoots
+	profile.DeniedTools = deniedTools
 	return profile, nil
+}
+
+// normalizeDeniedTools accepts exact "target/tool" pairs, sorted and unique.
+func normalizeDeniedTools(entries []string) ([]string, error) {
+	if len(entries) > accessProfileMaxListItems {
+		return nil, errors.New("denied_tools has too many entries")
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		target, tool, found := strings.Cut(entry, "/")
+		if !found || target == "" || tool == "" || strings.Contains(tool, "/") || target == "*" || tool == "*" ||
+			strings.ContainsAny(entry, " \t\n") {
+			return nil, errors.New("denied_tools entries must be exact target/tool pairs")
+		}
+		out = append(out, target+"/"+tool)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 func normalizeFilesystemRoots(roots *[]string, field string) (*[]string, error) {
@@ -948,6 +983,9 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 				}
 				if len(current.TargetFolders) != 0 {
 					return &accessProfileHTTPError{http.StatusConflict, "per-machine OAuth folders cannot be replaced by a global profile edit"}
+				}
+				if len(current.DeniedTools) != 0 {
+					return &accessProfileHTTPError{http.StatusConflict, "per-machine OAuth rules cannot be replaced by a global profile edit"}
 				}
 				if current.InspectAllFiles && !owner {
 					return &accessProfileHTTPError{http.StatusForbidden, "owner authentication is required to change an inspect_all_files profile"}

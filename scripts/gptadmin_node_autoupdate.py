@@ -165,6 +165,30 @@ def validate_config(config):
     return names
 
 
+def public_release_disposition(version, baseline_version, baseline_sources, candidate_sha):
+    """Pure: why nothing is installed although the public release was read.
+    'ahead' — every active Node runs a newer build than the public release.
+    'local_build' — the Nodes run the same build version from another source:
+    a locally installed repair of the version that was published later.
+    The updater never downgrades and never replaces a source with an equal
+    build; these states are normal after a local repair and must not fail the
+    timer unit (2026-12-12: every run ended in a traceback)."""
+    if type(version) is not int or type(baseline_version) is not int:
+        return None
+    if version < baseline_version:
+        return 'ahead'
+    if version == baseline_version and set(baseline_sources) != {candidate_sha}:
+        return 'local_build'
+    return None
+
+
+def ahead_receipt(version, baseline_version, names, disposition='ahead'):
+    """Pure: the terminal receipt of a run that installed nothing."""
+    reason = 'node_ahead_of_public_release' if disposition == 'ahead' else 'node_on_local_build_of_release_version'
+    return {'updated':False,'complete':True,'reason':reason,
+            'public_build':version,'active_build':baseline_version,'instances':names}
+
+
 def validate_release_freshness(candidate_version, candidate_sha, minimum_version,
                                minimum_sources, deadline=None):
     if (type(candidate_version) is not int or candidate_version < minimum_version
@@ -762,7 +786,11 @@ def main():
         version = release.get('build_version')
         if version is None:
             version = int(release['tag_name'].split('-')[1][1:])
-        validate_release_freshness(version, source, baseline_version, baseline_sources)
+        disposition=public_release_disposition(version, baseline_version, baseline_sources, source)
+        if disposition:
+            receipt=ahead_receipt(version, baseline_version, names, disposition)
+            record(STATE/'last-update.json',receipt)
+            print(json.dumps(receipt));return
         current = manager.current_target(manager.DEFAULT_LAYOUT)
         previous = manager.manifest_summary(current) if current else None
         if (previous and previous.get('git_commit') == source

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -28,6 +27,9 @@ type oauthOnboardingGrant struct {
 	// connection: no profile, the owner role, every machine. It is exactly
 	// what a new registration has before any profile is bound.
 	FullOwner bool `json:"full_owner,omitempty"`
+	// Replace: the owner chose to change an existing profile instead of
+	// creating a new one; every connection with that profile gets the change.
+	Replace *oauthProfileReplacement `json:"replace,omitempty"`
 }
 
 func copyOAuthForm(form url.Values) url.Values {
@@ -129,26 +131,20 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 		loginQuery := url.Values{"next": {"/oauth/authorize?" + form.Encode()}}
 		return summary, `<p><a href="/admin/login?` + html.EscapeString(loginQuery.Encode()) + `">Войти, чтобы выбрать права</a></p>`
 	}
-	return summary, s.renderOAuthOnboardingControls(r, form, mode, snapshot.agents, snapshot.profiles)
-}
-
-func (s *Server) renderOAuthOnboardingControls(r *http.Request, form url.Values, mode string, agents map[string]Agent, profiles map[string]AccessProfile) string {
-	var machines, options strings.Builder
-	for _, target := range sortedOAuthKeys(agents) {
-		if identity := oauthMachineIdentity(target, agents); identity != "" {
-			fmt.Fprintf(&machines, `<div class="machine" data-folder-capable="%t"><label><input type="checkbox" name="machine" value="%s"> %s</label><div class="machine-folders" hidden><label>Абсолютные пути к папкам, по одному на строку<textarea name="folders_%s" rows="3" disabled></textarea></label></div></div>`,
-				intFromAny(agents[target].Meta["filesystem_acl_version"]) >= 1, identity, html.EscapeString(agents[target].Name), identity)
-		}
-	}
-	if machines.Len() == 0 {
-		machines.WriteString(`<p>Подтверждённых машин нет.</p>`)
-	}
-	for _, id := range sortedOAuthKeys(profiles) {
-		if p := profiles[id]; oauthDelegableProfile(p) {
-			fmt.Fprintf(&options, `<option value="%s:%d">%s</option>`, html.EscapeString(id), p.Version, html.EscapeString(p.Name))
-		}
-	}
-	return fmt.Sprintf(oauthOnboardingControls, s.oauthOnboardingToken(r, form), mode == accessModeFull, machines.String(), options.String())
+	// Without the write scope the screen offers reading only; the summary
+	// keeps the wording of the scopes the application asked for.
+	_ = mode
+	return summary, `<label class="fine"><input type="checkbox" name="customize_access" id="customize"> Ограничить права этого подключения</label><div id="rights-wrap" hidden>` +
+		s.renderOAuthRightsTree(r, form, scope, snapshot.agents, snapshot.profiles) + `</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+ const box = document.getElementById('customize'), wrap = document.getElementById('rights-wrap');
+ if (!box || !wrap) return;
+ const show = () => { wrap.hidden = !box.checked; };
+ box.addEventListener('change', show);
+ show();
+});
+</script>`
 }
 
 func sortedOAuthKeys[V any](values map[string]V) []string {
@@ -198,7 +194,13 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 	if !record.FirstGrant || !oauthProfileUntouched(record) || !slices.Contains(record.RedirectURIs, r.PostForm.Get("redirect_uri")) {
 		return false, nil, errors.New(denied)
 	}
-	grant, err := s.oauthOnboardingProfile(r, scope)
+	var grant *oauthOnboardingGrant
+	var err error
+	if r.PostForm.Has("rights_files") {
+		grant, err = s.oauthTreeGrant(r.PostForm, scope)
+	} else {
+		grant, err = s.oauthOnboardingProfile(r, scope)
+	}
 	return true, grant, err
 }
 
@@ -395,13 +397,7 @@ func (s *Server) completeOAuthOnboarding(code oauthCode) (result error) {
 				result = errors.New("connection approval recorded but completion history is unavailable; inspect before retry")
 			}
 		}()
-		if _, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
-			if _, exists := profiles[grant.Profile.ID]; exists {
-				return errors.New("connection profile already exists")
-			}
-			profiles[grant.Profile.ID] = grant.Profile
-			return nil
-		}); err != nil {
+		if err := storeOAuthGrantProfile(s, grant); err != nil {
 			return errors.New("connection profile could not be saved")
 		}
 	}
@@ -428,69 +424,3 @@ func (s *Server) completeOAuthOnboarding(code oauthCode) (result error) {
 	}
 	return nil
 }
-
-const oauthOnboardingControls = `<input type="hidden" name="onboarding_token" value="%s">
-<details><summary>Что может это подключение</summary>
-<label><input id="customize" type="checkbox" name="customize_access"> Использовать эти права для этого подключения</label>
-<fieldset id="connection-permissions" data-write-scope="%t" disabled>
-<label><input id="run-commands" type="checkbox" name="run_commands"> Запускать команды</label>
-<p>Команды выполняются от имени исполнителя и могут читать и изменять файлы. Для запуска команд выберите «Чтение и изменение» и «Все доступные файлы»; ограничить команды отдельными папками нельзя.</p>
-<p id="read-scope-note" hidden>Приложение запросило только чтение. Команды и изменение файлов недоступны; управлять другими подключениями можно только через API доступа GPTAdmin.</p>
-<fieldset><legend>Доступ к файлам</legend>
-<label>Действия с файлами <select id="file-access" name="file_access"><option value="none">Нет</option><option value="read">Чтение</option><option value="edit">Чтение и изменение</option></select></label>
-<label>Файлы <select id="file-scope" name="file_scope"><option value="folders">Выбранные папки на каждой машине</option><option value="all">Все доступные файлы</option></select></label>
-<fieldset><legend>На каких машинах</legend>
-<label><input id="selected-machines" type="radio" name="machine_scope" value="selected" checked> Выбранные машины</label>
-<div id="machine-picker">%s</div>
-<label><input id="fleet" type="radio" name="machine_scope" value="fleet" disabled> Весь флот, включая новые машины</label>
-<p>Весь флот доступен только с вариантом «Все доступные файлы».</p>
-<div id="future-machines-warning" hidden><label><input id="future-machines-ack" type="checkbox" name="future_machines_ack" disabled> Я понимаю, что подключение получит доступ ко всем доступным файлам и на новых машинах сразу после их одобрения, без дополнительного подтверждения.</label></div>
-</fieldset></fieldset>
-<label><input id="manage" type="checkbox" name="manage_connections"> Управлять другими подключениями и их правами</label>
-<p>Позволяет видеть и отзывать другие обычные подключения. С одобренным профилем — применять его и выдавать новые подключения только для чтения. Подключение не может менять свои права, действовать от имени привилегированных подключений, читать сохранённые учётные данные или менять настройки хаба.</p>
-<label>Профиль, который это подключение может применять или выдавать <select id="delegated-profile" name="delegated_profile"><option value="">Нет — только просмотр и отзыв</option>%s</select></label>
-</fieldset></details>
-<script>
-document.addEventListener('DOMContentLoaded', () => {
- const field = id => document.getElementById(id);
- const effect = field('access-effect'), original = effect.innerHTML;
- const customize = field('customize'), commands = field('run-commands'), files = field('file-access');
- const scope = field('file-scope'), fleet = field('fleet'), selected = field('selected-machines'), manage = field('manage');
- const acknowledgement = field('future-machines-ack');
- const writable = field('connection-permissions').dataset.writeScope === 'true';
- commands.disabled = !writable;
- files.querySelector('[value="edit"]').disabled = !writable;
- field('read-scope-note').hidden = writable;
- const update = () => {
-   field('connection-permissions').disabled = !customize.checked;
-   fleet.disabled = scope.value !== 'all' || files.value === 'none';
-   if (fleet.disabled && fleet.checked) selected.checked = true;
-   field('machine-picker').hidden = fleet.checked;
-   field('future-machines-warning').hidden = !fleet.checked;
-   acknowledgement.disabled = !fleet.checked;
-   acknowledgement.required = fleet.checked;
-   if (!fleet.checked) acknowledgement.checked = false;
-   for (const machine of field('machine-picker').querySelectorAll('.machine')) {
-     const pick = machine.querySelector('[name="machine"]');
-     const folders = machine.querySelector('.machine-folders');
-     const input = folders.querySelector('textarea');
-     pick.disabled = fleet.checked || files.value === 'none' || (scope.value === 'folders' && machine.dataset.folderCapable !== 'true');
-     if (pick.disabled) pick.checked = false;
-     folders.hidden = !pick.checked || scope.value !== 'folders';
-     input.disabled = folders.hidden;
-     input.required = !folders.hidden;
-   }
-   field('delegated-profile').disabled = !manage.checked;
-   const invalid = commands.checked && (files.value !== 'edit' || scope.value !== 'all');
-   commands.setCustomValidity(invalid ? 'Для запуска команд нужны «Чтение и изменение» и «Все доступные файлы».' : '');
-   if (!customize.checked) { effect.innerHTML = original; return; }
-   const fileEffect = {none: 'Без прямого доступа к файлам.', read: 'Может читать разрешённые файлы.', edit: 'Может читать и изменять разрешённые файлы.'};
-   const location = files.value === 'none' ? '' : fleet.checked ? ' На всех подтверждённых машинах, включая новые.' : ' Только на выбранных подтверждённых машинах.';
-   const folderEffect = files.value !== 'none' && scope.value === 'folders' ? ' Только в выбранных папках.' : '';
-   const management = manage.checked ? ' Может видеть и отзывать другие обычные подключения.' + (field('delegated-profile').value ? ' Может применять выбранный профиль и выдавать новые подключения только для чтения в рамках этой редакции.' : '') : ' Не может управлять доступом.';
-   effect.textContent = (commands.checked && !invalid ? 'Может запускать команды. ' : 'Не может запускать команды. ') + fileEffect[files.value] + location + folderEffect + management + ' Действуют правила сервера и машин.';
- };
- document.querySelector('form').addEventListener('change', update);
- update();
-});
-</script>`

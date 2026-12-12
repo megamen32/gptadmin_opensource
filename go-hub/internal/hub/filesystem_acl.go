@@ -52,6 +52,25 @@ func filesystemACLRootsDigest(profile AccessProfile) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// profileTargetFilesystemBound is pure: does the folder limit of the profile
+// apply to this target? Global roots limit every target. Folders of single
+// machines limit exactly the machines they are named for; the other machines
+// of a rights tree keep all their files and their commands. A target the
+// profile does not name stays bound, so an unknown machine never escapes.
+func profileTargetFilesystemBound(profile AccessProfile, target string) bool {
+	if !filesystemACLActive(profile) {
+		return false
+	}
+	if len(profile.TargetFolders) == 0 || (profile.ReadRoots != nil && len(*profile.ReadRoots) != 0) ||
+		(profile.WriteRoots != nil && len(*profile.WriteRoots) != 0) {
+		return true
+	}
+	if len(profile.TargetFolders[profile.TargetIdentities[target]]) != 0 {
+		return true
+	}
+	return !containsString(profile.AllowedTargets, target)
+}
+
 func profileWithTargetFolders(profile AccessProfile, identity string) (AccessProfile, error) {
 	if len(profile.TargetFolders) == 0 {
 		return profile, nil
@@ -172,7 +191,7 @@ func filesystemACLForRequest(r *http.Request, target, tool string, args map[stri
 	if err != nil {
 		return nil, err
 	}
-	if !filesystemACLActive(profile) {
+	if !profileTargetFilesystemBound(profile, target) {
 		return nil, nil
 	}
 	if tool == "mcp_call" {

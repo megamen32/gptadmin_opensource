@@ -142,10 +142,14 @@ func profileAllowsTool(r *http.Request, toolName string) bool {
 }
 
 func profileAllowsTargetTool(r *http.Request, target, toolName string) bool {
+	profile, bound := AccessProfileFromRequest(r)
+	// A per-machine denial of a rights tree wins over every allowance.
+	if bound && containsString(profile.DeniedTools, target+"/"+toolName) {
+		return false
+	}
 	if profileAllowsTool(r, toolName) {
 		return true
 	}
-	profile, bound := AccessProfileFromRequest(r)
 	return bound && target != "" && toolName != "" && !strings.Contains(target, "/") && !strings.Contains(toolName, "/") && (containsString(profile.AllowedTools, target+"/"+toolName) || containsString(profile.AllowedTools, target+"/*"))
 }
 
@@ -361,7 +365,7 @@ func authorizeToolAction(r *http.Request, target, tool string, args map[string]a
 // file tools and host resource summary are safe on a filesystem-bound profile.
 func authorizeFilesystemProfileAction(r *http.Request, target, tool string, args map[string]any) error {
 	profile, bound := AccessProfileFromRequest(r)
-	if !bound || !filesystemACLActive(profile) {
+	if !bound || !profileTargetFilesystemBound(profile, target) {
 		return nil
 	}
 	if filesystemScopedGrepMeshTarget(target) {
