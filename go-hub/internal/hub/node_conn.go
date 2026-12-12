@@ -439,15 +439,9 @@ func (s *Server) nodeConnDialLoop() {
 		// The heartbeat/snapshot client already pins the writer's physical
 		// address for split-horizon DNS; the persistent connection must use
 		// the same override or it would loop back to this node's own proxy.
-		ws, _, err := websocket.Dial(ctx, dialURL, &websocket.DialOptions{
-			HTTPHeader: http.Header{"Authorization": {"Bearer " + key}, managedNodeProtocolHeader: {managedNodeProtocol}},
-			HTTPClient: client,
-		})
+		ws, err := dialNodeConn(ctx, writer, key, client)
 		if err != nil {
 			cancel()
-			if s.quorumPrivateTLS != nil {
-				client.CloseIdleConnections()
-			}
 			s.memberQuorumHubs.Failed(writer)
 			log.Printf("node connection dial failed writer=%s err=%v", writer, err)
 			backoff *= 2
@@ -469,6 +463,22 @@ func (s *Server) nodeConnDialLoop() {
 		}
 		log.Printf("node connection closed writer=%s", writer)
 	}
+}
+
+// dialNodeConn performs one authenticated upgrade attempt; the caller owns backoff.
+func dialNodeConn(ctx context.Context, writer, key string, client *http.Client) (*websocket.Conn, error) {
+	ws, _, err := websocket.Dial(ctx, nodeConnDialURL(writer), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + key}, managedNodeProtocolHeader: {managedNodeProtocol}},
+		HTTPClient: client,
+	})
+	if err != nil {
+		// A failed upgrade can leave a keep-alive connection on a demoted
+		// backend behind TCP ingress. Refresh only idle connections so the
+		// next scheduled attempt resolves the route again; never replay a
+		// command or interrupt a request still using this transport.
+		client.CloseIdleConnections()
+	}
+	return ws, err
 }
 
 func nodeConnDialURL(writer string) string {

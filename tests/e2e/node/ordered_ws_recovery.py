@@ -79,6 +79,12 @@ class UpgradeLink(socketserver.ThreadingTCPServer):
         with self.lock:
             self.blocked = False
 
+    def route(self, upstream):
+        # TCP ingress chooses once per connection; existing pairs retain their
+        # original backend after the coordinator becomes reachable again.
+        with self.lock:
+            self.upstream = upstream
+
     def close(self):
         self.shutdown()
         self.server_close()
@@ -91,8 +97,9 @@ class UpgradeHandler(socketserver.BaseRequestHandler):
         with link.lock:
             if link.blocked:
                 return
+            endpoint = link.upstream
         try:
-            with socket.create_connection(link.upstream, timeout=3) as upstream:
+            with socket.create_connection(endpoint, timeout=3) as upstream:
                 pair = (self.request, upstream)
                 with link.lock:
                     if link.blocked:
@@ -281,3 +288,34 @@ class Recovery:
         self.shell(phase + "-after")
         self.child(phase + "-after", wait=True)
 
+
+    def sticky_ingress_cycle(self, ingress_link):
+        phase = "sticky-reader-route"
+        wait_event(phase + " initial websocket", self.connected, 45)
+        accepted = self.start(phase + "-inflight", gated=True)
+        _, _, marker, release, finished = accepted
+        access = self.root / "access.log"
+        def refused():
+            return sum("192.0.2.3:4301 503 /admin/api/nodes/connect 503 " in line
+                       for line in access.read_text().splitlines())
+        before = refused()
+        try:
+            wait_event("sticky route command actually running", marker.exists, 30)
+            ingress_link.route(("127.0.0.1", 4445))
+            self.link.cut()
+            self.link.restore()
+            wait_event("demoted reader rejected the real member upgrade", lambda: refused() > before, 45)
+            release.touch()
+            wait_event("accepted command finished on its original executor", finished.exists, 30)
+        finally:
+            release.touch()
+            self.link.restore()
+            ingress_link.route(("127.0.0.1", 4443))
+        # The old TLS connection is deliberately retained at the ingress. A
+        # caller which merely retries on it keeps receiving 503 indefinitely.
+        wait_event("new TCP connection recovered the writer route", self.connected, 75)
+        assert self.reader_process().poll() is None and self.writer_process().poll() is None
+        self.receipt(accepted, phase + "-retained")
+        self.shell(phase + "-after")
+        self.child(phase + "-after", wait=True)
+        print("WS sticky ingress: real TLS route recovered without Node restart or command replay", flush=True)

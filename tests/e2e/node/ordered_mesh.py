@@ -181,6 +181,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         link = UpgradeLink(("127.0.0.1", 4446), ("192.0.2.2", 4300))
         stack.callback(link.close)
         ws_location = "location = /admin/api/nodes/connect { proxy_pass http://127.0.0.1:4446; }"
+    member_ingress_listen = "" if ws_recovery else "listen 192.0.2.1:4443 ssl;"
     config = root/"nginx.conf"
     config.write_text(f'''pid {root}/nginx.pid;
 events {{ worker_connections 64; }}
@@ -193,7 +194,7 @@ http {{
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
   upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
-  server {{ listen 127.0.0.1:4443 ssl; listen 192.0.2.1:4443 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+  server {{ listen 127.0.0.1:4443 ssl; {member_ingress_listen} ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     {ws_location}
     location / {{ proxy_pass http://nodes; }}
   }}
@@ -207,6 +208,11 @@ http {{
 }}''')
     nginx=sp.Popen(["nginx","-c",str(config),"-g","daemon off;"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     stack.callback(stop,nginx)
+    if ws_recovery:
+        # Route the member's real TLS connections at TCP level, like the live
+        # failover ingress. The public test client keeps its ordinary route.
+        ingress_link = UpgradeLink(("192.0.2.1", 4443), ("127.0.0.1", 4443))
+        stack.callback(ingress_link.close)
     def auth_state(i):
         return json.loads((root/nodes[i]["name"]/"auth-continuity"/"state.json").read_text())
     if member_recovery:
@@ -345,6 +351,24 @@ http {{
                 return False
             rows = [row for row in inventory["servers"] if row["server_id"] == "shell:b"]
             return len(rows) == 1 and rows[0]["status"] == "online" and rows[0]["meta"].get("approved") is True
+        # Generic Node enrollment intentionally does not approve the shell
+        # identity. A fast initial poll can otherwise make this fixture depend
+        # on startup ordering. Exercise the normal owner approval explicitly.
+        expected_id = json.loads((root/"b"/"shellmcp_identity.json").read_text())["server_id"]
+        observed = []
+        def observed_executor():
+            status, inventory = http_json("GET", "https://localhost:4444/servers", token=token, timeout=5)
+            if status != 200:
+                return False
+            rows = [row for row in inventory["servers"] if row["server_id"] == "shell:b"]
+            if not rows or not rows[0].get("meta", {}).get("server_id"):
+                return False
+            assert len(rows) == 1 and rows[0]["meta"]["server_id"] == expected_id
+            observed[:] = rows
+            return True
+        wait("writer observed the fixture's exact executor identity", observed_executor)
+        if observed[0]["status"] == "awaiting_approval":
+            ingress({"server_id": "shell:b"}, tool="approve_pending_server")
         try:
             wait("enrolled reader physical executor ready", local_executor_ready)
         except AssertionError:
@@ -364,6 +388,9 @@ http {{
                       for line in log.read_text().splitlines() if "queue poll failed:" in line][-8:], flush=True)
             raise
         recovery.bind_child()
+        generation_before = auth_state(0)["generation"]
+        wait("reader settled after fixture owner setup",
+             lambda: auth_state(1)["generation"] == generation_before and reader_ready())
         from ordered_ws_recovery import wait_event
         wait_event("initial authenticated writer WebSocket", recovery.connected, 75)
         # The old release may have the child delivery defect. Start one real
@@ -390,6 +417,7 @@ http {{
                 wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
             recovery.cycle(phase)
             recovery.receipt(retained, phase + "-old-task")
+        recovery.sticky_ingress_cycle(ingress_link)
     for p in processes[0]: stop(p)
     wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
     assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
