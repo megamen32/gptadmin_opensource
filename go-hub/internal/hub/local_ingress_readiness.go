@@ -11,6 +11,17 @@ const localIngressReadinessPath = "/_gptadmin/ingress-readyz"
 // remain the responsibility of their respective handlers.
 func (s *Server) withLocalIngressReadiness(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if expected := r.Header.Get("X-GPTAdmin-Expected-Writer"); expected != "" {
+			r.Header.Del("X-GPTAdmin-Expected-Writer")
+			if expected == "independent" && s.independentRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if s.ordered == nil || s.ordered.id != expected || !s.orderedAdmission().Writable {
+				writeJSON(w, 503, map[string]any{"detail": "ordered writer changed", "executed": false})
+				return
+			}
+		}
 		if r.URL.Path != localIngressReadinessPath {
 			next.ServeHTTP(w, r)
 			return
@@ -29,6 +40,10 @@ func (s *Server) withLocalIngressReadiness(next http.Handler) http.Handler {
 			return
 		}
 
+		if r.URL.Query().Get("role") == "coordinator" {
+			s.orderedIngress(w, r)
+			return
+		}
 		s.mu.Lock()
 		ready := !s.taskRuntimeClosed && (!s.authContinuityEnabled() ||
 			s.authInitialized && !s.authState.Pending && s.authState.Generation != 0)

@@ -87,14 +87,20 @@ def run(node, shell, scratch):
         saved = hub.api(profile_path, profile, method="PUT", headers={"If-Match": "*"})
         assert saved["inspect_all_files"] and "read_roots" not in saved and "write_roots" not in saved
         binding = "/admin/api/client-bindings/" + client
-        assert hub.request(binding, {"profile_id": saved["id"]}, token=full, method="PUT")[0] == 403
+        def assignment(client_id):
+            row, = [c for c in hub.api("/admin/api/clients")["clients"] if c["id"] == client_id]
+            return {"profile_id": saved["id"], "profile_version": saved["version"],
+                    "binding_revision": row["binding_revision"], "confirm": True}
+
+        change = assignment(client)
+        assert hub.request(binding, change, token=full, method="PUT")[0] == 403
 
         marker, redacted = "typed inspection fixture", "fixture-sensitive-value"
         outside = root / "outside-inspect-root.txt"
         outside.write_text(marker + "\nAPI_KEY=" + redacted + "\n")
         args = {"action": "read_file", "path": str(outside)}
         assert call(hub, full, "file:" + hub.name, "system_inspect", args)["status"] == "failed"
-        hub.api(binding, {"profile_id": saved["id"]}, method="PUT")
+        hub.api(binding, change, method="PUT")
 
         def proof(executor):
             file_target = "file:" + executor.name
@@ -139,7 +145,7 @@ def run(node, shell, scratch):
         status, managed = hub.request("/admin/api/mcp/issue-token", {"client_id": "inspect-managed", "access_mode": "full"})
         assert status == 200
         managed_binding = "/admin/api/client-bindings/" + managed["token_id"]
-        hub.api(managed_binding, {"profile_id": saved["id"]}, method="PUT")
+        hub.api(managed_binding, assignment(managed["token_id"]), method="PUT")
         assert marker in result_text(call(hub, managed["access_token"], "file:" + future.name, "system_inspect", args))
 
         hub.api(profile_path, dict(profile, inspect_all_files=False), method="PUT", headers={"If-Match": '"1"'})

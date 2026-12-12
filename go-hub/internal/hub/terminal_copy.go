@@ -68,7 +68,7 @@ func readbackShell(j *shellJob) *shellJob {
 	// work, environment, credentials, or unredacted output.
 	out := &shellJob{ID: j.ID, Server: j.Server, ToolName: j.ToolName, CreatedAt: j.CreatedAt,
 		StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, TraceID: j.TraceID, TraceParent: j.TraceParent,
-		Caller: j.Caller, ReceiptTarget: j.ReceiptTarget, ParentTaskID: j.ParentTaskID,
+		Caller: j.Caller, MachineID: j.MachineID, ReceiptTarget: j.ReceiptTarget, ParentTaskID: j.ParentTaskID,
 		Result: redactSecretValues(j.Result, j.SecretValues), Error: redactSecretValues(j.Error, j.SecretValues)}
 	if j.FilesystemACL != nil {
 		out.FilesystemACL = &filesystemACLPolicy{ProfileVersion: j.FilesystemACL.ProfileVersion}

@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import MachinesScreen from "./MachinesScreen";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); window.history.replaceState(null, "", "#agents"); vi.restoreAllMocks(); });
 
 const hosts = [
   { server_id: "shell:alpha", name: "Альфа", status: "online" },
@@ -22,6 +22,8 @@ function mockBackend(override?: Override) {
     const path = String(input);
     const custom = override?.(path, init);
     if (custom !== undefined) return custom;
+    // Explicit old-server compatibility: only endpoint absence permits fallback.
+    if (path === "/admin/api/machines") return response({ detail: "not found" }, 404);
     if (path.startsWith("/admin/api/overview")) return response({ servers: hosts, jobs: { recent: [] } });
     if (path === "/admin/api/access-profiles?tool_tree=1") return response(toolCatalog);
     if (path === "/admin/api/mcp/manage") {

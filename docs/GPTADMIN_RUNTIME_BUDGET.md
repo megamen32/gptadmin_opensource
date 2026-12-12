@@ -2,14 +2,28 @@
 
 ## Linux Node contract (December 2026)
 
-Use cgroup v2 with `Delegate=memory` and `GPTADMIN_NODE_BUDGET=1`.
+Use cgroup v2 with `Delegate=cpu memory` and `GPTADMIN_NODE_BUDGET=1`.
+The managed service and its slices must have unlimited CPU bandwidth. Each
+leaf gets `cpu.max=100000 100000`; Hub and meshd share `hub`, with weight
+1000. `work` is independently capped at one core. Plan for two cores total.
+The service memory and task limits still apply to both leaves together.
 Check the running PID's `hub` leaf, not the aggregate systemd unit:
 `memory.max=1073741824`, `memory.swap.max=0`. Go targets at most 640 MiB.
 External commands and supervised workloads run in the sibling `work` group.
 The kernel can kill an over-budget Hub; the ceiling is not an availability guarantee.
 Keep the systemd listener open across upgrades and rollbacks. The backlog queues
 new connections during the single-writer switch; it cannot replay established streams.
-Run `tests/e2e/node/update_continuity.py` as root with the clean Linux amd64 archive.
+First install the matching controller (refresh timer permissions for enrolled
+instances). Drain existing jobs before the socket handoff. The controller
+applies a per-instance override before stopping the writer; rollback to a
+legacy package removes it to restore the original unit settings. Do not
+replace a shared legacy template while old instances still use it. Check
+for stricter parent slices or later quota overrides before rollout; a shared
+quota prevents startup. Never migrate running jobs by moving PIDs.
+Run `tests/e2e/node/update_continuity.py NEW.tar.gz [OLD.tar.gz]` as root in
+an isolated systemd namespace with sudo. The optional second archive tests
+legacy upgrade and rollback. Expect fresh mesh status, no service throttling,
+and repeated work throttling under the sustained sudo load.
 The figures below are historical, not current configuration instructions.
 
 ## HTTP migration continuation, 2026-10-12

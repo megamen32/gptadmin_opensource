@@ -19,7 +19,7 @@ func (s *Server) bindingOwnerLocked(r *http.Request, control bool) bindingOwner 
 	owner := bindingOwner{expires: int64FromAnyValue(claims["exp"])}
 	if record, ok := s.managedMCP[firstString(claims, "jti")]; ok {
 		owner.kind, owner.id, owner.revision = "managed", record.ID, record.BindingRevision
-	} else if id := firstString(claims, "client_id"); id != "" {
+	} else if id := oauthConnectionID(claims); id != "" {
 		owner.kind, owner.id, owner.revision = "oauth", id, s.oauthClients[id].BindingRevision
 	}
 	return owner

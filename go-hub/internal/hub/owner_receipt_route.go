@@ -48,6 +48,9 @@ func resultQueue(path string) (name string, member bool) {
 		member = true
 	}
 	name, ok = strings.CutSuffix(rest, "/result")
+	if !ok {
+		name, ok = strings.CutSuffix(rest, "/progress")
+	}
 	if !ok || name == "" || name != canonicalShellQueueName(name) || strings.ContainsAny(name, "/\\") {
 		return "", false
 	}
@@ -188,8 +191,9 @@ func (s *Server) forwardOwnerReceipt(w http.ResponseWriter, r *http.Request, own
 	var payload []byte
 	var original io.Reader = r.Body
 	name, member := resultQueue(r.URL.Path)
-	indirect := attested == "" && s.receiptCopyGeneration() != "" && name != "" && receiptCredentials(r).Get("Authorization") != "" && s.memberCopyViaLeader(r, id, name, member, nil)
-	if s.receiptCopyGeneration() != "" && (attested != "" || indirect) {
+	copyResult := strings.HasSuffix(r.URL.Path, "/result") && s.receiptCopyGeneration() != ""
+	indirect := copyResult && attested == "" && name != "" && receiptCredentials(r).Get("Authorization") != "" && s.memberCopyViaLeader(r, id, name, member, nil)
+	if copyResult && (attested != "" || indirect) {
 		payload, err = io.ReadAll(r.Body)
 		if err != nil {
 			writeReceiptDenial(w, http.StatusBadRequest)

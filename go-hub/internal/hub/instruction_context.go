@@ -116,7 +116,7 @@ func (s *Server) instructionDocument(r *http.Request) (InstructionSet, string, e
 	} else {
 		set = s.instructionSetForRequest(r)
 	}
-	effective, err := composeSharedWorkflow(set, sharedWorkflowInstructions)
+	effective, err := composeSharedWorkflow(set, s.workflowInstructions())
 	return effective, profile.ID, err
 }
 
@@ -380,7 +380,7 @@ func (s *Server) instructionFailure(r *http.Request) map[string]any {
 			fail["instructions"] = set.Content
 			fail["instructions_status"] = "delivered"
 			fail["instruction_version"] = set.Version
-			fail["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
+			fail["shared_workflow_version"] = instructionSetVersion(s.workflowInstructions())
 			s.rememberInstructionReceipt(r, set)
 			if profile != "" {
 				fail["profile"] = profile
@@ -506,7 +506,7 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 		out["instructions"] = set.Content
 		out["instructions_status"] = "delivered"
 		out["instruction_version"] = set.Version
-		out["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
+		out["shared_workflow_version"] = instructionSetVersion(s.workflowInstructions())
 		s.rememberInstructionReceipt(r, set)
 		if profile != "" {
 			out["profile"] = profile
@@ -527,7 +527,7 @@ func (s *Server) presentInstructionContext(r *http.Request, name string, args ma
 		if fullDetailRequested(args["detail"]) && name != "search" || s.claimInstructionRepeat(r) {
 			out["instructions"] = set.Content
 			out["instructions_status"] = "delivered"
-			out["shared_workflow_version"] = instructionSetVersion(sharedWorkflowInstructions)
+			out["shared_workflow_version"] = instructionSetVersion(s.workflowInstructions())
 		} else {
 			// Same text went out minutes ago on this connection: send the
 			// version only. Reread on demand, never on every search.

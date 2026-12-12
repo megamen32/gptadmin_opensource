@@ -39,6 +39,7 @@ func TestOAuthRightsTreeConnectionUsesTheFacade(t *testing.T) {
 		t.Fatalf("password screen: HTTP %d", step.Code)
 	}
 	// connect consents with the tree edits and returns the access token.
+	var connection string
 	connect := func(edits map[string]string) string {
 		t.Helper()
 		answer := b.submit(b.get(authorize).Body.String(), edits)
@@ -52,7 +53,12 @@ func TestOAuthRightsTreeConnectionUsesTheFacade(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("token exchange: HTTP %d %s", answer.Code, firstLines(answer.Body.String(), 300))
 		}
-		return firstString(decodeJSONObject(t, answer.Body.String()), "access_token")
+		token := firstString(decodeJSONObject(t, answer.Body.String()), "access_token")
+		if connection == "" {
+			connection = firstString(decodeJWTClaimsUnverified(token), "oauth_binding_id")
+			authorize += "&connection_id=" + connection
+		}
+		return token
 	}
 	// facade runs code through the "exec" tool the way a client does and
 	// reports whether the Hub refused it: the facade itself (a reading-only
@@ -114,7 +120,7 @@ func TestOAuthRightsTreeConnectionUsesTheFacade(t *testing.T) {
 	if outcome, refused := facade(reading, command); !refused {
 		t.Fatalf("a reading-only tree granted the exec facade: %v", outcome)
 	}
-	profile, bound := s.boundOAuthProfile(firstString(registered, "client_id"))
+	profile, bound := s.boundOAuthProfile(connection)
 	if !bound {
 		t.Fatal("the reading-only connection lost its profile")
 	}

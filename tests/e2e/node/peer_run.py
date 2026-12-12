@@ -194,6 +194,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             if protocol == 'mcp':
                 source_id = ''
                 if name == 'nodeB':
+                    # An observed remote coordinator keeps this ordered node a reader.
                     identity_file = nodes['nodeA']['directory'] / 'shellmcp_identity.json'
                     deadline = time.monotonic() + 15
                     while not identity_file.exists() and time.monotonic() < deadline:
@@ -205,7 +206,14 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 env.update(SSL_CERT_FILE=str(certificate), GPTADMIN_AUTH_MODE='writer' if name == 'nodeA' else 'reader',
                            GPTADMIN_AUTH_SOURCE_ID=source_id, OAUTH_CLIENT_SECRET=signer,
                            PUBLIC_ORIGIN='https://peer-auth.example', MCP_RESOURCE='https://peer-auth.example/mcp')
+                if name == 'nodeB':
+                    status = directory / 'ordered-status.json'
+                    status.write_text(json.dumps({'roles': {'coordinator': {'owner': source_id}}}))
+                    ordered = directory / 'ordered.json'
+                    ordered.write_text(json.dumps({'node_id': 'nodeB-peer-fixture', 'status_file': str(status)}))
+                    env['GPTADMIN_ORDERED_CONFIG_FILE'] = str(ordered)
             if file_share:
+                # Root-boundary checks need an explicitly scoped client, not owner access.
                 env['HUB_PUBLIC_URL'] = ingress_origin
             node['log'] = (directory / 'runtime.log').open('w')
             node['reservation'].close()
@@ -222,11 +230,24 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                         time.sleep(.05)
                 else:
                     raise AssertionError('node health unavailable before auth sync')
+            if file_share:
+                profile = {'name': 'Peer file scope', 'access_mode': 'full', 'approval_mode': 'bounded_autonomous',
+                           'allowed_targets': ['*'], 'allowed_tools': ['*'],
+                           'read_roots': [str(nodes['nodeB']['directory'])], 'write_roots': [str(nodes['nodeB']['directory'])]}
+                headers = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'If-Match': '*'}
+                req = urllib.request.Request(nodes['nodeA']['origin'] + '/admin/api/access-profiles/peer-file-scope',
+                                             data=json.dumps(profile).encode(), headers=headers, method='PUT')
+                with urllib.request.urlopen(req) as response:
+                    assert response.status == 200
             managed = request('nodeA', '/admin/api/mcp/issue-token',
-                {'client_id': 'peer-receipt-canary', 'role': 'client', 'access_mode': 'full', 'ttl_days': 7})
+                {'client_id': 'peer-receipt-canary', 'role': 'client', 'access_mode': 'full', 'ttl_days': 7,
+                 **({'profile_id': 'peer-file-scope'} if file_share else {})})
             assert managed['role'] == 'client'
             snapshot = request('nodeA', '/admin/api/auth-snapshot/export', {})
-            ack = request('nodeB', '/admin/api/auth-snapshot/apply', snapshot)
+            try:
+                ack = request('nodeB', '/admin/api/auth-snapshot/apply', snapshot)
+            except urllib.error.HTTPError as error:
+                raise AssertionError(f'auth snapshot apply: HTTP {error.code}: {error.read().decode()}') from error
             assert ack['generation'] == snapshot['generation']
         stream_versions = {}
         for name, node in nodes.items():
@@ -377,6 +398,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             received = subprocess.run(curl + ['--fail', single['url']], capture_output=True, timeout=30, check=True)
             assert received.stdout == small.read_bytes()
             check_missing(single['url'])
+            print('Remote upload/download, outside-root denial, expiry and single-use verified', flush=True)
             if share_copy:
                 assert stream_versions == {'nodeA': 1, 'nodeB': 1}, stream_versions
                 copied = nodes['nodeA']['directory'] / 'copied.bin'

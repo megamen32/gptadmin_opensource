@@ -217,7 +217,8 @@ func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) [
 	if s.requestHasAdminRole(r) && authorizeFacadeCall(r, exposeToolName, nil) == nil {
 		facade = append(facade, nativeWriteTool(exposeToolDefinition()))
 	}
-	return append(facade, mounts.Tools...)
+	generic, _ := s.genericRootToolsForRequest(r, mounts)
+	return append(append(facade, mounts.Tools...), generic.Tools...)
 }
 
 func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[string]any {
@@ -226,14 +227,21 @@ func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[stri
 	return listed
 }
 
-// rootAppToolTarget resolves a root tools/call name to its mounted child.
-func (s *Server) rootAppToolTarget(r *http.Request, name string) (Agent, bool) {
+func (s *Server) rootToolTarget(r *http.Request, name string) (Agent, string, bool) {
 	if name == "" || rootReservedNames(r)[name] {
-		return Agent{}, false
+		return Agent{}, "", false
 	}
 	plan, agents := s.appMountsForRequest(r, true)
-	child, ok := agents[plan.ToolChild[name]]
-	return child, ok
+	if child, ok := agents[plan.ToolChild[name]]; ok {
+		return child, name, true
+	}
+	if !strings.HasPrefix(name, "root_") {
+		return Agent{}, "", false
+	}
+	generic, agents := s.genericRootToolsForRequest(r, plan)
+	selected := generic.ToolTargets[name]
+	agent, ok := agents[selected.Target]
+	return agent, selected.Tool, ok
 }
 
 // rootAppResourceTarget resolves a root resources/read URI to its mounted child.

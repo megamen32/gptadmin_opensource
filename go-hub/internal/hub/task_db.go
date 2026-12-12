@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -209,12 +210,22 @@ func openTaskReadDatabase(path string) (*sql.DB, error) {
 }
 
 func (s *Server) withTaskReadDatabase(fn func(*sql.Tx) error) error {
+	return s.withTaskReadDatabaseContext(context.Background(), fn)
+}
+
+func (s *Server) withTaskReadDatabaseContext(ctx context.Context, fn func(*sql.Tx) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	path := s.taskDatabasePath()
 	if path == "" {
 		return nil
 	}
 	s.taskQuorumDBMu.RLock()
 	defer s.taskQuorumDBMu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return errTaskSchemaNeedsInit
 	} else if err != nil {
@@ -225,20 +236,20 @@ func (s *Server) withTaskReadDatabase(fn func(*sql.Tx) error) error {
 		return err
 	}
 	defer db.Close()
-	tx, err := db.Begin()
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var exists int
-	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name='task_store_meta'`).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='task_store_meta'`).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
 		return errTaskSchemaNeedsInit
 	}
 	var version int
-	err = tx.QueryRow(`SELECT version FROM task_store_meta WHERE id=1`).Scan(&version)
+	err = tx.QueryRowContext(ctx, `SELECT version FROM task_store_meta WHERE id=1`).Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && version == 1) {
 		return errTaskSchemaNeedsInit
 	}
@@ -250,19 +261,19 @@ func (s *Server) withTaskReadDatabase(fn func(*sql.Tx) error) error {
 	}
 	// Upgrade derived inventory indexes atomically through the existing writer
 	// before publishing a ready reader; old binaries remain rollback-compatible.
-	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('task_records_inventory','task_records_status','task_records_server_page')`).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('task_records_inventory','task_records_status','task_records_server_page')`).Scan(&exists); err != nil {
 		return err
 	}
 	if exists != 3 {
 		return errTaskSchemaNeedsInit
 	}
-	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE (type='table' AND name='task_status_counts') OR (type='trigger' AND name IN ('task_counts_insert','task_counts_delete','task_counts_update_remove','task_counts_update_add'))`).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE (type='table' AND name='task_status_counts') OR (type='trigger' AND name IN ('task_counts_insert','task_counts_delete','task_counts_update_remove','task_counts_update_add'))`).Scan(&exists); err != nil {
 		return err
 	}
 	if exists != 5 {
 		return errTaskSchemaNeedsInit
 	}
-	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('task_status_counts') WHERE name='server'`).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('task_status_counts') WHERE name='server'`).Scan(&exists); err != nil {
 		return err
 	}
 	if exists != 1 {

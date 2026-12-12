@@ -148,6 +148,7 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 	oversized := false
 	inspected := 0
 	var blocked []string
+	needsRedaction := false
 	for _, id := range queue {
 		job := s.shellJobs[id]
 		if job == nil || job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
@@ -174,7 +175,8 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			continue
 		}
 		encoded, err := s.encodeShellQueueJobLocked(job, r)
-		if errors.Is(err, errReceiptRedactionCapability) {
+		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) {
+			needsRedaction = needsRedaction || errors.Is(err, errReceiptRedactionCapability)
 			blocked = append(blocked, id)
 			continue
 		}
@@ -196,7 +198,11 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 		// A bounded scan must still allow an ordinary task beyond this window
 		// to run while the executor is waiting for its compatible update.
 		s.shellQueues[name] = append(slices.DeleteFunc(s.shellQueues[name], func(id string) bool { return slices.Contains(blocked, id) }), blocked...)
-		writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked(), "required_receipt_redaction": 1})
+		body := map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()}
+		if needsRedaction {
+			body["required_receipt_redaction"] = 1
+		}
+		writeJSON(w, http.StatusOK, body)
 		return true
 	}
 	if oversized {
@@ -206,6 +212,10 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 }
 
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
+	if !fileTransferMachineMatches(job.ToolName, job.MachineID, s.taskMachineIdentityLocked("shell:"+job.Server)) {
+		return nil, errShellQueueMachineChanged
+	}
+
 	policy := s.queueReceiptRedaction(job, r)
 	if len(job.SecretValues) > 0 && s.receiptCopyGeneration() != "" && policy == nil {
 		return nil, errReceiptRedactionCapability

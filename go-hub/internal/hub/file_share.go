@@ -242,8 +242,13 @@ func (s *Server) fileShareForTool(r *http.Request, args map[string]any, tool str
 }
 
 func (s *Server) forwardFilePeerCall(r *http.Request, target, tool string, args map[string]any) (map[string]any, int) {
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
+	params := map[string]any{"name": tool, "arguments": args}
+	if isMCP20260728Request(r, nil) {
+		params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": mcpProtocolVersion, "io.modelcontextprotocol/clientInfo": map[string]any{"name": "gptadmin-hub", "version": BuildVersion}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
 	request := r.Clone(r.Context())
+	request.Header = r.Header.Clone()
 	request.Header.Set("Mcp-Method", "tools/call")
 	request.Header.Set("Mcp-Name", tool)
 	peer := httptest.NewRecorder()

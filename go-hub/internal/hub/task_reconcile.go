@@ -46,6 +46,7 @@ func (s *Server) refreshTaskRecordsLocked(ids ...string) error {
 					j.Revision = p.Revision
 					j.OwnerID = p.OwnerID
 					j.Caller = p.Caller
+					j.MachineID = p.MachineID
 					j.Server = p.Server
 					j.ReceiptTarget = p.ReceiptTarget
 					j.LocalExecutor = p.LocalExecutor
@@ -85,7 +86,7 @@ func (s *Server) refreshTaskRecordsLocked(ids ...string) error {
 						params = j.Params
 					}
 					pending := p.Status == "queued" && p.StartedAt == 0 && p.DoneAt == 0 && len(p.SealedPending) > 0 && !ownedHere
-					*j = relayJob{pendingSealed: append([]byte(nil), p.SealedPending...), pendingUnmaterialized: pending, CachedAt: nowFloat(), ID: p.ID, RequestKey: p.RequestKey, Revision: p.Revision, OwnerID: p.OwnerID, Caller: p.Caller, AgentID: p.AgentID, TraceID: p.TraceID, TraceParent: p.TraceParent, Method: p.Method, Params: params, CreatedAt: p.CreatedAt, StartedAt: p.StartedAt, DoneAt: p.DoneAt, Status: p.Status, Result: p.Result, Error: p.Error, ParentTaskID: p.ParentTaskID}
+					*j = relayJob{pendingSealed: append([]byte(nil), p.SealedPending...), pendingUnmaterialized: pending, CachedAt: nowFloat(), ID: p.ID, RequestKey: p.RequestKey, Revision: p.Revision, OwnerID: p.OwnerID, Caller: p.Caller, MachineID: p.MachineID, AgentID: p.AgentID, TraceID: p.TraceID, TraceParent: p.TraceParent, Method: p.Method, Params: params, CreatedAt: p.CreatedAt, StartedAt: p.StartedAt, DoneAt: p.DoneAt, Status: p.Status, Result: p.Result, Error: p.Error, ParentTaskID: p.ParentTaskID}
 				}
 				if j.Method == "task/group" {
 					pending = append(pending, taskGroupChildIDs(j)...)

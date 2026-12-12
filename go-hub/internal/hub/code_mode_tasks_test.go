@@ -120,6 +120,8 @@ func TestCodeModeTasksReadOnlyAndInvalidStartHaveNoEffects(t *testing.T) {
 
 func TestCodeModeTasksIdempotencyIsPreserved(t *testing.T) {
 	s, r := taskBridgeFixture(t)
+	claims := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+	claims["connection_id"] = "fixture-grant"
 	script := "return await mcp.tasks.start('shell:fixture','shell_exec',{cmd:'printf once'},{idempotency_key:'code-mode-native-task-once'});"
 	one, st1 := codeModeRun(t, s, r, map[string]any{"code": script})
 	two, st2 := codeModeRun(t, s, r, map[string]any{"code": script})

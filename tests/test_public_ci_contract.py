@@ -58,6 +58,20 @@ def test_public_product_gate_requires_all_actual_product_jobs():
             assert not admitted({**results, job: {'result': status}})
 
 
+def test_oauth_browser_contract_blocks_node_publication():
+    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+    assert 'node-artifact' in jobs['ci-gate']['needs']
+    steps = jobs['node-artifact']['steps']
+    upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
+    for script, required in [('ordered_mesh.py', '--client-access'),
+                             ('oauth_onboarding_run.py', 'run_consent\n'),
+                             ('client_access_run.py', 'run_consent --issuance-only')]:
+        step = next(s for s in steps[:upload] if script in s.get('run', '') and required in s['run'])
+        assert step['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+        assert not step.get('continue-on-error')
+        assert 'playwright install' in step['run']
+
+
 def test_public_checks_have_no_untrusted_secret_input_or_private_checkout():
     text = WORKFLOW.read_text()
     assert 'self-hosted' not in text

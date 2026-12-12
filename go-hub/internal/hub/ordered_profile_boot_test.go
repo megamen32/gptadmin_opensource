@@ -42,7 +42,7 @@ func TestOrderedBootSurvivesReplicatedProfileWithMissingInstructionSet(t *testin
 	}
 	s.mu.Lock()
 	loaded, bound := s.accessProfiles[profile.ID]
-	dangling := append([]string(nil), s.danglingAccessProfiles...)
+	dangling := *s.danglingAccessProfiles.Load()
 	s.mu.Unlock()
 	if !bound {
 		t.Fatal("profile restrictions were dropped")

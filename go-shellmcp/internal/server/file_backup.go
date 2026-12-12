@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 )
 
 const fileBackupManifestName = "manifest.jsonl"
@@ -165,7 +167,7 @@ func (s *Server) fileBackupCreate(req fileBackupArgs) (fileBackupMeta, error) {
 func copyFileForBackup(src, dst string, useSudo bool, mode os.FileMode) error {
 	if useSudo {
 		cmd := exec.Command("sudo", "-n", "cat", src)
-		out, err := cmd.Output()
+		out, err := nodebudget.Prepare(cmd).Output()
 		if err != nil {
 			return fmt.Errorf("sudo cat %s: %w", src, err)
 		}
@@ -348,10 +350,10 @@ func restoreFile(src, dst string, useSudo bool, mode os.FileMode) error {
 		}
 		cmd := exec.Command("sudo", "-n", "tee", dst)
 		cmd.Stdin = strings.NewReader(string(data))
-		if out, err := cmd.CombinedOutput(); err != nil {
+		if out, err := nodebudget.Prepare(cmd).CombinedOutput(); err != nil {
 			return fmt.Errorf("sudo tee %s: %w: %s", dst, err, strings.TrimSpace(string(out)))
 		}
-		_ = exec.Command("sudo", "-n", "chmod", strconv.FormatInt(int64(mode.Perm()), 8), dst).Run()
+		_ = nodebudget.Prepare(exec.Command("sudo", "-n", "chmod", strconv.FormatInt(int64(mode.Perm()), 8), dst)).Run()
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {

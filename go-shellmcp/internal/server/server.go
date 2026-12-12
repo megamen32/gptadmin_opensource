@@ -1615,12 +1615,31 @@ func (s *Server) shellCallback(jobID string, req shell.Request, origin ...map[st
 }
 
 func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.Request) {
+	var process *hub.LaunchProcess
+	previous := req.OnStarted
+	req.OnStarted = func(pid int) error {
+		process = &hub.LaunchProcess{PID: pid, StartedAt: time.Now().UnixMilli()}
+		if previous != nil {
+			if err := previous(pid); err != nil {
+				return err
+			}
+		}
+		// Progress is best effort. Only the terminal receipt enters the outbox.
+		if s.hub != nil {
+			ctx, cancel := context.WithTimeout(runCtx, 2*time.Second)
+			defer cancel()
+			if err := s.hub.PostStarted(ctx, s.cfg.Name, jobID, *process); err != nil {
+				log.Printf("process start notification unavailable for job %s", jobID)
+			}
+		}
+		return nil
+	}
 	req.TraceID = normalizeTraceID(req.TraceID)
 	runCtx = withExecutionTask(runCtx, jobID, req.TraceID)
 	s.auditLog.Event(audit.ExecStart, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "background": true})
 	res := s.runShell(runCtx, req)
 	s.auditLog.Event(audit.ExecEnd, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "return_code": res.ReturnCode, "elapsed_ms": res.DurationMS})
-	out := hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res}
+	out := hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}
 	if p := req.ReceiptRedaction; p != nil {
 		out.Result = nil
 		filtered, err := p.Result(res, req.Env)

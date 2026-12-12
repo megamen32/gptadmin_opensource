@@ -67,6 +67,8 @@ func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
 		wantName := ""
 		if req.Method == "tools/call" {
 			wantName, _ = req.Params.(map[string]any)["name"].(string)
+		} else if req.Method == "tasks/get" {
+			wantName = "=?base64?INC/0YDQuNCy0LXRgiA=?="
 		}
 		if got := r.Header.Get("Mcp-Name"); got != wantName {
 			t.Errorf("name header=%q want %q", got, wantName)
@@ -81,6 +83,8 @@ func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
+		case "tasks/get":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"status": "working"}})
 		case "tools/list":
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []any{map[string]any{"name": "echo", "inputSchema": map[string]any{"type": "object"}}}}})
 		case "tools/call":
@@ -94,6 +98,9 @@ func TestModernStreamableHTTPUsesRequestMetadataAndHeaders(t *testing.T) {
 	agent := supervisor.Agent{Ref: "modern-remote", Transport: "streamable-http", URL: srv.URL, ProtocolVersion: modernProtocolVersion, Enabled: true}
 	c := New()
 	defer c.CloseAll()
+	if got, err := c.Request(context.Background(), agent, "tasks/get", map[string]any{"taskId": " привет "}); err != nil || got["status"] != "working" {
+		t.Fatalf("task=%v err=%v", got, err)
+	}
 	tools, err := c.ListTools(context.Background(), agent)
 	if err != nil || len(tools) != 1 {
 		t.Fatalf("tools=%#v err=%v", tools, err)
@@ -117,6 +124,10 @@ func TestModernHTTPRoutingHeaders(t *testing.T) {
 		{"tools/call", map[string]any{"name": "=?base64?abc?="}, "=?base64?PT9iYXNlNjQ/YWJjPz0=?="},
 		{"prompts/get", map[string]any{"name": " x "}, "=?base64?IHgg?="},
 		{"tools/call", map[string]any{"name": "a\nb"}, "=?base64?YQpi?="},
+		{"tasks/get", map[string]any{"taskId": "task-1"}, "task-1"},
+		{"tasks/update", map[string]any{"taskId": " привет "}, "=?base64?INC/0YDQuNCy0LXRgiA=?="},
+		{"tasks/cancel", map[string]any{"taskId": "=?base64?abc?="}, "=?base64?PT9iYXNlNjQ/YWJjPz0=?="},
+		{"tasks/result", map[string]any{"taskId": "task-1"}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method+tc.want, func(t *testing.T) {
@@ -126,6 +137,14 @@ func TestModernHTTPRoutingHeaders(t *testing.T) {
 				t.Errorf("Mcp-Name=%q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLegacyTaskRoutingHeadersUnchanged(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	setModernRemoteHeaders(req, "tasks/get", map[string]any{"taskId": "task-1"}, supervisor.Agent{ProtocolVersion: protocolVersion})
+	if req.Header.Get("Mcp-Method") != "" || req.Header.Get("Mcp-Name") != "" {
+		t.Fatalf("legacy request has modern routing headers: %v", req.Header)
 	}
 }
 
@@ -546,15 +565,16 @@ func TestRealShellMCPChildModernAndLegacy(t *testing.T) {
 	for _, version := range []string{"", modernProtocolVersion} {
 		t.Run("version="+version, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
 			client := New()
 			defer client.CloseAll()
 			agent := supervisor.Agent{Ref: "real-child", Transport: "stdio", Command: bin, Args: []string{"--mcp-stdio"}, ProtocolVersion: version, Enabled: true}
 			tools, err := client.ListTools(ctx, agent)
 			if err != nil || len(tools) == 0 {
+				cancel()
 				t.Fatalf("list tools: count=%d err=%v", len(tools), err)
 			}
-			result, err := client.CallTool(ctx, agent, "system_info", nil)
+			cancel()
+			result, err := client.CallTool(context.Background(), agent, "system_info", nil)
 			if err != nil || result["content"] == nil || result["isError"] == true {
 				t.Fatalf("system_info: result=%v err=%v", result, err)
 			}
@@ -618,6 +638,37 @@ func TestDisabledAgentRejected(t *testing.T) {
 	}
 }
 
+func TestStdioCompletedOperationSurvivesCancellation(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		terminated := make(chan struct{})
+		finish := watchStdioCancellation(ctx, func() { close(terminated) })
+		finish()
+		cancel()
+		select {
+		case <-terminated:
+			t.Fatal("cancel killed a completed session")
+		default:
+		}
+	}
+}
+
+func TestStdioCancellationFinishesBeforeReuse(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finish := watchStdioCancellation(ctx, func() { close(started); <-release })
+	cancel()
+	<-started
+	go func() { finish(); close(finished) }()
+	select {
+	case <-finished:
+		t.Fatal("returned while termination was still running")
+	default:
+	}
+	close(release)
+	<-finished
+}
+
 func TestStdioSessionIsReusedAcrossListAndCall(t *testing.T) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "starts")
@@ -639,7 +690,10 @@ done
 	agent := supervisor.Agent{Ref: "reused", Transport: "stdio", Command: script, Env: map[string]string{"COUNT_FILE": counter}, Enabled: true}
 	c := New()
 	defer c.CloseAll()
-	if _, err := c.ListTools(context.Background(), agent); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := c.ListTools(ctx, agent)
+	cancel()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.CallTool(context.Background(), agent, "echo", nil); err != nil {

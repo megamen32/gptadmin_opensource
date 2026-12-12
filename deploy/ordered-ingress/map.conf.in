@@ -1,0 +1,8 @@
+# http context. Render only from the enrolled pair and trusted private origins.
+map_hash_bucket_size 128;
+map $gptadmin_writer $gptadmin_destination {
+    default 127.0.0.1:1;
+    independent @LOCAL_ADDR@;
+    @LOCAL_ID@ @LOCAL_ADDR@;
+    @PEER_ID@ @PEER_ADDR@;
+}

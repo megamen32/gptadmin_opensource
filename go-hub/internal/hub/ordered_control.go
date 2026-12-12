@@ -553,6 +553,16 @@ func (s *Server) handleOrderedMesh(conn net.Conn) {
 	if json.Unmarshal(raw, &request) != nil {
 		return
 	}
+	if len(request.Body) > 0 && request.Body[0] == '{' {
+		s.answerOrderedAccess(conn, request.Peer, request.Body)
+		return
+	}
+	if string(request.Body) == `"ordered-admission-v1"` {
+		if _, ok := s.ordered.view().Candidates[request.Peer]; ok && request.Peer != "" {
+			_, _ = conn.Write(orderedJSON(s.orderedAdmission()))
+		}
+		return
+	}
 	var have []quorum.Digest
 	if json.Unmarshal(request.Body, &have) != nil {
 		return

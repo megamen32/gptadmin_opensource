@@ -18,14 +18,10 @@ func TestOAuthReconnectRefreshAuthorization(t *testing.T) {
 		redirects   []string
 		legacyCount int
 		otherHolder bool
-		ambiguous   bool
 	}{
-		{name: "adopt one legacy row with a unique callback", redirects: []string{redirect}, legacyCount: 1},
-		// Live 2026-12-11: the ChatGPT connector held two active unlabelled grants
-		// under one registered callback; refusing them made every reconnect fail
-		// after the owner had already confirmed the page.
-		{name: "replace duplicate legacy rows with a unique callback", redirects: []string{redirect}, legacyCount: 2},
-		{name: "refuse an unattributed legacy row across callbacks", redirects: []string{redirect, otherRedirect}, legacyCount: 1, ambiguous: true},
+		{name: "preserve one legacy row", redirects: []string{redirect}, legacyCount: 1},
+		{name: "preserve duplicate legacy rows", redirects: []string{redirect}, legacyCount: 2},
+		{name: "preserve unattributed legacy row across callbacks", redirects: []string{redirect, otherRedirect}, legacyCount: 1},
 		{name: "preserve an exact different callback", redirects: []string{redirect, otherRedirect}, otherHolder: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,15 +69,11 @@ func TestOAuthReconnectRefreshAuthorization(t *testing.T) {
 				Reconnect: &oauthReconnectChoice{Before: oauthReconnectBefore(client, nil), Expires: time.Now().Add(time.Minute).Unix()}}
 			form := url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "redirect_uri": {redirect}, "resource": {resource}, "code": {code}, "code_verifier": {verifier}}
 			response := oauthInventoryRequestBody(t, s, http.MethodPost, "/oauth/token", "", form.Encode(), "application/x-www-form-urlencoded")
-			if tc.ambiguous {
-				if response.Code != http.StatusBadRequest || len(s.managedMCP) != before {
-					t.Fatal("ambiguous reconnect changed grant history", response.Code)
-				}
-			} else if response.Code != http.StatusOK || len(s.managedMCP) != before+1 {
-				t.Fatal("exact reconnect did not append one replacement to history", response.Code)
+			if response.Code != http.StatusBadRequest || len(s.managedMCP) != before {
+				t.Fatal("unbound reconnect changed history", response.Code)
 			}
 			for _, token := range previous {
-				if _, active := s.oauthRefreshTokenRecord(token, clientID, resource); active != tc.ambiguous {
+				if _, active := s.oauthRefreshTokenRecord(token, clientID, resource); !active {
 					t.Fatal("old exact grant had unexpected validity")
 				}
 			}
@@ -108,6 +100,8 @@ func TestOAuthReconnectRefreshRejectsStaleReplacement(t *testing.T) {
 	t.Cleanup(func() { _ = first.Close() })
 	first.mu.Lock()
 	first.oauthClients[clientID] = oauthClientMetadata{CreatedAt: 25, RedirectURIs: []string{redirect}}
+	binding := oauthBindingPrefix + newID()
+	first.oauthClients[binding] = oauthClientMetadata{CreatedAt: 25, RegistrationID: clientID, RedirectURIs: []string{redirect}}
 	err := first.saveOAuthClientsStateLocked()
 	first.mu.Unlock()
 	if err != nil {
@@ -115,19 +109,24 @@ func TestOAuthReconnectRefreshRejectsStaleReplacement(t *testing.T) {
 	}
 	second := New(cfg)
 	t.Cleanup(func() { _ = second.Close() })
-	code := oauthCode{ClientID: clientID, Resource: resource, RedirectURI: redirect, Scope: scope}
+	code := oauthCode{ClientID: clientID, ConnectionID: binding, Resource: resource, RedirectURI: redirect, Scope: scope}
+	active, original, err := first.issueOAuthConnectionRefresh(code, resource, redirect, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stale, err := second.prepareOAuthRefreshReplacement(code, resource)
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, _, err := first.issueOAuthRefreshGrant(clientID, resource, scope, redirect, nil)
-	if err != nil {
-		t.Fatal(err)
+	rotated, next, err := newOAuthRefreshToken(clientID, resource, scope, first.now())
+	if err != nil || !first.rotateOAuthRefreshToken(active, original, next) {
+		t.Fatal("rotation failed", err)
 	}
-	if _, _, err := second.issueOAuthRefreshGrant(clientID, resource, scope, redirect, stale); !errors.Is(err, errAccessStateConflict) {
+	code.Reconnect = &oauthReconnectChoice{}
+	if _, _, err := second.issueOAuthConnectionRefresh(code, resource, redirect, stale); !errors.Is(err, errAccessStateConflict) {
 		t.Fatalf("stale reconnect did not fail closed: %v", err)
 	}
-	if _, ok := second.oauthRefreshTokenRecord(active, clientID, resource); !ok || len(second.managedMCP) != 1 {
+	if _, ok := second.oauthRefreshTokenRecord(rotated, clientID, resource); !ok || len(second.managedMCP) != 2 {
 		t.Fatal("stale reconnect touched the concurrent grant")
 	}
 }

@@ -29,6 +29,7 @@ func TestExecutionAuditQueueAndMCPIgnoreSpoofedOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := shellRequestFromQueueJob(q, s.cfg.SpillDir)
+	q.ExecutionOrigin["connection_name"] = "QA launch"
 	s.applyDefaults(&req)
 	if duplicate, err := s.startCallbackJob(q.ID, req, true, q.ExecutionOrigin); err != nil || duplicate {
 		t.Fatal("queue rejected")
@@ -51,6 +52,9 @@ func TestExecutionAuditQueueAndMCPIgnoreSpoofedOrigin(t *testing.T) {
 		var event map[string]any
 		if json.Unmarshal([]byte(line), &event) != nil {
 			t.Fatal("invalid audit")
+		}
+		if event["type"] == "execution_started" && (event["connection_name"] != "QA launch" || event["child_pid"] == nil || event["process_started_at"] == nil || event["node"] == nil) {
+			t.Fatal("missing launcher or process identity")
 		}
 		if event["type"] == "execution_intent" {
 			count++

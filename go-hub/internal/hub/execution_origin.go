@@ -1,15 +1,20 @@
 package hub
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/url"
 	"regexp"
 )
 
 // Native hints are untrusted, client-declared diagnostics. They neither prove
 // a native session exists nor participate in task identity, permissions or ACLs.
 type executionOrigin struct {
+	ConnectionID        string `json:"connection_id,omitempty"`
+	ConnectionName      string `json:"connection_name,omitempty"`
+	ProfileName         string `json:"profile_name,omitempty"`
 	Source              string `json:"source"`
 	ClientID            string `json:"client_id"`
 	Subject             string `json:"subject"`
@@ -19,6 +24,38 @@ type executionOrigin struct {
 	NativeSessionHint   string `json:"native_session_hint"`
 	NativeSessionStatus string `json:"native_session_status"`
 	MCPSessionHash      string `json:"mcp_session_hash"`
+}
+
+type launchConnectionKey struct{}
+
+// Only registration metadata supplies labels. Redirect paths and queries can contain capabilities.
+func launchConnection(id, tokenID string, client oauthClientMetadata, registered bool, record managedMCPToken, managed bool) executionOrigin {
+	if managed && tokenID != "" && record.ClientID == id {
+		name := record.BootstrapLabel
+		if name == "" {
+			name = id
+		}
+		return executionOrigin{ConnectionID: tokenID, ConnectionName: redactConsoleMessage(name)}
+	}
+	if !registered || tokenID != "" || id == "" {
+		return executionOrigin{}
+	}
+	name := "OAuth"
+	if len(client.RedirectURIs) > 0 {
+		if u, err := url.Parse(client.RedirectURIs[0]); err == nil && u.Hostname() != "" {
+			name = "OAuth · " + u.Hostname()
+		}
+	}
+	return executionOrigin{ConnectionID: id, ConnectionName: name}
+}
+
+func (s *Server) withLaunchConnection(r *http.Request, claims map[string]any) *http.Request {
+	id, tokenID := oauthConnectionID(claims), firstString(claims, "jti")
+	s.mu.Lock()
+	client, registered := s.oauthClients[id]
+	record, managed := s.managedMCP[tokenID]
+	s.mu.Unlock()
+	return r.WithContext(context.WithValue(r.Context(), launchConnectionKey{}, launchConnection(id, tokenID, client, registered, record, managed)))
 }
 
 const executionOriginUUID = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
@@ -48,6 +85,12 @@ func captureExecutionOrigin(r *http.Request, caller *taskCaller) *executionOrigi
 	}
 	origin := executionOriginForCaller(caller)
 	origin.Source = "authenticated_mcp"
+	if saved, ok := r.Context().Value(launchConnectionKey{}).(executionOrigin); ok {
+		origin.ConnectionID, origin.ConnectionName = saved.ConnectionID, saved.ConnectionName
+	}
+	if profile, ok := AccessProfileFromRequest(r); ok {
+		origin.ProfileName = redactConsoleMessage(profile.Name)
+	}
 	origin.NativeHarnessHint = executionHarnessHint(r.Header.Get("X-GptAdmin-Harness"))
 	origin.NativeSessionHint = executionNativeSessionHint(r.Header.Get("X-GptAdmin-Native-Session-Id"))
 	origin.NativeSessionStatus = "not_supplied"
@@ -73,6 +116,7 @@ func executionOriginForCaller(caller *taskCaller) executionOrigin {
 	if saved := caller.CallerOrigin; saved != nil {
 		if saved.Source == "authenticated_mcp" {
 			origin.Source = saved.Source
+			origin.ConnectionID, origin.ConnectionName, origin.ProfileName = saved.ConnectionID, saved.ConnectionName, saved.ProfileName
 		}
 		origin.NativeHarnessHint = executionHarnessHint(saved.NativeHarnessHint)
 		origin.NativeSessionHint = executionNativeSessionHint(saved.NativeSessionHint)

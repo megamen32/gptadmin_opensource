@@ -4,6 +4,10 @@ import "errors"
 
 var errReceiptRedactionCapability = errors.New("worker lacks receipt redaction capability")
 
+// A pinned transfer remains ineligible on a changed physical route. This is
+// the only identity rejection that is deferred rather than blocking the poll.
+var errShellQueueMachineChanged = errors.New("queued file transfer belongs to a different physical machine")
+
 // shellQueueChoice changes no job, native lease, permission or argument.
 // Queue keeps incompatible jobs in their original relative order.
 type shellQueueChoice struct {
@@ -26,8 +30,8 @@ func chooseShellQueueEnvelope(queue []string, maxBytes int, inspect func(string)
 			return choice, nil
 		}
 		payload, pending, err := inspect(id)
-		if errors.Is(err, errReceiptRedactionCapability) {
-			choice.NeedsReceiptRedaction = true
+		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) {
+			choice.NeedsReceiptRedaction = choice.NeedsReceiptRedaction || errors.Is(err, errReceiptRedactionCapability)
 			deferred = append(deferred, id)
 			continue
 		}

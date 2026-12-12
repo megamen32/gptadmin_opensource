@@ -555,7 +555,7 @@ func (m *Manager) Start(ctx context.Context, ref, childURL string, cfg Config) (
 	if len([]byte(scope)) > maxStringBytes {
 		return StartResult{}, errors.New("OAuth scope is too long")
 	}
-	issuer := strings.TrimRight(metadata.Issuer, "/")
+	issuer := metadata.Issuer
 	m.mu.Lock()
 	if err := m.loadLocked(); err != nil {
 		m.mu.Unlock()

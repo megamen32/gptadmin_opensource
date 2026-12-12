@@ -68,7 +68,7 @@ func testNonvoterExecutorQueue(t *testing.T, leader, replica *Server) {
 	enrolled.State = nodeStateReady
 	leader.cfg.PublicOrigin, leader.cfg.MCPResource = cluster.URL, cluster.URL+"/mcp"
 	leader.cfg.OAuthClientSecret = strings.Repeat("c", 32)
-	caller, err := leader.issueOAuthAccessToken("fixture-client", leader.cfg.MCPResource, "gptadmin.read gptadmin.exec")
+	caller, err := fixtureOAuthBearer(t, leader)
 	if err != nil {
 		t.Fatal(err)
 	}

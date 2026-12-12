@@ -35,7 +35,7 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = pathlib.Path(self.temp.name)
         self.layout = node.Layout(opt_root=root / 'opt', state_root=root / 'state',
-                                  config_root=root / 'config')
+                                  config_root=root / 'config', unit_path=root / 'units/gptadmin-node@.service')
         self.layout.versions_root().mkdir(parents=True)
 
     def version(self, commit, build):
@@ -218,8 +218,13 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
         previous_commit, current = self.base()
         target_commit = 'b' * 40
         staging = self.staging(target_commit, 2)
+        manifest = staging / 'manifest.json'
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), node_cpu_leaves=True)))
+        drop = self.layout.unit_path.parent / 'gptadmin-hub.service.d/zzzzzz-node-cpu.conf'
         calls = {'start': 0}
         def systemctl_side(_runner, *args, **kwargs):
+            if args[0] == 'stop':
+                self.assertEqual(drop.exists(), calls['start'] == 0)
             if args and args[0] == 'start':
                 calls['start'] += 1
                 if calls['start'] == 1:

@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-Delegate=memory
+Delegate=cpu memory
 Environment=GPTADMIN_NODE_BUDGET=1
 EnvironmentFile=/etc/gptadmin/nodes/%i.env
 WorkingDirectory=/var/lib/gptadmin/nodes/%i

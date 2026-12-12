@@ -14,6 +14,78 @@ import (
 
 const originTestNativeSession = "019a6e27-e55b-73d1-87d8-4e01f1f75043"
 
+func TestLauncherProgressOwnershipAndOrdering(t *testing.T) {
+	s := New(Config{})
+	defer s.Close()
+	s.localExecutorTokens = map[string]string{"shell:host": "executor"}
+	post := func(token, pid string) int {
+		r := httptest.NewRequest("POST", "/queue/host/progress", strings.NewReader(`{"id":"job","process":{"pid":`+pid+`,"started_at_ms":123}}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.queue(w, r)
+		return w.Code
+	}
+	for _, status := range []string{"running", "completed", "failed", "cancelled"} {
+		j := &shellJob{ID: "job", Server: "host", Status: status, Caller: &taskCaller{ClientID: "client"}}
+		s.shellJobs[j.ID] = j
+		if post("foreign", "99") != 403 || j.Caller.Process != nil {
+			t.Fatal("foreign start accepted")
+		}
+		if post("executor", "42") != 200 || post("executor", "43") != 200 || j.Status != status {
+			t.Fatalf("start changed %s", status)
+		}
+		if status == "running" {
+			if j.Caller.Process == nil || j.Caller.Process.PID != 42 {
+				t.Fatal("first start lost")
+			}
+		} else if j.Caller.Process != nil {
+			t.Fatalf("late start changed %s", status)
+		}
+	}
+}
+
+func TestLauncherSurvivesRemoval(t *testing.T) {
+	s, cfg := bootstrapTestServer(t)
+	cfg.CtlToken = "compact-admin"
+	for _, label := range []string{"First QA", "Second QA"} {
+		token, record, err := s.issueManagedMCPTokenWithMode(label, 1, cfg.PublicOrigin, cfg.MCPResource, "full", "sandbox")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/mcp", nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		if !s.mcpAuth(w, r) {
+			t.Fatal(w.Code)
+		}
+		job := s.callShellToolWithFilesystemACLForRequest(r, "shell:qa", "shell_exec", map[string]any{"cmd": "printf qa"}, true, time.Second, "", "", nil, nil)
+		id := firstString(job, "job_id")
+		if id == "" {
+			t.Fatal("missing job")
+		}
+		s.mu.Lock()
+		delete(s.managedMCP, record.ID)
+		err = s.saveManagedMCPStateLocked()
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			view := New(cfg)
+			defer view.Close()
+			rows := compactJobItems(t, compactJobsHTTP(t, view, "task_id="+id))
+			if len(rows) != 1 {
+				t.Fatal("missing durable task")
+			}
+			caller := mapValue(mapValue(rows[0])["caller"])
+			if caller["connection_name"] != label || caller["connection_id"] != record.ID || caller["profile_name"] != "Sandbox" || caller["native_session_status"] != "not_supplied" {
+				t.Errorf("launch metadata missing: %v", caller)
+			}
+		})
+	}
+	s.Close()
+}
+
 func originTestRequest() *http.Request {
 	r := requestWithAuthClaims(httptest.NewRequest(http.MethodPost, "/mcp", nil), map[string]any{
 		"client_id": "origin-client", "jti": "origin-token", "sub": "origin-subject",

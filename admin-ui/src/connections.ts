@@ -12,14 +12,14 @@ export function shortId(id: string): string {
 }
 
 function oauthLabel(item: ClientInventoryItem): string {
+  if (item.bootstrap_label) return item.bootstrap_label;
   const chatgpt = item.redirect_uris.some((value) => {
     try { return ["chatgpt.com", "chat.openai.com"].includes(new URL(value).hostname); } catch { return false; }
   });
   return `${chatgpt ? "ChatGPT" : "OAuth"} · ${shortId(item.client_id)}`;
 }
 
-// The raw endpoint also serves diagnostics. In the owner UI one OAuth client
-// is a connection; its rotating refresh credentials belong in read-only history.
+// Legacy history stays on the registration unless the issuer bound it explicitly.
 export function logicalConnections(records: ClientInventoryItem[]): Connection[] {
   const oauth = new Map<string, Connection>();
   const result: Connection[] = [];
@@ -31,10 +31,11 @@ export function logicalConnections(records: ClientInventoryItem[]): Connection[]
     }
   }
   for (const record of records.filter((item) => item.token_kind === "oauth_refresh")) {
-    let connection = oauth.get(record.client_id);
+    const id = record.oauth_binding_id || record.client_id;
+    let connection = oauth.get(id);
     if (!connection) {
-      connection = { ...record, id: record.client_id, token_kind: "oauth", status: "unregistered", role: "client", profile_id: null, label: `OAuth · ${shortId(record.client_id)}`, credentials: [], registered: false };
-      oauth.set(record.client_id, connection);
+      connection = { ...record, id, token_kind: "oauth", status: "unregistered", role: "client", profile_id: null, label: `OAuth · ${shortId(id)}`, credentials: [], registered: false };
+      oauth.set(id, connection);
     }
     connection.credentials.push(record);
   }

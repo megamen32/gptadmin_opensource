@@ -320,7 +320,7 @@ export default function OverviewV2Screen() {
     <div className="ov3-detail-grid">
       <section className="ov3-card ov3-machines" aria-labelledby="ov3-machines-title">
         <div className="ov3-section-heading"><h2 id="ov3-machines-title">Машины</h2><span>CPU · MCP в реестре</span></div>
-        {fleet?.machines.length ? <div className="ov3-machine-grid">{fleet.machines.map((machine) => <a key={machine.id} href="#agents" className={`ov3-machine-card ${machine.status === "online" ? "" : "is-offline"}`} aria-label={`Машина ${machine.name}: ${machineStatusLabel(machine.status)}`}>
+        {fleet?.machines.length ? <div className="ov3-machine-grid">{fleet.machines.map((machine) => <a key={machine.id} href={`#agents?machine_id=${encodeURIComponent(machine.id)}`} className={`ov3-machine-card ${machine.status === "online" ? "" : "is-offline"}`} aria-label={`Машина ${machine.name}: ${machineStatusLabel(machine.status)}`}>
           <div className="ov3-machine-title"><span className={`ov3-machine-dot ${machine.status === "online" ? "is-online" : ""}`} aria-hidden="true" /><strong>{machine.name}</strong></div>
           <div className="ov3-cpu-track" aria-hidden="true">{machine.cpu !== null && <span style={{ width: `${machine.cpu}%`, backgroundColor: machine.cpu > 75 ? "#FF9F0A" : "#0071E3" }} />}</div>
           <span className="ov3-machine-meta">CPU: {machine.cpu === null ? "нет данных" : `${number(machine.cpu)}%`}<br />{machine.mcpCount === null ? "MCP: нет данных" : `${number(machine.mcpCount)} MCP в реестре`}</span>

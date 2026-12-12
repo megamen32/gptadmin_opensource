@@ -97,7 +97,14 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	if initial.Code != http.StatusOK || json.Unmarshal(initial.Body.Bytes(), &initialToken) != nil || initialToken.RefreshToken == "" {
 		t.Fatal("token exchange failed", initial.Code)
 	}
+	grant, ok := s.oauthRefreshTokenRecord(initialToken.RefreshToken, form.Get("client_id"), origin)
+	if !ok || grant.OAuthBindingID == "" {
+		t.Fatal("missing connection")
+	}
+	path += "&connection_id=" + grant.OAuthBindingID
+	form.Set("connection_id", grant.OAuthBindingID)
 	page = request(http.MethodGet, path, "", "", owner)
+	form.Set("consent", oauthPageForm(page.Body.String(), nil).Get("consent"))
 	// The rights screen of an existing connection, signed in: current rights,
 	// three choices, one confirmation — no review page and no second password.
 	if !strings.Contains(page.Body.String(), `name="reconnect_choice" value="keep" checked`) || strings.Contains(page.Body.String(), "Проверить права") {
@@ -140,8 +147,8 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 		t.Fatal("reconnect token exchange failed", token.Code, token.Body.String())
 	}
 	s.mu.Lock()
-	role := s.oauthClients[form.Get("client_id")].Role
-	boundProfile := s.oauthClients[form.Get("client_id")].ProfileID
+	role := s.oauthClients[grant.OAuthBindingID].Role
+	boundProfile := s.oauthClients[grant.OAuthBindingID].ProfileID
 	s.mu.Unlock()
 	if role != "client" || boundProfile == "" {
 		t.Fatalf("a reconnect edit must leave an ordinary client with a profile: role=%q profile=%q", role, boundProfile)
@@ -153,6 +160,7 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 		t.Fatal("expired connection lacks the rights screen")
 	}
 	reExpired := url.Values{}
+	reExpired.Set("connection_id", grant.OAuthBindingID)
 	for _, k := range []string{"client_id", "redirect_uri", "scope", "resource", "code_challenge", "code_challenge_method", "state", "consent", "onboarding_token"} {
 		reExpired.Set(k, form.Get(k))
 	}

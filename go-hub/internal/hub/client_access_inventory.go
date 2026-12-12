@@ -60,7 +60,7 @@ func clientAccessLastSeen(events []auditEvent, now int64) map[string]int64 {
 				key = "oauth:" + id
 			}
 		} else if firstString(event.Fields, "auth_kind") == "oauth_jwt" {
-			if id := firstString(claims, "client_id"); id != "" {
+			if id := oauthConnectionID(claims); id != "" {
 				key = "oauth:" + id
 			}
 		}
@@ -75,7 +75,11 @@ func clientAccessInventory(bundle authSnapshot, owner, writer, canInspect bool, 
 	history := map[string]int{}
 	for _, record := range bundle.Tokens.Tokens {
 		if record.TokenKind == "oauth_refresh" {
-			history[record.ClientID]++
+			id := record.OAuthBindingID
+			if id == "" {
+				id = record.ClientID
+			}
+			history[id]++
 		}
 	}
 	appendRow := func(record managedMCPToken) {
@@ -262,7 +266,11 @@ func (s *Server) adminClientDeleteDispatch(w http.ResponseWriter, r *http.Reques
 func clientAccessCredentials(bundle authSnapshot, id string, now int64) []clientAccessInventoryRow {
 	rows := []clientAccessInventoryRow{}
 	for _, record := range bundle.Tokens.Tokens {
-		if record.TokenKind != "oauth_refresh" || record.ClientID != id {
+		connection := record.OAuthBindingID
+		if connection == "" {
+			connection = record.ClientID
+		}
+		if record.TokenKind != "oauth_refresh" || connection != id {
 			continue
 		}
 		record.Status = "active"

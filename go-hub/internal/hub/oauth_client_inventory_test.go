@@ -152,6 +152,27 @@ func TestDynamicOAuthClientInventorySurvivesRestartAndBindsIssuedToken(t *testin
 	}
 }
 
+func registerOAuthFixture(s *Server, form url.Values) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oauthClients[form.Get("client_id")] = oauthClientMetadata{CreatedAt: 1, Role: "client", RedirectURIs: []string{form.Get("redirect_uri")}}
+	if err := s.saveOAuthClientsStateLocked(); err != nil {
+		panic(err)
+	}
+}
+
+func fixtureOAuthBearer(t *testing.T, s *Server) (string, error) {
+	t.Helper()
+	issuer := New(Config{ConfigDir: t.TempDir(), PublicOrigin: s.cfg.PublicOrigin, MCPResource: s.cfg.MCPResource, OAuthClientSecret: s.cfg.OAuthClientSecret})
+	defer issuer.Close()
+	registerOAuthFixture(issuer, url.Values{"client_id": {"fixture-client"}, "redirect_uri": {"https://app.example/callback"}})
+	_, grant, err := issuer.issueOAuthRefreshToken("fixture-client", s.cfg.MCPResource, "gptadmin.read gptadmin.exec")
+	if err != nil {
+		return "", err
+	}
+	return issuer.issueOAuthConnectionToken(grant)
+}
+
 func TestCanonicalOAuthEndpointsRequirePKCEAndBindClient(t *testing.T) {
 	cfg := Config{
 		AdminPassword:            "admin-password",
@@ -176,6 +197,7 @@ func TestCanonicalOAuthEndpointsRequirePKCEAndBindClient(t *testing.T) {
 		"scope":        {"gptadmin.read"},
 		"password":     {cfg.AdminPassword},
 	}
+	registerOAuthFixture(s, base)
 	missingPKCE := oauthInventoryRequestBody(t, s, http.MethodPost, "/oauth/authorize", "", base.Encode(), "application/x-www-form-urlencoded")
 	if missingPKCE.Code != http.StatusBadRequest || !strings.Contains(missingPKCE.Body.String(), "PKCE") {
 		t.Fatalf("authorization without PKCE was accepted: status=%d body=%s", missingPKCE.Code, missingPKCE.Body.String())
@@ -228,6 +250,7 @@ func TestNativeLoopbackOAuthClientCompletesAcrossEphemeralCallbackPortsWithBasic
 		"client_id": {"native-client"}, "redirect_uri": {issuedRedirect}, "resource": {cfg.MCPResource},
 		"password": {cfg.AdminPassword}, "code_challenge": {oauthInventoryPKCE(verifier)}, "code_challenge_method": {"S256"},
 	}
+	registerOAuthFixture(s, authorize)
 	issued := oauthInventoryRequestBody(t, s, http.MethodPost, "/oauth/authorize", "", authorize.Encode(), "application/x-www-form-urlencoded")
 	if issued.Code != http.StatusFound {
 		t.Fatalf("authorize status=%d body=%s", issued.Code, issued.Body.String())

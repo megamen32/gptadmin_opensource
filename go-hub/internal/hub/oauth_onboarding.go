@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ type oauthDelegation struct {
 }
 
 type oauthOnboardingGrant struct {
+	Existing bool `json:"existing,omitempty"`
 	Profile  AccessProfile
 	Delegate *oauthDelegation
 	// FullOwner is the owner's explicit "full access" choice for an existing
@@ -50,7 +52,10 @@ func (s *Server) oauthOnboardingToken(r *http.Request, form url.Values) string {
 		return ""
 	}
 	bound := []string{cookie.Value}
-	for _, key := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
+	for _, key := range oauthRequestKeys {
+		if key == "connection_alias" {
+			continue
+		}
 		bound = append(bound, form.Get(key))
 	}
 	payload, _ := json.Marshal(bound)
@@ -69,7 +74,11 @@ func (s *Server) snapshotOAuthConsent(clientID string) *oauthConsentSnapshot {
 	if s.refreshAccessStateLocked() != nil {
 		return nil
 	}
-	return &oauthConsentSnapshot{s.oauthClients[clientID], cloneAccessProfiles(s.accessProfiles), targetAgentMap(s.publicAgentsLocked(nil))}
+	client, ok := s.oauthClients[clientID]
+	if !ok {
+		return nil
+	}
+	return &oauthConsentSnapshot{client, cloneAccessProfiles(s.accessProfiles), targetAgentMap(s.publicAgentsLocked(nil))}
 }
 
 func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope string, snapshot *oauthConsentSnapshot) (string, string) {
@@ -124,7 +133,7 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 		management = "Сохраняет управление доступом, включая доступ к сохранённым учётным данным там, где это разрешено."
 	}
 	summary := effect + " " + management + "<br>" + where
-	if s.cfg.AdminPassword == "" || !client.FirstGrant || !oauthProfileUntouched(client) || !oauthOnboardingPKCE(form) || !slices.Contains(client.RedirectURIs, form.Get("redirect_uri")) {
+	if s.cfg.AdminPassword == "" || !oauthOnboardingPKCE(form) || !slices.Contains(client.RedirectURIs, form.Get("redirect_uri")) {
 		return summary, ""
 	}
 	if !owner {
@@ -134,13 +143,35 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	// Without the write scope the screen offers reading only; the summary
 	// keeps the wording of the scopes the application asked for.
 	_ = mode
-	return summary, `<label class="fine"><input type="checkbox" name="customize_access" id="customize"> Ограничить права этого подключения</label><div id="rights-wrap" hidden>` +
+	var options strings.Builder
+	options.WriteString(`<option value="">Настроить вручную</option>`)
+	for _, id := range sortedOAuthKeys(snapshot.profiles) {
+		p := snapshot.profiles[id]
+		if p.Version > 0 {
+			fmt.Fprintf(&options, `<option value="%s" data-fleet="%t">%s</option>`, html.EscapeString(id), p.ApprovedFleet, html.EscapeString(p.Name))
+		}
+	}
+	return summary, `<input type="checkbox" name="customize_access" id="customize" hidden><button type="button" id="configure-access" aria-expanded="false">Настроить права</button><div id="rights-wrap" hidden><label>Готовый профиль <select name="existing_profile">` + options.String() + `</select></label>` +
+		`<label id="existing-fleet" hidden><input type="checkbox" name="existing_fleet_ack" disabled> Разрешить доступ ко всему флоту, включая новые одобренные машины</label>` +
 		s.renderOAuthRightsTree(r, form, scope, snapshot.agents, snapshot.profiles) + `</div>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
  const box = document.getElementById('customize'), wrap = document.getElementById('rights-wrap');
  if (!box || !wrap) return;
- const show = () => { wrap.hidden = !box.checked; };
+ const button = document.getElementById('configure-access');
+ const profile = wrap.querySelector('[name=existing_profile]'), fleet = document.getElementById('existing-fleet');
+ const ack = fleet.querySelector('input');
+ const show = () => {
+   wrap.hidden = !box.checked;
+   button.setAttribute('aria-expanded', String(box.checked));
+   document.getElementById('rights-tree').hidden = !!profile.value;
+   fleet.hidden = !box.checked || profile.selectedOptions[0].dataset.fleet !== 'true';
+   ack.checked = false;
+   ack.disabled = fleet.hidden;
+   ack.required = !fleet.hidden;
+ };
+ profile.addEventListener('change', show);
+ button.addEventListener('click', () => { box.checked = !box.checked; show(); });
  box.addEventListener('change', show);
  show();
 });
@@ -183,20 +214,31 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 		s.mu.Unlock()
 		return false, nil, errors.New("OAuth registration state is unavailable")
 	}
-	record := s.oauthClients[r.Form.Get("client_id")]
+	record, exists := s.oauthClients[r.Form.Get("client_id")]
 	s.mu.Unlock()
-	if record.Revoked {
+	if !exists || record.Revoked {
 		return false, nil, errors.New("connection has been revoked")
 	}
 	if !custom {
 		return record.FirstGrant, nil, nil
 	}
-	if !record.FirstGrant || !oauthProfileUntouched(record) || !slices.Contains(record.RedirectURIs, r.PostForm.Get("redirect_uri")) {
+	if !slices.Contains(record.RedirectURIs, r.PostForm.Get("redirect_uri")) {
 		return false, nil, errors.New(denied)
 	}
 	var grant *oauthOnboardingGrant
 	var err error
-	if r.PostForm.Has("rights_files") {
+	if id := r.PostForm.Get("existing_profile"); id != "" {
+		s.mu.Lock()
+		p, ok := s.accessProfiles[id]
+		s.mu.Unlock()
+		if !ok || p.Version < 1 || (p.AccessMode == accessModeFull && !scopeCanExec(scope)) {
+			return false, nil, errors.New("selected profile is unavailable")
+		}
+		if p.ApprovedFleet && r.PostForm.Get("existing_fleet_ack") != "on" {
+			return false, nil, errors.New("confirm that the fleet grant includes newly approved machines")
+		}
+		grant = &oauthOnboardingGrant{Profile: p, Existing: true}
+	} else if r.PostForm.Has("rights_files") {
 		grant, err = s.oauthTreeGrant(r.PostForm, scope)
 	} else {
 		grant, err = s.oauthOnboardingProfile(r, scope)
@@ -365,6 +407,9 @@ func pinOAuthMachines(profile *AccessProfile, agents map[string]Agent, form url.
 }
 
 func (s *Server) completeOAuthOnboarding(code oauthCode) (result error) {
+	if code.ConnectionID != "" && code.ConnectionID != code.ClientID {
+		return s.completeOAuthConnection(code)
+	}
 	s.mu.Lock()
 	err := s.refreshOAuthClientsStateLocked()
 	record := s.oauthClients[code.ClientID]

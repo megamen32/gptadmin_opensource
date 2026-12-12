@@ -392,6 +392,9 @@ export default function ActivityScreen({ mode = "timeline" }: { mode?: "timeline
         <p className="muted-help">Данные реальной записи журнала Hub</p>
         <dl className="activity-facts">
           <div><dt>Кто вызывает</dt><dd>{labelClient(selected.client)}</dd></div>
+          <div><dt>Подключение при запуске</dt><dd>{field(selected.event,"connection_name") || "Имя не записано"} · {field(selected.event,"connection_id") || "неизвестно"}</dd></div>
+          <div><dt>Имя профиля при запуске</dt><dd>{field(selected.event,"profile_name") || "не записано"}</dd></div>
+          {field(selected.event,"pid") && <div><dt>Процесс</dt><dd>{field(selected.event,"server")} · PID {field(selected.event,"pid")} · {dateLabel(Number(field(selected.event,"process_started_at_ms")))}</dd></div>}
           <div><dt>Откуда (actor)</dt><dd>{field(selected.event, "actor") || "Не записано"}</dd></div>
           <div><dt>Куда</dt><dd>{selected.target}</dd></div>
           <div><dt>Когда</dt><dd>{dateLabel(selected.time)}</dd></div>

@@ -81,6 +81,23 @@ def tool_list(payload, tools=None):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_task_routing_headers_modern_and_legacy(self):
+        cases = (("tasks/get", "task-1"), ("tasks/update", " привет "),
+                 ("tasks/cancel", "=?base64?abc?="), ("tasks/result", "task-1"))
+        with server(lambda h, p: reply(p, {})) as (url, requests):
+            modern = client.Client(config(url))
+            legacy = client.Client(config(url), legacy=True)
+            for method, task_id in cases:
+                modern._rpc(method, {"taskId": task_id})
+                legacy._rpc(method, {"taskId": task_id})
+        for index, (method, task_id) in enumerate(cases):
+            modern_request, legacy_request = requests[index * 2:index * 2 + 2]
+            self.assertEqual(modern_request["headers"]["Mcp-Method"], method)
+            self.assertEqual(modern_request["headers"].get("Mcp-Name"),
+                             client.header_value(task_id) if method != "tasks/result" else None)
+            self.assertNotIn("Mcp-Method", legacy_request["headers"])
+            self.assertNotIn("Mcp-Name", legacy_request["headers"])
+
     def test_modern_headers_metadata_structured_false_and_nested_header(self):
         definition = {"name": "echo", "inputSchema": {"type": "object", "properties": {
             "nested": {"type": "object", "properties": {

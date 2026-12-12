@@ -233,6 +233,12 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	// 3. Reconnect: the session is open, so the rights screen comes first. It
 	// shows the current rights and three choices; "keep" ends in the redirect
 	// directly — no review page, no second password.
+	grant, ok := s.oauthRefreshTokenRecord(firstRefresh, clientID, origin)
+	if !ok || grant.OAuthBindingID == "" {
+		t.Fatal("missing connection")
+	}
+	connection := grant.OAuthBindingID
+	authorize += "&connection_id=" + connection
 	again := rightsScreen()
 	for _, wanted := range []string{"Сейчас у этого подключения", "Что сделать", `name="reconnect_choice" value="keep" checked`, `name="reconnect_choice" value="profile"`,
 		`name="reconnect_choice" value="custom"`} {
@@ -266,9 +272,9 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	assigned := s.oauthClients[clientID]
+	assigned := s.oauthClients[connection]
 	assigned.ProfileID = "assigned"
-	s.oauthClients[clientID] = assigned
+	s.oauthClients[connection] = assigned
 	s.mu.Unlock()
 	ownerView := rightsScreen()
 	for _, wanted := range []string{`value="fleet" data-fleet="true"`, `name="reconnect_choice" value="custom"`, `name="customize_access"`} {
@@ -308,7 +314,7 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatalf("the full owner access choice broke the token exchange: HTTP %d", status)
 	}
 	s.mu.Lock()
-	full := s.oauthClients[clientID]
+	full := s.oauthClients[connection]
 	s.mu.Unlock()
 	if full.Role != "owner" || full.ProfileID != "" || full.Delegate != nil {
 		t.Fatalf("full owner access was not applied: role=%q profile=%q", full.Role, full.ProfileID)
@@ -343,15 +349,13 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatalf("the profile choice broke the token exchange: HTTP %d", status)
 	}
 	s.mu.Lock()
-	bound, role := s.oauthClients[clientID].ProfileID, s.oauthClients[clientID].Role
+	bound, role := s.oauthClients[connection].ProfileID, s.oauthClients[connection].Role
 	s.mu.Unlock()
 	if bound != "reader" || role != "client" {
 		t.Fatalf("the profile choice was not applied: profile=%q role=%q", bound, role)
 	}
 
-	// 5. Live 2026-12-11: the ChatGPT connector held two active refresh
-	// grants; the confirmed reconnect must replace both instead of refusing
-	// the exchange.
+	// A sibling with the same callback must survive the selected reconnect.
 	extra, _, err := s.issueOAuthRefreshGrant(clientID, origin, "gptadmin.exec gptadmin.read", redirect, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -360,8 +364,8 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	if status != http.StatusOK || !refreshWorks(token) {
 		t.Fatalf("reconnect with two active grants failed: HTTP %d", status)
 	}
-	if refreshWorks(firstRefresh) || refreshWorks(extra) {
-		t.Fatal("a superseded refresh grant stayed valid")
+	if refreshWorks(firstRefresh) || !refreshWorks(extra) {
+		t.Fatal("reconnect did not isolate the selected grant")
 	}
 }
 
@@ -426,6 +430,7 @@ func TestOAuthRightsTreeFromTheScreen(t *testing.T) {
 		"client_id": {clientID}, "redirect_uri": {redirect}, "resource": {origin}, "scope": {"gptadmin.read gptadmin.exec"},
 		"state": {"tree"}, "code_challenge": {pkceChallenge(verifier)}, "code_challenge_method": {"S256"},
 	}.Encode()
+	var connection string
 	exchange := func(code string) string {
 		r := httptest.NewRequest(http.MethodPost, origin+"/oauth/token", strings.NewReader(url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID},
 			"redirect_uri": {redirect}, "resource": {origin}, "code": {code}, "code_verifier": {verifier}}.Encode()))
@@ -433,6 +438,10 @@ func TestOAuthRightsTreeFromTheScreen(t *testing.T) {
 		answer := b.send(r)
 		if answer.Code != http.StatusOK {
 			return fmt.Sprintf("HTTP %d %s", answer.Code, firstLines(answer.Body.String(), 300))
+		}
+		if connection == "" {
+			connection = firstString(decodeJWTClaimsUnverified(firstString(decodeJSONObject(t, answer.Body.String()), "access_token")), "oauth_binding_id")
+			authorize += "&connection_id=" + connection
 		}
 		return ""
 	}
@@ -478,7 +487,7 @@ func TestOAuthRightsTreeFromTheScreen(t *testing.T) {
 	boundProfile := func() (AccessProfile, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		client := s.oauthClients[clientID]
+		client := s.oauthClients[connection]
 		profile, bound := s.accessProfiles[client.ProfileID]
 		return profile, bound && client.ProfileID != ""
 	}

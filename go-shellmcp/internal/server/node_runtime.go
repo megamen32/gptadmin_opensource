@@ -3,8 +3,17 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 )
+
+// SetLocalReceiptHandler binds the embedded executor to its own Hub without
+// sending result acknowledgements through the listener during handoff.
+func (s *Server) SetLocalReceiptHandler(handler http.Handler) {
+	if s.hub != nil {
+		s.hub.LocalReceipt = handler
+	}
+}
 
 // SetLocalCatalogSink connects the embedded executor before its heartbeat loop starts.
 func (s *Server) SetLocalCatalogSink(sink func([]map[string]any)) {

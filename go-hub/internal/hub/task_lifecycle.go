@@ -221,6 +221,10 @@ func shellTaskOwnedBy(j *shellJob, owner string) bool {
 }
 
 func (s *Server) mcpTaskCancel(taskID, owner string) (any, any) {
+	return s.mcpTaskCancelAtRevision(taskID, owner, nil)
+}
+
+func (s *Server) mcpTaskCancelAtRevision(taskID, owner string, expectedRevision *int64) (any, any) {
 	if taskID == "" {
 		return nil, map[string]any{"code": -32602, "message": "taskId is required"}
 	}
@@ -240,8 +244,15 @@ func (s *Server) mcpTaskCancel(taskID, owner string) (any, any) {
 	} else {
 		return nil, map[string]any{"code": -32602, "message": "unknown taskId"}
 	}
+	if failure := taskCancellationPrecondition(s.taskCancelStateLocked(taskID), expectedRevision); failure != nil {
+		return nil, failure
+	}
 	if err := s.fenceCancelCopiesLocked(taskID); err != nil {
-		return nil, taskPersistenceRPCError(err)
+		return nil, taskCancelPersistenceRPCError(err, expectedRevision != nil)
+	}
+	// Fencing can refresh the row or release the lock for a peer callback.
+	if failure := taskCancellationPrecondition(s.taskCancelStateLocked(taskID), expectedRevision); failure != nil {
+		return nil, failure
 	}
 	change := s.beginTaskMutationLocked(taskID)
 	if j := s.relayJobs[taskID]; j != nil && j.Method == "task/group" {
@@ -253,7 +264,7 @@ func (s *Server) mcpTaskCancel(taskID, owner string) (any, any) {
 		s.cancelTaskLocked(taskID)
 	}
 	if err := change.commit(); err != nil {
-		return nil, taskPersistenceRPCError(err)
+		return nil, taskCancelPersistenceRPCError(err, expectedRevision != nil)
 	}
 	s.cond.Broadcast()
 	return map[string]any{"resultType": "complete"}, nil

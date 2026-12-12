@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -37,6 +41,109 @@ def test_readonly_cli_token_has_inspection_scope_without_exec() -> None:
     assert payload["resource"] == "https://hub.example.test"
     assert payload["kid"] == "gptadmin-hs256-v1"
     assert "gptadmin.exec" not in payload["scope"]
+
+
+@pytest.mark.parametrize(('readonly', 'no_save', 'save', 'result'), [
+    (True, False, False, 'none'), (True, True, False, 'print'),
+    (True, False, True, 'save'), (False, False, False, 'save'),
+    (False, True, False, 'print'),
+])
+def test_token_delivery_policy(readonly, no_save, save, result):
+    assert cli.token_delivery(readonly, no_save, save) == result
+
+
+def test_readonly_issue_default_is_silent_and_does_not_persist(monkeypatch, tmp_path, capsys):
+    env_file = tmp_path / 'gptadmin.env'
+    original = 'PUBLIC_ORIGIN=https://hub.example.test\nOAUTH_CLIENT_SECRET=synthetic-signing-secret\n'
+    env_file.write_text(original)
+    monkeypatch.setattr(cli, 'ENV_FILE', env_file)
+    monkeypatch.setattr(cli, 'need_root', lambda: None)
+    monkeypatch.setattr(cli.time, 'time', lambda: 1800000000)
+    monkeypatch.setattr(cli, '_set_process_env_for_gui_clients', lambda _: pytest.fail('unexpected credential export'))
+    token = cli.make_mcp_bearer_token({'PUBLIC_ORIGIN': 'https://hub.example.test', 'OAUTH_CLIENT_SECRET': 'synthetic-signing-secret'}, 'memory-review', access_mode='readonly')
+    cli.cmd_mcp_token(SimpleNamespace(name='memory-review', readonly=True, no_save=False))
+    output = capsys.readouterr()
+    assert token not in output.out and token not in output.err
+    assert env_file.read_text() == original
+
+
+def test_readonly_no_save_explicitly_delivers_without_persistence(monkeypatch, tmp_path, capsys):
+    env_file = tmp_path / 'gptadmin.env'
+    original = 'PUBLIC_ORIGIN=https://hub.example.test\nOAUTH_CLIENT_SECRET=synthetic-signing-secret\n'
+    env_file.write_text(original)
+    monkeypatch.setattr(cli, 'ENV_FILE', env_file)
+    monkeypatch.setattr(cli, 'need_root', lambda: None)
+    monkeypatch.setattr(cli.time, 'time', lambda: 1800000000)
+    token = cli.make_mcp_bearer_token({'PUBLIC_ORIGIN': 'https://hub.example.test', 'OAUTH_CLIENT_SECRET': 'synthetic-signing-secret'}, 'memory-review', access_mode='readonly')
+    cli.cmd_mcp_token(SimpleNamespace(name='memory-review', readonly=True, no_save=True))
+    output = capsys.readouterr()
+    assert token in output.out and token not in output.err
+    assert env_file.read_text() == original
+
+
+@pytest.mark.parametrize('command', [('issue-token',), ('mcp', 'token')])
+def test_real_cli_readonly_delivery(command, tmp_path):
+    config = tmp_path / 'config'
+    config.mkdir()
+    env_file = config / 'gptadmin.env'
+    original = 'PUBLIC_ORIGIN=https://hub.example.test\nOAUTH_CLIENT_SECRET=synthetic-signing-secret\n'
+    env_file.write_text(original)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'GPTADMIN_INSTALL_MODE': 'user',
+           'GPTADMIN_CONFIG_DIR': str(config), 'GPTADMIN_HOME': str(tmp_path / 'home'), 'PYTHONDONTWRITEBYTECODE': '1'}
+    cli_file = Path(cli.__file__).resolve()
+    def run(*flags):
+        return subprocess.run([sys.executable, str(cli_file), *command, 'memory-review', '--readonly', *flags],
+                              env=env, capture_output=True, text=True, timeout=15)
+    default = run()
+    assert default.returncode == 0
+    assert 'Authorization: Bearer ' not in default.stdout + default.stderr
+    assert env_file.read_text() == original
+    delivered = run('--no-save')
+    assert delivered.returncode == 0
+    assert 'Authorization: Bearer ' in delivered.stdout and not delivered.stderr
+    token = delivered.stdout.split('Authorization: Bearer ', 1)[1].splitlines()[0]
+    assert len(token.split('.')) == 3
+    assert token not in default.stdout + default.stderr
+    assert all(token.encode() not in p.read_bytes() for p in tmp_path.rglob('*') if p.is_file())
+    saved = run('--save')
+    assert saved.returncode == 0 and 'Authorization: Bearer ' in saved.stdout
+    persisted = saved.stdout.split('Authorization: Bearer ', 1)[1].splitlines()[0]
+    assert persisted in env_file.read_text() and persisted not in saved.stderr
+
+
+def test_real_cli_no_save_requires_existing_signing_key(tmp_path):
+    config = tmp_path / 'config'
+    config.mkdir()
+    env_file = config / 'gptadmin.env'
+    original = 'PUBLIC_ORIGIN=https://hub.example.test\n'
+    env_file.write_text(original)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'GPTADMIN_INSTALL_MODE': 'user',
+           'GPTADMIN_CONFIG_DIR': str(config), 'PYTHONDONTWRITEBYTECODE': '1'}
+    result = subprocess.run([sys.executable, str(Path(cli.__file__).resolve()), 'issue-token', 'diagnostic', '--readonly', '--no-save'],
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0
+    assert 'Authorization: Bearer ' not in result.stdout + result.stderr
+    assert env_file.read_text() == original
+
+
+def test_real_cli_save_uses_persisted_signing_key_when_missing(tmp_path):
+    import hashlib
+    import hmac
+    config = tmp_path / 'config'
+    config.mkdir()
+    env_file = config / 'gptadmin.env'
+    env_file.write_text('PUBLIC_ORIGIN=https://hub.example.test\n')
+    env = {'PATH': os.environ['PATH'], 'HOME': str(tmp_path), 'GPTADMIN_INSTALL_MODE': 'user',
+           'GPTADMIN_CONFIG_DIR': str(config), 'PYTHONDONTWRITEBYTECODE': '1'}
+    result = subprocess.run([sys.executable, str(Path(cli.__file__).resolve()), 'issue-token', 'diagnostic', '--readonly', '--save'],
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0
+    token = result.stdout.split('Authorization: Bearer ', 1)[1].splitlines()[0]
+    values = dict(line.split('=', 1) for line in env_file.read_text().splitlines() if '=' in line)
+    key = values['OAUTH_CLIENT_SECRET'].strip('"\'')
+    message, signature = token.rsplit('.', 1)
+    expected = base64.urlsafe_b64encode(hmac.new(key.encode(), message.encode(), hashlib.sha256).digest()).rstrip(b'=').decode()
+    assert signature == expected
 
 
 def test_cli_token_normalizes_the_public_origin_contract() -> None:

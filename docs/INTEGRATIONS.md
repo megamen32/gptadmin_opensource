@@ -45,6 +45,11 @@ public HTTPS schema URL; never use `localhost` in ChatGPT. The CLI fallback
 `gptadmin issue-token` is also compatible with the Hub: it binds both JWT
 `aud` and `resource` to the public MCP resource.
 
+For read-only CLI credentials, `gptadmin issue-token NAME --readonly` does not
+issue or reveal a token by default. Add `--no-save` to print it without writing
+configuration, or `--save` to explicitly persist and print it. The signing key
+must already exist when using `--no-save`.
+
 `PUBLIC_ORIGIN` is the issuer/public origin and `MCP_RESOURCE` is the exact
 expected OAuth audience and protected resource. Both must equal the public
 HTTPS origin with no trailing slash. The installer keeps signing material inside

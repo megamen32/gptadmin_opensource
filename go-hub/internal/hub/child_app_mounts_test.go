@@ -122,6 +122,7 @@ func (appMountReader) DirectChildTools(context.Context, map[string]any) (map[str
 		appTool("browser_open", uiMeta("ui://dom-mirror/browser-v1.html", "app", "model")),
 		appTool("browser_action", uiMeta("", "app")),
 		appTool("browser_click", uiMeta("", "model")),
+		appTool("browser_plain", nil),
 	}}}, nil
 }
 

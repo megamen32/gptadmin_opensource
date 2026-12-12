@@ -91,7 +91,7 @@ export function overviewFleet(rawOverview: unknown): OverviewFleet | null {
   const fleet = fleetValue(rawOverview);
   if (fleet === null) return null;
   const pending = fleet.registered.filter((mcp) => mcp.status === "awaiting_approval").length;
-  const pendingUnknown = fleet.registered.some((mcp) => !["online", "offline", "stale", "failed", "configured", "awaiting_approval", "disabled"].includes(mcp.status));
+  const pendingUnknown = fleet.registered.some((mcp) => !["online", "offline", "stale", "failed", "configured", "awaiting_approval", "disabled", "ready", "auth_required"].includes(mcp.status));
   return {
     online: fleet.machines.filter((machine) => machine.status === "online").length,
     total: fleet.machines.length,
@@ -101,7 +101,7 @@ export function overviewFleet(rawOverview: unknown): OverviewFleet | null {
       // Sampling resources executes a new measurement. The overview contract
       // exposes no cached CPU snapshot; do not infer one from arbitrary meta.
       cpu: null,
-      mcpCount: fleet.registered.filter((mcp) => machineForTarget(mcp.target, fleet.machines, mcp.parentId) === machine.id).length,
+      mcpCount: machine.counts ? machine.counts.registered : fleet.registered.filter((mcp) => machineForTarget(mcp.target, fleet.machines, mcp.parentId) === machine.id).length,
     })),
     pendingMcpCount: pending > 0 || !pendingUnknown ? pending : null,
     pendingMcpPartial: pendingUnknown,
@@ -110,6 +110,7 @@ export function overviewFleet(rawOverview: unknown): OverviewFleet | null {
 
 function recentJobs(value: unknown): Record<string, unknown>[] | null {
   const body = record(value);
+  if (body?.schema === "gptadmin.jobs/v2") return Array.isArray(body.tasks) ? body.tasks.map(record).filter((row): row is Record<string, unknown> => row !== null) : null;
   if (!body || !Array.isArray(body.recent)) return null;
   return body.recent.map(record).filter((row): row is Record<string, unknown> => row !== null);
 }
@@ -144,15 +145,16 @@ export function overviewRunning(rawJobs: unknown, rawOverview: unknown, audit: O
     if (id) jobs.set(id, row);
   }
   return [...jobs].flatMap(([id, row]): OverviewRunning[] => {
-    if (row.status !== "running") return [];
-    const target = text(row.server_id) || text(row.server);
-    const machineId = target ? machineForTarget(target, knownMachines, parents.get(target)) : null;
+    if (!["running", "dispatching", "cancel_requested"].includes(text(row.status))) return [];
+    const canonical = record(rawJobs)?.schema === "gptadmin.jobs/v2";
+    const target = text(row.target) || text(row.server_id) || text(row.server);
+    const machineId = canonical ? text(row.machine_id) || null : target ? machineForTarget(target, knownMachines, parents.get(target)) : null;
     const started = milliseconds(row.started_at);
     return [{
       id,
-      tool: text(row.tool_name) || "нет данных",
+      tool: text(row.tool) || text(row.tool_name) || "нет данных",
       target: target || null,
-      who: clientForJob(id, audit, now),
+      who: record(rawJobs)?.schema === "gptadmin.jobs/v2" ? text(record(row.caller)?.client_id) || null : clientForJob(id, audit, now),
       machineId,
       machineName: knownMachines.find((machine) => machine.id === machineId)?.name ?? null,
       durationMs: started !== null && Number.isFinite(now) && started <= now ? now - started : null,

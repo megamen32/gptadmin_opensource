@@ -743,8 +743,9 @@ class NodeAutoupdateTests(unittest.TestCase):
     def test_generated_node_unit_has_the_measured_finite_service_budget(self):
         unit=manager.render_unit_template(manager.Layout())
         for line in ('MemoryHigh=3072M','MemoryMax=6144M','MemorySwapMax=0',
-                     'CPUQuota=100%','TasksMax=1024','IOWeight=10','Environment=GOMAXPROCS=1'):
+                     'Delegate=cpu memory','TasksMax=1024','IOWeight=10','Environment=GOMAXPROCS=1'):
             with self.subTest(line=line):self.assertIn(line,unit)
+        self.assertNotIn('CPUQuota=100%',unit)
 
     def test_autoupdate_service_can_refresh_helpers_under_protect_system(self):
         unit=manager.AUTOUPDATE_SERVICE_TEXT
@@ -1383,7 +1384,9 @@ class NodeAutoupdateTests(unittest.TestCase):
                  patch.object(manager,'AUTOUPDATE_SERVICE_PATH',service),patch.object(manager,'AUTOUPDATE_TIMER_PATH',timer), \
                  patch.object(manager,'systemctl',side_effect=record_systemctl), \
                  patch.object(manager.subprocess,'run',side_effect=record_check) as check:
-                manager.cmd_autoupdate(args,manager.Layout(),runner)
+                manager.cmd_autoupdate(args,manager.Layout(unit_path=service.parent/'gptadmin-node@.service'),runner)
+            for name in ('node-a','node-b'):
+                self.assertIn(f'ReadWritePaths={service.parent}/gptadmin-node@{name}.service.d\n',service.read_text())
             self.assertEqual(json.loads(config.read_text()),{
                 'enabled':True,'names':['node-a','node-b'],'minimum_build_version':124,
                 'minimum_sources':['1'*40,'2'*40],

@@ -54,7 +54,7 @@ func TestHubMCP20260728StatelessDiscover(t *testing.T) {
 	if !ok || len(versions) != 1 || versions[0] != "2026-07-28" {
 		t.Fatalf("supportedVersions=%v", result["supportedVersions"])
 	}
-	if result["resultType"] != "complete" || result["ttlMs"] == nil || result["cacheScope"] != "public" {
+	if result["resultType"] != "complete" || result["ttlMs"] == nil || result["cacheScope"] != "private" {
 		t.Fatalf("discover result=%v", result)
 	}
 	serverMeta := mapValue(mapValue(result["_meta"])["io.modelcontextprotocol/serverInfo"])
@@ -339,6 +339,41 @@ func TestMCP20260728RoutingHeaderValidation(t *testing.T) {
 	}
 	if rec := call("tools/call", "demo"); rec.Code != http.StatusOK {
 		t.Fatalf("valid headers status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestTaskHTTPRouting(t *testing.T) {
+	srv := httptest.NewServer(New(Config{CtlToken: "ctl"}).Handler())
+	defer srv.Close()
+	for _, tc := range []struct {
+		id, header, version string
+		status              int
+	}{
+		{" привет ", "=?base64?INC/0YDQuNCy0LXRgiA=?=", mcpProtocolVersion, 200},
+		{"=?base64?abc?=", "=?base64?PT9iYXNlNjQ/YWJjPz0=?=", mcpProtocolVersion, 200},
+		{"=?base64?abc?=", "=?base64?abc?=", mcpProtocolVersion, 400},
+		{" id ", "id", mcpProtocolVersion, 400},
+		{"id", "id", "2025-11-25", 400},
+		{"ид", "ид", mcpProtocolVersion, 400},
+		{"id", "", mcpProtocolVersion, 400},
+	} {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"taskId":"` + tc.id + `","_meta":{"io.modelcontextprotocol/protocolVersion":"` + tc.version + `","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"}}}}`
+		r, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer ctl")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+		r.Header.Set("Mcp-Method", "tasks/get")
+		r.Header.Set("Mcp-Name", tc.header)
+		resp, err := srv.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&envelope)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != tc.status || (tc.status == 400) != (mapValue(envelope["error"])["code"] == float64(-32020)) {
+			t.Errorf("%+v: %d %v", tc, resp.StatusCode, envelope)
+		}
 	}
 }
 

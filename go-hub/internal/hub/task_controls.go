@@ -2,6 +2,7 @@ package hub
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -46,8 +47,39 @@ func (s *Server) removeLocalTaskControlLocked(server, id string) {
 	s.shellControls[server] = out
 }
 func (s *Server) acknowledgeTaskControlLocked(server, id string) error {
+	observed := nowFloat()
+	var acknowledged *persistedShellTask
+	var revision int64
 	if err := s.withTaskDatabase(func(t *taskTransaction) error {
-		result, err := t.tx.Exec(`DELETE FROM task_controls WHERE task_id=? AND server=?`, id, server)
+		var exists bool
+		if err := t.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM task_controls WHERE task_id=? AND server=?)", id, server).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return nil
+		} // Duplicate acknowledgements retain the first completion time.
+		var payload []byte
+		var persisted persistedShellTask
+		err := t.tx.QueryRow("SELECT payload,revision FROM task_records WHERE kind='shell' AND key=?", id).Scan(&payload, &persisted.Revision)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := json.Unmarshal(payload, &persisted); err != nil {
+				return err
+			}
+			previous := persisted.DoneAt
+			if persisted.Server == server {
+				persisted.DoneAt = cancellationAcknowledgedAt(persisted.Status, persisted.StartedAt, previous, observed)
+			}
+			if persisted.DoneAt != previous {
+				if err := t.save(persistedTaskState{Shell: map[string]persistedShellTask{id: persisted}}); err != nil {
+					return err
+				}
+				acknowledged, revision = &persisted, t.revisions["shell:"+id]
+			}
+		}
+		result, err := t.tx.Exec("DELETE FROM task_controls WHERE task_id=? AND server=?", id, server)
 		if err != nil {
 			return err
 		}
@@ -59,6 +91,11 @@ func (s *Server) acknowledgeTaskControlLocked(server, id string) error {
 		return nil
 	}); err != nil {
 		return err
+	}
+	if acknowledged != nil {
+		if job := s.shellJobs[id]; job != nil && job.Server == server && job.Status == "cancelled" {
+			job.DoneAt, job.Revision = acknowledged.DoneAt, revision
+		}
 	}
 	s.removeLocalTaskControlLocked(server, id)
 	return nil

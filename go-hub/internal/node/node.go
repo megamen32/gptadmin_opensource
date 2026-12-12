@@ -86,6 +86,7 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	if err := router.RegisterLocalExecutor(name, identity, executorConfig.Token); err != nil {
 		return err
 	}
+	executor.SetLocalReceiptHandler(router.Handler())
 	// Drain readiness reads the executor's callbacks and outbox depth.
 	router.SetNodeRuntimeCounters(executor)
 	executor.SetLocalCatalogSink(func(children []map[string]any) {

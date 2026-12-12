@@ -1,0 +1,12 @@
+location = /_gptadmin/resolve-writer {
+    internal;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_pass_request_headers off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-GPTAdmin-Original-URI $request_uri;
+    proxy_next_upstream off;
+    proxy_read_timeout 3s;
+    proxy_pass http://@LOCAL_ADDR@/_gptadmin/ingress-readyz?role=coordinator&peer=@PEER_ID@;
+}
+location @gptadmin_no_writer { return 503; }

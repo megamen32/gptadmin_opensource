@@ -17,6 +17,10 @@ func rootMCPResultForContractTest(t *testing.T, s *Server, r *http.Request, meth
 	r = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(payload))).WithContext(r.Context())
 	r.Header.Set("Authorization", "Bearer ctl")
 	r.Header.Set("Content-Type", "application/json")
+	if method == "server/discover" {
+		r.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+		r.Header.Set("Mcp-Method", method)
+	}
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != http.StatusOK {

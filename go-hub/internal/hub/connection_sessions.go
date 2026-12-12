@@ -233,6 +233,7 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	if modern && method == "server/discover" {
 		releaseAuthAdmission(r)
 		result := mcpDiscoverResult("gptadmin-server-"+exposedAgentSlug(agent), BuildVersion)
+		result["cacheScope"] = "private"
 		result["capabilities"] = map[string]any{"resources": map[string]any{}}
 		if appsClient {
 			result["capabilities"] = map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}

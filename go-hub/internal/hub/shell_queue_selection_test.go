@@ -96,3 +96,34 @@ func TestOlderWorkerCannotBlockOrdinaryJobBehindSecretWindow(t *testing.T) {
 		t.Fatal("protected jobs lost or duplicated")
 	}
 }
+
+func TestQueueChoiceIdentityConflictDoesNotBlockCompatibleWork(t *testing.T) {
+	var queue []string
+	for i := 0; i < 17; i++ {
+		queue = append(queue, "pinned-"+strconv.Itoa(i))
+	}
+	queue = append(queue, "ordinary")
+	inspect := func(id string) ([]byte, bool, error) {
+		if id == "ordinary" {
+			return []byte("{}"), true, nil
+		}
+		return nil, true, errShellQueueMachineChanged
+	}
+	first, err := chooseShellQueueEnvelope(queue, 1024, inspect)
+	if err != nil || first.ID != "" || !first.WindowExhausted || first.NeedsReceiptRedaction || len(first.Queue) != len(queue) {
+		t.Fatalf("invalid deferral: %+v %v", first, err)
+	}
+	second, err := chooseShellQueueEnvelope(first.Queue, 1024, inspect)
+	if err != nil || second.ID != "ordinary" || len(second.Queue) != 17 || second.NeedsReceiptRedaction {
+		t.Fatalf("compatible work blocked: %+v %v", second, err)
+	}
+	seen := map[string]bool{}
+	for _, id := range second.Queue {
+		seen[id] = true
+	}
+	for _, id := range queue[:17] {
+		if !seen[id] {
+			t.Fatalf("lost original pinned job %q", id)
+		}
+	}
+}

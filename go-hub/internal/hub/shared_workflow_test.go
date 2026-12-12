@@ -7,6 +7,12 @@ import (
 	"testing"
 )
 
+func TestSharedWorkflowCheckoutLineEndings(t *testing.T) {
+	if strings.Contains(sharedWorkflowInstructions, "\r") {
+		t.Fatal("checkout line endings changed shared instruction receipts")
+	}
+}
+
 func TestSharedWorkflowPreservesDefaultAndNamedProfiles(t *testing.T) {
 	s, caller, path := instructionFixture(t)
 	named := "  Unique admin restrictions: keep owner STOP.\n"

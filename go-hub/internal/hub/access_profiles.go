@@ -269,7 +269,7 @@ func cloneAccessProfiles(profiles map[string]AccessProfile) map[string]AccessPro
 // set is not provisioned on this node. A policy record replicates to every
 // node while its instruction set is local, so such a profile keeps its
 // restrictions and withholds only its instruction context.
-func (s *Server) missingInstructionProfilesLocked() []string {
+func (s *Server) publishMissingInstructionProfilesLocked() []string {
 	var missing []string
 	for id, profile := range s.accessProfiles {
 		if !s.instructionSetExists(profile.InstructionSetID) {
@@ -277,6 +277,7 @@ func (s *Server) missingInstructionProfilesLocked() []string {
 		}
 	}
 	sort.Strings(missing)
+	s.danglingAccessProfiles.Store(&missing)
 	return missing
 }
 
@@ -287,9 +288,9 @@ func (s *Server) loadAccessProfilesState() error {
 	}
 	s.mu.Lock()
 	s.accessProfiles = profiles
-	s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
+	missing := s.publishMissingInstructionProfilesLocked()
 	s.mu.Unlock()
-	for _, id := range s.danglingAccessProfiles {
+	for _, id := range missing {
 		log.Printf("access profile %q references an instruction set missing on this node; requests bound to it fail closed", id)
 	}
 	return nil
@@ -376,7 +377,7 @@ func (s *Server) accessProfilesSnapshot() (map[string]AccessProfile, error) {
 	}
 	s.mu.Lock()
 	s.accessProfiles = profiles
-	s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
+	s.publishMissingInstructionProfilesLocked()
 	s.mu.Unlock()
 	return cloneAccessProfiles(profiles), nil
 }
@@ -1063,7 +1064,7 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 		if record, ok := s.managedMCP[firstString(claims, "jti")]; ok {
 			return record.Role == "owner" && record.RevokedAt == 0
 		}
-		client, ok := s.oauthClients[firstString(claims, "client_id")]
+		client, ok := s.oauthClients[oauthConnectionID(claims)]
 		return ok && client.Role == "owner" && !client.Revoked && !client.Onboarded
 	}
 	if r.Method == http.MethodDelete {
@@ -1345,7 +1346,7 @@ func (s *Server) applyAccessProfileContext(r *http.Request, claims map[string]an
 
 func (s *Server) accessProfileBinding(claims map[string]any) (AccessProfile, string, bool) {
 	jti := firstString(claims, "jti")
-	clientID := firstString(claims, "client_id")
+	clientID := oauthConnectionID(claims)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, managed := s.managedMCP[jti]

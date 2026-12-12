@@ -18,7 +18,7 @@ import (
 const oauthLoginStep = "login"
 
 // oauthRequestKeys are the authorize parameters carried from screen to screen.
-var oauthRequestKeys = []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"}
+var oauthRequestKeys = []string{"client_id", "connection_id", "connection_alias", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"}
 
 // adminCredentialOK is the single owner-credential check of the admin login
 // and the first consent screen: the administrator password plus the MFA code

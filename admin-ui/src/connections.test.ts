@@ -3,6 +3,13 @@ import { logicalConnections } from "./connections";
 import type { ClientInventoryItem } from "./api";
 
 const row = (id: string, kind: string): ClientInventoryItem => ({ id, client_id: "gptadmin-741d3194016e5b84199e3b12936e6aa9", token_kind: kind, status: "active", access_mode: null, profile_id: null, scope: null, redirect_uris: [], issued_at: 1, created_at: 1, expires_at: null, revoked_at: null });
+it("keeps sibling histories with the explicitly bound connection", () => {
+  const a = { ...row("a", "oauth"), client_id: "a", bootstrap_label: "Work" };
+  const b = { ...row("b", "oauth"), client_id: "b", bootstrap_label: "Personal" };
+  const result = logicalConnections([a, b, { ...row("rotated", "oauth_refresh"), oauth_binding_id: "a" }]);
+  expect(result.map(item => [item.label, item.credentials.map(value => value.id)])).toEqual([["Personal", []], ["Work", ["rotated"]]]);
+});
+
 it("shows one canonical OAuth connection, not eleven retired refresh records", () => {
   const registration = { ...row("gptadmin-741d3194016e5b84199e3b12936e6aa9", "oauth"), role: "client", redirect_uris: ["https://chatgpt.com/connector_platform/oauth/callback"] };
   const refreshes = Array.from({ length: 11 }, (_, i) => ({ ...row(`refresh-${i}`, "oauth_refresh"), status: "revoked", revoked_at: 2, role: "admin" }));

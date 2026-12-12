@@ -34,6 +34,7 @@ function fixture(options: Options = {}) {
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input), method = init?.method || "GET", url = new URL(path, "https://example.test");
     if (method === "GET") reads.push(path);
+    if (path === "/admin/api/machines") return json({ detail: "legacy endpoint absent" }, 404);
     if (url.pathname === "/admin/api/clients" && method === "GET") {
       if (url.searchParams.get("view") === "credentials") return json(page([
         { ...token, id: "refresh-new", client_id: oauth.id, token_kind: "oauth_refresh", status: "active", issued_at: 1700000200 },

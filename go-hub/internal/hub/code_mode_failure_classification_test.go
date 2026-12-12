@@ -85,6 +85,10 @@ func TestCodeModeAwaitedCallCancellationIsNotUnawaited(t *testing.T) {
 			})
 			defer close(release)
 			request := codeModeHostRequest(t, host)
+			// Exclude the JavaScript worker's cold start from the cancellation race.
+			if warm, status := codeModeRun(t, host.server, request, map[string]any{"code": "return true;", "timeout_ms": 5000}); status != http.StatusOK {
+				t.Fatalf("warm-up: %d %v", status, warm)
+			}
 			ctx, cancel := context.WithCancel(request.Context())
 			defer cancel()
 			go func() {

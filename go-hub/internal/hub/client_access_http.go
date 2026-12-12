@@ -88,6 +88,9 @@ func (s *Server) serveClientAccess(w http.ResponseWriter, r *http.Request, id st
 	// Upgrade only after the authenticated request body has been consumed.
 	// All authority checks are repeated against the image held by the exclusive gate.
 	releaseAuthAdmission(r)
+	if s.routeOrderedAccess(w, r, id, input, owner) {
+		return
+	}
 	s.authMu.Lock()
 	accessProfilesProcessMu.Lock()
 	s.mu.Lock()
@@ -112,6 +115,9 @@ func (s *Server) serveClientAccess(w http.ResponseWriter, r *http.Request, id st
 	writeJSON(w, http.StatusOK, reply)
 }
 func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAccessRequest, owner bindingOwner, canInspect bool) (map[string]any, *clientAccessError, string, bool) {
+	if s.ordered != nil && s.ordered.mesh != nil && (r.Context().Err() != nil || s.ordered.liveWriter(r.Context()) != s.ordered.id || s.authWriteErrorLocked() != nil) {
+		return nil, accessChangeError(503, "authority_unavailable", "ordered writer unavailable"), "", false
+	}
 	if !s.authInitialized || s.authState.Pending || s.authState.Generation == 0 {
 		return nil, accessChangeError(503, "authority_unavailable", "auth snapshot is not ready"), "", false
 	}

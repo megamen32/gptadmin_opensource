@@ -22,7 +22,7 @@ Issue this connection in **Admin -> JWT for a client without OAuth -> Read
 only**, or use the advanced CLI fallback:
 
 ```bash
-gptadmin issue-token chatgpt-readonly --readonly
+gptadmin issue-token chatgpt-readonly --readonly --no-save
 ```
 
 Use a full connection for Codex or another client only when it must edit files,

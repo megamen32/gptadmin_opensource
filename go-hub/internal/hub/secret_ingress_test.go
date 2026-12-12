@@ -131,6 +131,63 @@ func TestMCPSecretRequestReturnsInputURLAndOpaqueReference(t *testing.T) {
 	}
 }
 
+func TestMCPSecretStatusByName(t *testing.T) {
+	s := newSecretTestServer(t)
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	owner := secretOwnerFingerprintValue("bearer:ctl")
+	_, token, err := s.secretStore.createNamedRequest(owner, "Test", "TEST_SECRET", time.Minute, true, SecretRequestMeta{Name: "disposable", Remember: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.secretStore.ConsumeRequest(token, "dummy-only"); err != nil {
+		t.Fatal(err)
+	}
+	rpc := func(body string) json.RawMessage {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer ctl")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var reply struct{ Result json.RawMessage }
+		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil || reply.Result == nil || bytes.Contains(reply.Result, []byte("dummy-only")) {
+			t.Fatalf("invalid or unsafe MCP response: HTTP %d, %v", resp.StatusCode, err)
+		}
+		return reply.Result
+	}
+	var schema map[string]any
+	result := rpc(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"schema","arguments":{"target":"hub","tool":"secret_status","detail":"compact"}}}`)
+	if err := json.Unmarshal(result, &schema); err != nil {
+		t.Fatal(err)
+	}
+	tools := outputRows(mapValue(mapValue(schema["structuredContent"])["response"])["tools"])
+	if len(tools) != 1 || firstString(mapValue(tools[0]), "name") != "secret_status" {
+		t.Fatalf("missing exact schema: %s", result)
+	}
+	props := mapValue(mapValue(mapValue(tools[0])["inputSchema"])["properties"])
+	if firstString(mapValue(props["name"]), "type") != "string" {
+		t.Error("secret_status does not advertise a string name")
+	}
+	for _, tc := range []struct{ args, want string }{
+		{`{"name":"other"}`, `"count":0`},
+		{`{"name":"disposable"}`, `"count":1`},
+		{`{"name":"disposable","forget":true}`, `"status":"forgotten"`},
+		{`{"name":"disposable"}`, `"count":0`},
+	} {
+		result := rpc(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret_status","arguments":` + tc.args + `}}`)
+		if !bytes.Contains(result, []byte(tc.want)) {
+			t.Fatalf("%s: %s", tc.args, result)
+		}
+	}
+}
+
 func TestMCPSecretStatusDoesNotReturnPlaintext(t *testing.T) {
 	s := newSecretTestServer(t)
 	owner := secretOwnerFingerprintValue("bearer:ctl")

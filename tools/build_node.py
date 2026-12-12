@@ -289,6 +289,8 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
             'files': {name: {'sha256': digest(path), 'size': path.stat().st_size}
                       for name, path in files.items()},
         }
+        if platform == 'linux':
+            manifest['node_cpu_leaves'] = True
         manifest_path = stage / 'manifest.json'
         manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
         output.mkdir(parents=True, exist_ok=True)

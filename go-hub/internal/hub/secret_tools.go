@@ -323,9 +323,9 @@ func secretHubTools() []map[string]any {
 		},
 		{
 			"name":        "secret_status",
-			"description": "secret_ref: status (forget:true deletes). Else lists saved secrets by query/scope/account, no values.",
+			"description": "Check status by secret_ref or list saved secrets by name/query/scope/account without values. forget:true deletes by secret_ref or name.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"secret_ref": map[string]any{"type": "string"}, "forget": map[string]any{"type": "boolean"},
-				"query": map[string]any{"type": "string"}, "scope": map[string]any{"type": "string"}, "account": map[string]any{"type": "string"}}, "additionalProperties": false},
+				"name": map[string]any{"type": "string"}, "query": map[string]any{"type": "string"}, "scope": map[string]any{"type": "string"}, "account": map[string]any{"type": "string"}}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
 	}

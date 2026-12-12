@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 )
@@ -37,7 +38,7 @@ func withExecutionTask(ctx context.Context, jobID, traceID string, origin ...map
 
 func executionOriginFields(origin map[string]any) map[string]any {
 	out := map[string]any{"source": "unknown", "client_id": "unknown", "subject": "unknown", "profile_id": "unknown", "profile_version": 0, "native_harness_hint": "unknown", "native_session_hint": "unknown", "native_session_status": "not_supplied", "mcp_session_hash": "unknown"}
-	for _, key := range []string{"source", "client_id", "subject", "profile_id", "native_harness_hint", "native_session_hint"} {
+	for _, key := range []string{"source", "client_id", "subject", "profile_id", "native_harness_hint", "native_session_hint", "connection_name", "connection_id", "profile_name"} {
 		if value, ok := origin[key].(string); ok && value != "" {
 			if len(value) > 256 {
 				value = value[:256]
@@ -112,6 +113,7 @@ func (s *Server) prepareExecutionAudit(ctx context.Context, req shell.Request) (
 		return req, err
 	}
 	fields["command_sha256"] = executionCommandHash(req)
+	fields["node"] = s.cfg.Name
 	if err := s.auditLog.EventDurable("execution_intent", fields); err != nil {
 		return req, errors.New("durable execution audit unavailable; command not started")
 	}
@@ -122,6 +124,7 @@ func (s *Server) prepareExecutionAudit(ctx context.Context, req shell.Request) (
 			started[key] = value
 		}
 		started["child_pid"] = pid
+		started["process_started_at"] = time.Now().UnixMilli()
 		started["child_pgid"] = executionPGID(pid)
 		started["child_process"] = executionProcess(pid)
 		err := s.auditLog.EventDurable("execution_started", started)

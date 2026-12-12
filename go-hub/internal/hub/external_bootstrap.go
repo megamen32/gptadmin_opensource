@@ -289,7 +289,11 @@ func (s *Server) externalBootstrap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sha := sha256.Sum256(client)
-		writeBootstrapJSON(w, r, map[string]any{"protocol_version": mcpProtocolVersion, "client_sha256": hex.EncodeToString(sha[:]), "client_bytes": len(client), "instruction_version": doc.Version, "lhc": workflow.meta, "profile_id": profile.ID, "expires_at": record.ExpiresAt})
+		manifest := map[string]any{"protocol_version": mcpProtocolVersion, "client_sha256": hex.EncodeToString(sha[:]), "client_bytes": len(client), "instruction_version": doc.Version, "profile_id": profile.ID, "expires_at": record.ExpiresAt}
+		if !s.cfg.DisableLHC {
+			manifest["lhc"] = workflow.meta
+		}
+		writeBootstrapJSON(w, r, manifest)
 		return
 	}
 	template, err := externalBootstrapAssets.ReadFile("bootstrap_assets/instructions.md")
@@ -298,7 +302,12 @@ func (s *Server) externalBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	linkURL := strings.TrimRight(record.Issuer, "/") + "/bootstrap/" + parts[0]
-	body := strings.NewReplacer("{{BOOTSTRAP_URL}}", linkURL, "{{EXPIRES_AT}}", time.Unix(record.ExpiresAt, 0).UTC().Format(time.RFC3339), "{{PROFILE_ID}}", profile.ID, "{{PROTOCOL}}", mcpProtocolVersion, "{{INSTRUCTIONS}}", doc.Content, "{{LHC}}", workflow.text).Replace(string(template))
+	text := string(template)
+	if s.cfg.DisableLHC {
+		text, _, _ = strings.Cut(text, "## Полный Last Human Commit")
+		text = strings.NewReplacer("сразу следуй **Last Human Commit** ниже", "следуй инструкциям ниже", "штатный LHC-план", "штатный план проекта").Replace(text)
+	}
+	body := strings.NewReplacer("{{BOOTSTRAP_URL}}", linkURL, "{{EXPIRES_AT}}", time.Unix(record.ExpiresAt, 0).UTC().Format(time.RFC3339), "{{PROFILE_ID}}", profile.ID, "{{PROTOCOL}}", mcpProtocolVersion, "{{INSTRUCTIONS}}", doc.Content, "{{LHC}}", workflow.text).Replace(text)
 	writeBootstrapBytes(w, r, "text/markdown; charset=utf-8", []byte(body))
 }
 
@@ -329,6 +338,9 @@ func (s *Server) bootstrapDocuments(r *http.Request, profile AccessProfile) (Ins
 	doc, _, err := s.instructionDocument(requestWithAccessProfile(r, profile))
 	if err != nil {
 		return doc, bootstrapWorkflow{}, errors.New("profile instructions unavailable")
+	}
+	if s.cfg.DisableLHC {
+		return doc, bootstrapWorkflow{}, nil
 	}
 	workflow, err := loadBootstrapWorkflow(s.cfg.BootstrapLHCPath)
 	return doc, workflow, err

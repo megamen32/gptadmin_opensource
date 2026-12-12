@@ -40,7 +40,7 @@ func oauthOnboardedRequest(r *http.Request) bool {
 // delegation. Stored metadata and its current profile remain authoritative.
 func (s *Server) oauthDelegateLocked(r *http.Request) (string, *oauthDelegation) {
 	claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
-	id := firstString(claims, "client_id")
+	id := oauthConnectionID(claims)
 	client := s.oauthClients[id]
 	current := s.accessProfiles[client.ProfileID]
 	if !oauthOnboardedRequest(r) || int64FromAnyValue(claims["exp"]) <= s.now().Unix() || client.Revoked || client.Delegate == nil ||

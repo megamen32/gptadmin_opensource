@@ -1,3 +1,4 @@
+import { parseMachineOverview } from "./machineData";
 import type { AccessAuditEvent, AccessInventory, AccessProfile } from "./api";
 import type { Connection } from "./connections";
 import { targetAllowed, type AccessMachine } from "./accessLevels";
@@ -5,6 +6,13 @@ import { targetAllowed, type AccessMachine } from "./accessLevels";
 export type ConnectionMachine = AccessMachine & { online: boolean | null };
 
 export function connectionInventory(inventory: AccessInventory): { machines: ConnectionMachine[]; targets: string[]; otherTargets: string[]; complete: boolean } {
+  if (inventory.projection) {
+    const projection = parseMachineOverview(inventory.projection);
+    const machines: ConnectionMachine[] = projection.machines.map((machine) => ({ id: machine.id, name: machine.name, targets: machine.targets ?? [], online: machine.status === "online" ? true : machine.status === "unknown" ? null : false }));
+    const machineTargets = new Set(machines.flatMap((machine) => [...machine.targets]));
+    const targets = [...new Set(inventory.targets.map((target) => target.server_id))];
+    return { machines, targets, otherTargets: targets.filter((target) => !machineTargets.has(target)), complete: inventory.complete && projection.complete === true };
+  }
   const machines = new Map<string, ConnectionMachine>();
   for (const host of inventory.machines) {
     machines.set(host.target, { id: host.target.slice("shell:".length), name: host.name, targets: [host.target], online: host.reachable });

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path"
@@ -28,14 +29,15 @@ import (
 )
 
 type Client struct {
-	BaseURL  string
-	HTTP     *http.Client
-	Identity *security.Identity
-	Token    string
-	routes   hubroute.Origins
-	unpinned *http.Client
-	routeMu  sync.Mutex
-	cache    string
+	BaseURL      string
+	HTTP         *http.Client
+	Identity     *security.Identity
+	Token        string
+	LocalReceipt http.Handler
+	routes       hubroute.Origins
+	unpinned     *http.Client
+	routeMu      sync.Mutex
+	cache        string
 }
 
 // Queue arguments may use the Hub's existing 64 MiB request envelope.
@@ -255,12 +257,18 @@ type FilesystemACLCheck struct {
 }
 
 type TaskResult struct {
-	RedactionVersion int    `json:"receipt_redaction_version,omitempty"`
-	ID               string `json:"id"`
-	TraceID          string `json:"trace_id,omitempty"`
-	TraceParent      string `json:"traceparent,omitempty"`
-	Result           any    `json:"result"`
-	Error            any    `json:"error,omitempty"`
+	Process          *LaunchProcess `json:"process,omitempty"`
+	RedactionVersion int            `json:"receipt_redaction_version,omitempty"`
+	ID               string         `json:"id"`
+	TraceID          string         `json:"trace_id,omitempty"`
+	TraceParent      string         `json:"traceparent,omitempty"`
+	Result           any            `json:"result"`
+	Error            any            `json:"error,omitempty"`
+}
+
+type LaunchProcess struct {
+	PID       int   `json:"pid"`
+	StartedAt int64 `json:"started_at_ms"`
 }
 
 func (c *Client) Heartbeat(ctx context.Context, beat Beat) (*http.Response, []byte, error) {
@@ -444,7 +452,19 @@ func (c *Client) PostResult(ctx context.Context, name string, res TaskResult) er
 // previous process. The full job ID lets ingress select the owner before reading
 // the body; the owner independently checks the body against that route.
 func (c *Client) PostResultJSON(ctx context.Context, name, id string, body []byte) error {
-	p := "/queue/" + url.PathEscape(name) + "/result"
+	return c.postQueueEvent(ctx, name, id, "/result", body)
+}
+
+func (c *Client) PostStarted(ctx context.Context, name, id string, process LaunchProcess) error {
+	body, err := json.Marshal(map[string]any{"id": id, "process": process})
+	if err != nil {
+		return err
+	}
+	return c.postQueueEvent(ctx, name, id, "/progress", body)
+}
+
+func (c *Client) postQueueEvent(ctx context.Context, name, id, suffix string, body []byte) error {
+	p := "/queue/" + url.PathEscape(name) + suffix
 	scoped := strings.HasPrefix(id, "ot1.")
 	if scoped {
 		p += "?job_id=" + url.QueryEscape(id)
@@ -452,7 +472,28 @@ func (c *Client) PostResultJSON(ctx context.Context, name, id string, body []byt
 			p += "&receipt_redaction=1"
 		}
 	}
-	resp, ackBody, err := c.do(ctx, http.MethodPost, p, body)
+	var resp *http.Response
+	var ackBody []byte
+	var err error
+	if c.LocalReceipt != nil {
+		req, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+p, bytes.NewReader(body))
+		if requestErr != nil {
+			return requestErr
+		}
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+		req.Header.Set("Content-Type", "application/json")
+		if c.Identity != nil {
+			for key, value := range c.Identity.Sign(http.MethodPost, req.URL.EscapedPath(), body) {
+				req.Header.Set(key, value)
+			}
+		}
+		recorder := httptest.NewRecorder()
+		c.LocalReceipt.ServeHTTP(recorder, req)
+		resp = recorder.Result()
+		ackBody = recorder.Body.Bytes()
+	} else {
+		resp, ackBody, err = c.do(ctx, http.MethodPost, p, body)
+	}
 	if err != nil {
 		return err
 	}

@@ -397,22 +397,15 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	if method == "initialize" && session.initializeResult != nil {
 		return cloneMap(session.initializeResult), nil
 	}
-	requestDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			session.terminate()
-		case <-requestDone:
-		}
-	}()
+	finish := watchStdioCancellation(ctx, session.terminate)
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: id, Method: method, Params: requestParams}); err != nil {
 		contextErr := ctx.Err()
-		close(requestDone)
+		finish()
 		c.closeIfCurrent(agent.Ref, session)
 		return nil, stdioTransportError(err, contextErr)
 	}
 	res, err := readMatchingStdioResponse(session.dec, id)
-	close(requestDone)
+	finish()
 	if err != nil {
 		contextErr := ctx.Err()
 		c.closeIfCurrent(agent.Ref, session)
@@ -558,6 +551,21 @@ func stdioTransportError(transportErr, contextErr error) error {
 	return transportErr
 }
 
+// Disarm cancellation before publishing or reusing the pipe. If cancellation
+// already won, wait for termination before releasing the session lock.
+func watchStdioCancellation(ctx context.Context, terminate func()) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		terminate()
+	})
+	return func() {
+		if !stop() {
+			<-done
+		}
+	}
+}
+
 func startStdio(ctx context.Context, agent supervisor.Agent) (*stdioClient, error) {
 	return startStdioEnvironment(ctx, agent, nil)
 }
@@ -627,15 +635,7 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 		close(session.done)
 		session.terminationMu.Unlock()
 	}()
-	initDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			session.terminate()
-		case <-initDone:
-		}
-	}()
-	defer close(initDone)
+	defer watchStdioCancellation(ctx, session.terminate)()
 	handshakeMethod := "initialize"
 	handshakeParams := any(map[string]any{"protocolVersion": protocolVersion, "capabilities": childClientCapabilities(), "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}})
 	if session.modern {

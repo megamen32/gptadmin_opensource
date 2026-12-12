@@ -83,6 +83,7 @@ func TestCustomGPTActionsOAuthAuthorizeAllowsNoPKCE(t *testing.T) {
 		"resource":      {"https://hub.example"},
 		"scope":         {"gptadmin.read"},
 	}
+	registerOAuthFixture(s, q)
 	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -126,6 +127,7 @@ func TestRelaxAuthChecksAllowsOAuthWithoutPKCEVerifier(t *testing.T) {
 		"scope":        {"gptadmin.read"},
 		"password":     {"pw"},
 	}
+	registerOAuthFixture(s, form)
 	authorize := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
 	authorize.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	authorizeRecord := httptest.NewRecorder()

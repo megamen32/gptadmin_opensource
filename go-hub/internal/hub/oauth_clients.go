@@ -22,6 +22,8 @@ const (
 // oauthClientMetadata contains only registration metadata. Client secrets and
 // issued bearer tokens deliberately have no field in this durable state.
 type oauthClientMetadata struct {
+	RegistrationID   string           `json:"registration_id,omitempty"`
+	Alias            string           `json:"alias,omitempty"`
 	Role             string           `json:"role,omitempty"`
 	RedirectURIs     []string         `json:"redirect_uris,omitempty"`
 	ProfileID        string           `json:"profile_id,omitempty"`
@@ -51,7 +53,31 @@ func cloneOAuthClientMetadata(metadata oauthClientMetadata) oauthClientMetadata 
 	return metadata
 }
 
+func (s *Server) oauthConnectionBelongs(registration, connection string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshOAuthClientsStateLocked() != nil {
+		return false
+	}
+	record, ok := s.oauthClients[connection]
+	parent, registered := s.oauthClients[registration]
+	return registered && !parent.Revoked && parent.RegistrationID == "" && ok && !record.Revoked && record.RegistrationID == registration
+}
+
+func (s *Server) oauthRegistrationValid(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshOAuthClientsStateLocked() != nil {
+		return false
+	}
+	client, ok := s.oauthClients[id]
+	return ok && !client.Revoked && client.RegistrationID == ""
+}
+
 func validateOAuthClientMetadata(clientID string, metadata oauthClientMetadata) error {
+	if len(metadata.RegistrationID) > accessProfileMaxStringBytes || len(metadata.Alias) > 80 {
+		return errors.New("invalid OAuth connection metadata")
+	}
 	if strings.TrimSpace(clientID) == "" || len([]byte(clientID)) > accessProfileMaxStringBytes {
 		return errors.New("invalid OAuth client_id in state")
 	}
@@ -122,6 +148,9 @@ func (s *Server) oauthClientRedirectPolicy(clientID, redirectURI string) (bool, 
 	if !registered {
 		return false, false
 	}
+	if metadata.RegistrationID != "" || metadata.Revoked {
+		return false, true
+	}
 	for _, allowed := range metadata.RedirectURIs {
 		if allowed == redirectURI {
 			return true, true
@@ -136,6 +165,7 @@ func oauthClientInventory(metadata oauthClientMetadata, clientID string) managed
 		status = "revoked"
 	}
 	return managedMCPToken{
+		BootstrapLabel:  metadata.Alias,
 		ID:              clientID,
 		ClientID:        clientID,
 		TokenKind:       "oauth",

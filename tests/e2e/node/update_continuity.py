@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
 from threading import Event
 import time
 from types import SimpleNamespace
+from urllib.request import Request, urlopen
 
 from topology_fixture import Hub
 
@@ -34,34 +35,162 @@ def rpc(hub, seq, tool, code):
     return answer['result']
 
 
-def traffic(hub, started, done):
-    count, longest = 0, 0
+def strict_rpc(hub, context, timeout=15):
+    def call(seq, tool, code):
+        request = {'jsonrpc': '2.0', 'id': seq, 'method': 'tools/call',
+                   'params': {'name': tool, 'arguments': {'code': code, 'context': context}}}
+        req = Request(hub.origin + '/mcp', data=json.dumps(request).encode(),
+                      headers={'Authorization': 'Bearer ' + hub.owner, 'Content-Type': 'application/json'},
+                      method='POST')
+        with urlopen(req, timeout=timeout) as response:
+            payload = json.load(response)
+            assert response.status == 200
+        assert payload.get('id') == seq and not payload.get('error'), payload
+        result = payload['result']
+        assert not result.get('isError'), result
+        detail = result['structuredContent']
+        assert 'result' in detail, detail
+        return detail['result']
+    return call
+
+
+def traffic(call, kind, root, started, done, target='shell:fixture', after_switch=None, after_complete=None):
+    records = []
     while not done.is_set():
         marker = secrets.token_hex(12)
-        before = time.monotonic()
-        assert rpc(hub, count, 'ro', 'return ' + json.dumps(marker)) == marker
-        longest = max(longest, time.monotonic() - before)
-        count += 1
+        record = {'start': time.monotonic()}
+        if kind == 'write':
+            path = root / marker
+            command = {'cmd': f'content={marker}; printf %s "$content" > {shlex.quote(str(path))}; cat {shlex.quote(str(path))}', 'timeout': 10, 'run_as_user': 'root'}
+            code = f'return await mcp.call({json.dumps(target)},"shell_exec",{json.dumps(command)},{{idempotency_key:{json.dumps(marker)}}});'
+            value = call(len(records), 'exec', code)
+            assert exact_stdout(value) == marker, value
+            record.update(path=path, content=marker)
+        else:
+            assert call(len(records), 'ro', 'return ' + json.dumps(marker)) == marker
+        record['end'] = time.monotonic()
+        records.append(record)
         started.set()
+        if after_switch is not None and after_switch[0] is not None and record['start'] >= after_switch[0]:
+            after_complete.set()
         done.wait(.025)
-    return count, longest
+    return records
 
 
-def verify(hub, unit):
+def check_traffic(records, switch_start, switch_end, latency):
+    assert any(r['end'] <= switch_start for r in records), 'no completed request before switch'
+    assert any(r['start'] < switch_end and r['end'] > switch_start for r in records), 'no request overlapped switch'
+    assert any(r['start'] >= switch_end for r in records), 'no request after switch'
+    assert max(r['end'] - r['start'] for r in records) < latency, 'request latency exceeded bound'
+
+
+def instruction_context(hub):
+    request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+               'params': {'name': 'search', 'arguments': {'query': 'status'}}}
+    payload = hub.api('/mcp', request)
+    result = payload['result']
+    assert not result.get('isError'), result
+    context = result['structuredContent'].get('context')
+    assert context, result
+    return context
+
+
+def verify(hub, unit, legacy=False):
+    assert subprocess.check_output(['systemctl', 'show', unit, '-p', 'NRestarts', '--value'], text=True).strip() == '0'
     pid = subprocess.check_output(['systemctl', 'show', unit, '-p', 'MainPID', '--value'], text=True).strip()
     group = Path(f'/proc/{pid}/cgroup').read_text().strip().removeprefix('0::')
     root = Path('/sys/fs/cgroup') / group.lstrip('/')
     limit = (root / 'memory.max').read_text().strip()
     assert limit == str(1 << 30), (group, limit)
     assert (root / 'memory.swap.max').read_text().strip() == '0'
+    quota = (root.parent / 'cpu.max').read_text().split()[0]
+    if legacy:
+        assert quota == '100000', quota
+    else:
+        assert quota == 'max', quota
+        for leaf in (root, root.with_name('work')):
+            assert (leaf / 'cpu.max').read_text().strip() == '100000 100000'
     cmd = json.dumps({'cmd': 'cat /proc/self/cgroup', 'run_as_user': 'root'})
     worker = exact_stdout(rpc(hub, 1, 'exec', f'return await mcp.call("shell:{hub.name}","shell_exec",{cmd})'))
     assert worker.strip() == '0::' + str(Path(group).with_name('work')), worker
-    print('verified:', pid, group, limit, 'bytes; command in sibling cgroup', flush=True)
+    print('verified:', pid, group, limit, 'bytes; parent CPU', quota, 'command in sibling cgroup', flush=True)
     return pid
 
 
-def run(package):
+def socket_preflight(root, service_root):
+    socket = (root / 'ordered-mesh').resolve() / 'core.sock'
+    if len(os.fsencode(socket)) >= 108:
+        raise RuntimeError(f'canonical Unix socket path too long ({len(os.fsencode(socket))} bytes; maximum 107): {socket}; use a short real mount visible to systemd')
+    if root.absolute() != root.resolve():
+        raise RuntimeError(f'Unix socket parent contains a symlink: {root}; use a short real mount visible to systemd')
+    try:
+        if not os.path.samefile(root, service_root):
+            raise OSError('different filesystem object')
+    except OSError as error:
+        raise RuntimeError(f'scratch directory is not visible in the service manager namespace: {root}; mount the same directory in both namespaces') from error
+
+
+def wait_observer(status, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not status.is_file():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'mesh observer status did not become ready within {timeout}s: {status}; inspect the isolated service journal')
+        time.sleep(.1)
+
+
+def saturation(hub, pid, call, writes):
+    base = Path('/sys/fs/cgroup') / Path(f'/proc/{pid}/cgroup').read_text().strip()[4:]
+    work = base.with_name('work')
+    def stats(path):
+        return dict((k, int(v)) for k, v in map(str.split, (path / 'cpu.stat').read_text().splitlines()))
+    def names(path):
+        return [Path(f'/proc/{p}/comm').read_text().strip() for p in (path / 'cgroup.procs').read_text().split()]
+    before = stats(base.parent)
+    stamp = hub.path / 'ordered-mesh/owner-status.json'
+    wait_observer(stamp)
+    initial = stamp.stat().st_mtime_ns
+    command = {'cmd': "sudo -n -u nobody sh -c 'for i in $(seq 1 12); do timeout 24 yes >/dev/null & done; wait; echo finished'", 'timeout': 40, 'run_as_user': 'root'}
+    code = f'return await mcp.call("shell:{hub.name}","shell_exec",{json.dumps(command)})'
+    done = Event()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        load = pool.submit(strict_rpc(hub, instruction_context(hub), 55), 800, 'exec', code)
+        deadline = time.monotonic() + 12
+        while names(work).count('yes') < 12:
+            if load.done():
+                raise AssertionError(load.result())
+            assert time.monotonic() < deadline, names(work)
+            time.sleep(.1)
+        print('control', base, names(base), 'work', names(work), flush=True)
+        clients = [pool.submit(traffic, call, kind, writes, Event(), done, 'shell:' + hub.name) for kind in ('read', 'write')]
+        try:
+            start = time.monotonic()
+            samples = []
+            while time.monotonic() - start < 18:
+                tick = time.monotonic()
+                with urlopen(hub.origin + '/healthz', timeout=5) as response:
+                    health = json.load(response)
+                samples.append(time.monotonic() - tick)
+                assert health['ok'] and health['ordered']['status_fresh'] and health['ordered']['observer'] == 'meshd', health
+                time.sleep(.3)
+            assert names(work).count('yes') == 12
+        finally:
+            done.set()
+            print('parent throttles', stats(base.parent)['nr_throttled'] - before['nr_throttled'], 'work', stats(work), 'health', len(samples), max(samples, default=0), flush=True)
+        for client in clients:
+            rows = client.result()
+            print('traffic', len(rows), max(r['end'] - r['start'] for r in rows), flush=True)
+            assert len(rows) >= 3
+            for r in rows:
+                if 'path' in r:
+                    assert r['path'].read_text() == r['content']
+        assert stats(base.parent)['nr_throttled'] == before['nr_throttled']
+        assert stamp.stat().st_mtime_ns > initial
+        assert stats(work)['nr_throttled'] >= 100 and max(samples) < 1
+        assert exact_stdout(load.result()).strip() == 'finished'
+        assert 'meshd' in names(base)
+
+
+def run(package, previous=None):
     assert os.geteuid() == 0 and sys.platform == 'linux' and __debug__
     with tempfile.TemporaryDirectory(prefix='node-switch-') as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -73,10 +202,12 @@ def run(package):
         layout.state('primary').mkdir(parents=True)
         layout.config(name).mkdir(parents=True)
         blue = layout.versions_root() / 'blue'
-        manifest = node.verify_and_extract(package, 'amd64', blue)
+        manifest = node.verify_and_extract(previous or package, 'amd64', blue)
         sha = manifest['git_commit']
         layout.current_link().symlink_to(blue)
         hub = Hub(stack, root, name, blue / 'bin/gptadmin-node')
+        socket_preflight(hub.path, Path('/proc/1/root') / str(hub.path).lstrip('/'))
+        hub.env['GPTADMIN_MESH_MODE'] = 'ordered'
         hub.env['MCP_RELAY_AGENT_TOKEN'] = secrets.token_hex(32)
         hub.env['GPTADMIN_HUB_PORT'] = hub.origin.rsplit(':', 1)[1]
         node.write_env_file(layout.env_file(name), hub.env)
@@ -86,27 +217,39 @@ def run(package):
         assert not any(p.exists() for p in (sock, service, drop))
         try:
             node.write_unit_template(layout)
+            if previous:
+                service.write_text(service.read_text().replace('Delegate=cpu memory', 'Delegate=memory\nCPUQuota=100%'))
             node.install_node_socket_activation(runner, name, hub.env)
             node.systemctl(runner, 'start', unit)
             node.wait_healthy(hub.origin, sha)
-            pid = verify(hub, unit)
+            pid = verify(hub, unit, bool(previous))
+            call = strict_rpc(hub, instruction_context(hub))
+            writes = root / 'writes'
+            writes.mkdir()
+            if not previous:
+                saturation(hub, pid, call, writes)
+            all_writes = []
             for direction in ('upgrade', 'rollback'):
                 stage = root / direction
                 if direction == 'upgrade':
-                    shutil.copytree(blue, stage)
-                started, done = Event(), Event()
+                    manifest = node.verify_and_extract(package, 'amd64', stage)
+                started, done = [Event(), Event()], Event()
+                after_switch, after_complete = [None], [Event(), Event()]
                 with ThreadPoolExecutor(max_workers=4) as pool:
                     polls = [pool.submit(hub.api, path + '?timeout=45', token=hub.env[key])
                              for path, key in [('/queue/idle', 'SHELL_TOKEN'),
                                                ('/mcp-relay/poll/idle', 'MCP_RELAY_AGENT_TOKEN')]]
-                    clients = [pool.submit(traffic, hub, started, done) for _ in range(2)]
+                    clients = [pool.submit(traffic, call, kind, writes, ready, done, 'shell:' + hub.name, after_switch, complete)
+                               for kind, ready, complete in zip(('read', 'write'), started, after_complete)]
                     try:
-                        if not started.wait(10):
-                            clients[0].result(timeout=1)
-                            raise AssertionError('no successful requests before switching')
+                        for ready, client in zip(started, clients):
+                            if not ready.wait(15):
+                                client.result(timeout=1)
+                                raise AssertionError('no successful request before switching')
                         for poll in polls:
                             if poll.done():
                                 raise AssertionError(('expected an outstanding poll', poll.result()))
+                        switch_start = time.monotonic()
                         if direction == 'upgrade':
                             result = node.update_socket_controller(layout, runner, name=name, staging=stage,
                                 manifest=manifest, env=hub.env, token=hub.owner, expected_revision=sha)
@@ -116,22 +259,39 @@ def run(package):
                             assert layout.current_link().resolve() == blue
                             receipt = json.loads(layout.release_receipt().read_text())
                             assert receipt['phase'] == 'committed' and receipt['target_dir'] == 'blue', receipt['target_dir']
-                        successor = verify(hub, unit)
+                        switch_end = time.monotonic()
+                        after_switch[0] = switch_end
+                        successor = verify(hub, unit, bool(previous) and direction == 'rollback')
                         assert successor != pid
                         pid = successor
                         for poll in polls:
                             assert not poll.result(timeout=2).get('job_id')
+                        for complete, client in zip(after_complete, clients):
+                            if not complete.wait(15):
+                                client.result(timeout=1)
+                                raise AssertionError('no successful request after switching')
                     finally:
                         done.set()
-                    for client in clients:
-                        count, longest = client.result()
-                        assert count >= 2 and longest < 15, (count, longest)
-                        print(direction, count, 'MCP responses; max latency', round(longest, 3), flush=True)
+                    for kind, client in zip(('read', 'write'), clients):
+                        records = client.result()
+                        check_traffic(records, switch_start, switch_end, 15)
+                        if kind == 'write':
+                            all_writes.extend(records)
+                        longest = max(r['end'] - r['start'] for r in records)
+                        print(direction, kind, len(records), 'MCP responses; max latency', round(longest, 3), flush=True)
+                for record in all_writes:
+                    assert record['path'].read_text() == record['content'], record['path']
+                if previous and direction == 'upgrade':
+                    saturation(hub, pid, call, writes)
             node.remove_node_socket_activation(runner, name, hub.env)
             assert not any(path.exists() for path in node.node_socket_files(name, hub.env))
         finally:
             node.systemctl(runner, 'stop', sock.name, unit, check=False)
             service.unlink(missing_ok=True)
+            cpu = service.parent / (unit + '.d') / 'zzzzzz-node-cpu.conf'
+            if cpu.exists():
+                cpu.unlink()
+                cpu.parent.rmdir()
             sock.unlink(missing_ok=True)
             if drop.exists():
                 (drop / 'zzzzzz-node-socket.conf').unlink(missing_ok=True)
@@ -140,4 +300,4 @@ def run(package):
 
 
 if __name__ == '__main__':
-    run(Path(sys.argv[1]).resolve())
+    run(*(Path(arg).resolve() for arg in sys.argv[1:]))

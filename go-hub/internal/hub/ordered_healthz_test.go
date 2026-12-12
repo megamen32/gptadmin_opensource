@@ -7,7 +7,28 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestOrderedHealthDuringTaskPersistence(t *testing.T) {
+	s := &Server{ordered: &orderedControl{id: "fixture"}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	done := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		s.healthz(w, httptest.NewRequest("GET", "/healthz", nil))
+		done <- w.Code
+	}()
+	select {
+	case status := <-done:
+		if status != 200 {
+			t.Fatal(status)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("health waited for task persistence")
+	}
+}
 
 // Ingress gateways and the native update admission identify a node through
 // /healthz. In ordered mode the node has no Raft voter; it must still publish

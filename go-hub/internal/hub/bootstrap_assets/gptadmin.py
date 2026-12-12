@@ -286,10 +286,11 @@ class Client:
             })
             headers["MCP-Protocol-Version"] = MODERN
             headers["Mcp-Method"] = method
-            if method in ("tools/call", "prompts/get", "resources/read"):
-                name = params.get("uri" if method == "resources/read" else "name")
+            if method in ("tools/call", "prompts/get", "resources/read", "tasks/get", "tasks/update", "tasks/cancel"):
+                field = "taskId" if method.startswith("tasks/") else "uri" if method == "resources/read" else "name"
+                name = params.get(field)
                 if not isinstance(name, str):
-                    raise ClientError("RPC name/uri must be a string")
+                    raise ClientError("RPC name/uri/taskId must be a string")
                 headers["Mcp-Name"] = header_value(name)
         else:
             if method != "initialize":

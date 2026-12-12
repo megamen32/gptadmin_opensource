@@ -682,6 +682,8 @@ func setModernRemoteHeaders(req *http.Request, method string, params any, agent 
 		field = "name"
 	case "resources/read":
 		field = "uri"
+	case "tasks/get", "tasks/update", "tasks/cancel":
+		field = "taskId"
 	}
 	if field == "" {
 		return

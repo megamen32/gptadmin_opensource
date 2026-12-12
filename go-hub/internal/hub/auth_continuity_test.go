@@ -346,6 +346,7 @@ func TestAuthContinuityBasicRefreshAndOfflineAccess(t *testing.T) {
 	s := New(Config{ConfigDir: t.TempDir(), OAuthClientSecret: "test-signing", PublicOrigin: "https://hub.example", MCPResource: "https://hub.example/mcp"})
 	defer s.Close()
 	scope := "gptadmin.read gptadmin.exec offline_access"
+	registerOAuthFixture(s, url.Values{"client_id": {"native-client"}, "redirect_uri": {"https://app.example/callback"}})
 	token, _, err := s.issueOAuthRefreshToken("native-client", s.cfg.MCPResource, scope)
 	if err != nil {
 		t.Fatal(err)

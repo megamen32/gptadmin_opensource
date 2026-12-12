@@ -210,6 +210,19 @@ def summary_result(value: dict) -> dict:
     return value.get("result")
 
 
+def resolve_schema(client, hit, tool, label):
+    assert hit and hit.get('name') == tool, hit
+    ref = hit.get('schema_ref') or {}
+    assert ref.get('target') and ref.get('tool') == tool, hit
+    result = client.call('schema', {'target': ref['target'], 'tool': tool, 'detail': 'full'}, label)
+    assert result.get('status') == 'completed', result
+    definitions = result.get('response', {}).get('tools', [])
+    assert len(definitions) == 1 and definitions[0].get('name') == tool, result
+    schema = definitions[0].get('inputSchema')
+    assert isinstance(schema, dict) and schema.get('type') == 'object' and isinstance(schema.get('properties'), dict), result
+    return result
+
+
 def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
     with tempfile.TemporaryDirectory(prefix="gptadmin-exec-context-") as temp:
         root = Path(temp)
@@ -318,9 +331,8 @@ def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
                 client.search("file editor", f"file:{shell_name}", "bootstrap:file-search")
                 file_search = client.search("file editor", f"file:{shell_name}", "bootstrap:file-search-confirm")
                 file_target = f"file:{shell_name}"
-                assert any(x.get("name") == "file_editor" and x.get("inputSchema") for x in file_search.get("results", [])), file_search
-                file_schema = client.call("schema", {"target": file_target, "tool": "file_editor", "detail": "full"}, "bootstrap:file-schema")
-                assert file_schema.get("status") == "completed", file_schema
+                file_hit = next((x for x in file_search.get("results", []) if x.get("name") == "file_editor"), None)
+                file_schema = resolve_schema(client, file_hit, "file_editor", "bootstrap:file-schema")
 
                 shell_target = f"shell:{shell_name}"
                 root_search = None
@@ -330,9 +342,7 @@ def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
                         break
                     time.sleep(0.15)
                 root_hit = next((x for x in root_search.get("results", []) if x.get("name") == "root_marker"), None)
-                assert root_hit and root_hit.get("inputSchema"), root_search
-                root_schema = client.call("schema", {"target": root_id, "tool": "root_marker", "detail": "full"}, "bootstrap:root-schema")
-                assert root_schema.get("status") == "completed", root_schema
+                root_schema = resolve_schema(client, root_hit, "root_marker", "bootstrap:root-schema")
 
                 child_search = None
                 for attempt in range(20):
@@ -341,10 +351,9 @@ def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
                         break
                     time.sleep(0.15)
                 child_hit = next((x for x in child_search.get("results", []) if x.get("name") == "large_log"), None)
-                assert child_hit and child_hit.get("inputSchema"), child_search
+                assert child_hit, child_search
                 child_target = child_hit["target"]
-                child_schema = client.call("schema", {"target": child_target, "tool": "large_log", "detail": "full"}, "bootstrap:child-schema")
-                assert child_schema.get("status") == "completed", child_schema
+                child_schema = resolve_schema(client, child_hit, "large_log", "bootstrap:child-schema")
                 bootstrap_records = list(client.records)
                 report["bootstrap"] = aggregate(bootstrap_records)
                 report["bootstrap"]["records"] = [{"label": r["label"], "request_bytes": r["request_bytes"], "response_bytes": r["response_bytes"], "request_tokens": r["request_tokens"], "response_tokens": r["response_tokens"]} for r in bootstrap_records]
@@ -357,26 +366,26 @@ def run(candidate: Path, fixture: Path, root_fixture: Path) -> dict:
                     const rootHit=rootSearch.results.find(x=>x.name==='root_marker');
                     const rootSchema=await mcp.schema({json.dumps(root_id)},'root_marker');
                     const root=await call({json.dumps(root_id)},'root_marker',{{}});
-                    const hub=await mcp.call('hub','demo',{{}});
                     const targets=await mcp.discover('hub');
                     const childSearch=await search('describe policy',{{target:{json.dumps(child_target)}}});
                     const childHit=childSearch.results.find(x=>x.name==='describe_policy');
                     const child=await call(childHit.target,childHit.name,{{}});
-                    return {{root_call:root.answer,root_schema:rootSchema.tool,root_search:rootHit.name,hub_facade_call:hub.status,hub_facade_targets:targets.servers.length,child_value:child.value}};
+                    return {{root_call:root.answer,root_schema:rootSchema.tool,root_search:rootHit.name,hub_facade_targets:targets.servers.length,child_value:child.value}};
                 """
                 composed = summary_result(client.exec(composition_code, "composition:root-child-facade"))
-                assert composed == {"root_call": "zircon-root-http-real-result", "root_schema": "root_marker", "root_search": "root_marker", "hub_facade_call": "ok", "hub_facade_targets": composed["hub_facade_targets"], "child_value": "quartz-child-real-result"}, composed
+                assert composed == {"root_call": "zircon-root-http-real-result", "root_schema": "root_marker", "root_search": "root_marker", "hub_facade_targets": composed["hub_facade_targets"], "child_value": "quartz-child-real-result"}, composed
                 report["scenario"]["root_child_hub_facade"] = {"pass": True, "result": composed}
 
                 # Short-call counterexample: a direct public Hub tool is cheaper
                 # in model tokens than entering the executor for the same answer.
                 direct_start = len(client.records)
-                direct_demo = client.call("demo", {}, "tiny:direct-demo")
+                direct_demo = client.call("discover", {"query": "hub"}, "tiny:direct-discover")
                 direct_demo_records = client.records[direct_start:]
                 wrapped_start = len(client.records)
-                wrapped_demo = summary_result(client.exec("const d=await mcp.call('hub','demo',{}); return {status:d.status};", "tiny:exec-demo"))
+                wrapped_demo = summary_result(client.exec("return await mcp.discover('hub');", "tiny:exec-discover"))
                 wrapped_demo_records = client.records[wrapped_start:]
-                assert direct_demo.get("status") == "ok" and wrapped_demo.get("status") == "ok", (direct_demo, wrapped_demo)
+                assert isinstance(direct_demo.get("servers"), list) and isinstance(wrapped_demo.get("servers"), list), (direct_demo, wrapped_demo)
+                assert [(x['server_id'], x['status']) for x in direct_demo['servers']] == [(x['server_id'], x['status']) for x in wrapped_demo['servers']], (direct_demo, wrapped_demo)
                 report["scenario"]["tiny_counterexample"] = {
                     "direct": aggregate(direct_demo_records), "exec": aggregate(wrapped_demo_records),
                     "same_answer": True,

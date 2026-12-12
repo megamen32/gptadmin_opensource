@@ -9,6 +9,8 @@ import (
 // taskCaller is persisted with each newly submitted result-bearing job. It is
 // transport identity only: callers cannot supply or override it in tool args.
 type taskCaller struct {
+	ConnectionID   string           `json:"connection_id,omitempty"`
+	Process        *launchProcess   `json:"process,omitempty"`
 	CallerOrigin   *executionOrigin `json:"caller_origin,omitempty"`
 	BrowserSubject string           `json:"browser_subject,omitempty"`
 	BrowserBinding string           `json:"browser_binding,omitempty"`
@@ -20,6 +22,15 @@ type taskCaller struct {
 	FullInspection bool             `json:"full_inspection,omitempty"`
 }
 
+func (p *launchProcess) valid() bool {
+	return p != nil && p.PID > 0 && p.StartedAt > 0 && p.StartedAt <= 8640000000000000
+}
+
+type launchProcess struct {
+	PID       int   `json:"pid"`
+	StartedAt int64 `json:"started_at_ms"`
+}
+
 func taskCallerFromRequest(r *http.Request) *taskCaller {
 	if r == nil {
 		return nil
@@ -29,10 +40,14 @@ func taskCallerFromRequest(r *http.Request) *taskCaller {
 		return nil
 	}
 	caller := &taskCaller{
-		ClientID:  firstString(claims, "client_id"),
-		TokenID:   firstString(claims, "jti"),
-		Subject:   firstString(claims, "sub"),
-		ProfileID: AccessProfileIDFromRequest(r),
+		ConnectionID: firstString(claims, "connection_id"),
+		ClientID:     firstString(claims, "client_id"),
+		TokenID:      firstString(claims, "jti"),
+		Subject:      firstString(claims, "sub"),
+		ProfileID:    AccessProfileIDFromRequest(r),
+	}
+	if caller.ConnectionID == "" && caller.TokenID == "" && r.Header.Get("Authorization") != "" {
+		caller.ConnectionID = "legacy-bearer:" + sha256Hex([]byte(r.Header.Get("Authorization")))
 	}
 	if guard, browser := r.Context().Value(browserGrepMeshGuardKey{}).(browserGrepMeshGuard); browser {
 		caller.BrowserSubject = guard.subject
@@ -49,7 +64,17 @@ func taskCallerFromRequest(r *http.Request) *taskCaller {
 }
 
 func sameTaskCaller(a, b *taskCaller) bool {
-	return a != nil && b != nil && a.ClientID == b.ClientID && a.TokenID == b.TokenID &&
+	if a == nil || b == nil {
+		return false
+	}
+	idA, idB := a.ConnectionID, b.ConnectionID
+	if idA == "" {
+		idA = a.TokenID
+	}
+	if idB == "" {
+		idB = b.TokenID
+	}
+	return a.ClientID == b.ClientID && idA == idB &&
 		a.Subject == b.Subject && a.ProfileID == b.ProfileID && a.ProfileVersion == b.ProfileVersion &&
 		a.BrowserSubject == b.BrowserSubject && a.BrowserBinding == b.BrowserBinding
 }

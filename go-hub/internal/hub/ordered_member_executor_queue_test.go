@@ -73,7 +73,7 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 	enrolled.KeyHash = hashNodeSecret(localKey)
 	owner.cfg.PublicOrigin, owner.cfg.MCPResource = cluster.URL, cluster.URL+"/mcp"
 	owner.cfg.OAuthClientSecret = strings.Repeat("c", 32)
-	caller, err := owner.issueOAuthAccessToken("fixture-client", owner.cfg.MCPResource, "gptadmin.read gptadmin.exec")
+	caller, err := fixtureOAuthBearer(t, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

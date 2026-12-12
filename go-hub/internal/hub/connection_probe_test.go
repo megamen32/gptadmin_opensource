@@ -57,6 +57,22 @@ func TestConnectionProbeReturnsLegacyVerdictWithoutSession(t *testing.T) {
 	}
 }
 
+func TestModernManagedDiscoverIsPrivate(t *testing.T) {
+	s := managedProbeFixture(t)
+	params := map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": mcpProtocolVersion, "io.modelcontextprotocol/clientCapabilities": map[string]any{"extensions": map[string]any{mcpAppsExtension: map[string]any{}}}}}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": params})
+	r := httptest.NewRequest(http.MethodPost, "/connection/private/mcp", bytes.NewReader(body))
+	r.Header.Set("Authorization", "Bearer probe-owner")
+	r.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+	r.Header.Set("Mcp-Method", "server/discover")
+	w := httptest.NewRecorder()
+	s.connectionMCPEndpoint(w, r)
+	var response map[string]any
+	if json.Unmarshal(w.Body.Bytes(), &response) != nil || w.Code != 200 || mapValue(response["result"])["cacheScope"] != "private" {
+		t.Fatalf("managed discovery: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestConnectionProbeDoesNotForwardToBusyPeer(t *testing.T) {
 	s := managedProbeFixture(t)
 	peer := &nodeConn{name: "shell:probe", managedHTTP: true, pending: map[string]chan nodeConnResult{}}

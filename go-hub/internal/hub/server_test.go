@@ -581,6 +581,7 @@ func TestOAuthAndMCPJSONRPC(t *testing.T) {
 	}
 
 	// Issue an auth code directly through the authorize POST path.
+	s.oauthClients["c1"] = oauthClientMetadata{CreatedAt: 1, Role: "client", RedirectURIs: []string{"https://chatgpt.com/connector/oauth/cb"}}
 	form := "client_id=c1&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector%2Foauth%2Fcb&resource=https%3A%2F%2Fhub.example&scope=gptadmin.read+gptadmin.exec&password=pw&code_challenge=" + pkceChallenge("verifier") + "&code_challenge_method=S256"
 	req = httptest.NewRequest(http.MethodPost, "/authorize", bytes.NewBufferString(form))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -1449,6 +1450,7 @@ func TestAuthPagesUseApprovedAuthenticationLanguage(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/authorize?client_id=chatgpt&redirect_uri=https%3A%2F%2Fchatgpt.com%2Fconnector%2Foauth%2Fcb&resource=https%3A%2F%2Fyour-subdomain.t.became.bezrabotnyi.com&scope=gptadmin.read+gptadmin.exec&code_challenge="+pkceChallenge("verifier")+"&code_challenge_method=S256", nil)
+	registerOAuthFixture(s, req.URL.Query())
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {

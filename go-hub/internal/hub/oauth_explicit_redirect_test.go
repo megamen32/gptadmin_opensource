@@ -123,6 +123,7 @@ func TestOAuthAuthorizeUsesNodePublicResourceWhenListenerOriginIsLoopback(t *tes
 		"code_challenge":        {"challenge"},
 		"code_challenge_method": {"S256"},
 	}
+	registerOAuthFixture(s, q)
 	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)

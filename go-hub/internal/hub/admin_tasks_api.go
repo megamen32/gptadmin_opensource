@@ -10,6 +10,14 @@ import (
 // in JavaScript just to inspect an existing task. This HTTP adapter does not
 // submit or replay any execution; it reads the canonical MCP task ledger.
 func (s *Server) adminTaskReceipt(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/output") {
+		s.adminTaskOutput(w, r)
+		return
+	}
+	if strings.HasSuffix(r.URL.Path, "/cancel") {
+		s.adminTaskCancel(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})

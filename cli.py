@@ -7151,6 +7151,14 @@ def issue_mcp_bearer(env: dict, client_id: str, ttl_days: int = DEFAULT_MCP_TOKE
     return token, _mcp_client_url(env), _client_token_env_key(client_id)
 
 
+def token_delivery(readonly: bool, no_save: bool, explicit_save: bool) -> str:
+    if no_save:
+        return 'print'
+    if readonly and not explicit_save:
+        return 'none'
+    return 'save'
+
+
 def cmd_mcp_token(args):
     need_root()
     env = env_read()
@@ -7162,9 +7170,17 @@ def cmd_mcp_token(args):
         client_id = ask('MCP token name / client_id', 'custom-mcp-client').strip() or 'custom-mcp-client'
     ttl_days = int(getattr(args, 'ttl_days', DEFAULT_MCP_TOKEN_TTL_DAYS) or DEFAULT_MCP_TOKEN_TTL_DAYS)
     access_mode = 'readonly' if bool(getattr(args, 'readonly', False)) else 'full'
+    delivery = token_delivery(access_mode == 'readonly', bool(getattr(args, 'no_save', False)), bool(getattr(args, 'save', False)))
+    if delivery == 'none':
+        print('Read-only credential not issued. Use --no-save to print it or --save to persist it.')
+        return
+    if delivery == 'print' and not env.get('OAUTH_CLIENT_SECRET'):
+        die('OAUTH_CLIENT_SECRET is missing; no token was issued')
+    if delivery == 'save':
+        env['OAUTH_CLIENT_SECRET'] = env.get('OAUTH_CLIENT_SECRET') or gen_hex(32)
     token, url, default_key = issue_mcp_bearer(env, client_id, ttl_days=ttl_days, access_mode=access_mode)
     env_key = str(getattr(args, 'env_key', '') or default_key).strip()
-    save = not bool(getattr(args, 'no_save', False))
+    save = delivery == 'save'
     update = {
         'HUB_URL': env.get('HUB_URL', ''),
         'PUBLIC_ORIGIN': env.get('PUBLIC_ORIGIN') or env.get('HUB_PUBLIC_URL') or env.get('HUB_URL') or '',
@@ -7174,8 +7190,8 @@ def cmd_mcp_token(args):
     }
     if save:
         update[env_key] = token
-    env_set_many(update)
     if save:
+        env_set_many(update)
         _set_process_env_for_gui_clients({env_key: token})
     print(f'MCP token issued: {client_id}')
     print(f'URL: {url}')
@@ -9043,7 +9059,9 @@ def main():
     ap_mcp_token_top.add_argument('name', nargs='?', help='client_id / имя токена, например codex-work')
     ap_mcp_token_top.add_argument('--ttl-days', type=int, default=DEFAULT_MCP_TOKEN_TTL_DAYS)
     ap_mcp_token_top.add_argument('--env-key', help='Имя переменной для сохранения в gptadmin.env')
-    ap_mcp_token_top.add_argument('--no-save', action='store_true', help='Только напечатать token, не сохранять в gptadmin.env')
+    token_delivery = ap_mcp_token_top.add_mutually_exclusive_group()
+    token_delivery.add_argument('--no-save', action='store_true', help='Только напечатать token, не сохранять в gptadmin.env')
+    token_delivery.add_argument('--save', action='store_true', help='Явно сохранить и напечатать token')
     ap_mcp_token_top.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token_top.set_defaults(func=cmd_mcp_token)
 
@@ -9093,7 +9111,9 @@ def main():
     ap_mcp_token.add_argument('name', nargs='?', help='client_id / имя токена')
     ap_mcp_token.add_argument('--ttl-days', type=int, default=DEFAULT_MCP_TOKEN_TTL_DAYS)
     ap_mcp_token.add_argument('--env-key')
-    ap_mcp_token.add_argument('--no-save', action='store_true')
+    token_delivery = ap_mcp_token.add_mutually_exclusive_group()
+    token_delivery.add_argument('--no-save', action='store_true')
+    token_delivery.add_argument('--save', action='store_true')
     ap_mcp_token.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token.set_defaults(func=cmd_mcp_token)
 

@@ -21,6 +21,65 @@ On the first ordered start, GPTAdmin imports missing keys from the node's local 
 
 Owner-local Raft also carries instruction sets, security settings, WebAuthn credentials, virtual MCP configuration and its baseline checkpoint. The older replicated storage mode additionally replicates task rows, controls, requests, webhook routes and receipts, and secret ingress state. These existing Raft storage modes remain available.
 
+## Two-member public ingress (opt-in)
+
+Use one nginx admission point, not one writer-only LAN port per Node. Both
+ports could accept writes during a partition. The operator signs the candidate
+roster; each meshd selects its own coordinator by ascending priority then NodeId,
+after missed probes and the recovery delay. nginx neither elects nor promotes.
+The delay is not an exclusive lease. `/healthz`, a successful TCP dial, a missing
+peer, and the generic local readiness check do not confer authority.
+
+The existing loopback `/_gptadmin/ingress-readyz?role=coordinator&peer=…`
+accepts the **other** signed mesh NodeId. Both upgraded Nodes must have live
+meshd, fresh matching status mirrors, initialized auth snapshots, the same
+coordinator and exactly one writable owner. A returning owner behind the other
+generation is denied. A successful decision returns 204 and `X-GPTAdmin-Writer`.
+Only the observation crosses `gptadmin-control`; this lookup has
+no user credential. The destination independently checks the expected identity
+and its own current admission before processing the original request.
+
+`tests/e2e/node/ordered_ingress.py` renders `deploy/ordered-ingress/` for nginx.
+Use the map once in `http`, the server fragment in each public server and
+the location fragment in place of its public `proxy_pass`. `LOCAL_ADDR` must
+be a loopback address and port. Render both IDs from the signed roster.
+Map only the two enrolled mesh IDs to operator-approved private endpoints;
+never use a returned address. Preserve TLS, the existing pause guard, private
+bootstrap logging, Host, forwarded headers, Upgrade and streaming settings in
+both public locations. Override `X-GPTAdmin-Expected-Writer`, disable upstream
+retry and strip every client header and body from the internal subrequest.
+Keep direct observer, synchronization, enrollment recovery, local health and
+physical executor paths independent. Member heartbeats and control connections
+using the public writer URL need the same writer decision as MCP and admin.
+
+Disagreement or loss of either observation prevents shared writes. For MCP,
+the relay call endpoint and server inventory, nginx can instead select the
+local Node in restricted `independent` mode. The Node checks the actual path,
+method and bounded body before normal snapshot, credential and profile checks.
+This permits MCP discovery, initialization, tool listings, server inventory and
+an argument-free `system_resource_summary` on a pinned local shell. Other
+calls return 503 before execution. A token that requires online verification
+does not gain offline privileges. Install both upgraded Nodes before enabling
+the snippets. Never route a failed or uncertain upstream request a second time.
+
+No shell mutation is retried by this path. A dropped reply after execution
+is not evidence of non-execution. Retriable effects require durable deduplication
+at the target with the same operation key across Hubs, recovery of pending
+delivery, and bounded expiry of completed receipts. The direct failover test
+stops the former process and proves the survivor can serve; the guarded public
+path deliberately cannot infer that stop from a timeout. Automatic single-node
+availability with partition-wide exclusion requires a separate durable fence
+or exclusive lease. This check cannot fence other entry points, revoke already
+dispatched work, or turn LWW into consensus. Recover uncertain edits by their
+actor-bound receipt, never by nginx retry.
+
+Before activation, reconcile managed and installed upstream inventories, save
+the exact active configuration for rollback, and verify both identities, auth
+generations, resource headroom and authenticated MCP admission directly. Test
+the candidate with nginx config validation and isolated heartbeat, MCP, browser
+and lost-agreement checks. Coordinate activation via the managed ingress
+controller; retain the admission pause if rollback would select a reader.
+
 ## Development acceptance
 
 Run `sudo unshare -n python3 tests/e2e/node/ordered_mesh.py /absolute/path/to/gptadmin-node /absolute/path/to/mesh-bin` on Linux with nginx, iproute2, util-linux, OpenSSL, mesh-node and mesh-roster available. The scenario uses private test credentials, a signed roster, a temporary bridge and a separate network namespace for each of two nodes. A TLS ingress must continue serving the same route through primary failure and return.
@@ -71,3 +130,21 @@ instruction sets. A profile bound to a set this node does not have stays
 loaded with its restrictions; only its instruction context fails closed, and
 `/healthz` names the profile under `access_profiles_dangling`. Provision the
 missing set on that node to clear the entry.
+
+## OAuth consent through the reader
+
+The public Node artifact gate runs `ordered_mesh.py --member-recovery --ws-recovery --client-access`.
+The browser enters through TLS and reader-side nginx. The consent request, code exchange,
+refresh and effective access probes must reach the agreed writer. A missing registration
+is an error even when the callback is globally allowed. The writer imports the old root
+registration file only at generation zero; later restarts load the active snapshot.
+The owner can restore an absent record with a same-origin authenticated POST to
+`/admin/api/oauth/recover-registration` containing `client_id` and `redirect_uri`.
+The original local registration must exist, be active and contain the exact callback.
+Recovery never chooses a grant. Start authorization again after recovery.
+
+The first refresh record ID is the signed `connection_id` across rotations. The separate
+`oauth_binding_id` selects an explicit permission row in the admin inventory. Old grants
+keep their original registration policy and cannot be selected for replacement by alias,
+callback or issue time. A bearer without verified lineage must refresh or reauthorize
+before keyed executor retries. A new authorization does not revoke old siblings.

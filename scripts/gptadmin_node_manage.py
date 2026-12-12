@@ -954,6 +954,7 @@ def _rollback_incomplete_release(layout: Layout, runner, receipt: dict,
     if current != previous:
         switch_current(layout, previous, expected_revision=(
             _manifest_for_dir(current).get('git_commit') if current else None))
+    sync_cpu_budget(layout, runner, PRIMARY_SERVICE, previous)
     systemctl(runner, 'stop', PRIMARY_SERVICE, check=False, timeout=SOCKET_STOP_TIMEOUT_SECS)
     systemctl(runner, 'start', PRIMARY_SERVICE, timeout=SOCKET_START_TIMEOUT_SECS)
     wait_healthy(origin_from_env(env), previous_commit)
@@ -1303,6 +1304,25 @@ def release_slot(layout: Layout, staging: Path, commit: str, rollback: bool) -> 
     return final
 
 
+CPU_DROPIN = '[Service]\nDelegate=cpu memory\nCPUQuota=\nEnvironment=GPTADMIN_NODE_BUDGET=1\n'
+
+
+def sync_cpu_budget(layout, runner, unit, version):
+    # Only override the selected instance. Removing this file restores the
+    # original service quota for a legacy binary, including failed handoffs.
+    path = layout.unit_path.parent / (unit + '.d') / 'zzzzzz-node-cpu.conf'
+    split = _manifest_for_dir(version).get('node_cpu_leaves') is True
+    if path.is_symlink() or (path.exists() and path.read_text() != CPU_DROPIN):
+        raise PreflightError(f'unrecognized Node CPU drop-in: {path}')
+    if split and not path.exists():
+        atomic_write(path, CPU_DROPIN, 0o644)
+    elif not split and path.exists():
+        path.unlink()
+    else:
+        return
+    systemctl(runner, 'daemon-reload')
+
+
 def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                      manifest: dict, env: dict, token: str,
                                      expected_revision: str | None = None, rollback: bool = False) -> dict:
@@ -1351,6 +1371,7 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                            previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit,
                            handoff=handoff, canary=canary)
+        sync_cpu_budget(layout, runner, PRIMARY_SERVICE, final)
         systemctl(runner, 'stop', PRIMARY_SERVICE, timeout=SOCKET_STOP_TIMEOUT_SECS)
         systemctl(runner, 'start', PRIMARY_SERVICE, timeout=SOCKET_START_TIMEOUT_SECS)
         version = wait_healthy(origin, target_commit)
@@ -1372,6 +1393,7 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                 switch_current(layout, current, expected_revision=active_commit)
             # Restarting the same previous writer is also the safe recovery for
             # a lost handoff response: PID 1 keeps the public socket queued.
+            sync_cpu_budget(layout, runner, PRIMARY_SERVICE, current)
             systemctl(runner, 'stop', PRIMARY_SERVICE, check=False,
                       timeout=SOCKET_STOP_TIMEOUT_SECS)
             systemctl(runner, 'start', PRIMARY_SERVICE,
@@ -1438,6 +1460,7 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
         switched = True
         transition_release(layout, 'starting', previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
+        sync_cpu_budget(layout, runner, unit, final)
         systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
         systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
         version = wait_healthy(origin, target_commit)
@@ -1452,6 +1475,7 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
             if switched or current_target(layout) != current:
                 active = current_target(layout)
                 switch_current(layout, current, expected_revision=_manifest_for_dir(active).get('git_commit') if active else None)
+            sync_cpu_budget(layout, runner, unit, current)
             systemctl(runner, 'stop', unit, check=False, timeout=SOCKET_STOP_TIMEOUT_SECS)
             systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
             wait_healthy(origin, previous_commit)
@@ -1594,7 +1618,7 @@ User=root
 EnvironmentFile=-{layout.config_root}/%i/grepmesh-browser.env
 EnvironmentFile={layout.config_root}/%i/gptadmin.env
 Environment=CREDENTIALS_DIRECTORY={layout.config_root}/credentials
-Delegate=memory
+Delegate=cpu memory
 Environment=GPTADMIN_NODE_BUDGET=1
 ExecStart={layout.opt_root}/current/bin/gptadmin-node
 Restart=on-failure
@@ -1622,7 +1646,7 @@ RestartSec=3
 MemoryHigh=3072M
 MemoryMax=6144M
 MemorySwapMax=0
-CPUQuota=100%
+# Node sets independent one-core quotas on hub and work.
 TasksMax=1024
 IOWeight=10
 Environment=GOMAXPROCS=1
@@ -1986,7 +2010,7 @@ def manifest_summary(version_dir: Path) -> dict | None:
     if not isinstance(manifest, dict):
         return None
     return {key: manifest.get(key) for key in
-            ('schema', 'git_commit', 'build_version', 'platform', 'arch')}
+            ('schema', 'git_commit', 'build_version', 'platform', 'arch', 'node_cpu_leaves')}
 
 
 def validate_primary_current(version_dir: Path, live_version: dict) -> None:
@@ -3101,6 +3125,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
             write_env_file(env_path, updated_env)
             env_updated = True
         switch_current(layout, final, expected_revision=expected_revision)
+        sync_cpu_budget(layout, runner, unit, final)
         systemctl(runner, 'restart', unit)
         wait_managed_healthy(origin, new_commit, runner, unit, final)
         if name == 'primary' and has_admin_ui:
@@ -3137,6 +3162,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 else:
                     atomic_write(invitation_path, previous_invitation, 0o600)
             switch_current(layout, current, expected_revision=new_commit)
+            sync_cpu_budget(layout, runner, unit, current)
             systemctl(runner, 'restart', unit)
             wait_managed_healthy(origin, previous_manifest.get('git_commit') or '', runner, unit, current)
             if not drain_cancel(origin, token):
@@ -3179,11 +3205,13 @@ def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
         return
     switch_current(layout, target)
     try:
+        sync_cpu_budget(layout, runner, unit, target)
         systemctl(runner, 'restart', unit)
         wait_managed_healthy(origin, target_manifest.get('git_commit') or '', runner, unit, target)
-    except (RuntimeFailure, OSError) as error:
+    except (RuntimeFailure, PreflightError, OSError) as error:
         try:
             switch_current(layout, current)
+            sync_cpu_budget(layout, runner, unit, current)
             systemctl(runner, 'restart', unit)
         except (RuntimeFailure, OSError):
             pass
@@ -3604,7 +3632,14 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
                 atomic_write(destination, data, mode)
         raise PreflightError('public Node package verification failed; existing timer state was preserved')
     prepare_primary_node(layout, runner)
-    atomic_write(AUTOUPDATE_SERVICE_PATH, AUTOUPDATE_SERVICE_TEXT, 0o644)
+    service = AUTOUPDATE_SERVICE_TEXT
+    for name in names:
+        if name != 'primary':
+            validate_name(name)
+            directory = layout.unit_path.parent / (layout.unit_instance(name) + '.d')
+            directory.mkdir(parents=True, exist_ok=True)
+            service += f'ReadWritePaths={directory}\n'
+    atomic_write(AUTOUPDATE_SERVICE_PATH, service, 0o644)
     atomic_write(AUTOUPDATE_TIMER_PATH, AUTOUPDATE_TIMER_TEXT, 0o644)
     systemctl(runner, 'daemon-reload')
     systemctl(runner, 'enable', '--now', AUTOUPDATE_TIMER)

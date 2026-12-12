@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  ApiError, getAccessAudit, getAccessInventory, getAccessProfiles, getConnectionPage, getConnectionCredentialsPage,
+  ApiError, getAccessAudit, getAccessInventory, getAccessProfiles, getClientAccess, getConnectionPage, getConnectionCredentialsPage,
   type AccessAuditEvent, type AccessProfile, type ConnectionPage,
 } from "./api";
 import { logicalConnections, type Connection } from "./connections";
@@ -140,7 +140,19 @@ export default function ConnectionsScreen() {
     return () => { controller.abort(); if (generation.current === current) generation.current += 1; };
   }, [revision, appliedQuery, showInactive]);
 
-  const selected = clients.find((client) => client.id === selectedId) || null;
+  const row = clients.find((client) => client.id === selectedId) || null;
+  const [authority, setAuthority] = useState<{ row: Connection; current: Connection } | null>(null);
+  useEffect(() => {
+    setAuthority(null);
+    if (!row || loading || row.capabilities?.unavailable_reasons.change !== "authority_readonly") return;
+    let active = true;
+    void getClientAccess(row.id).then(({ access, capabilities }) => {
+      if (active) setAuthority({ row, current: { ...row, capabilities, role: access.role, profile_id: access.profile_id || null,
+        access_mode: access.access_mode, binding_revision: access.binding_revision, status: access.state } });
+    }).catch((failure) => { if (active) setError(errorText(failure)); });
+    return () => { active = false; };
+  }, [row, loading]);
+  const selected = authority && authority.row === row ? authority.current : row;
   const profile = profiles.find((item) => item.id === selected?.profile_id);
   const level = selected ? accessLevelForConnection(selected, profiles) : "custom";
   const pending = selected ? pendingAccessChange(selected.id) : null;

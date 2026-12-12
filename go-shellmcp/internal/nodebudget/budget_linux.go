@@ -16,26 +16,45 @@ var work *os.File
 // Enable splits a delegated systemd unit into two leaves. A browser or build
 // must not be charged to the Hub's hard limit. Both leaves stop with the unit.
 func Enable() error {
-	if os.Getenv("GPTADMIN_NODE_BUDGET") != "1" {
+	if os.Getenv("GPTADMIN_NODE_BUDGET") == "" && os.Getenv("INVOCATION_ID") == "" {
 		return nil
 	}
-	os.Unsetenv("GPTADMIN_NODE_BUDGET")
 	raw, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return err
 	}
 	group, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "0::/")
+	unit := filepath.Base(group)
+	if os.Getenv("GPTADMIN_NODE_BUDGET") == "" && unit != "gptadmin-hub.service" && !strings.HasPrefix(unit, "gptadmin-node@") {
+		return nil
+	}
+	if os.Getenv("GPTADMIN_NODE_BUDGET") != "1" {
+		return fmt.Errorf("missing or invalid managed Node budget")
+	}
+	os.Unsetenv("GPTADMIN_NODE_BUDGET")
 	if !ok || !filepath.IsLocal(group) || !strings.HasSuffix(group, ".service") || strings.Contains(group, "\n") {
 		return fmt.Errorf("Node budget requires a delegated cgroup v2 service")
 	}
 	base := filepath.Join("/sys/fs/cgroup", group)
+	// A quota on the service or its slice throttles both leaves together.
+	for dir := base; dir != "/sys/fs/cgroup"; dir = filepath.Dir(dir) {
+		quota, err := os.ReadFile(filepath.Join(dir, "cpu.max"))
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(string(quota), "max ") {
+			return fmt.Errorf("shared CPU quota on %s; migrate the Node service before starting", dir)
+		}
+	}
 	for _, leaf := range []string{"hub", "work"} {
 		if err := os.Mkdir(filepath.Join(base, leaf), 0755); err != nil && !os.IsExist(err) {
 			return err
 		}
 	}
 	for _, step := range []struct{ file, value string }{
-		{"hub/cgroup.procs", "0"}, {"cgroup.subtree_control", "+memory"},
+		{"hub/cgroup.procs", "0"}, {"cgroup.subtree_control", "+cpu +memory"},
+		{"hub/cpu.max", "100000 100000"}, {"work/cpu.max", "100000 100000"},
+		{"hub/cpu.weight", "1000"},
 		{"hub/memory.max", "1073741824"}, {"hub/memory.swap.max", "0"},
 	} {
 		if err := os.WriteFile(filepath.Join(base, step.file), []byte(step.value), 0); err != nil {
@@ -50,7 +69,7 @@ func Enable() error {
 }
 
 // CLONE_INTO_CGROUP places the child before its first instruction or allocation.
-func Start(cmd *exec.Cmd) error {
+func Prepare(cmd *exec.Cmd) *exec.Cmd {
 	if work != nil {
 		if cmd.SysProcAttr == nil {
 			cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -58,5 +77,7 @@ func Start(cmd *exec.Cmd) error {
 		cmd.SysProcAttr.UseCgroupFD = true
 		cmd.SysProcAttr.CgroupFD = int(work.Fd())
 	}
-	return cmd.Start()
+	return cmd
 }
+
+func Start(cmd *exec.Cmd) error { return Prepare(cmd).Start() }

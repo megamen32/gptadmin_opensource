@@ -129,6 +129,8 @@ func taskEnqueueFailure(err error) map[string]any {
 func taskPersistenceRPCError(err error) map[string]any { return taskCommitRPCError(err) }
 func taskResponseStatus(response map[string]any) int {
 	switch firstString(mapValue(response["error"]), "code") {
+	case "task_machine_identity_changed":
+		return http.StatusConflict
 	case "task_persistence_failed", "executor_queue_unavailable":
 		return http.StatusServiceUnavailable
 	}

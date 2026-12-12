@@ -34,6 +34,13 @@ func requestWithAuthClaims(r *http.Request, claims map[string]any) *http.Request
 	return r.WithContext(context.WithValue(r.Context(), authClaimsContextKey{}, claims))
 }
 
+func oauthConnectionID(claims map[string]any) string {
+	if id := firstString(claims, "oauth_binding_id"); id != "" && firstString(claims, "jti") == "" {
+		return id
+	}
+	return firstString(claims, "client_id")
+}
+
 // requestWithAutomationProfile gives non-interactive ingress an auditable
 // policy identity instead of allowing it to execute with a nil request.
 func requestWithAutomationProfile(r *http.Request, actor, target, tool, approvalMode string) *http.Request {

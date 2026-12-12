@@ -16,6 +16,7 @@ const targets = [{ server_id: "hub", name: "GPT Admin" }, { server_id: "mcp:shel
 
 function inventoryApi(machineBody: unknown, inventoryBody: unknown) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, options) => {
+    if (String(_input) === "/admin/api/machines") return new Response(JSON.stringify({ detail: "legacy endpoint absent" }), { status: 404, headers: { "Content-Type": "application/json" } });
     const request = JSON.parse(String(options?.body)) as { action?: string };
     return json(request.action === "attach_targets" ? machineBody : inventoryBody);
   });
@@ -64,12 +65,12 @@ describe("v2 profile compatibility", () => {
 });
 
 describe("existing inventory endpoints", () => {
-  it("combines the attach target list and complete Hub inventory using only existing operations", async () => {
+  it("uses legacy inventory operations only when the canonical endpoint is absent", async () => {
     const fetchMock = inventoryApi({ machines: [host] }, { ok: true, response: { complete: true, servers: targets } });
     const signal = new AbortController().signal;
     await expect(getAccessInventory(signal)).resolves.toEqual({ machines: [host], targets, complete: true });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls.map(([url, init]) => ({ url, method: init?.method, credentials: init?.credentials, signal: init?.signal, body: JSON.parse(String(init?.body)) }))).toEqual([
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => ({ url, method: init?.method, credentials: init?.credentials, signal: init?.signal, body: JSON.parse(String(init?.body)) }))).toEqual([
       { url: "/admin/api/mcp/manage", method: "POST", credentials: "same-origin", signal, body: { action: "attach_targets" } },
       { url: "/admin/api/mcp/manage", method: "POST", credentials: "same-origin", signal, body: { target: "hub", action: "list" } },
     ]);
@@ -107,7 +108,7 @@ describe("existing inventory endpoints", () => {
 
   it("does not expose raw downstream secrets in an HTTP failure", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("private-downstream-token", { status: 502 }));
-    await expect(getAccessInventory()).rejects.toThrow("502");
+    await expect(getAccessInventory()).rejects.toMatchObject({ status: 502 });
     await expect(getAccessInventory()).rejects.not.toThrow("private-downstream-token");
   });
 });
@@ -146,5 +147,23 @@ describe("existing audit endpoint", () => {
     await expect(getAccessAudit(0)).rejects.toThrow("запись журнала");
     await expect(getAccessAudit(0)).rejects.toThrow("поля журнала");
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+
+describe("canonical read-only inventory", () => {
+  it("uses one shared GET projection without discovery execution", async () => {
+    const projection = { schema: "gptadmin.machines/v1", machines: [], targets: [{ server_id: "hub" }], target_to_machine: {}, coverage: { complete: true, target_catalog_complete: true } };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(json(projection));
+    expect(await getAccessInventory()).toEqual({ machines: [], targets: [{ server_id: "hub" }], projection, complete: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("/admin/api/machines", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+    expect(fetchMock.mock.calls[0][1]?.method).toBeUndefined();
+  });
+  it("does not fall back or execute a POST after an authority denial", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ detail: "denied" }), { status: 403, headers: { "Content-Type": "application/json" } }));
+    await expect(getAccessInventory()).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("/admin/api/machines");
   });
 });

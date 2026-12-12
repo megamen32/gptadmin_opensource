@@ -160,7 +160,7 @@ func (s *Server) authenticateOfflineShellBearer(w http.ResponseWriter, r *http.R
 	if durable {
 		profile, _, bound = view.accessProfileBinding(claims)
 	} else {
-		client, registered := view.oauthClients[firstString(claims, "client_id")]
+		client, registered := view.oauthClients[oauthConnectionID(claims)]
 		profile, bound = view.accessProfiles[client.ProfileID]
 		bound = registered && bound
 	}
@@ -169,6 +169,7 @@ func (s *Server) authenticateOfflineShellBearer(w http.ResponseWriter, r *http.R
 		return nil, AccessProfile{}, false
 	}
 	claims["profile_id"] = profile.ID
+	*r = *view.withLaunchConnection(r, claims)
 	if durable {
 		*r = *r.WithContext(context.WithValue(r.Context(), offlineDurableBearerKey{}, true))
 	}

@@ -12,6 +12,7 @@ import (
 func TestOAuthAuthorizeAcceptsAdminSessionConsent(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", AdminPassword: "pw", OAuthClientSecret: "oauth-secret", PublicOrigin: "https://hub.example", MCPResource: "https://hub.example", DefaultTimeout: time.Second, PollMaxTimeout: time.Second})
 	q := url.Values{"response_type": {"code"}, "client_id": {"chatgpt-actions"}, "redirect_uri": {"https://chat.openai.com/aip/g-123/oauth/callback"}, "resource": {"https://hub.example"}, "scope": {"gptadmin.read"}, "state": {"st"}}
+	registerOAuthFixture(s, q)
 	cookie := &http.Cookie{Name: adminSessionCookieName, Value: s.signAdminSession(time.Now().Add(time.Hour))}
 
 	get := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)

@@ -1,10 +1,11 @@
 import type { ProfileToolCatalog, ServerResourceSummary } from "./api";
 import { friendlyServerName } from "./ui/format";
 
-export type Machine = { id: string; name: string; status: string };
+export type MachineCounts = Record<"configured" | "enabled" | "registered" | "ready" | "failed" | "auth_required", number | null>;
+export type Machine = { id: string; name: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
 export type MachineJob = { id: string; target: string; status: string; tool: string; createdAt?: string | number };
-export type MachineMcp = { target: string; ref: string; name: string; status: string; parentId?: string; enabled?: boolean; transport?: string };
-export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null };
+export type MachineMcp = { target: string; ref: string; name: string; status: string; parentId?: string; enabled?: boolean; transport?: string; machineId?: string; configured?: boolean; registered?: boolean };
+export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null; canonical?: boolean; complete?: boolean };
 export type MachineMcpInventory = { servers: MachineMcp[]; complete: boolean };
 export type ResourceGauge = { label: string; percent: number | null; value: string; detail: string };
 
@@ -18,6 +19,9 @@ const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFracti
 /** Resolve a registered child against the longest *known* shell id. A prefix
  * such as host-1 must never absorb host-10 or another known nested id. */
 export function machineForTarget(target: string, machines: readonly Machine[], parentId?: string): string | null {
+  if (machines.some((machine) => machine.targets !== undefined)) {
+    return machines.find((machine) => machine.targets?.includes(target))?.id ?? null;
+  }
   if (parentId && machines.some((machine) => machine.id === parentId)) return parentId;
   return [...machines].sort((a, b) => b.id.length - a.id.length)
     .find((machine) => target === machine.id || target === `file:${machine.id.slice(6)}` || target === `control:${machine.id.slice(6)}` || target.startsWith(`mcp:${machine.id}:`))?.id ?? null;
@@ -43,9 +47,52 @@ function parseMcp(row: Record<string, unknown>, machineId?: string): MachineMcp 
   };
 }
 
+/** The server has already resolved enrolled identity and explicit child ownership.
+ * Keep registration IDs marked unverified; never re-group them by hostname. */
+function parseCanonicalMachines(body: Record<string, unknown>): MachineOverview {
+  if (!Array.isArray(body.machines)) throw new Error("Нет данных о машинах.");
+  const targetMap = record(body.target_to_machine);
+  if (!targetMap) throw new Error("Нет данных о целях машин.");
+  const seen = new Set<string>();
+  const registered: MachineMcp[] = [];
+  const machines = body.machines.map((value): Machine => {
+    const row = record(value);
+    const id = text(row?.machine_id);
+    const primary = text(row?.primary_target);
+    if (!row || !id || seen.has(id) || !primary.startsWith("shell:") || !Array.isArray(row.targets) || !Array.isArray(row.children)) throw new Error("Некорректная запись машины.");
+    seen.add(id);
+    const targets = row.targets.filter((target): target is string => typeof target === "string" && targetMap[target] === id);
+    if (targets.length !== row.targets.length) throw new Error("Неоднозначная принадлежность цели машине.");
+    const catalog = record(row.catalog);
+    const countBody = record(row.counts);
+    const completeBody = record(row.counts_complete);
+    const counts = Object.fromEntries(["configured", "enabled", "registered", "ready", "failed", "auth_required"].map((key) => {
+      const count = countBody?.[key];
+      return [key, finite(count) && count >= 0 && Number.isInteger(count) ? count : null];
+    })) as MachineCounts;
+    for (const raw of row.children) {
+      const child = record(raw);
+      const target = text(child?.target), ref = text(child?.ref);
+      if (!child || !target || !ref || child.machine_id !== id) throw new Error("Некорректная принадлежность MCP машине.");
+      registered.push({ target, ref, name: text(child.name) || ref, status: text(child.status) || "unknown",
+        machineId: id, parentId: text(child.parent_target), configured: child.configured === true, registered: child.registered === true,
+        ...(typeof child.enabled === "boolean" ? { enabled: child.enabled } : {}),
+        ...(text(child.transport) ? { transport: text(child.transport) } : {}) });
+    }
+    return { id, name: text(row.name) || primary, status: text(row.status) || "unknown",
+      primaryTarget: primary, primaryAvailable: row.primary_available === true, identityVerified: row.identity_verified === true, targets,
+      aliases: Array.isArray(row.aliases) ? row.aliases.map((item) => text(record(item)?.target)).filter(Boolean) : [],
+      counts, countsComplete: Object.fromEntries(Object.keys(counts).map((key) => [key, completeBody?.[key] === true])),
+      catalogComplete: catalog?.complete === true, catalogFresh: catalog?.fresh === true,
+      ...(finite(row.last_seen) && row.last_seen > 0 ? { lastSeen: row.last_seen } : {}), statusSource: text(row.status_source) };
+  });
+  return { machines, registered, jobs: null, canonical: true, complete: record(body.coverage)?.complete === true };
+}
+
 /** Preserve unavailable jobs separately from a confirmed empty array. */
 export function parseMachineOverview(value: unknown): MachineOverview {
   const body = record(value);
+  if (body?.schema === "gptadmin.machines/v1") return parseCanonicalMachines(body);
   if (!body || !Array.isArray(body.servers)) throw new Error("Нет данных о машинах.");
   const rows = body.servers.map(record);
   if (rows.some((row) => row === null)) throw new Error("Некорректный список машин.");
@@ -96,6 +143,7 @@ export function parseMachineMcpInventory(value: unknown, machineId: string): Mac
 /** The supervisor's configuration and the registry's runtime status are separate
  * observations. Keep both sets of children; prefer runtime status when known. */
 export function mergeMachineMcps(machineId: string, machines: readonly Machine[], registered: readonly MachineMcp[], inventory: MachineMcpInventory | null): MachineMcp[] {
+  if (machines.some((machine) => machine.targets !== undefined)) return registered.filter((row) => row.machineId === machineId);
   const registeredParents = new Map(registered.filter((row) => row.parentId).map((row) => [row.target, row.parentId]));
   const rows = new Map((inventory?.servers ?? []).filter((row) => machineForTarget(row.target, machines, registeredParents.get(row.target) ?? row.parentId) === machineId).map((row) => [row.target, row]));
   for (const row of registered) {
@@ -126,7 +174,7 @@ export function runningMachineJobs(jobs: readonly MachineJob[] | null, machineId
 }
 
 export function machineStatusLabel(status: string): string {
-  const labels: Record<string, string> = { online: "В сети", offline: "Не в сети", stale: "Давно не отвечает", failed: "Ошибка", configured: "Настроен", awaiting_approval: "Ждёт одобрения", disabled: "Выключен", unknown: "Статус: нет данных" };
+  const labels: Record<string, string> = { online: "В сети", ready: "Готов", auth_required: "Требуется вход", draining: "Завершает работу", offline: "Не в сети", stale: "Давно не отвечает", failed: "Ошибка", configured: "Настроен", awaiting_approval: "Ждёт одобрения", disabled: "Выключен", unknown: "Статус: нет данных" };
   return labels[status] || "Статус: нет данных";
 }
 

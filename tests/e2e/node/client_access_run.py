@@ -201,9 +201,7 @@ def main(node, executor):
                 location = response.headers["location"]
             else:
                 page.goto(hub.origin + "/oauth/authorize?" + urlencode(query))
-                # Select the actual scoped onboarding flow. Uncustomized
-                # consent deliberately retains the legacy credential contract.
-                page.locator("#customize").check()
+                page.get_by_role("button", name="Настроить права", exact=True).click()
                 page.get_by_role("button", name="Подтвердить и подключить", exact=True).click()
                 page.wait_for_url(callback + "?*")
                 location = page.url
@@ -213,7 +211,8 @@ def main(node, executor):
             assert response.status == 200, ("token exchange", response.status)
             return id, response.json()
 
-        first, first_tokens = oauth()
+        registration, first_tokens = oauth()
+        first = json.loads(base64.urlsafe_b64decode(first_tokens['access_token'].split('.')[1] + '=='))['oauth_binding_id']
         second, second_tokens = oauth()
         _, legacy_tokens = oauth(legacy)
 
@@ -262,7 +261,7 @@ def main(node, executor):
         assert revoked["access"]["state"] == "revoked"
         initialize(first_tokens, 401)
         initialize(second_tokens, 200)
-        refresh = guest.request.post(hub.origin + "/oauth/token", form={"grant_type": "refresh_token", "client_id": first,
+        refresh = guest.request.post(hub.origin + "/oauth/token", form={"grant_type": "refresh_token", "client_id": registration,
                                       "refresh_token": first_tokens["refresh_token"], "resource": hub.origin})
         assert refresh.status == 400 and refresh.json()["error"] == "invalid_grant"
         assert all(row["id"] != first for row in hub.api("/admin/api/clients?view=connections")["clients"])
@@ -288,6 +287,8 @@ def main(node, executor):
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="Подключения", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "390px horizontal overflow"
+        from admin_machines_jobs_run import run as run_machines_jobs
+        run_machines_jobs(hub, worker, root, owner, page)
         version = hub.api("/version")
         print(json.dumps({"ok": True, "build_version": version.get("build_version"), "git_commit": version.get("git_commit"),
                           "receipt_survives_restart": True, "mobile_width": 390, "agents_started": 0}), flush=True)

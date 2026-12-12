@@ -104,7 +104,15 @@ def main(node, executor, issuance_only=False):
             expect(page.goto(hub.origin + "/oauth/authorize?" + urlencode(dict(query, role="owner", manage_connections="on"))), 200)
             return verifier, query
 
+        def configure_access():
+            button = page.get_by_role("button", name="Настроить права", exact=True)
+            assert button.count() == 1 and button.is_visible() and button.is_enabled(), (
+                "missing visible configure-access button", page.get_by_role("button").all_text_contents())
+            button.click()
+            assert page.locator('#rights-tree').is_visible()
+
         refresh_tokens = {}
+        connections = {}
 
         def submit(client, verifier, reconnect=False):
             if reconnect:
@@ -120,6 +128,9 @@ def main(node, executor, issuance_only=False):
             page.wait_for_url(callback + "?*")
             tokens = exchange(client, verifier, page.url)
             refresh_tokens[client] = tokens["refresh_token"]
+            claims = json.loads(base64.urlsafe_b64decode(tokens['access_token'].split('.')[1] + '=='))
+            connections[client] = claims['oauth_binding_id']
+            assert connections[client] == 'oauth-connection-' + claims['connection_id']
             return tokens["access_token"]
 
         def refresh(client, status):
@@ -138,8 +149,7 @@ def main(node, executor, issuance_only=False):
             return page.locator(f"#rights-tree details.machine[data-name='{name}']")
 
         def customize():
-            page.locator("#customize").check()
-            assert page.locator("#rights-tree").is_visible()
+            configure_access()
 
         def effect():
             return page.locator("#rights-effect").inner_text()
@@ -266,6 +276,9 @@ def main(node, executor, issuance_only=False):
 
         default = register()
         verifier, query = start(default)
+        configure_access()
+        assert page.locator('#rights-tree').is_visible()
+        page.get_by_role('button', name='Настроить права', exact=True).click()
         assert "Может запускать команды и изменять разрешённые файлы. Не может управлять доступом." in page.locator("body").inner_text()
         assert "Действуют правила сервера и машин." in page.locator("body").inner_text()
         assert page.locator("#rights-tree").is_hidden() and machine("Shell: selected").count() == 1
@@ -286,30 +299,50 @@ def main(node, executor, issuance_only=False):
             login_page.get_by_role("button", name="Продолжить", exact=True).click()
         assert signed_in.value.status == 303
         assert urlsplit(login_page.url).path == "/oauth/authorize"
-        assert login_page.locator("#customize").is_visible()
+        assert login_page.get_by_role('button', name='Настроить права', exact=True).is_visible()
         assert login_page.get_by_role("button", name="Подтвердить и подключить", exact=True).is_visible()
         login_page.context.close()
         normal.close()
         default_token = submit(default, verifier)
         api(403, default_token, "/admin/api/clients")
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=forged, headers={"Origin": hub.origin}), 403)
-        start(default)
+        verifier, query = params(default)
+        page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[default])))
         assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
         assert page.locator("#reconnect-custom").is_hidden()
+        configure_access()
+
+        # Reconnect only the selected binding, deny direct files and commands.
+        isolated = register()
+        verifier, _ = start(isolated)
+        original = submit(isolated, verifier)
+        relay(hub, original, selected.target, 'file_editor', {'action': 'view', 'path': str(inside)}, True, 'inside-proof')
+        verifier, query = params(isolated)
+        binding = connections[isolated]
+        page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=binding)))
+        configure_access()
+        pick(top, commands='off', files='none')
+        restricted = submit(isolated, verifier)
+        assert connections[isolated] == binding
+        for bearer in (original, restricted, refresh(isolated, 200)):
+            relay(hub, bearer, selected.target, 'file_editor', {'action': 'view', 'path': str(inside)}, False)
+            relay(hub, bearer, selected.target, 'shell_exec', {'cmd': 'printf not-allowed'}, False)
 
         legacy = register()
         verifier, _ = start(legacy)
         submit(legacy, verifier)
         profile("legacy-profile", {"name": "Legacy admin profile", "access_mode": "full", "allowed_targets": ["hub"], "allowed_tools": ["access_clients"]})
-        bind_owner(legacy, "legacy-profile")
-        api(200, hub.owner, "/admin/api/client-roles/" + legacy, "PUT", {"role": "admin"})
-        verifier, _ = start(legacy)
+        bind_owner(connections[legacy], "legacy-profile")
+        api(200, hub.owner, "/admin/api/client-roles/" + connections[legacy], "PUT", {"role": "admin"})
+        verifier, query = params(legacy)
+        page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[legacy])))
         current = page.locator("table.rights").first.inner_text()
         assert "Legacy admin profile" in current and "Другие подключения" in current, current
         assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
         assert page.locator("#reconnect-custom").is_hidden()
         legacy_token = submit(legacy, verifier, reconnect=True)
         api(200, legacy_token, "/admin/api/clients")
+
 
         # A connection limited by the tree: no commands, editing inside one
         # folder of one machine.
@@ -318,14 +351,26 @@ def main(node, executor, issuance_only=False):
         customize()
         pick(top, commands="off", files="edit", where="folders", folders=str(private))
         assert top.locator("textarea").is_visible()
-        assert machine("Shell: selected").locator(".inherited").text_content() == "Права сверху: команды: нет · файлы: читать и изменять (папки)"
-        assert "команды: нет · файлы: читать и изменять (папки)" in effect() and "Итог" in effect()
+        folder_rule = "команды: нет · файлы: читать и изменять (указанные папки)"
+        inherited = machine("Shell: selected").locator(".inherited").text_content()
+        summary = effect()
+        assert inherited == "Права сверху: " + folder_rule, (inherited, summary)
+        assert folder_rule in summary and "Итог" in summary and "Shell: selected" in summary, summary
         identity = machine("Shell: selected").get_attribute("data-identity")
         invalid = dict(hidden_form(query), customize_access="on", rights_files="edit", rights_where="folders", rights_folders=str(private))
         # Commands cannot be limited to folders, and a delegated profile needs the right to manage.
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(invalid, rights_commands="on"), headers={"Origin": hub.origin}), 403)
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(invalid, rights_commands="off", rights_delegate="legacy-profile:1"), headers={"Origin": hub.origin}), 403)
         scoped_token = submit(scoped, verifier)
+        # The owner's inspection outside the executor roots must not pass to the new client.
+        with tempfile.TemporaryDirectory(dir=node.parent) as other:
+            report = Path(other) / "report.txt"
+            report.write_text("owner-inspection-proof")
+            inspect = {"action": "read_file", "path": str(report)}
+            issued = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST",
+                         {"client_id": "inspection-owner", "role": "owner", "access_mode": "full"})
+            relay(hub, issued["access_token"], "file:" + selected.name, "system_inspect", inspect, True, "owner-inspection-proof")
+            relay(hub, scoped_token, "file:" + selected.name, "system_inspect", inspect, False)
 
         profile("delegable", {"name": "Selected-machine folder read", "access_mode": "readonly",
                               "allowed_targets": [selected.target], "allowed_tools": ["file_editor"], "read_roots": [str(private)]})
@@ -345,16 +390,16 @@ def main(node, executor, issuance_only=False):
         exchange(delegated, "bad", pending.headers["location"], 400)
         delegated_token = submit(delegated, verifier)
         listing = api(200, delegated_token, "/admin/api/clients")["clients"]
-        assert default in [item["id"] for item in listing] and delegated not in [item["id"] for item in listing]
-        assert legacy not in [item["id"] for item in listing]
+        assert connections[default] in [item["id"] for item in listing] and connections[delegated] not in [item["id"] for item in listing]
+        assert connections[legacy] not in [item["id"] for item in listing]
         mcp = facade(delegated_token, "exec", "return await mcp.call('hub', 'access_clients', {action: 'list'});")
-        assert not mcp.get("isError") and default in json.dumps(mcp), mcp.get("structuredContent", {}).get("error")
-        api(403, delegated_token, "/admin/api/clients/" + delegated, "DELETE")
-        api(403, delegated_token, "/admin/api/client-roles/" + default, "PUT", {"role": "owner"})
-        api(403, delegated_token, "/admin/api/client-bindings/" + default, "PUT", {"profile_id": "anything"})
-        api(403, delegated_token, "/admin/api/client-bindings/" + legacy, "PUT", {"profile_id": "delegable"})
-        api(403, delegated_token, "/admin/api/client-bindings/" + default, "PUT", {"profile_id": "delegable"})
-        bind_owner(default, "delegable")
+        assert not mcp.get("isError") and connections[default] in json.dumps(mcp), mcp.get("structuredContent", {}).get("error")
+        api(403, delegated_token, "/admin/api/clients/" + connections[delegated], "DELETE")
+        api(403, delegated_token, "/admin/api/client-roles/" + connections[default], "PUT", {"role": "owner"})
+        api(403, delegated_token, "/admin/api/client-bindings/" + connections[default], "PUT", {"profile_id": "anything"})
+        api(403, delegated_token, "/admin/api/client-bindings/" + connections[legacy], "PUT", {"profile_id": "delegable"})
+        api(403, delegated_token, "/admin/api/client-bindings/" + connections[default], "PUT", {"profile_id": "delegable"})
+        bind_owner(connections[default], "delegable")
         api(403, delegated_token, "/admin/api/settings")
         api(403, delegated_token, "/admin/api/mcp/issue-token", "POST", {})
 
@@ -362,9 +407,20 @@ def main(node, executor, issuance_only=False):
         fleet = register()
         verifier, query = start(fleet)
         customize()
+        assert not page.locator('input[name=rights_new_machines]').is_checked()
         page.locator('input[name=rights_new_machines]').check()
         assert "Новые машины флота" in effect()
         fleet_token = submit(fleet, verifier)
+        fleet_claims = json.loads(base64.urlsafe_b64decode(fleet_token.split('.')[1] + '=='))
+        another = register()
+        verifier, query = start(another)
+        customize()
+        page.locator('[name=existing_profile]').select_option(fleet_claims['profile_id'])
+        assert page.locator('[name=existing_fleet_ack]').is_visible()
+        without_ack = dict(hidden_form(query), customize_access='on', existing_profile=fleet_claims['profile_id'])
+        expect(owner.request.post(hub.origin + '/oauth/authorize', form=without_ack, headers={'Origin': hub.origin}), 403)
+        page.locator('[name=existing_fleet_ack]').check()
+        another_token = submit(another, verifier)
 
         def view(token, target, path, allowed, marker=None):
             relay(hub, token, target, "file_editor", {"action": "view", "path": str(path)}, allowed, marker)
@@ -398,6 +454,7 @@ def main(node, executor, issuance_only=False):
         assert not fresh.exists()
         view(scoped_token, newcomer.target, inside, False)
         view(fleet_token, newcomer.target, outside, True, "outside-proof")
+        view(another_token, newcomer.target, outside, True, "outside-proof")
         relay(hub, fleet_token, newcomer.target, "file_editor", {"action": "create", "path": str(fresh), "content": "fleet-write"}, True)
         assert fresh.read_text() == "fleet-write"
         relay(hub, fleet_token, newcomer.target, "shell_exec", {"cmd": "printf fleet-command-proof"}, True, "fleet-command-proof")
@@ -410,9 +467,9 @@ def main(node, executor, issuance_only=False):
         delegated_token = refresh(delegated, 200)
         api(200, delegated_token, "/admin/api/clients")
         view(scoped_token, selected.target, inside, True, "facade-proof")
-        api(200, delegated_token, "/admin/api/clients/" + default, "DELETE")
+        api(200, delegated_token, "/admin/api/clients/" + connections[default], "DELETE")
         api(401, default_token, "/admin/api/clients")
-        api(200, hub.owner, "/admin/api/clients/" + delegated, "DELETE")
+        api(200, hub.owner, "/admin/api/clients/" + connections[delegated], "DELETE")
         api(401, delegated_token, "/admin/api/clients")
         refresh(delegated, 400)
         version = hub.api("/version")

@@ -154,6 +154,7 @@ type Config struct {
 	InstructionSessionReceipts bool
 	StartupInstructionsFile    string
 	BootstrapLHCPath           string
+	DisableLHC                 bool
 	StartupInstructions        string
 	InstructionSetsStateFile   string
 	VirtualMCPStateFile        string
@@ -253,6 +254,7 @@ func FromEnv() Config {
 		InstructionSessionReceipts: truthyString(env("GPTADMIN_INSTRUCTION_SESSION_RECEIPTS", "1")),
 		StartupInstructionsFile:    env("GPTADMIN_STARTUP_INSTRUCTIONS_FILE", filepath.Join(cfgDir, "startup_instructions.md")),
 		BootstrapLHCPath:           env("GPTADMIN_BOOTSTRAP_LHC_PATH", ""),
+		DisableLHC:                 truthyString(env("GPTADMIN_DISABLE_LHC", "0")),
 		StartupInstructions:        env("GPTADMIN_STARTUP_INSTRUCTIONS", ""),
 		InstructionSetsStateFile:   env("GPTADMIN_INSTRUCTION_SETS_STATE_FILE", filepath.Join(cfgDir, "instruction_sets_state.json")),
 		VirtualMCPStateFile:        env("GPTADMIN_VIRTUAL_MCP_STATE_FILE", filepath.Join(cfgDir, virtualMCPStateFilename)),
@@ -476,6 +478,7 @@ type relayJob struct {
 	Revision              int64          `json:"-"`
 	OwnerID               string         `json:"owner_id,omitempty"`
 	Caller                *taskCaller    `json:"caller,omitempty"`
+	MachineID             string         `json:"machine_id,omitempty"`
 	ID                    string         `json:"id"`
 	AgentID               string         `json:"agent_id,omitempty"`
 	TraceID               string         `json:"trace_id,omitempty"`
@@ -509,6 +512,7 @@ type shellJob struct {
 	Revision                    int64                `json:"-"`
 	OwnerID                     string               `json:"owner_id,omitempty"`
 	Caller                      *taskCaller          `json:"caller,omitempty"`
+	MachineID                   string               `json:"machine_id,omitempty"`
 	ID                          string               `json:"id"`
 	Server                      string               `json:"server,omitempty"`
 	TraceID                     string               `json:"trace_id,omitempty"`
@@ -562,21 +566,25 @@ const (
 )
 
 type oauthCode struct {
-	Created     time.Time
-	Challenge   string
-	ClientID    string
-	RedirectURI string
-	Resource    string
-	Scope       string
-	State       string
-	FirstGrant  bool
-	Onboarding  *oauthOnboardingGrant
-	Reconnect   *oauthReconnectChoice
+	Created      time.Time
+	Challenge    string
+	ClientID     string
+	ConnectionID string
+	Alias        string
+	RedirectURI  string
+	Resource     string
+	Scope        string
+	State        string
+	FirstGrant   bool
+	Onboarding   *oauthOnboardingGrant
+	Reconnect    *oauthReconnectChoice
 }
 
 // managedMCPToken is safe to marshal as inventory. TokenValue is serialized
 // only by the private on-disk state envelope and the explicit owner read API.
 type managedMCPToken struct {
+	OAuthBindingID      string   `json:"oauth_binding_id,omitempty"`
+	ConnectionID        string   `json:"connection_id,omitempty"`
 	TokenValue          string   `json:"-"`
 	OAuthRedirectDigest string   `json:"-"`
 	BootstrapDigest     string   `json:"-"`
@@ -603,6 +611,13 @@ type managedMCPToken struct {
 
 type managedMCPTokenState struct {
 	Tokens map[string]managedMCPToken `json:"tokens"`
+}
+
+func stableManagedConnectionID(record managedMCPToken) string {
+	if record.ConnectionID != "" {
+		return record.ConnectionID
+	}
+	return record.ID
 }
 
 type authRateWindow struct {
@@ -736,7 +751,7 @@ type Server struct {
 	managedMCP                    map[string]managedMCPToken
 	oauthClients                  map[string]oauthClientMetadata
 	accessProfiles                map[string]AccessProfile
-	danglingAccessProfiles        []string
+	danglingAccessProfiles        atomic.Pointer[[]string]
 	approvals                     map[string]*approvalRequest
 	autonomous                    map[string]*autonomousBudget
 	security                      securitySettings
@@ -1991,6 +2006,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/.well-known/oauth-protected-resource", s.oauthProtectedResource)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", s.oauthAuthorizationServer)
 	mux.HandleFunc("/register", s.oauthRegister)
+	mux.HandleFunc("/admin/api/oauth/recover-registration", s.requireCtl(s.adminRecoverOAuthRegistration))
 	mux.HandleFunc("/authorize", s.oauthAuthorize)
 	mux.HandleFunc("/token", s.oauthToken)
 	// Canonical OAuth paths are namespaced; root aliases remain for clients
@@ -2066,6 +2082,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/clients/revoke-all", s.requireCtl(s.adminClientsRevokeAll))
 	mux.HandleFunc("/admin/api/clients/", s.requireCtl(s.adminClientDeleteDispatch))
 	mux.HandleFunc("/admin/api/overview", s.requireCtl(s.adminOverview))
+	mux.HandleFunc("/admin/api/machines", s.requireCtl(s.adminMachines))
 	mux.HandleFunc("/admin/api/servers/resources", s.requireCtl(s.adminServerResources))
 	mux.HandleFunc("/admin/api/instruction-sets/default", s.requireCtl(s.adminDefaultInstructionSet))
 	mux.HandleFunc("/admin/api/instruction-sets", s.requireCtl(s.adminInstructionSets))
@@ -2341,11 +2358,10 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(raw, &legacy)
 		}
 		response := map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()}
-		s.mu.Lock()
-		if dangling := s.danglingAccessProfiles; len(dangling) > 0 {
-			response["access_profiles_dangling"] = dangling
+		// Task persistence can hold mu across disk I/O. This diagnostic is immutable.
+		if dangling := s.danglingAccessProfiles.Load(); dangling != nil && len(*dangling) > 0 {
+			response["access_profiles_dangling"] = *dangling
 		}
-		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
@@ -4089,14 +4105,14 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		origin = s.memberPollOriginFallback()
 	}
 	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
-		(parts[1] == "result" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
+		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
 		s.pollShellQueue(w, r, name)
 		return
 	}
-	if len(parts) == 2 && parts[1] == "result" && r.Method == http.MethodPost {
+	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress") && r.Method == http.MethodPost {
 		s.shellQueueResult(w, r, name)
 		return
 	}
@@ -4295,7 +4311,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 					return nil, false, nil
 				}
 				if !s.localShellReceiptMatchesLocked(r, job) {
-					// Keep the job queued for its original physical executor.
+					// A pinned transfer can be isolated, but an ordinary
+					// credential or receipt mismatch still fails closed.
+					if !fileTransferMachineMatches(job.ToolName, job.MachineID, s.taskMachineIdentityLocked("shell:"+job.Server)) {
+						return nil, false, errShellQueueMachineChanged
+					}
 					return nil, false, errExecutorUnavailable
 				}
 				if expired, err := s.expireQueuedRequestLocked(id, job.CreatedAt); err != nil {
@@ -4566,9 +4586,10 @@ func (s *Server) shellIdentityApprovedLocked(agentID string, identity map[string
 
 func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name string) {
 	var res struct {
-		ID     string `json:"id"`
-		Result any    `json:"result"`
-		Error  any    `json:"error"`
+		Process *launchProcess `json:"process,omitempty"`
+		ID      string         `json:"id"`
+		Result  any            `json:"result"`
+		Error   any            `json:"error"`
 	}
 	if err := readJSON(r, &res); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
@@ -4614,8 +4635,28 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		writeJSON(w, http.StatusConflict, map[string]any{"detail": "receipt for a task that has not been dispatched"})
 		return
 	}
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/progress") {
+		defer s.mu.Unlock()
+		if !res.Process.valid() || res.Result != nil || res.Error != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid process start"})
+			return
+		}
+		// Late or repeated starts never replace evidence or acknowledge cancellation.
+		if job.Status == "running" && job.Caller != nil && job.Caller.Process == nil {
+			change := s.beginTaskMutationLocked(job.ID)
+			caller := *job.Caller
+			caller.Process = res.Process
+			job.Caller = &caller
+			if err := change.commit(); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "process start persistence failed"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, ack)
+		return
+	}
 	if job.Status == "cancelled" {
-		if err := s.acknowledgeTaskControlLocked(name, job.ID); err != nil {
+		if err := s.acknowledgeTaskControlLocked(job.Server, job.ID); err != nil {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "cancellation acknowledgement failed; retry"})
 			return
@@ -4650,6 +4691,11 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		res.Error = redactSecretValues(res.Error, secrets)
 	}
 	change := s.beginTaskMutationLocked(job.ID)
+	if p := res.Process; p.valid() && job.Caller != nil && job.Caller.Process == nil {
+		caller := *job.Caller
+		caller.Process = p
+		job.Caller = &caller
+	}
 	job.DoneAt = nowFloat()
 	job.Status = "completed"
 	job.Result = res.Result
@@ -4660,7 +4706,8 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	// A receipt that shares the task id follows the dispatch job into its
 	// terminal state, so no record of this task stays unfinished.
 	s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
-	fields := map[string]any{"server": name, "job_id": res.ID, "status": job.Status}
+	fields := launcherSummary(job.Caller)
+	fields["server"], fields["job_id"], fields["status"] = name, res.ID, job.Status
 	if job.TraceID != "" {
 		fields["trace_id"] = job.TraceID
 	}
@@ -5976,12 +6023,24 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		authorization = r.Header.Get("Authorization")
 	}
 	scope := sha256Hex([]byte(authorization))
+	if r != nil && (strings.HasPrefix(target, "shell:") || strings.HasPrefix(target, "file:") || strings.HasPrefix(target, "control:") || strings.HasPrefix(target, "mcp:shell:")) {
+		claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+		sub, client := firstString(claims, "sub"), firstString(claims, "client_id")
+		if sub != "" && client != "" {
+			connection := firstString(claims, "connection_id", "jti")
+			if connection == "" {
+				return map[string]any{"status": "failed", "error": "keyed retry requires an OAuth authorization with a stable connection identity; refresh the connection first", "executed": false}, http.StatusPreconditionRequired
+			}
+			identity, _ := json.Marshal([]string{"operation-v1", sub, client, connection, target, toolName})
+			scope = sha256Hex(identity)
+		}
+	}
 	entryKey := scope + ":" + key
 	if offlineShellMCP(r) {
 		return s.replayOfflineSharedShell(r, entryKey, fingerprint, target, background)
 	}
+	durableRequestKey = entryKey
 	if s.cfg.ConfigDir != "" {
-		durableRequestKey = entryKey
 		return s.executeDurableTaskRequest(entryKey, fingerprint, func() (map[string]any, int) {
 			response, status := operation()
 			if taskResponseStatus(response) != http.StatusOK {
@@ -6230,6 +6289,11 @@ func (s *Server) auditToolDecision(r *http.Request, target, toolName string, arg
 		} else if claims, ok := r.Context().Value(authClaimsContextKey{}).(map[string]any); ok {
 			actor = firstString(claims, "client_id", "sub")
 			identityFields["client_id"] = firstString(claims, "client_id")
+			origin := executionOriginForCaller(taskCallerFromRequest(r))
+			identityFields["connection_id"] = origin.ConnectionID
+			identityFields["connection_name"] = origin.ConnectionName
+			identityFields["profile_name"] = origin.ProfileName
+			identityFields["native_session_status"] = origin.NativeSessionStatus
 			identityFields["subject"] = firstString(claims, "sub")
 			identityFields["jti"] = firstString(claims, "jti")
 			if actor == "" {
@@ -6532,7 +6596,7 @@ func (s *Server) enqueueRelayWithTraceParent(agentID, method string, params map[
 func (s *Server) enqueueRelayWithTraceParentForRequest(r *http.Request, agentID, method string, params map[string]any, traceID, traceParent string, requestKeys ...string) string {
 	id, createdAt := s.newOwnerTaskID(s.localReadbackOwnerID())
 	s.mu.Lock()
-	s.relayJobs[id] = &relayJob{ID: id, AgentID: agentID, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, Method: method, Params: params, CreatedAt: createdAt, Status: "queued"}
+	s.relayJobs[id] = &relayJob{ID: id, AgentID: agentID, MachineID: s.taskMachineIdentityLocked(agentID), Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, Method: method, Params: params, CreatedAt: createdAt, Status: "queued"}
 	if len(requestKeys) > 0 {
 		s.relayJobs[id].RequestKey = requestKeys[0]
 	}
@@ -7078,6 +7142,13 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		return taskEnqueueFailure(err)
 	}
 	job.OwnerID = owner
+	job.MachineID = s.taskMachineIdentityLocked(target)
+	if r != nil {
+		if expected, ok := r.Context().Value(taskOutputMachineKey{}).(string); ok && (expected == "" || expected != job.MachineID) {
+			s.mu.Unlock()
+			return map[string]any{"status": "failed", "error": map[string]any{"code": "task_machine_identity_changed", "message": "original task machine changed before output read"}, "executed": false}
+		}
+	}
 	if err := s.fenceLocalShellHandoffLocked(r, target, job); err != nil {
 		s.mu.Unlock()
 		return unavailableExecutorQueue(err.Error())
@@ -7931,6 +8002,10 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminJobs(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("view") == "compact" {
+		s.adminCompactJobs(w, r)
+		return
+	}
 	limit, offset := 200, 0
 	for key, dest := range map[string]*int{"limit": &limit, "offset": &offset} {
 		if raw := r.URL.Query().Get(key); raw != "" {
@@ -9199,6 +9274,21 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 		resource = s.resource(r)
 	}
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(q.Get("client_id"), redirectURI)
+	if !registeredClient || !s.oauthRegistrationValid(q.Get("client_id")) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		return
+	}
+	connectionID := q.Get("connection_id")
+	if s.cfg.AdminPassword != "" && !s.authenticatedAdminCookie(r) {
+		if connectionID != "" {
+			writeJSON(w, 403, map[string]any{"error": "access_denied"})
+			return
+		}
+	}
+	if connectionID != "" && !s.oauthConnectionBelongs(q.Get("client_id"), connectionID) {
+		writeJSON(w, 400, map[string]any{"error": "invalid_request", "error_description": "connection does not belong to this registration"})
+		return
+	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
@@ -9214,7 +9304,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 		return
 	}
 	hidden := ""
-	for _, k := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
+	for _, k := range []string{"client_id", "connection_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
 		v := q.Get(k)
 		if k == "resource" && v == "" {
 			v = resource
@@ -9248,11 +9338,21 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 			credentialField += `<p class="muted">Вы вошли как владелец GPTAdmin.</p>`
 		}
 	}
-	snapshot := s.snapshotOAuthConsent(q.Get("client_id"))
+	selectedConnection := connectionID
+	if connectionID == "" {
+		connectionID = q.Get("client_id")
+	}
+	snapshot := s.snapshotOAuthConsent(connectionID)
+	if selectedConnection == "" && snapshot != nil && signedIn && oauthOnboardingPKCE(consentForm) {
+		// A new binding never inherits the legacy registration's authority.
+		snapshot.client = oauthClientMetadata{Role: "client", RedirectURIs: snapshot.client.RedirectURIs}
+	}
 	summary, controls := s.oauthConsentAccess(r, consentForm, scope, snapshot)
 	heading, button := "Права нового подключения", "Подтвердить и подключить"
-	if snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
+	if selectedConnection != "" && snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
 		controls, heading = s.oauthReconnectControls(r, consentForm, scope, snapshot), ""
+	} else if selectedConnection == "" {
+		controls = `<label>Название подключения <input type="text" name="connection_alias" maxlength="80" placeholder="Например, рабочий чат"></label>` + controls + s.oauthConnectionOptions(q.Get("client_id"), consentForm)
 	}
 	errorNote := ""
 	if errMsg != "" {
@@ -9273,7 +9373,7 @@ func setOAuthConsentHeaders(w http.ResponseWriter) {
 // oauthConsentToken binds a cookie-session consent to one authorize request.
 func (s *Server) oauthConsentToken(form url.Values) string {
 	parts := []string{"oauth-consent"}
-	for _, k := range []string{"client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
+	for _, k := range []string{"client_id", "connection_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
 		parts = append(parts, form.Get(k))
 	}
 	return base64.RawURLEncoding.EncodeToString(s.adminSessionMAC(strings.Join(parts, "\x00")))
@@ -9303,6 +9403,22 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		resource = s.resource(r)
 	}
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(r.Form.Get("client_id"), redirectURI)
+	if !registeredClient || !s.oauthRegistrationValid(r.Form.Get("client_id")) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		return
+	}
+	if sessionConsent && oauthOnboardingPKCE(r.Form) && !s.oauthConsentSameOrigin(r) {
+		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		return
+	}
+	if (r.Form.Has("reconnect_action") || r.Form.Get("connection_id") != "") && (!sessionConsent || !oauthOnboardingPKCE(r.Form)) {
+		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		return
+	}
+	if id := r.Form.Get("connection_id"); id != "" && !s.oauthConnectionBelongs(r.Form.Get("client_id"), id) {
+		writeJSON(w, 400, map[string]any{"error": "invalid_request"})
+		return
+	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
@@ -9326,6 +9442,14 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	var grant *oauthOnboardingGrant
 	var reconnect *oauthReconnectChoice
 	var err error
+	connectionID := r.Form.Get("connection_id")
+	if r.Form.Has("reconnect_action") != (connectionID != "") {
+		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		return
+	}
+	if connectionID == "" && sessionConsent && oauthOnboardingPKCE(r.Form) {
+		connectionID = oauthBindingPrefix + newID()
+	}
 	if r.Form.Has("reconnect_action") {
 		reconnect, err = s.oauthReconnectPost(w, r, scope, sessionConsent)
 		if err == nil && reconnect == nil {
@@ -9351,7 +9475,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
 		return
 	}
-	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
+	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: r.Form.Get("connection_alias"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
 	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
@@ -9427,7 +9551,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 		return
 	}
-	if (data.Onboarding != nil || data.Reconnect != nil) && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
+	if (data.Onboarding != nil || data.Reconnect != nil || data.ConnectionID != "") && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
 		return
 	}
@@ -9438,8 +9562,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		var err error
 		replacement, err = s.prepareOAuthRefreshReplacement(data, resource)
 		if err != nil {
-			s.authAudit("oauth_reconnect_refresh_denied", r, map[string]any{"client_id": data.ClientID, "reason": "refresh authorization could not be selected"})
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "previous OAuth grants could not be safely replaced; no consent change applied"})
+			writeJSON(w, 400, map[string]any{"error": "invalid_grant", "error_description": "Grant lineage unavailable; authorize a new connection"})
 			return
 		}
 		complete = s.completeOAuthReconnect
@@ -9448,16 +9571,11 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
 		return
 	}
-	token, err := s.issueOAuthAccessToken(data.ClientID, resource, data.Scope)
-	if err != nil {
-		writeOAuthAccessIssueFailure(w, err)
-		return
-	}
 	redirect := ""
 	if exactRedirect {
 		redirect = data.RedirectURI
 	}
-	refreshToken, refreshRecord, err := s.issueOAuthRefreshGrant(data.ClientID, resource, data.Scope, redirect, replacement)
+	refreshToken, refreshRecord, err := s.issueOAuthConnectionRefresh(data, resource, redirect, replacement)
 	if err != nil {
 		if errors.Is(err, errOAuthRefreshAmbiguous) || errors.Is(err, errAccessStateConflict) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
@@ -9466,11 +9584,13 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	token, err := s.issueOAuthConnectionToken(refreshRecord)
+	if err != nil {
+		writeOAuthAccessIssueFailure(w, err)
+		return
+	}
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
-	if replacement != nil && replacement.previous != "" {
-		s.addAuditLocked("oauth_reconnect_refresh_superseded", map[string]any{"client_id": data.ClientID, "resource": resource, "scope": data.Scope, "count": len(strings.Split(replacement.previous, ","))})
-	}
 	s.mu.Unlock()
 	s.authAudit("oauth_token_ok", r, map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource, "access_token": s.secretForAudit(token), "jwt_claims": decodeJWTClaimsUnverified(token), "form": s.formForAudit(r)})
 	writeJSON(w, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
@@ -9532,7 +9652,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
 		return
 	}
-	accessToken, err := s.issueOAuthAccessToken(record.ClientID, record.Audience, record.Scope)
+	accessToken, err := s.issueOAuthConnectionToken(record)
 	if err != nil {
 		writeOAuthAccessIssueFailure(w, err)
 		return
@@ -9551,6 +9671,14 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string, error) {
+	return s.issueOAuthConnectionToken(managedMCPToken{ClientID: clientID, Audience: resource, Scope: scope})
+}
+func (s *Server) issueOAuthConnectionToken(record managedMCPToken) (string, error) {
+	clientID, resource, scope := record.ClientID, record.Audience, record.Scope
+	connectionID := record.OAuthBindingID
+	if connectionID == "" {
+		connectionID = clientID
+	}
 	now := s.now()
 	claims := map[string]any{"sub": "admin", "scope": scope, "client_id": clientID, "iss": strings.TrimRight(s.cfg.PublicOrigin, "/"), "aud": resource, "resource": resource, "exp": now.Add(12 * time.Hour).Unix(), "iat": now.Unix(), "kid": s.jwtKeyID()}
 	if claims["iss"] == "" {
@@ -9558,13 +9686,19 @@ func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string
 	}
 	s.mu.Lock()
 	stateErr := s.refreshOAuthClientsStateLocked()
-	client := s.oauthClients[clientID]
+	client, exists := s.oauthClients[connectionID]
 	s.mu.Unlock()
 	if stateErr != nil {
 		return "", fmt.Errorf("%w: %v", errOAuthClientStateUnavailable, stateErr)
 	}
-	if client.Revoked || client.FirstGrant {
+	if !exists || client.Revoked || client.FirstGrant || (connectionID != clientID && (client.RegistrationID != clientID || !s.oauthRegistrationValid(clientID))) {
 		return "", errOAuthConnectionInactive
+	}
+	if id := stableManagedConnectionID(record); id != "" {
+		claims["connection_id"] = id
+	}
+	if connectionID != clientID {
+		claims["oauth_binding_id"] = connectionID
 	}
 	if client.ProfileID != "" {
 		claims["profile_id"] = client.ProfileID
@@ -9597,11 +9731,15 @@ func (s *Server) issueOAuthRefreshGrant(clientID, resource, scope, redirect stri
 }
 
 func newOAuthRefreshToken(clientID, resource, scope string, now time.Time) (string, managedMCPToken, error) {
+	return oauthRefreshWithID(newID(), clientID, resource, scope, now)
+}
+
+func oauthRefreshWithID(id, clientID, resource, scope string, now time.Time) (string, managedMCPToken, error) {
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return "", managedMCPToken{}, err
 	}
-	record := managedMCPToken{ID: newID(), ClientID: clientID, TokenKind: "oauth_refresh", Audience: resource, Scope: scope, IssuedAt: now.Unix(), ExpiresAt: now.AddDate(5, 0, 0).Unix()}
+	record := managedMCPToken{ID: id, ClientID: clientID, TokenKind: "oauth_refresh", Audience: resource, Scope: scope, IssuedAt: now.Unix(), ExpiresAt: now.AddDate(5, 0, 0).Unix()}
 	token := "gptr_" + record.ID + "_" + base64.RawURLEncoding.EncodeToString(secret)
 	digest := sha256.Sum256([]byte(token))
 	record.TokenDigest = hex.EncodeToString(digest[:])
@@ -9625,6 +9763,15 @@ func (s *Server) oauthRefreshTokenRecord(token, clientID, resource string) (mana
 		return managedMCPToken{}, false
 	}
 	record, ok := s.managedMCP[parts[1]]
+	if record.ID != parts[1] {
+		return managedMCPToken{}, false
+	}
+	if record.OAuthBindingID != "" {
+		c, exists := s.oauthClients[record.OAuthBindingID]
+		if !exists || c.Revoked || c.RegistrationID != clientID || record.OAuthBindingID != oauthBindingPrefix+stableManagedConnectionID(record) {
+			return managedMCPToken{}, false
+		}
+	}
 	if !ok || record.TokenKind != "oauth_refresh" || record.RevokedAt != 0 || record.ExpiresAt <= now || record.ClientID != clientID || (resource != "" && !s.migrationEquivalentResource(record.Audience, resource)) || record.TokenDigest == "" || !hmac.Equal([]byte(record.TokenDigest), []byte(hex.EncodeToString(digest[:]))) {
 		return managedMCPToken{}, false
 	}
@@ -9645,6 +9792,8 @@ func (s *Server) rotateOAuthRefreshToken(token string, oldRecord, newRecord mana
 	}
 	stored.RevokedAt = now
 	newRecord.OAuthRedirectDigest = stored.OAuthRedirectDigest
+	newRecord.ConnectionID = stableManagedConnectionID(stored)
+	newRecord.OAuthBindingID = stored.OAuthBindingID
 	s.managedMCP[stored.ID] = stored
 	s.managedMCP[newRecord.ID] = newRecord
 	if err := s.saveManagedMCPStateLocked(); err != nil {
@@ -10263,10 +10412,13 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			} else if s.cfg.InstructionContextRequired {
 				result["instructions"] = instructionBootstrapHint
 			}
-			return result, nil, false
+			return catalogResultForVersion(result, method, isMCP20260728Request(r, body), 30000, "private"), nil, false
 		}
 		jobID := s.enqueueRelayWithTraceParentForRequest(r, agent.AgentID, method, params, requestTraceID(r), requestTraceParent(r))
 		result, rpcErr := unwrapMCPUpstream(s.waitRelay(jobID, s.cfg.DefaultTimeout))
+		if m, ok := result.(map[string]any); rpcErr == nil && ok {
+			result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
+		}
 		return result, rpcErr, false
 	case "initialize":
 		// Legacy compatibility shim for pre-2026-07-28 MCP clients.
@@ -10286,7 +10438,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		result, err := s.agentToolsListForRequest(r, agent)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
-				result = mcpCacheableResult(m, 30000, "private")
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
 			}
 		}
 		return result, err, false
@@ -10396,6 +10548,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				forward["_meta"] = scope.AppsMeta
 			}
 			result, err := s.childMCPResourceRequest(r, agent, method, forward)
+			if m, ok := result.(map[string]any); err == nil && ok {
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
+			}
 			return result, err, false
 		}
 		if method == "resources/templates/list" {
@@ -10408,7 +10563,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				if agent.AgentID == "hub" {
 					ttl = 0
 				}
-				result = mcpCacheableResult(m, ttl, "private")
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), ttl, "private")
 			}
 		}
 		return result, err, false
@@ -10423,6 +10578,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				return nil, map[string]any{"code": -32003, "message": "access profile denies this resource target"}, false
 			}
 			result, err := s.childMCPResourceRequest(r, agent, method, map[string]any{"uri": uri, "_meta": scope.AppsMeta})
+			if m, ok := result.(map[string]any); err == nil && ok {
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
+			}
 			return result, err, false
 		}
 		result, err := s.agentResourceRead(r, agent, uri)
@@ -10432,7 +10590,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				if isMCPSchemaResourceURI(uri) {
 					ttl = 0
 				}
-				result = mcpCacheableResult(m, ttl, "private")
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), ttl, "private")
 			}
 		}
 		return result, err, false
@@ -10440,7 +10598,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		result, err := s.agentPromptsList(agent, r)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
-				result = mcpCacheableResult(m, 30000, "private")
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
 			}
 		}
 		return result, err, false
@@ -10448,7 +10606,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		result, err := s.agentPromptGet(agent, params, r)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
-				result = mcpCacheableResult(m, 5000, "private")
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 			}
 		}
 		return result, err, false
@@ -10903,16 +11061,17 @@ func withMCPServerResultMeta(result any, serverName, version string) any {
 }
 
 func mcpRoutingName(method string, params map[string]any) string {
+	field := ""
 	switch method {
 	case "tools/call", "prompts/get":
-		return firstString(params, "name")
+		field = "name"
 	case "resources/read":
-		return firstString(params, "uri")
+		field = "uri"
 	case "tasks/get", "tasks/update", "tasks/cancel":
-		return firstString(params, "taskId")
-	default:
-		return ""
+		field = "taskId"
 	}
+	value, _ := params[field].(string)
+	return value
 }
 
 func validateMCP20260728RoutingHeaders(r *http.Request, body map[string]any) map[string]any {
@@ -10926,7 +11085,7 @@ func validateMCP20260728RoutingHeaders(r *http.Request, body map[string]any) map
 		return nil
 	}
 	mismatch := func(message string) map[string]any { return map[string]any{"code": -32020, "message": message} }
-	if headerVersion != mcpProtocolVersion {
+	if headerVersion != mcpProtocolVersion || (bodyVersion != "" && bodyVersion != headerVersion) {
 		return mismatch("MCP-Protocol-Version header is required and must match the request protocol version")
 	}
 	if got := strings.TrimSpace(r.Header.Get("Mcp-Method")); got != method || got == "" {
@@ -10934,7 +11093,20 @@ func validateMCP20260728RoutingHeaders(r *http.Request, body map[string]any) map
 	}
 	expectedName := mcpRoutingName(method, params)
 	if expectedName != "" {
-		if got := r.Header.Get("Mcp-Name"); got != expectedName {
+		got := r.Header.Get("Mcp-Name")
+		for i := 0; i < len(got); i++ {
+			if (got[i] < 0x20 && got[i] != '\t') || got[i] > 0x7e {
+				return mismatch("invalid Mcp-Name characters")
+			}
+		}
+		if strings.HasPrefix(got, "=?base64?") && strings.HasSuffix(got, "?=") {
+			decoded, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSuffix(strings.TrimPrefix(got, "=?base64?"), "?="))
+			if err != nil {
+				return mismatch("invalid encoded Mcp-Name")
+			}
+			got = string(decoded)
+		}
+		if got != expectedName {
 			return mismatch("Mcp-Name header must match the routed request name")
 		}
 	}
@@ -11010,10 +11182,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		caps["tools"] = map[string]any{"listChanged": true}
 		caps["resources"] = map[string]any{"listChanged": true, "subscribe": true}
 		discovery["instructions"] = agentMap
-		if s.cfg.InstructionContextRequired {
-			discovery["cacheScope"] = "private"
-		}
-		result = discovery
+		result = catalogResultForVersion(discovery, method, isMCP20260728Request(r, body), 30000, "private")
 	case "initialize":
 		// Legacy compatibility shim; MCP 2026-07-28 itself is stateless.
 		protocol := connectionProtocol(firstString(params, "protocolVersion"))
@@ -11024,7 +11193,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	case "tools/list":
 		mounts, _ := s.appMountsForRequest(r, true)
-		result = mcpCacheableResult(map[string]any{"tools": s.rootMCPTools(r, mounts, fullDetailRequested(params["detail"]))}, 30000, "private")
+		result = catalogResultForVersion(map[string]any{"tools": s.rootMCPTools(r, mounts, fullDetailRequested(params["detail"]))}, method, isMCP20260728Request(r, body), 30000, "private")
 	case "tools/call":
 		name := firstString(params, "name")
 		args := mapValue(params["arguments"])
@@ -11032,8 +11201,12 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			result = mcpToolResult(retired)
 			break
 		}
-		if child, mounted := s.rootAppToolTarget(r, name); mounted {
-			// A mounted MCP App tool runs exactly as on its child endpoint.
+		if child, tool, mounted := s.rootToolTarget(r, name); mounted {
+			if err := authorizeToolAction(r, child.AgentID, tool, args); err != nil {
+				rpcErr = map[string]any{"code": -32003, "message": err.Error()}
+				break
+			}
+			params["name"] = tool
 			result, rpcErr, _ = s.agentMCPJSONRPC(r, child, body)
 			break
 		}
@@ -11211,7 +11384,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	case "resources/list":
 		mounts, _ := s.appMountsForRequest(r, true)
-		result = mcpCacheableResult(s.rootMCPResources(r, mounts), 0, "private")
+		result = catalogResultForVersion(s.rootMCPResources(r, mounts), method, isMCP20260728Request(r, body), 0, "private")
 	case "resources/read":
 		uri := firstString(params, "uri")
 		if uri == "" {
@@ -11220,7 +11393,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			result, rpcErr = s.agentResourceRead(r, child, uri)
 			if rpcErr == nil {
 				if m, ok := result.(map[string]any); ok {
-					result = mcpCacheableResult(m, 0, "private")
+					result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 				}
 			}
 		} else {
@@ -11230,7 +11403,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 				if isMCPSchemaResourceURI(uri) {
 					ttl = 0
 				}
-				result = mcpCacheableResult(payload, ttl, "private")
+				result = catalogResultForVersion(payload, method, isMCP20260728Request(r, body), ttl, "private")
 			}
 		}
 	case "tasks/get":
@@ -11402,14 +11575,6 @@ func (s *Server) taskOutputResourceRead(r *http.Request, uri, owner string) map[
 	if truthy(inspection["truncated"]) || (totalSize > 0 && actualOffset+bytesRead < totalSize) {
 		out["nextUri"] = taskOutputResourceURI(taskID, stream, actualOffset+bytesRead, limit)
 	}
-	return out
-}
-
-func mcpCacheableResult(payload map[string]any, ttlMs int, cacheScope string) map[string]any {
-	out := cloneMap(payload)
-	out["resultType"] = "complete"
-	out["ttlMs"] = ttlMs
-	out["cacheScope"] = cacheScope
 	return out
 }
 
@@ -11655,6 +11820,7 @@ func detailedRelayTaskBase(j *relayJob) map[string]any {
 		out["parentTaskId"] = j.ParentTaskID
 	}
 	out["statusMessage"] = "GPTAdmin relay operation " + mcpTaskStatus(j.Status)
+	out["launcher"] = launcherSummary(j.Caller)
 	if j.ParentTaskID != "" {
 		out["parentTaskId"] = j.ParentTaskID
 	}
@@ -11745,6 +11911,8 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	out := mcpCreateTaskResult(j.ID, j.CreatedAt, updated, j.Status)
 	out["resultType"] = "complete"
 	out["statusMessage"] = "GPTAdmin shell operation " + mcpTaskStatus(j.Status)
+	out["launcher"] = launcherSummary(j.Caller)
+	out["executor_node"] = j.Server
 	if j.Status == "input_required" {
 		out["inputRequests"] = approvalTaskInputRequests(j.ApprovalID)
 	} else if j.Status == "completed" {
@@ -12613,12 +12781,14 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		}
 		s.mu.Lock()
 		stateErr := s.refreshOAuthClientsStateLocked()
-		client := s.oauthClients[firstString(claims, "client_id")]
+		id := oauthConnectionID(claims)
+		client, exists := s.oauthClients[id]
+		parent, registered := s.oauthClients[firstString(claims, "client_id")]
 		s.mu.Unlock()
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		if client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
+		if (id != firstString(claims, "client_id") && (!registered || parent.Revoked || !exists || client.RegistrationID != firstString(claims, "client_id"))) || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
 			return nil, errors.New("OAuth connection is unavailable or revoked")
 		}
 	}
@@ -13161,6 +13331,9 @@ func (s *Server) verifyJWT(token string) (map[string]any, error) {
 		s.mu.Unlock()
 		if known && record.RevokedAt != 0 {
 			return nil, errors.New("token revoked")
+		}
+		if known {
+			claims["connection_id"] = stableManagedConnectionID(record)
 		}
 		if known && record.ProfileID != "" {
 			claims["profile_id"] = record.ProfileID

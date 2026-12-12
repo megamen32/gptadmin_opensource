@@ -348,7 +348,7 @@ func (s *Server) refreshAccessStateLocked() error {
 			return err
 		}
 		s.accessProfiles = profiles
-		s.danglingAccessProfiles = s.missingInstructionProfilesLocked()
+		s.publishMissingInstructionProfilesLocked()
 	}
 	return nil
 }

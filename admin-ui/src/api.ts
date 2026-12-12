@@ -1,3 +1,4 @@
+import { parseCompactTask, parseCompactTaskPage, type CompactTask, type CompactTaskFilters, type CompactTaskPage } from "./compactTasks";
 export const INSTRUCTION_LIMIT = 16 * 1024;
 
 const instructionSetEndpoint = "/admin/api/instruction-sets/default";
@@ -67,15 +68,20 @@ export async function getProfileToolCatalog(): Promise<ProfileToolCatalog> {
   return { sources, truncated: body.truncated, ...(typeof body.root_tools_supported === "boolean" ? { root_tools_supported: body.root_tools_supported } : {}), default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
 }
 
-/** The same overview used by the legacy agents and jobs screens. */
+/** Canonical read-only machine projection; old nodes retain their legacy view. */
 export async function getMachinesOverview(signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await request("/admin/api/overview?limit=160", { signal, cache: "no-store" });
+  let response: Response;
+  try { response = await request("/admin/api/machines", { signal, cache: "no-store" }); }
+  catch (error) {
+    if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+    response = await request("/admin/api/overview?limit=160", { signal, cache: "no-store" });
+  }
   return asRecord(await responseJSON(response), "Некорректное состояние машин.");
 }
 
 /** Existing activity/jobs inventory; started_at is distinct from created_at. */
 export async function getOverviewJobs(signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const response = await request("/admin/api/jobs?limit=300", { signal, cache: "no-store" });
+  const response = await request("/admin/api/jobs?view=compact&bucket=active&limit=200", { signal, cache: "no-store" });
   return asRecord(await responseJSON(response), "Некорректный список задач.");
 }
 
@@ -175,6 +181,8 @@ export type ProxyRouteScreenProps = {
 };
 
 export type ClientInventoryItem = {
+  bootstrap_label?: string;
+  oauth_binding_id?: string;
   capabilities?: ClientAccessCapabilities;
   credentials_count?: number;
   last_seen_at?: number | null;
@@ -591,6 +599,8 @@ function parseClient(body: unknown): ClientInventoryItem {
     ...(value.last_seen_at === undefined ? {} : { last_seen_at: numeric("last_seen_at") }),
     ...(typeof value.last_seen_coverage === "string" ? { last_seen_coverage: value.last_seen_coverage } : {}),
     ...(value.binding_revision === undefined ? {} : { binding_revision: numeric("binding_revision") ?? undefined }),
+    ...(typeof value.bootstrap_label === "string" ? { bootstrap_label: value.bootstrap_label } : {}),
+    ...(typeof value.oauth_binding_id === "string" ? { oauth_binding_id: value.oauth_binding_id } : {}),
     id: value.id,
     client_id: value.client_id,
     token_kind: tokenKind,
@@ -1116,11 +1126,26 @@ export type AccessInventory = {
   machines: McpAttachMachine[];
   targets: AccessInventoryTarget[];
   complete: boolean;
+  projection?: Record<string, unknown>;
 };
 
 // Both operations already back the MCP management screen. This adds typed
 // readers, not new backend endpoints or an alternative discovery protocol.
 export async function getAccessInventory(signal?: AbortSignal): Promise<AccessInventory> {
+  try {
+    const response = await request("/admin/api/machines", { signal, cache: "no-store" });
+    const body = asRecord(await responseJSON(response), "Нет данных о машинах.");
+    if (body.schema !== "gptadmin.machines/v1" || !Array.isArray(body.machines) || !Array.isArray(body.targets)) throw new ApiError(502, "Некорректный общий список машин.");
+    const targets = body.targets.map((item): AccessInventoryTarget => {
+      const row = asRecord(item, "Некорректная цель доступа.");
+      if (typeof row.server_id !== "string" || !row.server_id.trim()) throw new ApiError(502, "У цели нет идентификатора.");
+      return { server_id: row.server_id, ...(typeof row.name === "string" ? { name: row.name } : {}), ...(typeof row.status === "string" ? { status: row.status } : {}), ...(typeof row.parent_server_id === "string" ? { parent_server_id: row.parent_server_id } : {}) };
+    });
+    const coverage = asRecord(body.coverage, "Нет данных о полноте списка.");
+    return { machines: [], targets, projection: body, complete: coverage.complete === true && coverage.target_catalog_complete === true };
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+  }
   const [machineBody, inventoryBody] = await Promise.all([
     adminMcpAttachRequest<unknown>({ action: "attach_targets" }, signal),
     adminMcpAttachRequest<unknown>({ target: "hub", action: "list" }, signal),
@@ -1296,4 +1321,29 @@ export async function getConnectionCredentialsPage(clientId: string, options: { 
   if (options.cursor) query.set("cursor", options.cursor);
   const response = await request(`${clientsEndpoint}?` + query, { cache: "no-store", signal: options.signal });
   return parseConnectionPage(await responseJSON(response));
+}
+
+/** Metadata only. The original task receipt is fetched separately and on demand. */
+export async function getCompactTasks(filters: CompactTaskFilters = {}, signal?: AbortSignal): Promise<CompactTaskPage> {
+  const query = new URLSearchParams({ view: "compact", limit: String(filters.limit ?? 50) });
+  for (const key of ["client_id", "machine_id", "pid", "target", "status", "bucket", "task_id", "cursor"] as const) {
+    const value = filters[key]; if (value) query.set(key, value);
+  }
+  return parseCompactTaskPage(await responseJSON(await request(`/admin/api/jobs?${query}`, { signal, cache: "no-store" })));
+}
+export async function cancelCompactTask(taskId: string, revision: number): Promise<CompactTask> {
+  if (!/^[a-zA-Z0-9._-]{1,256}$/.test(taskId) || !Number.isInteger(revision) || revision < 1) throw new ApiError(400, "Нет актуальной версии задачи.");
+  const response = await request(`/admin/api/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_revision: revision, confirm: true }) });
+  const result = parseCompactTask(await responseJSON(response));
+  if (result.task_id !== taskId) throw new ApiError(502, "Не подтверждена остановка исходной задачи. Обновите её состояние.");
+  return result;
+}
+
+/** Deterministic owner workflow: the server derives the path from the original receipt. */
+export async function postTaskOutput(taskId: string, input: import("./taskOutput").TaskOutputInput, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (!/^[a-zA-Z0-9._-]{1,256}$/.test(taskId)) throw new ApiError(400, "Некорректный идентификатор задачи.");
+  const response = await request("/admin/api/tasks/" + encodeURIComponent(taskId) + "/output", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal, cache: "no-store",
+  });
+  return asRecord(await responseJSON(response), "Нет подтверждённого результата чтения.");
 }

@@ -190,12 +190,14 @@ func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope 
 <div id="reconnect-profile" hidden><label>Профиль <select id="reconnect-profile-select" name="reconnect_profile" disabled>` + options.String() + `</select></label>
 <div id="reconnect-profile-about" hidden>` + descriptions.String() + `</div>
 <div id="reconnect-fleet" hidden><label><input type="checkbox" name="reconnect_fleet_ack" disabled> Профиль охватывает все машины флота: новые машины получат доступ сразу после одобрения, без нового подтверждения. Подтверждаю.</label></div></div>
-<label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label>
+<label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label><button type="button" id="configure-access">Настроить права</button>
 <div id="reconnect-custom" hidden>` + reconnectHidden("customize_access", "on") + s.renderOAuthRightsTree(r, form, scope, agents, profiles) + `</div>
 </fieldset>
 <p class="error" id="reconnect-error" role="alert" hidden></p>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
+ const button = document.getElementById('configure-access');
+ button.addEventListener('click', () => { const radio = document.querySelector('input[name="reconnect_choice"][value="custom"]'); radio.checked = true; radio.dispatchEvent(new Event('change', {bubbles:true})); });
  const profile = document.getElementById('reconnect-profile');
  const select = document.getElementById('reconnect-profile-select');
  const custom = document.getElementById('reconnect-custom');
@@ -334,7 +336,11 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 	if !valid || choice.Action != action {
 		return nil, errOAuthReconnectChanged
 	}
-	snapshot := s.snapshotOAuthConsent(form.Get("client_id"))
+	connectionID := form.Get("connection_id")
+	if connectionID == "" {
+		connectionID = form.Get("client_id")
+	}
+	snapshot := s.snapshotOAuthConsent(connectionID)
 	if snapshot == nil {
 		return nil, errOAuthReconnectChanged
 	}
@@ -490,7 +496,7 @@ func reconnectTargetName(target string, agents map[string]Agent) string {
 
 func oauthReconnectRequest(form url.Values) url.Values {
 	request := url.Values{}
-	for _, key := range []string{"response_type", "client_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
+	for _, key := range []string{"response_type", "client_id", "connection_id", "redirect_uri", "state", "scope", "code_challenge", "code_challenge_method", "resource"} {
 		if value := form.Get(key); value != "" {
 			request.Set(key, value)
 		}
@@ -529,7 +535,7 @@ func (s *Server) completeOAuthReconnect(code oauthCode) (result error) {
 			if err := s.refreshOAuthClientsStateLocked(); err != nil {
 				return err
 			}
-			if choice.Before != oauthReconnectBefore(s.oauthClients[code.ClientID], profiles) {
+			if choice.Before != oauthReconnectBefore(s.oauthClients[oauthCodeConnection(code)], profiles) {
 				return errOAuthReconnectChanged
 			}
 			if grant.Replace == nil {
@@ -579,7 +585,8 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 	if err := s.refreshOAuthClientsStateLocked(); err != nil {
 		return err
 	}
-	client := s.oauthClients[code.ClientID]
+	id := oauthCodeConnection(code)
+	client := s.oauthClients[id]
 	before := oauthReconnectBefore(client, profiles)
 	changedProfile := choice.Grant != nil && choice.Grant.Replace != nil && choice.After == before
 	if client.Revoked || client.FirstGrant || !slices.Contains(client.RedirectURIs, code.RedirectURI) ||
@@ -593,7 +600,7 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 	if grant.FullOwner {
 		client.Role, client.ProfileID, client.Delegate = "owner", "", nil
 		client.Onboarded, client.ConsentProfileID, client.ConsentRevision = false, "", newID()
-		s.oauthClients[code.ClientID] = client
+		s.oauthClients[id] = client
 		return s.saveOAuthClientsStateLocked()
 	}
 	p := grant.Profile
@@ -613,7 +620,7 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 	} else if client.ConsentProfileID != p.ID {
 		client.ConsentProfileID = ""
 	}
-	s.oauthClients[code.ClientID] = client
+	s.oauthClients[id] = client
 	if err := s.saveOAuthClientsStateLocked(); err != nil {
 		return err
 	}

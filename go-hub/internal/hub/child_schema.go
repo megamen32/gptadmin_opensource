@@ -31,11 +31,14 @@ func (s *Server) dispatchChildSchemaLocked(r *http.Request, child Agent, receipt
 	copy := *receipt
 	copy.Method, copy.OwnerID, copy.Status = childSchemaMethod, owner, "queued"
 	copy.Caller = taskCallerFromRequest(r)
+	if copy.Revision == 0 && copy.MachineID == "" {
+		copy.MachineID = s.taskMachineIdentityLocked(child.AgentID)
+	}
 	copy.StartedAt, copy.DoneAt, copy.Result, copy.Error = 0, 0, nil, nil
 	copy.Params = map[string]any{"parent_server_id": parent, "child_ref": ref}
 	s.relayJobs[copy.ID] = &copy
 	s.shellJobs[copy.ID] = &shellJob{
-		ID: copy.ID, OwnerID: owner, Caller: taskCallerFromRequest(r), Server: strings.TrimPrefix(parent, "shell:"),
+		ID: copy.ID, OwnerID: owner, MachineID: copy.MachineID, Caller: taskCallerFromRequest(r), Server: strings.TrimPrefix(parent, "shell:"),
 		ToolName: "mcp_tools", Arguments: childConnectionArguments(r, child, map[string]any{"ref": ref}),
 		CreatedAt: copy.CreatedAt, Status: "queued", TraceID: copy.TraceID, TraceParent: copy.TraceParent,
 	}

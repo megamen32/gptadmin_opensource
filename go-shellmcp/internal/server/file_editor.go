@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -116,31 +118,34 @@ func (s *Server) fileEditorViewMode(path string, startLine, endLine, maxBytes in
 }
 
 func (s *Server) fileEditorViewModeAt(path string, startLine, endLine, maxBytes int, rawView bool, root *os.Root) (map[string]any, error) {
-	raw, _, err := readEditableFileAt(path, root)
+	info, err := lstatAt(root, path)
 	if err != nil {
 		return nil, err
 	}
-	sourceHash := ""
-	if rawView {
-		sum := sha256.Sum256(raw)
-		sourceHash = fmt.Sprintf("%x", sum)
+	if info.IsDir() {
+		return nil, fmt.Errorf("path is a directory: %s", path)
 	}
-	content := normalizeLF(string(raw))
-	lines := logicalLines(content)
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("file_editor refuses symlinks to avoid replacing the link itself: %s", path)
+	}
+	if info.Size() > maxEditableFileBytes {
+		return nil, fmt.Errorf("file exceeds editor limit of %d bytes", maxEditableFileBytes)
+	}
+	var f *os.File
+	if root == nil {
+		f, err = os.Open(path)
+	} else {
+		f, err = root.Open(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	if startLine <= 0 {
 		startLine = 1
 	}
-	if startLine > len(lines) && len(lines) > 0 {
-		return nil, fmt.Errorf("start_line %d exceeds file line count %d", startLine, len(lines))
-	}
 	if endLine <= 0 {
 		endLine = startLine + 199
-	}
-	if endLine < startLine {
-		return nil, errors.New("end_line must be >= start_line")
-	}
-	if endLine > len(lines) {
-		endLine = len(lines)
 	}
 	if maxBytes <= 0 {
 		maxBytes = 64 << 10
@@ -148,66 +153,125 @@ func (s *Server) fileEditorViewModeAt(path string, startLine, endLine, maxBytes 
 	if maxBytes > maxEditableFileBytes {
 		maxBytes = maxEditableFileBytes
 	}
-	if len(lines) == 0 {
+	view, selected, ids, count, size, sourceHash, last, truncated, err := streamEditorView(f, startLine, endLine, maxBytes, rawView)
+	if err != nil {
+		return nil, err
+	}
+	if startLine > count && count > 0 {
+		return nil, fmt.Errorf("start_line %d exceeds file line count %d", startLine, count)
+	}
+	if endLine < startLine {
+		return nil, errors.New("end_line must be >= start_line")
+	}
+	if endLine > count {
+		endLine = count
+	}
+	if count == 0 {
 		if rawView {
 			return mcpText("", map[string]any{"ok": true, "action": "view", "path": path, "text": "", "text_exact": true, "source_sha256": sourceHash, "bytes": 0, "file_bytes": 0, "line_count": 0, "line_ids": []string{}, "start_line": 1, "end_line": 0, "truncated": false}), nil
 		}
 		return mcpText("[empty file]", map[string]any{"ok": true, "action": "view", "path": path, "line_count": 0, "view": "[empty file]", "truncated": false}), nil
 	}
-	var b strings.Builder
-	last := startLine - 1
-	truncated := false
-	for i := startLine; i <= endLine; i++ {
-		line := fmt.Sprintf("%s|%s", lineID(i, lines[i-1]), lines[i-1])
-		additional := len(line)
-		if b.Len() > 0 {
-			additional++
-		}
-		if b.Len()+additional > maxBytes {
-			truncated = true
-			break
-		}
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(line)
-		last = i
-	}
-	if last < endLine || endLine < len(lines) {
+	if last < endLine || endLine < count {
 		truncated = true
 	}
-	view := b.String()
 	if rawView {
-		// The annotated editor view deliberately normalises CRLF and omits the
-		// final newline. Programmatic reads must preserve the exact selected
-		// bytes instead of trying to reconstruct them from that display.
-		rawLines := strings.SplitAfter(string(raw), "\n")
-		if len(rawLines) > 0 && rawLines[len(rawLines)-1] == "" {
-			rawLines = rawLines[:len(rawLines)-1]
-		}
-		selected := ""
-		ids := []string{}
-		if last >= startLine {
-			selected = strings.Join(rawLines[startLine-1:last], "")
-			for i := startLine; i <= last; i++ {
-				ids = append(ids, lineID(i, lines[i-1]))
-			}
-		}
 		partial := truncated || startLine > 1
-		result := map[string]any{"ok": true, "action": "view", "path": path, "text": selected, "text_exact": true, "source_sha256": sourceHash, "bytes": len(selected), "file_bytes": len(raw), "line_count": len(lines), "line_ids": ids, "start_line": startLine, "end_line": last, "truncated": partial}
+		result := map[string]any{"ok": true, "action": "view", "path": path, "text": selected, "text_exact": true, "source_sha256": sourceHash, "bytes": len(selected), "file_bytes": size, "line_count": count, "line_ids": ids, "start_line": startLine, "end_line": last, "truncated": partial}
 		if partial {
 			result["next_action"] = "Increase max_bytes up to 67108864 or use the file download link for the complete file."
 		}
 		return mcpText(selected, result), nil
 	}
 	result := map[string]any{
-		"ok": true, "action": "view", "path": path, "line_count": len(lines),
+		"ok": true, "action": "view", "path": path, "line_count": count,
 		"start_line": startLine, "end_line": last, "view": view, "truncated": truncated,
 	}
 	if truncated {
 		result["next_action"] = "Increase max_bytes up to 67108864 or use the file download link for the complete file."
 	}
 	return mcpText(view, result), nil
+}
+
+// streamEditorView retains only lines that can fit the requested display budget.
+func streamEditorView(r io.Reader, start, end, budget int, raw bool) (string, string, []string, int, int, string, int, bool, error) {
+	reader := bufio.NewReaderSize(r, 32<<10)
+	digest := sha256.New()
+	var view, selected strings.Builder
+	ids := []string{}
+	count, size, last := 0, 0, start-1
+	blocked := false
+	var line []byte
+	overflow := false
+	pending := false
+	for {
+		part, err := reader.ReadSlice('\n')
+		pending = pending || len(part) > 0
+		if bytes.IndexByte(part, 0) >= 0 {
+			return "", "", nil, 0, 0, "", 0, false, errors.New("file_editor only edits text files (NUL byte found)")
+		}
+		size += len(part)
+		if raw {
+			_, _ = digest.Write(part)
+		}
+		if count+1 >= start && count+1 <= end && !blocked {
+			if len(line)+len(part) <= budget+2 {
+				line = append(line, part...)
+			} else {
+				overflow = true
+			}
+		}
+		if err == nil || err == io.EOF && pending {
+			count++
+			if count >= start && count <= end && !blocked {
+				text := line
+				if len(text) > 0 && text[len(text)-1] == '\n' {
+					text = text[:len(text)-1]
+					if len(text) > 0 && text[len(text)-1] == '\r' {
+						text = text[:len(text)-1]
+					}
+				}
+				id := lineID(count, string(text))
+				if !editorLineFits(view.Len(), len(id), len(text), budget, overflow) {
+					blocked = true
+				} else {
+					if view.Len() > 0 {
+						view.WriteByte('\n')
+					}
+					view.WriteString(id)
+					view.WriteByte('|')
+					view.Write(text)
+					if raw {
+						selected.Write(line)
+						ids = append(ids, id)
+					}
+					last = count
+				}
+			}
+			line = nil
+			overflow = false
+			pending = false
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil && err != bufio.ErrBufferFull {
+			return "", "", nil, 0, 0, "", 0, false, err
+		}
+	}
+	hash := ""
+	if raw {
+		hash = fmt.Sprintf("%x", digest.Sum(nil))
+	}
+	return view.String(), selected.String(), ids, count, size, hash, last, blocked, nil
+}
+
+func editorLineFits(used, idBytes, textBytes, budget int, overflow bool) bool {
+	separator := 0
+	if used > 0 {
+		separator = 1
+	}
+	return !overflow && used+separator+idBytes+1+textBytes <= budget
 }
 
 func (s *Server) fileEditorCreate(path, content string) (map[string]any, error) {

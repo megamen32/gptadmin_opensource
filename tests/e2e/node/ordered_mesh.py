@@ -85,6 +85,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
     run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost","-keyout",root/"nginx.key","-out",root/"nginx.crt")
     common = dict(PATH=os.environ["PATH"], NO_PROXY="*", GOMAXPROCS="1", SSL_CERT_FILE=str(root/"nginx.crt"))
     token = secrets.token_hex(24)
+    browser_password = secrets.token_hex(24)
     ca = root / "ca"
     run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=T11","-keyout",str(ca)+".key","-out",str(ca))
     signer = mesh / "mesh-roster"
@@ -145,6 +146,8 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
                        GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
+        if client_access:
+            env.update(ADMIN_PASSWORD=browser_password, GPTADMIN_PUBLIC_DIR=str(binary.parent.parent / 'public'))
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
         processes.append((meshd, launch([initial_binary],d,env)))
@@ -196,6 +199,9 @@ http {{
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
   upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
+  server {{ listen 127.0.0.1:4448 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+    location / {{ proxy_next_upstream off; proxy_pass http://192.0.2.3:4447; }}
+  }}
   server {{ listen 127.0.0.1:4443 ssl; {member_ingress_listen} ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     {ws_location}
     location / {{ proxy_pass http://nodes; }}
@@ -310,8 +316,42 @@ http {{
     wait("nginx ready",lambda: ingress(dict(action="list"))["exposures"] == [])
     if client_access:
         from client_access_ordered import AtomicAccess
+        from ordered_ingress import start_ingress, routed
+        start_ingress(root, namespaces[1][0], nodes, stack, stop)
+        def routed_initialize():
+            status, response = routed('/mcp', admins[0], dict(jsonrpc='2.0', id=1, method='initialize', params=dict(
+                protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='writer-ingress', version='1'))))
+            return status == 200 and 'result' in response
+        def independent(phase):
+            assert routed_initialize(), (phase, 'public MCP admission')
+            assert routed('/mcp', 'invalid', {'jsonrpc':'2.0','method':'tools/list','id':2})[0] == 401
+            probe = dict(target='shell:b', tool='system_resource_summary', arguments={})
+            status, result = routed('/mcp-relay/call', admins[0], probe)
+            assert status == 200 and result['status'] == 'completed' and 'resource sample for b' in json.dumps(result), (phase, status, (result or {}).get('status'), list((result or {}).get('response') or {}))
+            assert routed('/mcp-relay/call', admins[0], dict(probe, target='shell:a'))[0] == 503
+            assert routed('/mcp-relay/call', admins[0], dict(probe, tool='shell_exec'))[0] == 503
+            assert routed('/mcp', admins[0], {'jsonrpc':'2.0','method':'tools/call','id':3})[0] == 503
+            assert routed(heartbeat, identity['node_key'], heartbeat_body)[0] == 503
+            assert auth_state(1)['generation'] == generation_before
+            print(phase, 'public MCP and local resource read succeeded; invalid token, remote target and mutations denied', flush=True)
+        wait('reader-side nginx selects the writer for MCP', routed_initialize)
+        assert '192.0.2.2:4300 /mcp 200' in (root/'writer.log').read_text()
+        assert owner(0) == owner(1) == nodes[0]['node_id'] and reader_ready() and not auth_state(0)['read_only']
+        heartbeat = '/admin/api/nodes/heartbeat'
+        heartbeat_body = {'state':'ready', 'snapshot_revision':auth_state(1)['generation'], 'storage_ok':True}
+        status, rejection = http_json('POST', 'https://localhost:4445' + heartbeat, token=identity['node_key'], body=heartbeat_body)
+        assert status == 409 and nodes[0]['node_id'] in rejection['detail'], ('reader heartbeat fence', status, rejection.get('detail'))
+        status, _ = routed(heartbeat, identity['node_key'], heartbeat_body)
+        assert status == 200, ('writer-aware heartbeat', status)
+        wait('native heartbeat through writer ingress', lambda: any(
+            line.startswith('192.0.2.2:4300 200 ' + heartbeat + ' 200 ') for line in (root/'access.log').read_text().splitlines()))
+        initialize()
+        print('Agreed writer: native member heartbeat and authenticated MCP initialize verified', flush=True)
         access = AtomicAccess(token, context)
         access.prepare()
+        access.browser(browser_password)
+        from oauth_ordered import consent_gate
+        consent_gate(root, browser_password)
         wait("ordered access receipt replicated", access.verify)
         generation_before = auth_state(0)["generation"]
         wait("ordered access generation replicated", lambda: auth_state(1)["generation"] == generation_before)
@@ -431,6 +471,11 @@ http {{
         recovery.sticky_ingress_cycle(ingress_link)
         if client_access:
             wait("access receipt after sticky ingress", access.verify)
+    if client_access:
+        stop(processes[0][1])
+        access.writer_down()
+        assert routed(heartbeat, identity['node_key'], {'state':'ready'})[0] == 503
+        assert (root/'writer.log').read_text().splitlines()[-1].startswith('- '), 'request dispatched without agreement'
     for p in processes[0]: stop(p)
     wait("alternate owner",lambda:owner(1)==nodes[1]["node_id"])
     assert [x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1
@@ -441,6 +486,7 @@ http {{
         execute_member("during-outage")
         wait("native coordinator authority promotion", lambda: not auth_state(1)["read_only"])
         if client_access:
+            independent('peer down')
             access.retry_on_promoted_writer()
             assert auth_state(1)["generation"] == generation_before
         # Observe the embedded executor itself; its per-process queue token is
@@ -470,8 +516,20 @@ http {{
     i=0
     d=root/"a"
     observer = [mesh/"meshd", "--config", d/"meshd.toml"] if member_recovery else [mesh/"mesh-node", "--config", d/"mesh.json"]
+    if client_access:
+        # The old process is reachable before its observer. Its old local
+        # writer image must not count as an independent authority decision.
+        os.utime(d/'status', (1, 1))
+        launch([binary],d,configs[0])
+        wait('returning Hub reachable', lambda: http_json('GET', 'https://localhost:4444/healthz', timeout=5)[0] == 200)
+        assert routed(heartbeat, identity['node_key'], heartbeat_body)[0] == 503
+        assert (root/'writer.log').read_text().splitlines()[-1].startswith('- ')
+        assert access.request(4444, access.path, extra={'X-GPTAdmin-Expected-Writer':nodes[0]['node_id']})[0] == 503
+        assert auth_state(0)['generation'] == auth_state(1)['generation'] == generation_before
+        print('Stale returning writer denied at ingress and destination before dispatch', flush=True)
     launch(observer,d,dict(common, HOME=str(d)))
-    launch([binary],d,configs[0])
+    if not client_access:
+        launch([binary],d,configs[0])
     wait("primary restored",lambda:owner(0)==nodes[0]["node_id"] and owner(1)==nodes[0]["node_id"])
     wait("restored ingress",lambda:[x["id"] for x in ingress(dict(action="list"))["exposures"]].count(route)==1 and "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1])
     initialize()
@@ -491,6 +549,15 @@ http {{
         print("Same-generation reader recovery and original MCP caller verified", flush=True)
         if client_access:
             wait("access receipt after primary return", access.verify)
+            wait('restored writer ingress', routed_initialize)
+            print('Reader-side nginx: writer heartbeat, MCP admission, no dispatch on lost agreement and verified return', flush=True)
+            # Keep both Hubs and nginx reachable while partitioning meshd UDP.
+            for direction in ('INPUT', 'OUTPUT'):
+                run(*namespaces[1][0], 'iptables', '-I', direction, '-p', 'udp', '-j', 'DROP')
+            wait('two isolated local coordinator views', lambda: all(owner(j)==nodes[j]['node_id'] for j in range(2)))
+            wait('isolated local snapshot', lambda: not auth_state(1)['read_only'])
+            independent('mesh partition')
+            assert auth_state(0)['generation'] == generation_before
             print("Native ordered access receipt survived both restarts, failover and primary return", flush=True)
 
 

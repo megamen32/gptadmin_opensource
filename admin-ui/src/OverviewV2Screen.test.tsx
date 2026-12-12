@@ -44,6 +44,7 @@ const clients = { clients: [
 
 function responseFor(input: RequestInfo | URL): Response {
   const url = String(input);
+  if (url === "/admin/api/machines") return json({ detail: "legacy endpoint absent" }, 404);
   if (url.startsWith("/admin/api/overview?")) return json(overview);
   if (url.startsWith("/admin/api/jobs?")) return json(jobs);
   if (url.startsWith("/admin/api/audit?")) return json(audit);
