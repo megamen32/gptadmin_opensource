@@ -130,3 +130,27 @@ namespaces. Chromium installation occurs before network isolation. YAML parsing
 and shell syntax validation pass. No private Actions or LLM agents were started.
 
 Public CI, merge and final installed-product acceptance are the next delivery gates.
+
+## Sticky heartbeat connection follow-up (2026-12-12)
+
+The 1230 live acceptance exposed a remaining recovery failure after demotion:
+the member kept a writable local snapshot while its periodic heartbeat repeatedly
+received the ordered-writer fence. Fresh connections to the enrolled writer worked.
+A real HTTP keep-alive regression reproduces a TCP ingress retaining the demoted
+backend: RED observed one connection and zero accepted writer heartbeats over two
+maintenance ticks.
+
+The fix retires idle HTTP connections after a heartbeat 409. It does not replay the
+rejected POST, interrupt an active request, alter the enrolled source, or broaden
+caller rights. The following tick reconnects and reapplies the authenticated snapshot
+at the same generation. GREEN under the race detector covers the original caller,
+retained target restrictions, demotion, membership maintenance and heartbeat cases.
+
+Public Product CI run 48928056474 includes PRs 243 and 244. All product gate groups
+except the public Python group passed. Ten failures came from fixture packages
+missing the newly required embedded instruction document. The fixture now includes
+both exact source documents; the builder validation is unchanged. The focused
+Python suite passed 98 tests and 75 subtests.
+
+Candidate version: 1231. Packaged native acceptance, installation and live original
+consumer verification remain separate gates and are not claimed by these unit results.

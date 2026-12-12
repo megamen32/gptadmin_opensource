@@ -22,7 +22,8 @@ TAG='node-v123-'+'1'*12
 
 
 def build_fixture_package(root, commit, version):
-    for name in (*node_builder.LINUX_PAYLOAD, node_builder.PROXY_ROUTE_UNIT_SOURCE, node_builder.SECRET_INPUT_PAGE):
+    for name in (*node_builder.LINUX_PAYLOAD, node_builder.PROXY_ROUTE_UNIT_SOURCE, node_builder.SECRET_INPUT_PAGE,
+                 'public/custom-gpt-instructions.md', 'go-hub/internal/hub/custom_gpt_instructions.md'):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((node_builder.ROOT / name).read_bytes())

@@ -1773,6 +1773,10 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 			s.memberQuorumHubs.Failed(writer)
 		}
 		if errors.As(err, &remote) && remote.status == http.StatusConflict {
+			// A TCP ingress can keep this HTTP connection on a demoted writer.
+			// Reconnect on the next maintenance attempt; do not replay this POST
+			// or interrupt any request still using the transport.
+			client.CloseIdleConnections()
 			var detail struct {
 				Detail string `json:"detail"`
 			}
