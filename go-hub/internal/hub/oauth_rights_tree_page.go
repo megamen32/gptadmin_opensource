@@ -59,7 +59,7 @@ func oauthTreeRuleHTML(scope string, writable bool, initial oauthMachineRule) st
 	return `<div class="rule" data-scope="` + html.EscapeString(scope) + `">` +
 		oauthTreeSegment(scope+"commands", "Команды", boolValue(initial.Commands), oauthTreeOption{"off", "не запускать", false}, oauthTreeOption{"on", "запускать", !writable}) +
 		oauthTreeSegment(scope+"files", "Файлы", initial.Files, oauthTreeOption{oauthFilesNone, "нет", false}, oauthTreeOption{oauthFilesRead, "читать", false}, oauthTreeOption{oauthFilesEdit, "читать и изменять", !writable}) +
-		oauthTreeSegment(scope+"where", "Где", oauthTreeWhere(initial), oauthTreeOption{"all", "все файлы", false}, oauthTreeOption{"folders", "папки", false}) +
+		oauthTreeSegment(scope+"where", "Где", oauthTreeWhere(initial), oauthTreeOption{"all", "по настройкам машины", false}, oauthTreeOption{"folders", "папки", false}) +
 		fmt.Sprintf(`<textarea class="folders" name="%s" rows="2" placeholder="/home/user/project">%s</textarea>`, html.EscapeString(scope+"folders"), html.EscapeString(strings.Join(initial.Folders, "\n"))) +
 		`</div>`
 }
@@ -161,7 +161,7 @@ func (s *Server) renderOAuthRightsTree(r *http.Request, form url.Values, scope s
 <label class="fine delegate" id="rights-delegate" hidden>Профиль, который это подключение может применять или выдавать <select name="` + oauthTreeDelegate + `" id="rights_delegate" disabled>` +
 		oauthTreeDelegateChoices(profiles) + `</select></label>
 <div class="level">2 · Права</div>
-<div class="box common">` + oauthTreeRuleHTML(oauthTreePrefix, writable, top) + `<p class="muted">Команды видят все файлы машины — папки их не ограничивают.</p>
+<div class="box common">` + oauthTreeRuleHTML(oauthTreePrefix, writable, top) + `<p class="muted">Команды видят все файлы машины — папки их не ограничивают. Для просмотра файлов без команд выберите «Папки» и укажите пути. Без явных путей просмотр ограничен папками, разрешёнными на машине.</p>
 <label class="fine"><input type="checkbox" name="` + oauthTreeNew + `"> Применять и к новым машинам флота — доступ появится сразу после их одобрения</label></div>
 <details class="fold" id="rights-machines"><summary>Машины — <span id="rights-machine-count"></span> <span class="muted">по умолчанию действуют права сверху</span></summary>` + none + machines.String() + `</details>
 <div class="level">3 · Куда сохранить</div>` + oauthTreeSaveChoices(profiles) + `
@@ -179,7 +179,7 @@ document.addEventListener('DOMContentLoaded', () => {
  const pick = (el, v) => { for (const input of el.querySelectorAll('input')) input.checked = input.value === v; };
  const ruleText = rule => {
   const c = value(seg(rule, 'commands')) === 'on', f = value(seg(rule, 'files')), w = value(seg(rule, 'where'));
-  const files = {none: 'файлы: нет', read: 'файлы: читать', edit: 'файлы: читать и изменять'}[f] + (f !== 'none' && w === 'folders' ? ' (папки)' : ', все файлы');
+  const files = {none: 'файлы: нет', read: 'файлы: читать', edit: 'файлы: читать и изменять'}[f] + (f === 'none' ? '' : w === 'folders' ? ' (указанные папки)' : ', просмотр по настройкам машины');
   return (c ? 'команды: запуск' : 'команды: нет') + ' · ' + files;
  };
  const syncRule = rule => {
@@ -292,13 +292,15 @@ func oauthProfileMachineRights(profile AccessProfile, agents map[string]Agent) [
 			commands = "команды: запуск"
 		}
 		if oauthProfileAllows(profile, target, "file_editor") {
-			files = "файлы: читать и изменять, все файлы"
+			files = "файлы: читать и изменять"
 			if rule, named := oauthProfileRule(profile, target, "file_editor"); named && len(rule.Actions) != 0 {
 				files = "файлы: только читать"
 			}
 		}
 		if folders := profile.TargetFolders[profile.TargetIdentities[target]]; len(folders) != 0 {
 			files += ", папки: " + strings.Join(folders, ", ")
+		} else if oauthProfileAllows(profile, target, "system_inspect") {
+			files += " · просмотр: " + oauthInspectionScope(profile)
 		}
 		lines = append(lines, oauthMachineRightsLine{Name: name, Rule: commands + " · " + files})
 	}
@@ -318,9 +320,39 @@ func oauthProfileMachineRights(profile AccessProfile, agents map[string]Agent) [
 	return lines
 }
 
-// oauthProfileRows is pure: what a profile lets its connection do, one row
-// per line. Machines that differ are listed one by one — an average would
-// misstate them; a uniform profile gets its four short lines.
+func oauthInspectionScope(p AccessProfile) string {
+	if p.ReadRoots != nil && len(p.TargetFolders) == 0 {
+		if len(*p.ReadRoots) == 0 {
+			return "чтение запрещено"
+		}
+		return strings.Join(*p.ReadRoots, ", ")
+	}
+	if p.InspectAllFiles && p.AccessMode == accessModeFull && p.ApprovalMode != approvalModeReadOnly && !filesystemACLActive(p) {
+		return "без ограничения папок на совместимых машинах"
+	}
+	return "только папки, разрешённые на машине"
+}
+
+func oauthInspectionWarnings(p AccessProfile, agents map[string]Agent) string {
+	if !p.InspectAllFiles || filesystemACLActive(p) || p.AccessMode != accessModeFull || p.ApprovalMode == approvalModeReadOnly {
+		return ""
+	}
+	var missing []string
+	for _, machine := range oauthTreeMachines(agents) {
+		target, _ := oauthMachineTarget(machine.Identity, agents)
+		if p.ID != "" && (!oauthProfileAllows(p, target, "system_inspect") || (!p.ApprovedFleet && !slices.Contains(p.AllowedTargets, "*") && !slices.Contains(p.AllowedTargets, target))) {
+			continue
+		}
+		if intFromAny(agents[target].Meta["filesystem_acl_version"]) < fullInspectionACLVersion {
+			missing = append(missing, machine.Name)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return `<tr><td>Просмотр недоступен</td><td>Обновите GPTAdmin на машинах: ` + html.EscapeString(strings.Join(missing, ", ")) + `</td></tr>`
+}
+
 func oauthProfileRows(profile AccessProfile, agents map[string]Agent) string {
 	row := func(name, value string) string {
 		return `<tr><td>` + html.EscapeString(name) + `</td><td>` + html.EscapeString(value) + `</td></tr>`
@@ -332,8 +364,20 @@ func oauthProfileRows(profile AccessProfile, agents map[string]Agent) string {
 		for _, machine := range perMachine {
 			rows += row(machine.Name, machine.Rule)
 		}
+	} else if oauthProfileAllows(profile, "*", "system_inspect") || profile.ReadRoots != nil {
+		rows += row("Просмотр файлов", oauthInspectionScope(profile))
 	}
-	return rows
+	if oauthProfileAllows(profile, "*", "file_transfer") && !filesystemACLActive(profile) {
+		rows += row("Передача файлов", "только папки, разрешённые на машине")
+	}
+	if profile.WriteRoots != nil && len(profile.TargetFolders) == 0 {
+		paths := strings.Join(*profile.WriteRoots, ", ")
+		if paths == "" {
+			paths = "запись запрещена"
+		}
+		rows += row("Запись файлов", paths)
+	}
+	return rows + oauthInspectionWarnings(profile, agents)
 }
 
 // oauthProfileDescription is pure: the table that describes a ready-made
@@ -354,12 +398,16 @@ func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessPr
 		if client.Role == "owner" || client.Role == "admin" {
 			manage = "управляет"
 		}
+		p := AccessProfile{AccessMode: accessModeFull, InspectAllFiles: client.Role == "owner" && !client.Onboarded}
 		return table(row("Другие подключения", manage) + row("Машины", "все, включая новые") +
-			row("Команды", "запускать") + row("Файлы", "читать и изменять, все файлы"))
+			row("Команды", "запускать") + row("Файлы", "читать и изменять") + row("Просмотр файлов", oauthInspectionScope(p)) + oauthInspectionWarnings(p, agents) + row("Передача файлов", "только папки, разрешённые на машине"))
 	}
 	profile, bound := profiles[client.ProfileID]
 	if !bound {
 		return table(row("Профиль", "назначенный профиль не найден"))
+	}
+	if client.Role == "owner" && !client.Onboarded && !filesystemACLActive(profile) {
+		profile.InspectAllFiles = true
 	}
 	return table(row("Профиль", profile.Name) + oauthProfileRows(profile, agents))
 }

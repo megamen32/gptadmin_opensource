@@ -170,13 +170,9 @@ func oauthProfileMachines(profile AccessProfile, agents map[string]Agent) string
 func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope string, snapshot *oauthConsentSnapshot) string {
 	client, profiles, agents := snapshot.client, snapshot.profiles, snapshot.agents
 	choice := oauthReconnectChoice{ID: newID(), Action: oauthReconnectChange, Before: oauthReconnectBefore(client, profiles), Expires: s.now().Add(5 * time.Minute).Unix()}
-	rightsTable := func(summary oauthRightsSummary) string {
-		return `<table class="rights"><tr><td>Машины</td><td>` + html.EscapeString(summary.Machines) + `</td></tr><tr><td>Команды</td><td>` + html.EscapeString(summary.Commands) +
-			`</td></tr><tr><td>Файлы</td><td>` + html.EscapeString(summary.Files) + `</td></tr><tr><td>Другие подключения</td><td>` + html.EscapeString(summary.Manage) + `</td></tr></table>`
-	}
 	var options, descriptions strings.Builder
 	fmt.Fprintf(&options, `<option value="%s" data-fleet="true">Полный доступ владельца</option>`, oauthReconnectOwner)
-	descriptions.WriteString(`<div class="profile-desc" data-profile="` + oauthReconnectOwner + `">` + rightsTable(oauthRightsSummary{Commands: "запускать", Files: "читать и изменять, без ограничения по папкам", Machines: "все машины флота, включая новые", Manage: "управляет", Fleet: true}) + `</div>`)
+	descriptions.WriteString(`<div class="profile-desc" data-profile="` + oauthReconnectOwner + `">` + oauthCurrentRights(oauthClientMetadata{Role: "owner"}, nil, agents) + `</div>`)
 	for _, id := range sortedOAuthKeys(profiles) {
 		profile := profiles[id]
 		if profile.Version < 1 {
@@ -187,7 +183,7 @@ func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope 
 	}
 	current := oauthCurrentRights(client, profiles, agents)
 	controls := reconnectHidden("reconnect_action", oauthReconnectChange) + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice)) +
-		`<h2>Сейчас у этого подключения</h2>` + current + `<h2>Что сделать</h2>
+		`<h2>Сейчас у этого подключения</h2>` + current + `<p class="muted">Чтобы изменить папки, выберите «Настроить права вручную» → «Машины» и укажите пути для каждой машины. Для полного просмотра выберите «Взять готовый профиль» → «Полный доступ владельца». Он также разрешает команды и управление подключениями.</p><h2>Что сделать</h2>
 <fieldset><legend>Права подключения</legend>
 <label><input type="radio" name="reconnect_choice" value="keep" checked> Оставить текущие права</label>
 <label><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль</label>

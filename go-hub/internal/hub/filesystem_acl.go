@@ -143,6 +143,44 @@ func fullInspectionProfile(profile AccessProfile) AccessProfile {
 	return profile
 }
 
+// Resolve role from the live credential, never from a role supplied in claims.
+func (s *Server) inspectionOwnerLocked(c *taskCaller, expiry, now int64) bool {
+	if c == nil || c.ClientID == "" || expiry <= now {
+		return false
+	}
+	if c.TokenID != "" {
+		record, ok := s.managedMCP[c.TokenID]
+		return ok && record.ClientID == c.ClientID && record.Role == "owner" && record.ProfileID == c.ProfileID &&
+			record.AccessMode == accessModeFull && record.RevokedAt == 0 && (record.ExpiresAt == 0 || record.ExpiresAt > now)
+	}
+	client, ok := s.oauthClients[c.ClientID]
+	return ok && client.Role == "owner" && !client.Revoked && !client.Onboarded && client.ProfileID == c.ProfileID
+}
+
+func (s *Server) toolFilesystemACL(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
+	policy, err := filesystemACLForToolRequest(r, target, tool, args)
+	if err != nil || policy != nil || tool != "system_inspect" || requestAccessMode(r) != accessModeFull {
+		return policy, err
+	}
+	profile, bound := AccessProfileFromRequest(r)
+	if filesystemACLActive(profile) {
+		return nil, nil
+	}
+	caller := taskCallerFromRequest(r)
+	claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+	s.mu.Lock()
+	owner := s.inspectionOwnerLocked(caller, int64FromAnyValue(claims["exp"]), s.now().Unix())
+	s.mu.Unlock()
+	if !owner {
+		return nil, nil
+	}
+	if !bound {
+		profile = fullClientReadProfile(caller)
+	}
+	profile.InspectAllFiles = true
+	return filesystemACLForToolRequest(requestWithAccessProfile(r, profile), target, tool, args)
+}
+
 func filesystemACLForToolRequest(r *http.Request, target, tool string, args map[string]any) (*filesystemACLPolicy, error) {
 	if tool != "system_inspect" {
 		return filesystemACLForRequest(r, target, tool, args)
@@ -260,13 +298,19 @@ func (s *Server) inspectionExecutorCredentialBoundLocked(r *http.Request, server
 
 func (s *Server) validateFullInspectionLocked(job *shellJob, profile AccessProfile) error {
 	policy := job.FilesystemACL
-	if policy.Tool != "system_inspect" || !profile.InspectAllFiles || profile.AccessMode != accessModeFull || profile.ApprovalMode == approvalModeReadOnly || filesystemACLActive(profile) {
+	if policy.Tool != "system_inspect" || profile.AccessMode != accessModeFull || profile.ApprovalMode == approvalModeReadOnly || filesystemACLActive(profile) {
 		return errors.New("full inspection is no longer allowed by this profile")
 	}
 	if policy.ExecutorIdentity == "" || policy.ExecutorIdentity != s.inspectionExecutorIdentityLocked(job.Server, policy.Target) {
 		return errors.New("full inspection executor approval, capability or identity changed")
 	}
 	caller, now := job.Caller, s.now().Unix()
+	if !profile.InspectAllFiles {
+		if !s.inspectionOwnerLocked(caller, policy.CredentialExpiry, now) || (caller.ProfileID != "" && (caller.ProfileID != profile.ID || caller.ProfileVersion != profile.Version)) {
+			return errors.New("full inspection owner authority changed")
+		}
+		return nil
+	}
 	if caller == nil || caller.ClientID == "" || caller.ProfileID != profile.ID || caller.ProfileVersion != profile.Version ||
 		(policy.CredentialExpiry != 0 && policy.CredentialExpiry <= now) {
 		return errors.New("full inspection caller binding or expiry changed")
@@ -295,6 +339,10 @@ func (s *Server) validateFilesystemACLJobLocked(job *shellJob, argsDigest string
 		return errors.New("filesystem ACL target does not match executor")
 	}
 	profile, ok := s.accessProfiles[policy.ProfileID]
+	if policy.Version == fullInspectionACLVersion && job.Caller != nil && job.Caller.ProfileID == "" {
+		profile = fullClientReadProfile(job.Caller)
+		ok = profile.ID == policy.ProfileID
+	}
 	if policy.FullClient {
 		c := job.Caller
 		if c == nil {

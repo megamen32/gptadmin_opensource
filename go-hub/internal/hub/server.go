@@ -5777,7 +5777,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		return response, http.StatusTooManyRequests
 	}
 	args = callArgs
-	filesystemACL, err := filesystemACLForToolRequest(r, target, toolName, args)
+	filesystemACL, err := s.toolFilesystemACL(r, target, toolName, args)
 	if err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 	}

@@ -394,7 +394,7 @@ func TestOAuthProfileDescriptionIsPerMachine(t *testing.T) {
 	description := oauthProfileDescription(profile, agents)
 	for _, wanted := range []string{
 		`<tr><td>Другие подключения</td><td>не управляет</td></tr>`,
-		`<tr><td>node-44</td><td>команды: запуск · файлы: читать и изменять, все файлы</td></tr>`,
+		`<tr><td>node-44</td><td>команды: запуск · файлы: читать и изменять · просмотр: только папки, разрешённые на машине</td></tr>`,
 		`<tr><td>mac</td><td>команды: нет · файлы: только читать, папки: /Users/user/Documents</td></tr>`,
 	} {
 		if !strings.Contains(description, wanted) {

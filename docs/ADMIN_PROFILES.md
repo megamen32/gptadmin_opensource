@@ -68,8 +68,14 @@ auth-continuity state, or generated identity bindings to perform this upgrade.
 
 ## Full-profile typed inspection
 
+An authenticated owner with full execution and no explicit filesystem restrictions
+receives typed inspection automatically, including after OAuth reconnect without
+a profile. The Hub checks the live owner record again at execution. A full
+execution scope alone is not an owner role. Explicit folders and read-only
+limits take precedence. File transfers retain their separate executor policy.
+
 An authenticated owner can set `inspect_all_files: true` via the profile PUT
-API or `access_profiles` MCP tool. Use a dedicated `full` profile without
+API or `access_profiles` MCP tool for non-owner connections. Use a dedicated `full` profile without
 `read_roots` or `write_roots`, then bind the exact intended connections from
 the owner session. An omitted flag preserves the current setting on update;
 set `false` with the current ETag to roll back to executor inspection roots.

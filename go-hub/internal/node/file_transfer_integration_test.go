@@ -72,13 +72,13 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- executor.ListenAndServeContext(ctx) }()
 	defer func() { cancel(); <-done }()
-	call := func(args map[string]any) (map[string]any, string) {
+	invoke := func(token, tool string, args map[string]any) (map[string]any, string) {
 		t.Helper()
 		a, _ := json.Marshal(args)
-		code := fmt.Sprintf("return await mcp.call(%q,%q,%s);", "file:"+name, "file_transfer", a)
+		code := fmt.Sprintf("return await mcp.call(%q,%q,%s);", "file:"+name, tool, a)
 		payload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "exec", "arguments": map[string]any{"code": code, "max_output_bytes": 65536, "timeout_ms": 30000}}})
 		request, _ := http.NewRequest("POST", web.URL+"/mcp", bytes.NewReader(payload))
-		request.Header.Set("Authorization", "Bearer binary-test-control-token")
+		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response, e := http.DefaultClient.Do(request)
 		if e != nil {
@@ -94,6 +94,9 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 			t.Fatalf("response=%s error=%v", raw, e)
 		}
 		return findTransfer(value), string(raw)
+	}
+	call := func(args map[string]any) (map[string]any, string) {
+		return invoke("binary-test-control-token", "file_transfer", args)
 	}
 	must := func(args map[string]any) map[string]any {
 		t.Helper()
@@ -151,5 +154,37 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 		t.Fatalf("outside-root result: %s", raw)
 	}
 	must(map[string]any{"action": "download_abort", "path": path, "transfer_id": snap["transfer_id"]})
+	t.Run("owner inspection outside executor default folders", func(t *testing.T) {
+		outside, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(outside, "summary.txt")
+		if err := os.WriteFile(file, []byte("verified-owner-summary"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, role := range []string{"client", "owner"} {
+			body, _ := json.Marshal(map[string]any{"client_id": "inspect-" + role, "role": role, "access_mode": "full", "ttl_days": 1})
+			req, _ := http.NewRequest("POST", web.URL+"/admin/api/mcp/issue-token", bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer binary-test-control-token")
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var issued struct {
+				Token string `json:"access_token"`
+			}
+			err = json.NewDecoder(resp.Body).Decode(&issued)
+			resp.Body.Close()
+			if err != nil || issued.Token == "" {
+				t.Fatalf("issue %s: %d %v", role, resp.StatusCode, err)
+			}
+			_, raw := invoke(issued.Token, "system_inspect", map[string]any{"action": "read_file", "path": file})
+			if strings.Contains(raw, "verified-owner-summary") != (role == "owner") || (role == "client" && !strings.Contains(raw, "outside configured filesystem ACL roots")) {
+				t.Fatalf("%s: %s", role, raw)
+			}
+		}
+	})
 	t.Logf("Real authenticated MCP exec -> Hub queue -> Node -> filesystem -> download: bytes=%d sha256=%s", len(data), digest)
 }
