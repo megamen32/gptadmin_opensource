@@ -8376,34 +8376,20 @@ func (s *Server) adminLogin(w http.ResponseWriter, r *http.Request) {
 			s.renderAdminLogin(w, r, "bad request")
 			return
 		}
-		password := r.FormValue("password")
-		if s.cfg.AdminPassword == "" || !hmac.Equal([]byte(password), []byte(s.cfg.AdminPassword)) {
-			s.authAudit("admin_login_denied", r, map[string]any{"reason": "bad_password"})
+		if !s.adminCredentialOK(r, r.FormValue("password"), r.FormValue("mfa_code")) {
+			reason := "bad_password"
+			message := "неверный пароль"
+			if hmac.Equal([]byte(r.FormValue("password")), []byte(s.cfg.AdminPassword)) {
+				reason, message = "mfa_required_or_invalid", "нужен корректный MFA-код"
+			}
+			s.authAudit("admin_login_denied", r, map[string]any{"reason": reason})
 			if s.authFailureRateLimited(w, r) {
 				return
 			}
-			s.renderAdminLogin(w, r, "неверный пароль")
+			s.renderAdminLogin(w, r, message)
 			return
 		}
-		if s.securityRequiresMFA() && !s.verifyAdminMFARequest(r, r.FormValue("mfa_code")) {
-			s.authAudit("admin_login_denied", r, map[string]any{"reason": "mfa_required_or_invalid"})
-			if s.authFailureRateLimited(w, r) {
-				return
-			}
-			s.renderAdminLogin(w, r, "нужен корректный MFA-код")
-			return
-		}
-		expires := time.Now().Add(adminSessionTTL)
-		http.SetCookie(w, &http.Cookie{
-			Name:     adminSessionCookieName,
-			Value:    s.signAdminSession(expires),
-			Path:     "/",
-			Expires:  expires,
-			MaxAge:   int(adminSessionTTL.Seconds()),
-			HttpOnly: true,
-			Secure:   isSecureRequest(r) || strings.HasPrefix(s.origin(r), "https://"),
-			SameSite: http.SameSiteLaxMode,
-		})
+		s.startAdminSession(w, r)
 		s.authAudit("admin_login_ok", r, map[string]any{"auth_kind": "admin_password"})
 		http.Redirect(w, r, safeAdminNext(r.FormValue("next")), http.StatusFound)
 	default:
@@ -9124,7 +9110,15 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	s.renderOAuthAuthorize(w, r, r.URL.Query(), "")
+}
+
+// renderOAuthAuthorize is the consent screens of /oauth/authorize. The owner
+// asked for one order on every connect and reconnect: the password screen
+// first, then the rights screen (current rights, editable), then the redirect
+// with the code. A POST that is refused re-renders the rights screen with a
+// Russian explanation instead of a JSON error.
+func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q url.Values, errMsg string) {
 	redirectURI := q.Get("redirect_uri")
 	resource := strings.TrimRight(q.Get("resource"), "/")
 	if resource == "" {
@@ -9166,20 +9160,32 @@ func (s *Server) oauthAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	// The POST then needs a token bound to these exact parameters, and the
 	// Lax cookie is not sent on a cross-site POST, so a foreign page cannot
 	// approve a connector on the admin's behalf.
-	credentialField := `<label>Admin password</label><input type="password" name="password" autofocus required autocomplete="current-password">`
-	if s.authenticatedAdminCookie(r) {
-		credentialField = `<input type="hidden" name="consent" value="` + html.EscapeString(s.oauthConsentToken(consentForm)) + `"><p class="muted">Signed in to GPTAdmin: confirm to connect.</p>`
+	// Screen 1: without an administrator session the owner enters the
+	// password; the POST starts the session and returns to this request.
+	if s.cfg.AdminPassword != "" && !s.authenticatedAdminCookie(r) {
+		s.renderOAuthPasswordPage(w, r, q, "")
+		return
+	}
+	credentialField := `<label>Пароль владельца</label><input type="password" name="password" autofocus required autocomplete="current-password">`
+	signedIn := s.authenticatedAdminCookie(r)
+	if signedIn || s.cfg.AdminPassword == "" {
+		credentialField = reconnectHidden("consent", s.oauthConsentToken(consentForm))
+		if signedIn {
+			credentialField += `<p class="muted">Вы вошли как владелец GPTAdmin.</p>`
+		}
 	}
 	snapshot := s.snapshotOAuthConsent(q.Get("client_id"))
 	summary, controls := s.oauthConsentAccess(r, consentForm, scope, snapshot)
-	button := "Authorize"
-	if reconnect, label, edit := s.oauthReconnectPage(r, consentForm, scope, snapshot); label != "" {
-		controls, button = reconnect, label
-		if edit {
-			credentialField = reconnectHidden("consent", s.oauthConsentToken(consentForm))
-		}
+	heading, button, current := "Права нового подключения", "Подтвердить и подключить", ""
+	if snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
+		controls = s.oauthReconnectControls(r, consentForm, scope, snapshot)
+		heading, current = "Права переподключения", summary
 	}
-	page := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Authorize GPTAdmin MCP</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Authorize GPTAdmin MCP</h1><p class="muted">OAuth connects this client using a scoped access JWT. Credential values are not shown on this page.</p><p class="muted">Client: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Redirect: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Resource: ` + html.EscapeString(resource) + `</p><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" id="access-effect" aria-live="polite">` + summary + `</div><button type="submit">` + button + `</button></form></main></body></html>`
+	errorNote := ""
+	if errMsg != "" {
+		errorNote = `<p class="error" role="alert">` + html.EscapeString(errMsg) + `</p>`
+	}
+	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключение к GPTAdmin</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}</style></head><body><main class="card"><h1>Подключение к GPTAdmin</h1><p class="muted">Приложение подключается к GPTAdmin с правами, которые вы подтвердите на этом экране.</p><p class="muted">Подключение: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Возврат: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Ресурс: ` + html.EscapeString(resource) + `</p>` + errorNote + `<h2>Текущие права</h2><div class="hint" id="access-effect" aria-live="polite">` + current + `</div><h2>` + heading + `</h2><form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + `<div class="hint" aria-live="polite">` + map[bool]string{false: summary}[current != ""] + `</div><button type="submit">` + button + `</button></form></main></body></html>`
 	setOAuthConsentHeaders(w)
 	_, _ = w.Write([]byte(page))
 }
@@ -9206,6 +9212,10 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := r.ParseForm(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		return
+	}
+	if r.Form.Get("oauth_step") == oauthLoginStep {
+		s.oauthAuthorizeLogin(w, r)
 		return
 	}
 	sessionConsent := s.authenticatedAdminCookie(r) && hmac.Equal([]byte(r.Form.Get("consent")), []byte(s.oauthConsentToken(r.Form)))
@@ -9252,6 +9262,13 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		firstGrant, grant, err = s.oauthOnboardingConsent(r, sessionConsent, scope)
 	}
 	if err != nil {
+		// Live 2026-12-11: this refusal was the only consent answer that left
+		// no audit event, so the failed reconnect could not be read back.
+		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": err.Error(), "form": s.formForAudit(r)})
+		if wantsHTML(r) {
+			s.renderOAuthAuthorize(w, r, copyOAuthForm(r.Form), oauthDenialText(err))
+			return
+		}
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
 		return
 	}
@@ -9379,7 +9396,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
 	if replacement != nil && replacement.previous != "" {
-		s.addAuditLocked("oauth_reconnect_refresh_superseded", map[string]any{"client_id": data.ClientID, "resource": resource, "scope": data.Scope})
+		s.addAuditLocked("oauth_reconnect_refresh_superseded", map[string]any{"client_id": data.ClientID, "resource": resource, "scope": data.Scope, "count": len(strings.Split(replacement.previous, ","))})
 	}
 	s.mu.Unlock()
 	s.authAudit("oauth_token_ok", r, map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource, "access_token": s.secretForAudit(token), "jwt_claims": decodeJWTClaimsUnverified(token), "form": s.formForAudit(r)})

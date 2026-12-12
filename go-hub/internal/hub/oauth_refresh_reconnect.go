@@ -15,7 +15,8 @@ var errOAuthRefreshAmbiguous = errors.New("previous OAuth grants cannot be safel
 type oauthRefreshReplacement struct {
 	clientID, resource, scopes, redirectDigest string
 	registeredRedirects                        []string
-	previous                                   string
+	// previous: sorted ids of the superseded grants, comma-separated.
+	previous string
 }
 
 func oauthRefreshRedirectDigest(redirect string) string {
@@ -57,9 +58,20 @@ func (s *Server) prepareOAuthRefreshReplacement(code oauthCode, resource string)
 	return replacement, nil
 }
 
+// previousOAuthRefresh lists every active refresh grant a reconnect
+// supersedes: sorted record ids joined by "," ("" when there is none).
+//
+// Live 2026-12-11: one connector held two active grants under the same
+// client_id and callback (a prior reconnect that was interrupted before the
+// code exchange leaves the old grant alive). The former "exactly one"
+// rule answered errOAuthRefreshAmbiguous, so the owner could confirm the
+// page and the token exchange still failed: the connection never came back.
+// Every holder of this client_id, audience and scope set is the same
+// connector, so a confirmed reconnect replaces all of them. A grant tied to
+// a second currently registered callback is a different connector and stays.
 func (s *Server) previousOAuthRefresh(records map[string]managedMCPToken, replacement *oauthRefreshReplacement) (string, error) {
 	now := s.now().Unix()
-	previous := ""
+	previous := []string{}
 	for id, record := range records {
 		if record.TokenKind != "oauth_refresh" || record.ClientID != replacement.clientID || record.RevokedAt != 0 || record.ExpiresAt <= now {
 			continue
@@ -80,15 +92,16 @@ func (s *Server) previousOAuthRefresh(records map[string]managedMCPToken, replac
 			}
 			return "", errOAuthRefreshAmbiguous
 		}
-		// Accept a single pre-upgrade row only if the registration has one callback.
-		// Issuance time never proves which bearer a connector holds.
-		if previous != "" || record.Audience != replacement.resource || !validJWTScopes(record.Scope) || record.TokenDigest == "" ||
+		// An unlabelled row is this connector only if the registration has
+		// one callback; with several, its holder cannot be established.
+		if record.Audience != replacement.resource || !validJWTScopes(record.Scope) || record.TokenDigest == "" ||
 			(record.OAuthRedirectDigest == "" && len(replacement.registeredRedirects) != 1) {
 			return "", errOAuthRefreshAmbiguous
 		}
-		previous = id
+		previous = append(previous, id)
 	}
-	return previous, nil
+	slices.Sort(previous)
+	return strings.Join(previous, ","), nil
 }
 
 func (s *Server) saveOAuthRefreshGrantLocked(record managedMCPToken, replacement *oauthRefreshReplacement) error {
@@ -112,10 +125,13 @@ func (s *Server) saveOAuthRefreshGrantLocked(record managedMCPToken, replacement
 	if err := check(s.managedMCP); err != nil {
 		return err
 	}
-	if replacement.previous != "" {
-		old := s.managedMCP[replacement.previous]
+	for _, id := range strings.Split(replacement.previous, ",") {
+		if id == "" {
+			continue
+		}
+		old := s.managedMCP[id]
 		old.RevokedAt = s.now().Unix()
-		s.managedMCP[old.ID] = old
+		s.managedMCP[id] = old
 	}
 	s.managedMCP[record.ID] = record
 	return s.saveManagedMCPStateCheckedLocked(check)

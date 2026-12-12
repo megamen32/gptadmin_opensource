@@ -98,13 +98,13 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 		t.Fatal("token exchange failed", initial.Code)
 	}
 	page = request(http.MethodGet, path, "", "", owner)
-	// The unified rights form renders inline for the signed-in owner on an
-	// existing connection: one page, every profile, no separate edit hop.
-	if !strings.Contains(page.Body.String(), "Проверить права") || !strings.Contains(page.Body.String(), "reconnect_profile") {
-		t.Fatal("existing connection lacks the inline rights form")
+	// The rights screen of an existing connection, signed in: current rights,
+	// three choices, one confirmation — no review page and no second password.
+	if !strings.Contains(page.Body.String(), `name="reconnect_choice" value="keep" checked`) || strings.Contains(page.Body.String(), "Проверить права") {
+		t.Fatal("existing connection lacks the rights screen")
 	}
 	editPath := path + "&gptadmin_edit=1"
-	if anonymous := request(http.MethodGet, editPath, "", "", nil); strings.Contains(anonymous.Body.String(), `name="reconnect_action" value="review"`) {
+	if anonymous := request(http.MethodGet, editPath, "", "", nil); strings.Contains(anonymous.Body.String(), `name="reconnect_action"`) {
 		t.Fatal("anonymous browser can obtain an edit token")
 	}
 	edit := request(http.MethodGet, editPath, "", "", owner)
@@ -113,29 +113,19 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	if len(match) != 2 {
 		t.Fatal("owner edit token missing")
 	}
-	form.Del("manage_connections")
-	form.Del("code")
-	form.Del("code_verifier")
-	form.Set("reconnect_action", "review")
+	for _, key := range []string{"manage_connections", "code", "code_verifier", "customize_access"} {
+		form.Del(key)
+	}
+	form.Set("reconnect_action", "change")
 	form.Set("reconnect_token", match[1])
+	form.Set("reconnect_choice", "custom")
 	if denied := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, nil); denied.Code != http.StatusForbidden {
-		t.Fatal("ordinary browser reviewed a change", denied.Code)
+		t.Fatal("ordinary browser changed rights", denied.Code)
 	}
-	review := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)
-	match = reconnectToken.FindStringSubmatch(review.Body.String())
-	if review.Code != 200 || len(match) != 2 || !strings.Contains(review.Body.String(), "Проверьте новый доступ") {
-		t.Fatal("review missing", review.Code)
-	}
-	form.Set("reconnect_token", match[1])
-	form.Set("reconnect_action", "confirm")
-	if denied := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner); denied.Code != http.StatusForbidden {
-		t.Fatal("confirmed without fresh owner password", denied.Code)
-	}
-	form.Set("password", "pw")
-	form.Set("role", "owner") // The browser cannot provide its own administrative role.
+	form.Set("customize_access", "on")
 	approved := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner)
 	if approved.Code != http.StatusFound {
-		t.Fatal("owner change not confirmed", approved.Code)
+		t.Fatal("owner change was not confirmed", approved.Code, approved.Body.String()[:min(len(approved.Body.String()), 300)])
 	}
 	if replay := request(http.MethodPost, "/oauth/authorize", form.Encode(), origin, owner); replay.Code != http.StatusForbidden {
 		t.Fatal("confirmation replayed before exchange", replay.Code)
@@ -151,9 +141,28 @@ func TestOAuthOnboardingOwnerControl(t *testing.T) {
 	}
 	s.mu.Lock()
 	role := s.oauthClients[form.Get("client_id")].Role
+	boundProfile := s.oauthClients[form.Get("client_id")].ProfileID
 	s.mu.Unlock()
-	if role != "client" {
-		t.Fatal("a reconnect edit must leave an ordinary scoped client")
+	if role != "client" || boundProfile == "" {
+		t.Fatalf("a reconnect edit must leave an ordinary client with a profile: role=%q profile=%q", role, boundProfile)
+	}
+	// The same screen can pick the approved profile back: one POST, redirect.
+	expiredPage := request(http.MethodGet, path, "", "", owner)
+	match = reconnectToken.FindStringSubmatch(expiredPage.Body.String())
+	if len(match) != 2 {
+		t.Fatal("expired connection lacks the rights screen")
+	}
+	reExpired := url.Values{}
+	for _, k := range []string{"client_id", "redirect_uri", "scope", "resource", "code_challenge", "code_challenge_method", "state", "consent", "onboarding_token"} {
+		reExpired.Set(k, form.Get(k))
+	}
+	reExpired.Set("reconnect_action", "change")
+	reExpired.Set("reconnect_token", match[1])
+	reExpired.Set("reconnect_choice", "profile")
+	reExpired.Set("reconnect_profile", boundProfile)
+	again := request(http.MethodPost, "/oauth/authorize", reExpired.Encode(), origin, owner)
+	if again.Code != http.StatusFound {
+		t.Fatal("the chosen profile was not accepted", again.Code, again.Body.String()[:min(len(again.Body.String()), 300)])
 	}
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {form.Get("client_id")}, "refresh_token": {initialToken.RefreshToken}, "resource": {origin}}
 	if old := request(http.MethodPost, "/oauth/token", refresh.Encode(), "", nil); old.Code != http.StatusBadRequest {

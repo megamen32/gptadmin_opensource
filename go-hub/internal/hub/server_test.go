@@ -1454,9 +1454,20 @@ func TestAuthPagesUseApprovedAuthenticationLanguage(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("authorize page status=%d body=%s", w.Code, w.Body.String())
 	}
+	// Screen 1 of the consent: the owner password only, no rights yet.
+	if passwordPage := w.Body.String(); !strings.Contains(passwordPage, "Пароль владельца") || strings.Contains(passwordPage, "Can run commands") {
+		t.Fatalf("authorize page is not the password screen: %s", passwordPage[:min(len(passwordPage), 400)])
+	}
+	req = httptest.NewRequest(http.MethodGet, req.URL.String(), nil)
+	req.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: s.signAdminSession(time.Now().Add(time.Hour))})
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("authorize page status=%d body=%s", w.Code, w.Body.String())
+	}
 	authorizePage := w.Body.String()
-	// The consent page explains the granted abilities, not internal token formats.
-	for _, want := range []string{"Admin password", "Can run commands and edit allowed files.", "Cannot manage access.", "No profile is assigned."} {
+	// Screen 2 explains the granted abilities, not internal token formats.
+	for _, want := range []string{"Can run commands and edit allowed files.", "Cannot manage access.", "No profile is assigned.", "Права нового подключения"} {
 		if !strings.Contains(authorizePage, want) {
 			t.Fatalf("authorize page missing %q: %s", want, authorizePage)
 		}

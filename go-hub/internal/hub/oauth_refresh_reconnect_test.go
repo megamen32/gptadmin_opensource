@@ -21,7 +21,10 @@ func TestOAuthReconnectRefreshAuthorization(t *testing.T) {
 		ambiguous   bool
 	}{
 		{name: "adopt one legacy row with a unique callback", redirects: []string{redirect}, legacyCount: 1},
-		{name: "refuse duplicate legacy rows", redirects: []string{redirect}, legacyCount: 2, ambiguous: true},
+		// Live 2026-12-11: the ChatGPT connector held two active unlabelled grants
+		// under one registered callback; refusing them made every reconnect fail
+		// after the owner had already confirmed the page.
+		{name: "replace duplicate legacy rows with a unique callback", redirects: []string{redirect}, legacyCount: 2},
 		{name: "refuse an unattributed legacy row across callbacks", redirects: []string{redirect, otherRedirect}, legacyCount: 1, ambiguous: true},
 		{name: "preserve an exact different callback", redirects: []string{redirect, otherRedirect}, otherHolder: true},
 	} {
