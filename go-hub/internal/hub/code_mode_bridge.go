@@ -892,6 +892,9 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		// own binding before either returning a cached schema or reading a new one.
 		if claims, ok := schemaRequest.Context().Value(authClaimsContextKey{}).(map[string]any); ok {
 			schemaRequest = b.server.applyAccessProfileContext(schemaRequest, cloneMap(claims))
+			if err := requestAccessStateFailure(schemaRequest); err != nil {
+				return nil, b.fail("access_state_unavailable", err.Error(), nil)
+			}
 		}
 	}
 	if b.readOnly && !profileAllowsTarget(schemaRequest, target) {

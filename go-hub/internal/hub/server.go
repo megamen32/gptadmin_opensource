@@ -1125,20 +1125,25 @@ func (s *Server) reconcileExistingMCPBearers() error {
 }
 
 func (s *Server) existingMCPBearerClaims(token string) (map[string]any, bool) {
+	claims, ok, _ := s.existingMCPBearerClaimsChecked(token)
+	return claims, ok
+}
+
+func (s *Server) existingMCPBearerClaimsChecked(token string) (map[string]any, bool, error) {
 	digest := configuredMCPBearerDigest(token)
 	now := s.now().Unix()
 	lifecycle := s.effectiveBearerSecurityProfile().EnforceTokenLifecycle
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.refreshManagedMCPStateLocked(); err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	// A configured copy of an existing durable key is not another principal.
 	// Let the original verifier retain its identity, policy and lifecycle;
 	// revoked/expired durable records must never fall back to the alias.
 	for _, record := range s.managedMCP {
 		if record.TokenKind == "durable" && record.TokenDigest != "" && hmac.Equal([]byte(record.TokenDigest), []byte(digest)) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	for _, record := range s.managedMCP {
@@ -1152,10 +1157,10 @@ func (s *Server) existingMCPBearerClaims(token string) (map[string]any, bool) {
 				"access_mode": record.AccessMode,
 				"client_id":   record.ClientID,
 				"jti":         record.ID,
-			}, true
+			}, true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
 func (s *Server) registryStatePath() string {
@@ -2408,10 +2413,16 @@ func (s *Server) requireCtl(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-			if claims, ok := s.existingMCPBearerClaims(strings.TrimSpace(auth[7:])); ok {
+			claims, configured, stateErr := s.existingMCPBearerClaimsChecked(strings.TrimSpace(auth[7:]))
+			if s.replyAccessStateUnavailable(w, r, stateErr) {
+				return
+			}
+			if configured {
 				s.authAudit("ctl_auth_ok", r, map[string]any{"auth_kind": configuredMCPBearerTokenKind, "client_id": claims["client_id"]})
 				*r = *requestWithAuthClaims(r, claims)
-				*r = *s.applyAccessProfileContext(r, claims)
+				if !s.bindAuthenticatedAccessProfile(w, r, claims) {
+					return
+				}
 				if !s.clientHTTPPathAllowed(r) {
 					writeJSON(w, http.StatusForbidden, map[string]any{"detail": "MCP client credentials cannot access the admin API"})
 					return
@@ -2423,7 +2434,9 @@ func (s *Server) requireCtl(next http.HandlerFunc) http.HandlerFunc {
 		if claims, err := s.verifyBearerJWTFromRequest(r); err == nil {
 			s.authAudit("ctl_auth_ok", r, map[string]any{"auth_kind": "oauth_jwt", "jwt_claims": claims})
 			*r = *requestWithAuthClaims(r, claims)
-			*r = *s.applyAccessProfileContext(r, claims)
+			if !s.bindAuthenticatedAccessProfile(w, r, claims) {
+				return
+			}
 			if !s.clientHTTPPathAllowed(r) {
 				detail := "MCP client credentials cannot access the admin API"
 				if requestAccessMode(r) == accessModeReadonly {
@@ -2436,6 +2449,9 @@ func (s *Server) requireCtl(next http.HandlerFunc) http.HandlerFunc {
 			return
 		} else {
 			s.authAudit("ctl_auth_denied", r, nodeBearerAuthDeniedAuditFields(err))
+			if s.replyAccessStateUnavailable(w, r, err) {
+				return
+			}
 			if nodeBearerUnavailable(err) {
 				writeNodeBearerUnavailable(w, err)
 				return
@@ -12531,7 +12547,10 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		return nil, errors.New("offline shell requires a durable bearer or signed OAuth JWT")
 	}
 	browserTokenID, _ := r.Context().Value(browserGrepMeshConsentContextKey{}).(string)
-	claims, managed := s.verifyManagedMCPTokenForBrowser(token, browserTokenID)
+	claims, managed, stateErr := s.verifyManagedMCPTokenForBrowserChecked(token, browserTokenID)
+	if stateErr != nil {
+		return nil, stateErr
+	}
 	if !managed {
 		// A revoked/unknown managed credential is a local denial, not an
 		// OAuth bearer whose verification should be sent to another node.
@@ -12557,7 +12576,10 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		stateErr := s.refreshOAuthClientsStateLocked()
 		client := s.oauthClients[firstString(claims, "client_id")]
 		s.mu.Unlock()
-		if stateErr != nil || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		if client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
 			return nil, errors.New("OAuth connection is unavailable or revoked")
 		}
 	}
@@ -12616,41 +12638,46 @@ func (s *Server) verifyManagedMCPToken(token string) (map[string]any, bool) {
 }
 
 func (s *Server) verifyManagedMCPTokenForBrowser(token, browserTokenID string) (map[string]any, bool) {
+	claims, ok, _ := s.verifyManagedMCPTokenForBrowserChecked(token, browserTokenID)
+	return claims, ok
+}
+
+func (s *Server) verifyManagedMCPTokenForBrowserChecked(token, browserTokenID string) (map[string]any, bool, error) {
 	parts := strings.SplitN(token, "_", 3)
 	if len(parts) != 3 || parts[0] != "gptk" || parts[1] == "" || parts[2] == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	digest := sha256.Sum256([]byte(token))
 	s.mu.Lock()
 	if err := s.refreshManagedMCPStateLocked(); err != nil {
 		s.mu.Unlock()
-		return nil, false
+		return nil, false, err
 	}
 	record, known := s.managedMCP[parts[1]]
 	s.mu.Unlock()
 	if !known || record.TokenDigest == "" || !hmac.Equal([]byte(record.TokenDigest), []byte(hex.EncodeToString(digest[:]))) {
-		return nil, false
+		return nil, false, nil
 	}
 	if record.RevokedAt != 0 || (record.TokenKind != "durable" &&
 		(record.TokenKind != browserGrepMeshTokenKind || record.ID != browserTokenID || record.ProfileVersion <= 0)) {
-		return nil, false
+		return nil, false, nil
 	}
 	// Bootstrap grants always expire and remain profile-bound, including when
 	// ordinary bearer lifecycle checks are relaxed for compatibility.
 	if record.BootstrapDigest != "" || record.ProfileVersion != 0 {
 		if record.ExpiresAt <= s.now().Unix() || record.ProfileID == "" {
-			return nil, false
+			return nil, false, nil
 		}
 		profiles, err := s.accessProfilesSnapshot()
 		if err != nil {
-			return nil, false
+			return nil, false, accessStateError("profiles", err)
 		}
 		if p, exists := profiles[record.ProfileID]; !exists || (record.ProfileVersion != 0 && !record.matchesDelegatedRevision(p)) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	if s.effectiveBearerSecurityProfile().EnforceTokenLifecycle && record.ExpiresAt > 0 && !s.now().Before(time.Unix(record.ExpiresAt, 0)) {
-		return nil, false
+		return nil, false, nil
 	}
 	return map[string]any{
 		"sub": "admin", "scope": record.Scope, "access_mode": record.AccessMode,
@@ -12658,7 +12685,7 @@ func (s *Server) verifyManagedMCPTokenForBrowser(token, browserTokenID string) (
 		"exp": record.ExpiresAt,
 		"iss": record.Issuer, "aud": record.Audience, "resource": record.Audience,
 		"profile_id": record.ProfileID,
-	}, true
+	}, true, nil
 }
 
 func (s *Server) jwtKeyID() string {
@@ -12833,18 +12860,29 @@ func (s *Server) mcpAuth(w http.ResponseWriter, r *http.Request) bool {
 			s.authAudit("mcp_auth_ok", r, map[string]any{"auth_kind": "ctl_token"})
 			return true
 		}
-		if claims, ok := s.existingMCPBearerClaims(tok); ok {
+		claims, configured, stateErr := s.existingMCPBearerClaimsChecked(tok)
+		if s.replyAccessStateUnavailable(w, r, stateErr) {
+			return false
+		}
+		if configured {
 			s.authAudit("mcp_auth_ok", r, map[string]any{"auth_kind": configuredMCPBearerTokenKind, "client_id": claims["client_id"]})
 			*r = *requestWithAuthClaims(r, claims)
-			*r = *s.applyAccessProfileContext(r, claims)
+			if !s.bindAuthenticatedAccessProfile(w, r, claims) {
+				return false
+			}
 			return true
 		}
 		if claims, err := s.verifyJWTForRequest(r, tok); err == nil {
 			s.authAudit("mcp_auth_ok", r, map[string]any{"auth_kind": "oauth_jwt", "jwt_claims": claims})
 			*r = *requestWithAuthClaims(r, claims)
-			*r = *s.applyAccessProfileContext(r, claims)
+			if !s.bindAuthenticatedAccessProfile(w, r, claims) {
+				return false
+			}
 			return true
 		} else {
+			if s.replyAccessStateUnavailable(w, r, err) {
+				return false
+			}
 			if nodeBearerUnavailable(err) {
 				s.authAudit("mcp_auth_denied", r, nodeBearerUnavailableAuditFields(err))
 				writeNodeBearerUnavailable(w, err)

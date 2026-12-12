@@ -318,6 +318,9 @@ func (s *Server) authSnapshotGate(next http.Handler) http.Handler {
 		var err error
 		r, err = s.acquireAuthSnapshotAdmission(r, &authAdmissionGuard{})
 		if err != nil {
+			if s.replyAccessStateUnavailable(w, r, err) {
+				return
+			}
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": err.Error()})
 			return
 		}
@@ -347,6 +350,9 @@ func (s *Server) acquireAuthSnapshotAdmission(r *http.Request, guard *authAdmiss
 		err = errors.New("auth source differs from enrolled writer")
 	} else {
 		bundle, err = s.readAuthSlot(state)
+		if err != nil {
+			err = accessStateError("snapshot", err)
+		}
 		if err == nil && s.effectiveAuthMode() == "reader" && (state.ReadOnly || state.WriterID != s.authLocalID) && authSnapshotDigest(bundle) != state.Digest {
 			err = errors.New("auth generation was modified outside snapshot apply")
 		}

@@ -19,7 +19,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 	}
 	bundle, err := s.readAuthSlot(s.authState)
 	if err != nil {
-		return authSnapshot{}, err
+		return authSnapshot{}, accessStateError("snapshot", err)
 	}
 	if bundle.WriterID != s.authLocalID || bundle.Generation == 0 {
 		return authSnapshot{}, errors.New("invalid writer auth identity")
@@ -38,7 +38,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 		replica.Tokens = &managedMCPTokenState{Tokens: cloneAccessRecords(bundle.Tokens.Tokens)}
 		s.excludeSnapshotControlCredentials(&replica)
 		if err := s.validateAuthSnapshot(replica); err != nil {
-			return authSnapshot{}, err
+			return authSnapshot{}, accessStateError("snapshot", err)
 		}
 		if err := s.commitQuorumAuthorityState("auth", "bundle", replica); err != nil {
 			return authSnapshot{}, err

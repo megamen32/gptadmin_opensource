@@ -69,7 +69,7 @@ func (s *Server) subscriptionAuthorized(r *http.Request, principal string) bool 
 	// Drop the old profile even when the credential no longer binds to one.
 	base := r.WithContext(context.WithValue(r.Context(), accessProfileContextKey{}, nil))
 	fresh := s.applyAccessProfileContext(requestWithAuthClaims(base, claims), claims)
-	return operationPrincipal(fresh) == principal
+	return requestAccessStateFailure(fresh) == nil && operationPrincipal(fresh) == principal
 }
 
 // The stream samples the same caller-scoped catalogs and durable receipts as

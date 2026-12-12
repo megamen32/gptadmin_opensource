@@ -1328,8 +1328,9 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) applyAccessProfileContext(r *http.Request, claims map[string]any) *http.Request {
+	r = requestWithAccessStateFailure(r, nil)
 	if err := s.refreshAccessState(); err != nil {
-		return requestWithAccessProfile(r, AccessProfile{ID: "unavailable", AccessMode: accessModeReadonly, ApprovalMode: approvalModeReadOnly})
+		return requestWithAccessStateFailure(r, err)
 	}
 	profile, profileID, bound := s.accessProfileBinding(claims)
 	if !bound {
@@ -1374,5 +1375,5 @@ func (s *Server) readControlProfiles(path string) (map[string]AccessProfile, err
 	if err == nil && s.ordered != nil {
 		err = overlayOrdered(s.ordered, "policy", profiles)
 	}
-	return profiles, err
+	return profiles, accessStateError("profiles", err)
 }

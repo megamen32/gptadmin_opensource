@@ -162,7 +162,7 @@ func (s *Server) refreshManagedMCPStateLocked() error {
 	}
 	var state managedMCPTokenState
 	if err := readAccessStateJSON(path, 8<<20, &state); err != nil {
-		return err
+		return accessStateError("tokens", err)
 	}
 	s.managedMCP = cloneAccessRecords(state.Tokens)
 	s.managedMCPPersisted = cloneAccessRecords(state.Tokens)
@@ -243,14 +243,14 @@ func (s *Server) refreshOAuthClientsStateLocked() error {
 	}
 	var state oauthClientsState
 	if err := readAccessStateJSON(path, oauthClientsStateMaxBytes, &state); err != nil {
-		return err
+		return accessStateError("clients", err)
 	}
 	if len(state.Clients) > oauthClientsMaxItems {
-		return errors.New("too many OAuth clients")
+		return accessStateError("clients", errors.New("too many OAuth clients"))
 	}
 	for id, metadata := range state.Clients {
 		if err := validateOAuthClientMetadata(id, metadata); err != nil {
-			return err
+			return accessStateError("clients", err)
 		}
 	}
 	s.oauthClients = cloneAccessRecords(state.Clients)

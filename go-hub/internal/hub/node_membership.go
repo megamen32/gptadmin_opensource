@@ -1316,6 +1316,9 @@ func (s *Server) nodeMembershipControlSnapshot(w http.ResponseWriter, r *http.Re
 	}
 	bundle, err := s.currentWriterControlBundle()
 	if err != nil {
+		if s.replyAccessStateUnavailable(w, r, err) {
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "auth store unavailable"})
 		return
 	}
