@@ -77,6 +77,7 @@ def run(package):
         sha = manifest['git_commit']
         layout.current_link().symlink_to(blue)
         hub = Hub(stack, root, name, blue / 'bin/gptadmin-node')
+        hub.env['MCP_RELAY_AGENT_TOKEN'] = secrets.token_hex(32)
         hub.env['GPTADMIN_HUB_PORT'] = hub.origin.rsplit(':', 1)[1]
         node.write_env_file(layout.env_file(name), hub.env)
         runner = node.Runner()
@@ -94,12 +95,18 @@ def run(package):
                 if direction == 'upgrade':
                     shutil.copytree(blue, stage)
                 started, done = Event(), Event()
-                with ThreadPoolExecutor(max_workers=2) as pool:
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    polls = [pool.submit(hub.api, path + '?timeout=45', token=hub.env[key])
+                             for path, key in [('/queue/idle', 'SHELL_TOKEN'),
+                                               ('/mcp-relay/poll/idle', 'MCP_RELAY_AGENT_TOKEN')]]
                     clients = [pool.submit(traffic, hub, started, done) for _ in range(2)]
                     try:
                         if not started.wait(10):
                             clients[0].result(timeout=1)
                             raise AssertionError('no successful requests before switching')
+                        for poll in polls:
+                            if poll.done():
+                                raise AssertionError(('expected an outstanding poll', poll.result()))
                         if direction == 'upgrade':
                             result = node.update_socket_controller(layout, runner, name=name, staging=stage,
                                 manifest=manifest, env=hub.env, token=hub.owner, expected_revision=sha)
@@ -112,6 +119,8 @@ def run(package):
                         successor = verify(hub, unit)
                         assert successor != pid
                         pid = successor
+                        for poll in polls:
+                            assert not poll.result(timeout=2).get('job_id')
                     finally:
                         done.set()
                     for client in clients:

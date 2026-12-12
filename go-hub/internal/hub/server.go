@@ -623,6 +623,7 @@ type idempotencyEntry struct {
 }
 
 type Server struct {
+	stoppingPolls        bool // guarded by mu
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
 	instructionReceipts  map[string]instructionReceipt
@@ -1897,6 +1898,12 @@ func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error 
 		}
 		return err
 	case <-ctx.Done():
+		// Idle executors can reconnect immediately. Do not hold the listener
+		// handoff open for their entire long-poll timeout.
+		s.mu.Lock()
+		s.stoppingPolls = true
+		s.cond.Broadcast()
+		s.mu.Unlock()
 		grace := s.cfg.ShutdownGrace
 		if grace <= 0 {
 			grace = 10 * time.Second
@@ -4237,6 +4244,10 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 			return
 		}
+		if s.stoppingPolls {
+			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+			return
+		}
 		if !s.touchShellPollLocked(name, r) {
 			writeJSON(w, http.StatusOK, map[string]any{"server_id": "shell:" + name, "status": "awaiting_approval"})
 			return
@@ -4836,6 +4847,10 @@ func (s *Server) mcpRelayPoll(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
+		if s.stoppingPolls {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
 		if err := s.recoverPendingRelayLocked(r.Context(), agentID); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "queued relay recovery unavailable; retry"})
 			return
