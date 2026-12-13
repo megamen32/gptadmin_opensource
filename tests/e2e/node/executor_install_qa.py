@@ -25,6 +25,9 @@ def main():
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                         '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
                         '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True)
+        ca_bundle = root / 'ca-bundle.pem'
+        system_ca = Path('/etc/ssl/cert.pem') if sys.platform == 'darwin' else Path('/etc/ssl/certs/ca-certificates.crt')
+        ca_bundle.write_bytes(system_ca.read_bytes() + b'\n' + cert.read_bytes())
         hub = Hub(stack, root, 'fixture-hub', Path(sys.argv[1]))
         hub.start()
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -54,17 +57,19 @@ def main():
         env = os.environ.copy()
         env.update(GPTADMIN_INSTALL_MODE='user', GPTADMIN_INSTALL_ROLE='executor',
                    GPTADMIN_SETUP_HUB_URL=f'https://localhost:{proxy.server_address[1]}',
-                   GPTADMIN_SETUP_GREPMESH='0', SSL_CERT_FILE=str(cert), NO_PROXY='localhost,127.0.0.1')
+                   GPTADMIN_SETUP_GREPMESH='0', SSL_CERT_FILE=str(ca_bundle), NO_PROXY='localhost,127.0.0.1')
         if sys.platform == 'darwin':
-            subprocess.run(['launchctl', 'setenv', 'SSL_CERT_FILE', str(cert)], check=True)
+            subprocess.run(['launchctl', 'setenv', 'SSL_CERT_FILE', str(ca_bundle)], check=True)
         else:
             subprocess.run(['systemctl', '--user', 'import-environment', 'SSL_CERT_FILE'], env=env, check=True)
         subprocess.run(['bash', str(repo / 'deploy/install.sh')], env=env, stdin=subprocess.DEVNULL, check=True)
         config = Path.home() / '.config/gptadmin/shellmcp_identity.json'
         import json
         identity = json.loads(config.read_text())
-        name, target = identity['name'], identity['server_id']
+        name = identity['name']
         wait('executor pending', lambda: hub.registered(name, 'awaiting_approval'))
+        target = next(row['server_id'] for row in hub.api('/servers')['servers']
+                      if row['name'] == name and row['status'] == 'awaiting_approval')
         hub.api('/mcp-relay/call', {'target': 'hub', 'tool': 'approve_pending_server',
                                    'arguments': {'server_id': target}})
         wait('executor online', lambda: hub.registered(name, 'online'))
