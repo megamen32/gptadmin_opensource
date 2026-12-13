@@ -9,19 +9,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel]
+        os: [ubuntu-24.04, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Install public executor in disposable runner
-        env:
-          GPTADMIN_INSTALL_MODE: user
-          GPTADMIN_INSTALL_ROLE: executor
-          GPTADMIN_SETUP_HUB_URL: https://fixture.invalid
-          GPTADMIN_SETUP_GREPMESH: '0'
+      - name: Install and execute against isolated HTTPS hub
         run: |
-          start=$(date +%s)
-          bash deploy/install.sh </dev/null
-          test -x "$HOME/.local/share/gptadmin/bin/shellmcp"
-          echo "install_seconds=$(($(date +%s) - start))"
+          if [ "$(uname -s)" = Darwin ]; then
+            asset=gptadmin-macos-x64-full.tar.gz
+            sha=76d03061ac72d3854fbc0ad9f12746b954701068ad62116f7e86b241697ee2f5
+          else
+            asset=gptadmin-ubuntu-x64-full.tar.gz
+            sha=390934d5d55643acaebe90ebcff30167df072e08570b54b3e1f0145eaf09b118
+          fi
+          curl -fsSL "https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/$asset" -o "$RUNNER_TEMP/full.tar.gz"
+          echo "$sha  $RUNNER_TEMP/full.tar.gz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/full"
+          tar -xzf "$RUNNER_TEMP/full.tar.gz" -C "$RUNNER_TEMP/full"
+          python3 tests/e2e/node/executor_install_qa.py "$RUNNER_TEMP/full/bin/gptadmin-node"
