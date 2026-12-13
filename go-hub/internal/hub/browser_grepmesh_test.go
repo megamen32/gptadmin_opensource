@@ -493,7 +493,7 @@ func TestBrowserGrepMeshReadUsesNativeACLTaskAndIsolatesReceipts(t *testing.T) {
 }
 
 func TestBrowserGrepMeshSubscriptionRevalidatesTokenAndSSO(t *testing.T) {
-	for _, change := range []string{"token-revoked", "sso-revoked", "binding-changed"} {
+	for _, change := range []string{"retained", "token-revoked", "sso-revoked", "binding-changed"} {
 		t.Run(change, func(t *testing.T) {
 			f := newBrowserGrepMeshFixture(t)
 			f.seedTask("stream-owned", "running")
@@ -542,11 +542,25 @@ func TestBrowserGrepMeshSubscriptionRevalidatesTokenAndSSO(t *testing.T) {
 			if change == "binding-changed" {
 				t.Setenv("GREPMESH_BROWSER_TOKEN_BINDINGS", string(mustJSON(t, map[string]string{"owner": f.reader.ID})))
 			}
+			// Only the transition after the initial frame can carry this marker.
+			const marker = "post-barrier-result"
+			f.server.shellJobs["stream-owned"].Result = map[string]any{"text": marker}
 			f.server.shellJobs["stream-owned"].Status = "completed"
 			f.server.shellJobs["stream-owned"].DoneAt = nowFloat()
 			f.server.mu.Unlock()
+			if change == "retained" {
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						t.Fatalf("authorized transition missing: %v", err)
+					}
+					if strings.Contains(line, "notifications/tasks") && strings.Contains(line, marker) {
+						return
+					}
+				}
+			}
 			tail, err := io.ReadAll(reader)
-			if strings.Contains(string(tail), "browser-private-result") {
+			if strings.Contains(string(tail), marker) || strings.Contains(string(tail), "browser-private-result") {
 				t.Fatal("subscription leaked a result after revocation")
 			}
 			if err != nil {

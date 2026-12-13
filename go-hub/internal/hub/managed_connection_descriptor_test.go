@@ -151,6 +151,20 @@ func TestManagedConnectionDescriptorRouteFences(t *testing.T) {
 	if got := probe(endpoint, "probe-owner", binding); got != http.StatusForbidden {
 		t.Fatalf("stale profile accepted: %d", got)
 	}
+	// Rediscovery must authenticate a new request against the revised profile.
+	rediscover := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	rediscover.Header = r.Header.Clone()
+	if !s.mcpAuth(httptest.NewRecorder(), rediscover) {
+		t.Fatal("revised profile authentication failed")
+	}
+	fresh := s.managedConnectionDescriptor(rediscover, target)
+	next := firstString(fresh, "binding_generation")
+	if next == "" || next == binding {
+		t.Fatal("profile revision did not issue a fresh binding")
+	}
+	if got := probe(firstString(fresh, "endpoint"), "probe-owner", next); got != http.StatusOK {
+		t.Fatalf("fresh profile binding rejected: %d", got)
+	}
 	if got := ingressAuditPath(strings.Replace(endpoint, "/mcp", "."+binding+"/mcp", 1)); strings.Contains(got, binding) {
 		t.Fatal("ingress audit leaked binding")
 	}
