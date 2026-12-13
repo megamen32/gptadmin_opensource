@@ -165,6 +165,8 @@ def main():
             flags += ["--timestamp", "--options", "runtime"]
         # Sign nested runtime code before the enclosing app. No --deep signing.
         for binary in macho_files(contents):
+            if binary == executable:
+                continue  # codesign treats the main executable as the enclosing app.
             run(["/usr/bin/codesign", *flags, binary], stdout=subprocess.DEVNULL)
         metadata = {
             "schema": "gptadmin.macos-installer/v1", "version": args.version,
