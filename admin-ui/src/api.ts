@@ -1,7 +1,7 @@
 import { parseCompactTask, parseCompactTaskPage, type CompactTask, type CompactTaskFilters, type CompactTaskPage } from "./compactTasks";
 export const INSTRUCTION_LIMIT = 16 * 1024;
 
-const instructionSetEndpoint = "/admin/api/instruction-sets/default";
+const instructionSetsEndpoint = "/admin/api/instruction-sets";
 const accessProfilesEndpoint = "/admin/api/access-profiles";
 const clientsEndpoint = "/admin/api/clients";
 
@@ -722,24 +722,26 @@ function responseETag(response: Response): string {
   return etag;
 }
 
-export async function getDefaultInstructionSet(): Promise<{ value: InstructionSet; etag: string }> {
-  const response = await request(instructionSetEndpoint);
-  return {
-    value: parseInstruction(await responseJSON(response)),
-    etag: responseETag(response),
-  };
+export function validInstructionId(id: string): boolean {
+  return !!id && id === id.trim() && id !== "." && id !== ".." && !/[/\\%]/.test(id) && new TextEncoder().encode(id).length <= 256;
 }
 
-export async function putDefaultInstructionSet(content: string, etag: string): Promise<{ value: InstructionSet; etag: string }> {
-  const response = await request(instructionSetEndpoint, {
+export async function listInstructionIds(): Promise<string[]> {
+  const body = asRecord(await responseJSON(await request(instructionSetsEndpoint)), "Не удалось прочитать список наборов.");
+  if (!Array.isArray(body.instruction_sets)) throw new ApiError(502, "Нет списка наборов инструкций.");
+  return body.instruction_sets.map(item => parseInstruction(item).id);
+}
+
+export async function requestInstructionSet(id: string, edit?: { content: string; etag: string }) {
+  if (!validInstructionId(id)) throw new ApiError(400, "Недопустимое имя набора.");
+  const response = await request(`${instructionSetsEndpoint}/${encodeURIComponent(id)}`, edit && {
     method: "PUT",
-    headers: { "Content-Type": "application/json", "If-Match": etag },
-    body: JSON.stringify({ content }),
+    headers: { "Content-Type": "application/json", "If-Match": edit.etag },
+    body: JSON.stringify({ content: edit.content }),
   });
-  return {
-    value: parseInstruction(await responseJSON(response)),
-    etag: responseETag(response),
-  };
+  const value = parseInstruction(await responseJSON(response));
+  if (value.id !== id) throw new ApiError(502, "Сервер вернул другой набор инструкций.");
+  return { value, etag: responseETag(response) };
 }
 
 export async function getAccessProfiles(signal?: AbortSignal): Promise<AccessProfile[]> {

@@ -28,6 +28,7 @@ type MockOptions = {
 
 function mockInstructionFetch(options: MockOptions = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (input === "/admin/api/instruction-sets") return Response.json({ instruction_sets: [initialFixture] });
     expect(input).toBe(endpoint);
     expect(init?.credentials).toBe("same-origin");
     expect(new Headers(init?.headers).get("Accept")).toBe("application/json");
@@ -72,6 +73,48 @@ afterEach(() => {
 });
 
 describe("Profiles / Instructions", () => {
+  it("creates one named document and edits it without touching default or access", async () => {
+    const writes: [string, string | null][] = [];
+    const personal = { ...initialFixture, id: "personal", content: "", version: "v1" };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input === "/actions/instructions.md") return new Response("Actions");
+      if (input === "/admin/api/instruction-sets") return Response.json({ instruction_sets: [initialFixture] });
+      if (init?.method === "PUT") {
+        writes.push([String(input), new Headers(init.headers).get("If-Match")]);
+        personal.content = JSON.parse(String(init.body)).content;
+        personal.version += "x";
+      }
+      const doc = input === endpoint ? initialFixture : personal;
+      return Response.json(doc, { headers: { ETag: `"${doc.version}"` } });
+    });
+    render(<App />);
+    await screen.findByDisplayValue(initialContent);
+    await userEvent.click(screen.getByRole("button", { name: "Новый набор" }));
+    const name = screen.getByLabelText("Имя нового набора");
+    const editor = () => screen.getByLabelText("Текст инструкций");
+    fireEvent.change(editor(), { target: { value: "Shared v1" } });
+    for (const value of ["default", "..", "a/b", "%2e"]) {
+      fireEvent.change(name, { target: { value } });
+      expect(screen.getByRole("button", { name: "Опубликовать" })).toBeDisabled();
+    }
+    fireEvent.change(name, { target: { value: "personal" } });
+    await userEvent.click(screen.getByRole("button", { name: "Опубликовать" }));
+    await screen.findByText("Опубликовано только что");
+    const select = screen.getByLabelText("Набор инструкций");
+    await userEvent.selectOptions(select, "default");
+    await screen.findByDisplayValue(initialContent);
+    await userEvent.selectOptions(select, "personal");
+    await screen.findByDisplayValue("Shared v1");
+    fireEvent.change(editor(), { target: { value: "Shared v2" } });
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    await userEvent.selectOptions(select, "default");
+    expect(editor()).toHaveValue("Shared v2");
+    await userEvent.click(screen.getByRole("button", { name: "Опубликовать" }));
+    await screen.findByText("Опубликовано только что");
+    expect(writes).toEqual([["/admin/api/instruction-sets/personal", "*"], ["/admin/api/instruction-sets/personal", '"v1x"']]);
+    expect(editor()).toHaveValue("Shared v2");
+  });
+
   it("uses the exact Go contract and keeps the PUT response as the draft", async () => {
     const fetchMock = mockInstructionFetch({ expectedPutContent: updatedContent });
     render(<App />);

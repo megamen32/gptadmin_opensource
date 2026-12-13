@@ -27,7 +27,9 @@ import {
   getClients,
   getStoredMcpToken,
   setClientRole,
-  getDefaultInstructionSet,
+  listInstructionIds,
+  requestInstructionSet,
+  validInstructionId,
 	getVirtualMCPs,
   getHubSettings,
   getSettingsHistory,
@@ -44,7 +46,6 @@ import {
   INSTRUCTION_LIMIT,
   issueMcpToken,
   putClientBinding,
-  putDefaultInstructionSet,
   revokeMcpToken,
   rotateOAuth,
 	setVirtualMCP,
@@ -157,6 +158,11 @@ function stateLabel(state: LoadState): string {
 }
 
 function InstructionsScreen() {
+  const [ids, setIds] = useState(["default"]);
+  const [selected, setSelected] = useState("default");
+  const [name, setName] = useState("");
+  const [listError, setListError] = useState(false);
+  const generation = useRef(0);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [profile, setProfile] = useState<InstructionSet | null>(null);
   const [draft, setDraft] = useState("");
@@ -191,44 +197,66 @@ function InstructionsScreen() {
     }
   }
 
-  async function load(): Promise<void> {
-    setLoadState("loading");
+  async function load(id: string): Promise<void> {
+    const current = ++generation.current;
+    setSelected(id);
+    setProfile(null);
+    setDraft("");
+    setName("");
+    setEtag(null);
     setMessage(null);
+    if (!id) {
+      setLoadState("ready");
+      return;
+    }
+    setLoadState("loading");
     try {
-      const result = await getDefaultInstructionSet();
+      const result = await requestInstructionSet(id);
+      if (current !== generation.current) return;
       setProfile(result.value);
       setDraft(result.value.content);
       setEtag(result.etag);
       setLoadState("ready");
     } catch (error) {
-      setProfile(null);
-      setEtag(null);
+      if (current !== generation.current) return;
       setLoadState(error instanceof ApiError && error.status === 404 ? "empty" : "error");
       setMessage(error instanceof Error ? error.message : "Не удалось загрузить инструкции.");
     }
   }
 
   useEffect(() => {
-    void load();
+    void load("default");
+    void listInstructionIds().then(items => setIds(old => [...new Set([...old, ...items])])).catch(() => setListError(true));
   }, []);
 
   const bytes = byteLength(draft);
   const overLimit = bytes > INSTRUCTION_LIMIT;
-  const dirty = profile !== null && draft !== profile.content;
+  const dirty = draft !== (profile?.content ?? "");
+  const target = selected || name.trim();
+  const invalidName = !selected && (!validInstructionId(target) || ids.includes(target));
+  const canPublish = dirty && !publishing && !overLimit && !invalidName && (!selected || !!etag);
+
+  function choose(id: string) {
+    if (!dirty || window.confirm("Отменить неопубликованные изменения?")) void load(id);
+  }
 
   async function publish(): Promise<void> {
-    if (!etag || overLimit || publishing || !dirty) return;
+    if (!canPublish) return;
     setPublishing(true);
     setMessage(null);
     try {
-      const result = await putDefaultInstructionSet(draft, etag);
+      const result = await requestInstructionSet(target, { content: draft, etag: etag ?? "*" });
+      if (!selected) {
+        setIds(old => [...new Set([...old, target])]);
+        setSelected(target);
+      }
       setProfile(result.value);
       setDraft(result.value.content);
       setEtag(result.etag);
       setMessage("Опубликовано только что");
     } catch (error) {
       if (error instanceof ApiError && error.status === 412) {
-        setMessage("Инструкции изменились на сервере. Загрузите актуальную версию перед публикацией.");
+        setMessage(selected ? "Инструкции изменились на сервере. Загрузите актуальную версию перед публикацией." : "Не удалось создать набор: имя уже занято.");
       } else {
         setMessage(error instanceof Error ? error.message : "Не удалось опубликовать изменения.");
       }
@@ -245,7 +273,7 @@ function InstructionsScreen() {
       <div className="content-wrap">
         <section className="intro">
           <div>
-            <p className="section-kicker">DEFAULT INSTRUCTION SET / 01</p>
+            <p className="section-kicker">НАБОРЫ ИНСТРУКЦИЙ</p>
             <h2>Правила для MCP-клиентов</h2>
             <p className="lede">Опубликованный текст становится рабочим контекстом подключённых MCP-клиентов. Права доступа Hub остаются отдельной границей.</p>
           </div>
@@ -269,19 +297,29 @@ function InstructionsScreen() {
         </section>
         <section className="profile-grid">
           <div className="editor-card card">
-            <div className="card-heading"><div><h3>Default</h3><p className="muted">{profile ? `Версия ${profile.version.slice(0, 12)}` : stateLabel(loadState)}</p></div><span className={`chip ${dirty ? "chip-dirty" : ""}`}>{dirty ? "Не опубликовано" : loadState === "ready" ? "Загружено" : "Нет статуса"}</span></div>
+            <div className="card-heading">
+              <select aria-label="Набор инструкций" value={selected} disabled={publishing} onChange={event => choose(event.target.value)}>
+                {!selected && <option value="">Новый набор</option>}
+                {ids.map(id => <option key={id} value={id}>{id}</option>)}
+              </select>
+              <button className="button secondary" type="button" disabled={publishing || !selected} onClick={() => choose("")}>Новый набор</button>
+              {dirty && <span className="chip chip-dirty">Не опубликовано</span>}
+            </div>
+            {listError && <p role="alert">Не удалось загрузить список наборов. Обновите страницу.</p>}
+            {!selected && <label>Имя нового набора<input disabled={publishing} value={name} onChange={event => setName(event.target.value)} /></label>}
+            {invalidName && name && <p role="alert">Имя уже занято или недопустимо.</p>}
+            <p className="muted">Чтобы использовать общий текст, укажите имя набора в каждом нужном профиле доступа.</p>
             {loadState === "loading" && <div className="state-panel" role="status"><span className="loader" aria-hidden="true" />Загрузка профиля…</div>}
-            {loadState === "error" && <div className="state-panel state-error" role="alert"><strong>Не удалось загрузить профиль</strong><span>{message}</span><button className="button secondary" type="button" onClick={() => void load()}>Повторить</button></div>}
-            {loadState === "empty" && <div className="state-panel"><strong>Default не найден</strong><span>Hub не вернул профиль инструкций.</span><button className="button secondary" type="button" onClick={() => void load()}>Повторить</button></div>}
+            {(loadState === "error" || loadState === "empty") && <div className="state-panel state-error" role="alert"><strong>Не удалось загрузить набор</strong><span>{message}</span><button className="button secondary" type="button" onClick={() => void load(selected)}>Повторить</button></div>}
             {loadState === "ready" && <>
               <label className="editor-label" htmlFor="instructions">Текст инструкций</label>
-              <textarea id="instructions" value={draft} onChange={(event) => setDraft(event.target.value)} aria-describedby="byte-count editor-help" spellCheck="false" />
+              <textarea id="instructions" disabled={publishing} value={draft} onChange={(event) => setDraft(event.target.value)} aria-describedby="byte-count editor-help" spellCheck="false" />
               <div className="editor-footer"><span id="byte-count" className={overLimit ? "byte-count warning" : "byte-count"}>{formatBytes(bytes)}{overLimit && <span> · Превышен лимит 16 KiB</span>}</span><span id="editor-help" className="editor-hint">Markdown поддерживается</span></div>
-              <div className="action-row"><div className="publish-status" aria-live="polite">{message && <span className={message.includes("изменились") || message.includes("Не удалось") ? "warning-text" : "success-text"}>{message}</span>}</div><button className="button primary" type="button" onClick={() => void publish()} disabled={!dirty || overLimit || !etag || publishing}>{publishing ? "Публикуем…" : "Опубликовать"}</button></div>
-              {message?.includes("изменились") && <button className="reload-link" type="button" onClick={() => void load()}>Загрузить актуальную версию</button>}
+              <div className="action-row"><div className="publish-status" aria-live="polite">{message && <span className={message.includes("изменились") || message.includes("Не удалось") ? "warning-text" : "success-text"}>{message}</span>}</div><button className="button primary" type="button" onClick={() => void publish()} disabled={!canPublish}>{publishing ? "Публикуем…" : "Опубликовать"}</button></div>
+              {message?.includes("изменились") && <button className="reload-link" type="button" onClick={() => choose(selected)}>Загрузить актуальную версию</button>}
             </>}
           </div>
-          <aside className="details-column" aria-label="Сведения об инструкциях"><div className="card detail-card"><p className="section-kicker">НАБОР ИНСТРУКЦИЙ</p><h3>Default</h3><dl><div><dt>Ответ API</dt><dd>{loadState === "ready" ? "Получен" : loadState === "loading" ? "Ожидание" : "Не получен"}</dd></div><div><dt>Версия</dt><dd>{profile?.version.slice(0, 12) ?? "Нет данных"}</dd></div><div><dt>Обновлено</dt><dd>{formatUpdated(profile?.updated_at)}</dd></div><div><dt>Размер черновика</dt><dd>{loadState === "ready" ? formatBytes(bytes) : "Нет данных"}</dd></div></dl></div><div className="note-card"><span className="note-icon" aria-hidden="true">i</span><p><strong>Безопасная граница</strong><br />Инструкции не заменяют права доступа и подтверждения Hub.</p></div></aside>
+          <aside className="details-column" aria-label="Сведения об инструкциях"><div className="card detail-card"><p className="section-kicker">НАБОР ИНСТРУКЦИЙ</p><h3>{target || "Черновик"}</h3><dl><div><dt>Версия</dt><dd>{profile?.version.slice(0, 12) ?? "Нет данных"}</dd></div><div><dt>Обновлено</dt><dd>{profile ? formatUpdated(profile.updated_at) : "Нет данных"}</dd></div><div><dt>Размер черновика</dt><dd>{loadState === "ready" ? formatBytes(bytes) : "Нет данных"}</dd></div></dl></div><div className="note-card"><span className="note-icon" aria-hidden="true">i</span><p><strong>Безопасная граница</strong><br />Инструкции не заменяют права доступа и подтверждения Hub.</p></div></aside>
         </section>
       </div>
     </>
