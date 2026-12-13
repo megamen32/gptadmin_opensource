@@ -8,9 +8,36 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	nodehub "github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 )
+
+func TestFileTransferConfiguredLimitsAndExistingHandles(t *testing.T) {
+	s, dir := transferTestServer(t)
+	s.applyHubRuntimeSettings(map[string]any{"file_transfer_chunk_bytes": 1024, "file_transfer_concurrency": 1, "file_transfer_expiry_seconds": 5})
+	path := filepath.Join(dir, "configured.bin")
+	data := bytes.Repeat([]byte("x"), 2048)
+	opened := transferTestCall(t, s, context.Background(), map[string]any{"action": "upload_begin", "path": path, "size": len(data), "sha256": transferDigest(data)})
+	if opened["chunk_bytes"] != 1024 {
+		t.Fatalf("chunk: %v", opened)
+	}
+	if _, err := s.mcpFileTransfer(context.Background(), map[string]any{"action": "upload_begin", "path": filepath.Join(dir, "other"), "size": len(data), "sha256": transferDigest(data)}); err == nil {
+		t.Fatal("capacity ignored")
+	}
+	id := opened["transfer_id"].(string)
+	if _, err := s.mcpFileTransfer(context.Background(), map[string]any{"action": "upload_chunk", "path": path, "transfer_id": id, "data_base64": base64.StdEncoding.EncodeToString(data)}); err == nil {
+		t.Fatal("chunk limit ignored")
+	}
+	s.applyHubRuntimeSettings(map[string]any{"file_transfer_chunk_bytes": 2048, "file_transfer_concurrency": 2, "file_transfer_expiry_seconds": 60})
+	if _, err := s.mcpFileTransfer(context.Background(), map[string]any{"action": "upload_chunk", "path": path, "transfer_id": id, "data_base64": base64.StdEncoding.EncodeToString(data)}); err == nil {
+		t.Fatal("active handle limit changed")
+	}
+	time.Sleep(6 * time.Second)
+	if _, err := s.mcpFileTransfer(context.Background(), map[string]any{"action": "upload_status", "path": path, "transfer_id": id}); err == nil {
+		t.Fatal("expired transfer still accessible")
+	}
+}
 
 func transferTestServer(t *testing.T) (*Server, string) {
 	t.Helper()

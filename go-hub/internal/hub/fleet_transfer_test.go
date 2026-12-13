@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+func TestFleetChunkLimitsLegacyAndMixed(t *testing.T) {
+	for _, tc := range []struct {
+		limit               int64
+		source, destination any
+		want                int64
+		invalid             bool
+	}{
+		{32768, nil, nil, 32768, false},
+		{1048576, float64(1048576), float64(16384), 16384, false},
+		{32768, float64(1048576), float64(16384), 16384, false},
+		{1048576, float64(0), nil, 0, true},
+		{1048576, 1.5, nil, 0, true},
+		{1048576, float64(1048577), nil, 0, true},
+	} {
+		source, destination := map[string]any{}, map[string]any{}
+		if tc.source != nil {
+			source["chunk_bytes"] = tc.source
+		}
+		if tc.destination != nil {
+			destination["chunk_bytes"] = tc.destination
+		}
+		got, err := fleetChunkLimit(tc.limit, source, destination)
+		if got != tc.want || (err != nil) != tc.invalid {
+			t.Fatalf("limit=%d source=%v destination=%v: got=%d err=%v", tc.limit, tc.source, tc.destination, got, err)
+		}
+	}
+}
+
 func TestParseFleetTransferAllowlistRequiresCanonicalDistinctPairs(t *testing.T) {
 	allowed, err := parseFleetTransferAllowlist(`[ {"source":"file:node-a","destination":"file:node-b"} ]`)
 	if err != nil || len(allowed) != 1 {

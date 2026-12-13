@@ -6900,6 +6900,37 @@ def cmd_update(args):
         install_shellmcp = False
     if not install_hub and not install_shellmcp:
         die('No installed components detected. Use --hub and/or --shellmcp, or run: gptadmin setup')
+    if getattr(args, 'auto', False) and not auto_update_enabled(env):
+        print('GPTAdmin auto-update is disabled; skipping automatic update.')
+        return
+
+    pkg_all = args.pkg_all or platform_pkg_url_default()
+    pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
+    pkg_shellmcp = args.pkg_shellmcp or platform_pkg_url_default('client')
+    # Legacy installs also need an immutable full-release URL, not latest.
+    if install_hub and install_shellmcp:
+        pkg_all = _role_package_url(pkg_all)
+    elif install_hub:
+        pkg_hub = _role_package_url(args.pkg_hub or args.pkg_all or pkg_hub)
+    elif install_shellmcp:
+        pkg_shellmcp = _role_package_url(pkg_shellmcp)
+    target_pkg = pkg_all if (install_hub and install_shellmcp) else (pkg_hub if install_hub else pkg_shellmcp)
+    remote_info = _remote_artifact_build_info(target_pkg)
+    if not _release_manifest_bypass_enabled() and (not remote_info.get('sha256') or remote_info.get('size') is None):
+        die(f'Проверка релиза не пройдена: manifest недоступен или не содержит полный digest/size ({_artifact_name_from_url(target_pkg)})')
+    if not getattr(args, 'force', False):
+        installed_info = _installed_build_info(env, install_hub)
+        if _should_skip_update(installed_info, remote_info):
+            print(
+                'GPTAdmin already up to date: '
+                f"installed build_version={installed_info.get('build_version')} "
+                f"git_commit={installed_info.get('git_commit') or 'unknown'}; "
+                f"latest build_version={remote_info.get('build_version')} "
+                f"git_commit={remote_info.get('git_commit') or 'unknown'}."
+            )
+            print('Use `gptadmin update --force` to reinstall anyway.')
+            return
+
     install_grepmesh = _grepmesh_enabled_from_args(args, env, install_shellmcp or role == 'node')
     env['GREPMESH_ENABLE'] = 'true' if install_grepmesh else 'false'
 
@@ -6917,9 +6948,6 @@ def cmd_update(args):
     normalize_bundled_shellmcp_hub_url(env, install_hub, install_shellmcp)
     env.setdefault('GPTADMIN_AUTO_UPDATE', 'true')
     env.setdefault('GPTADMIN_AUTO_UPDATE_INTERVAL_SEC', '21600')
-    if getattr(args, 'auto', False) and not auto_update_enabled(env):
-        print('GPTAdmin auto-update is disabled; skipping automatic update.')
-        return
     if install_shellmcp:
         ensure_shellmcp_default_user(env)
         ensure_shellmcp_identity_env(env)
@@ -6937,32 +6965,6 @@ def cmd_update(args):
     env_set_many(env)
     if not install_hub:
         env_remove_keys([*_STANDALONE_HUB_AUTH_KEYS, 'MCP_RELAY_AGENT_TOKEN'])
-
-    pkg_all = args.pkg_all or platform_pkg_url_default()
-    pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
-    pkg_shellmcp = args.pkg_shellmcp or platform_pkg_url_default('client')
-
-    if role == 'node':
-        pkg_hub = _role_package_url(args.pkg_hub or args.pkg_all or pkg_hub)
-    elif role == 'executor':
-        pkg_shellmcp = _role_package_url(pkg_shellmcp)
-
-    target_pkg = pkg_all if (install_hub and install_shellmcp) else (pkg_hub if install_hub else pkg_shellmcp)
-    remote_info = _remote_artifact_build_info(target_pkg)
-    if not _release_manifest_bypass_enabled() and (not remote_info.get('sha256') or remote_info.get('size') is None):
-        die(f'Проверка релиза не пройдена: manifest недоступен или не содержит полный digest/size ({_artifact_name_from_url(target_pkg)})')
-    if not getattr(args, 'force', False):
-        installed_info = _installed_build_info(env, install_hub)
-        if _should_skip_update(installed_info, remote_info):
-            print(
-                'GPTAdmin already up to date: '
-                f"installed build_version={installed_info.get('build_version')} "
-                f"git_commit={installed_info.get('git_commit') or 'unknown'}; "
-                f"latest build_version={remote_info.get('build_version')} "
-                f"git_commit={remote_info.get('git_commit') or 'unknown'}."
-            )
-            print('Use `gptadmin update --force` to reinstall anyway.')
-            return
 
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)

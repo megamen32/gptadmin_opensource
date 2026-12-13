@@ -91,7 +91,7 @@ func (s *Server) receiveContentCopy(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(400)
 		return
 	}
-	last := time.Now().Add(defaultExecContentLimits.TTL + time.Minute).Unix()
+	last := time.Now().Add(maxContentTTL + time.Minute).Unix()
 	authorized := func(id string, expires int64) bool {
 		h, scoped, e := decodeOwnerHandle(id)
 		return e == nil && scoped && h.Kind == "content" && h.OwnerID == owner && expires > 0 && expires <= last
@@ -107,7 +107,7 @@ func (s *Server) receiveContentCopy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	} else if !authorized(c.ID, c.Expires) || !validContentCopy(c, defaultExecContentLimits) {
+	} else if !authorized(c.ID, c.Expires) || !validContentCopy(c, ContentLimits{MaxSourceBytes: defaultExecContentLimits.MaxSourceBytes, MaxTotalBytes: defaultExecContentLimits.MaxTotalBytes, MaxSources: defaultExecContentLimits.MaxSources, TTL: maxContentTTL}) {
 		w.WriteHeader(403)
 		return
 	}
@@ -422,6 +422,9 @@ func (s *ContentStore) publishContent(ctx context.Context, principal, id string)
 	if err != nil {
 		return err
 	}
+	if x.Name == "private-draft" && x.Origin == "private-draft" {
+		return nil
+	}
 	x.CreatedAt = time.Unix(created, 0).UTC()
 	x.ExpiresAt = time.Unix(expires, 0).UTC()
 	rows, err := tx.QueryContext(ctx, "SELECT chunk_id,line_start,line_end,body FROM content_chunks WHERE source_id=? AND principal=? ORDER BY chunk_id", id, principal)
@@ -477,7 +480,7 @@ func (s *Server) catchUpContentCopies(ctx context.Context) {
 		prefix, _ := encodeOwnerHandle("content", s.quorumNode.Status().NodeID, "probe")
 		prefix = strings.TrimSuffix(prefix, "probe")
 		var principal, id string
-		err = st.db.QueryRowContext(ctx, "SELECT principal,id FROM content_sources WHERE standby_generation NOT IN (?,?,?) AND substr(id,1,?)=? AND expires>? AND id>? ORDER BY id LIMIT 1", st.standby.generation, "pending:"+st.standby.generation, "retired:"+st.standby.generation, len(prefix), prefix, time.Now().Unix(), cursor).Scan(&principal, &id)
+		err = st.db.QueryRowContext(ctx, "SELECT principal,id FROM content_sources WHERE standby_generation NOT IN (?,?,?) AND NOT (name='private-draft' AND origin='private-draft') AND substr(id,1,?)=? AND expires>? AND id>? ORDER BY id LIMIT 1", st.standby.generation, "pending:"+st.standby.generation, "retired:"+st.standby.generation, len(prefix), prefix, time.Now().Unix(), cursor).Scan(&principal, &id)
 		if errors.Is(err, sql.ErrNoRows) {
 			cursor = ""
 			if db, e := openTaskDatabase(s.taskDatabasePath()); e == nil {

@@ -57,12 +57,15 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		return nil, b.fail("forbidden", "offline task access is read-only", nil)
 	}
 	args := codeModeObjectArg(this, 1)
+	request, requestErr := b.currentRequest()
+	if requestErr != nil {
+		return nil, requestErr
+	}
 	if action == "list" {
 		limit := intFromAny(args["limit"])
 		if limit == 0 {
 			limit = 10
 		}
-		request := b.request.WithContext(b.ctx)
 		rows, listErr := b.server.listOwnedTasksForRequest(request, limit, firstString(args, "cursor"))
 		if listErr != nil {
 			return nil, b.fail("task_list_unavailable", listErr.Error(), nil)
@@ -82,7 +85,6 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	if b.readOnly && (action == "cancel" || action == "update") {
 		return nil, b.fail("forbidden", "read-only execution cannot modify tasks", nil)
 	}
-	request := b.request.WithContext(b.ctx)
 	read := func() (map[string]any, error) {
 		// Controls keep their original local authorization and mutation path.
 		var task map[string]any

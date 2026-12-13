@@ -2,7 +2,21 @@ package hub
 
 import "strings"
 
-func (b *codeModeBridge) recordValidation(target, tool string, issue *mcpArgumentError) {
+func (b *codeModeBridge) recordValidation(target, tool string, issue *mcpArgumentError, input any) {
+	// The caller has passed action authorization. Never fetch a remote catalog
+	// or include supplied arguments in a diagnostic.
+	definition := map[string]any{"inputSchema": input}
+	if target == "hub" {
+		for _, row := range hubTools() {
+			if firstString(row, "name") == tool {
+				definition = row
+				break
+			}
+		}
+	}
+	if signature := codeModeTypeScriptSignature(target, tool, definition); len(signature) <= b.limits.maxOut {
+		issue.signature = signature
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.lastValidation, b.lastValidationTarget, b.lastValidationTool = issue, target, tool
@@ -17,8 +31,12 @@ func (b *codeModeBridge) uncaughtValidation(evalErr error) *codeModeError {
 	if issue == nil || evalErr == nil || (!strings.Contains(evalErr.Error(), issue.Error()) && !strings.Contains(evalErr.Error(), issue.Message)) {
 		return nil
 	}
+	validation := issue.metadata()
+	if request, err := b.currentRequest(); err != nil || authorizeToolCall(request, target, tool) != nil {
+		delete(validation, "typescript")
+	}
 	return &codeModeError{code: "invalid_arguments", detail: issue.Error(), call: b.calls(), receipt: map[string]any{
-		"target": target, "tool": tool, "validation": issue.metadata(), "dispatched": false,
+		"target": target, "tool": tool, "validation": validation, "dispatched": false,
 	}}
 }
 

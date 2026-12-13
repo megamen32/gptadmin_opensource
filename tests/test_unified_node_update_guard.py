@@ -84,6 +84,22 @@ def test_guard_precedes_transaction_snapshot(tmp_path, monkeypatch):
         cli._transactional_update(forbidden)(None)
 
 
+def test_existing_executor_legacy_env_does_not_override_managed_primary(tmp_path, monkeypatch):
+    config = tmp_path / 'gptadmin.env'
+    config.write_text('INSTALL_HUB=false\nINSTALL_SHELLMCP=true\n')
+    primary = tmp_path / 'nodes' / 'primary.env'
+    primary.parent.mkdir()
+    primary.write_text('GPTADMIN_AUTH_MODE=writer\n')
+    monkeypatch.setattr(cli, 'ENV_FILE', config)
+    monkeypatch.setattr(cli, 'UNIT_PATH_HUB', tmp_path / 'absent')
+    monkeypatch.setattr(cli, 'need_root', lambda: None)
+    monkeypatch.delenv('GPTADMIN_AUTH_MODE', raising=False)
+    before = snapshot(tmp_path)
+    with pytest.raises(SystemExit):
+        cli._transactional_update(lambda _: pytest.fail('guard was bypassed'))(None)
+    assert snapshot(tmp_path) == before
+
+
 def test_unrelated_canary_config_does_not_select_primary(tmp_path, monkeypatch):
     env_file = tmp_path / 'gptadmin.env'
     env_file.write_text('GPTADMIN_AUTH_MODE=legacy\n')

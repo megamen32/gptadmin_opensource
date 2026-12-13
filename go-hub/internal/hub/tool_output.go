@@ -21,6 +21,20 @@ func toolOutputDetailSchema() map[string]any {
 	return map[string]any{"type": "string", "enum": []string{"compact", "full"}}
 }
 
+// Only the Hub-owned execution envelope is compacted; script return values are opaque.
+func compactExecPresentation(name string, args map[string]any, value any) any {
+	if (name != "exec" && name != "ro") || args["verbose"] == true {
+		return value
+	}
+	result, ok := value.(map[string]any)
+	if !ok || result["status"] != "completed" {
+		return value
+	}
+	out := cloneMap(result)
+	delete(out, "tool_calls")
+	return out
+}
+
 func (s *Server) formatToolOutput(raw map[string]any, tool string, detail any) map[string]any {
 	full := detail == "full"
 	if detail == nil || detail == "" {

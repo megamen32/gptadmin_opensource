@@ -198,14 +198,19 @@ func (s *Server) acceptExecutorResult(from string, c forwardedExecutorResult) er
 		return errExecutorUnavailable
 	}
 	var outcome struct {
-		ID     string
-		Result any
-		Error  any
+		SealedOutput json.RawMessage `json:"sealed_output"`
+		ID           string
+		Result       any
+		Error        any
 	}
 	d := json.NewDecoder(bytes.NewReader(c.Body))
 	d.UseNumber()
 	if d.Decode(&outcome) != nil || d.Decode(new(any)) != io.EOF || outcome.ID != c.ID {
 		return errOwnerHandle
+	}
+	// Only the issuer can open this receipt. Wait for its masked terminal copy.
+	if outcome.SealedOutput != nil {
+		return errExecutorUnavailable
 	}
 	j.DoneAt = now
 	j.Status = "completed"

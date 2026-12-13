@@ -1302,7 +1302,7 @@ func TestAdminPasswordLoginCookieProtectsStaticAndAPI(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("unauthorized admin page status=%d body=%s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "Если GPTAdmin устанавливали не вы") ||
+	if !strings.Contains(w.Body.String(), "Если BezHands устанавливали не вы") ||
 		!strings.Contains(w.Body.String(), "Пароля по умолчанию нет") ||
 		!strings.Contains(w.Body.String(), `href="https://became.bezrabotnyi.com/#/docs/CONFIGURATION"`) ||
 		!strings.Contains(w.Body.String(), `name="password"`) ||
@@ -1378,7 +1378,7 @@ func TestAdminLegacyRouteRedirectsToUnifiedConsole(t *testing.T) {
 	req.Header.Set("Accept", "text/html")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "GPTAdmin Login") || !strings.Contains(w.Body.String(), "Пароль администратора") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "BezHands Login") || !strings.Contains(w.Body.String(), "Пароль администратора") {
 		t.Fatalf("legacy admin should use the shared login gate: status=%d body=%s", w.Code, w.Body.String())
 	}
 
@@ -1438,7 +1438,7 @@ func TestAuthPagesUseApprovedAuthenticationLanguage(t *testing.T) {
 		t.Fatalf("admin login status=%d body=%s", w.Code, w.Body.String())
 	}
 	loginPage := w.Body.String()
-	for _, want := range []string{"GPTAdmin Login", "Пароль администратора", "CONFIGURATION"} {
+	for _, want := range []string{"BezHands Login", "Пароль администратора", "CONFIGURATION"} {
 		if !strings.Contains(loginPage, want) {
 			t.Fatalf("admin login page missing %q: %s", want, loginPage)
 		}
@@ -2410,7 +2410,7 @@ func TestAppsSDKMetadataAndWidget(t *testing.T) {
 		t.Fatalf("bad mime: %v", content["mimeType"])
 	}
 	htmlText := content["text"].(string)
-	for _, want := range []string{"GPTAdmin MCP", "ui/notifications/tool-result", "tools/call", "discover"} {
+	for _, want := range []string{"BezHands MCP", "ui/notifications/tool-result", "tools/call", "discover"} {
 		if !strings.Contains(htmlText, want) {
 			t.Fatalf("widget html missing %q", want)
 		}

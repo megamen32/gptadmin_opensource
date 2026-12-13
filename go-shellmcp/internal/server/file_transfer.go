@@ -19,13 +19,12 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
+	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
 
-const transferChunkLimit = 1 << 20
-const transferChunkLimitLabel = "1 MiB"
-const transferSlots = 4
+const transferChunkLimit = transferlimits.DefaultChunkBytes
+const transferSlots = transferlimits.DefaultConcurrency
 const transferListLimit = 1000
-const transferTTL = 15 * time.Minute
 
 type binaryTransfer struct {
 	path, owner, direction, digest string
@@ -40,11 +39,13 @@ type binaryTransfer struct {
 	completed                      bool
 	timer                          *time.Timer
 	expires                        time.Time
+	chunkBytes                     int
 }
 type binaryTransfers struct {
 	sync.Mutex
-	items  map[string]*binaryTransfer
-	closed bool
+	items                                  map[string]*binaryTransfer
+	closed                                 bool
+	chunkBytes, concurrency, expirySeconds int
 }
 type transferArgs struct {
 	Action   string `json:"action"`
@@ -154,7 +155,7 @@ func (s *Server) closeBinaryTransfers() {
 func (s *Server) transferReceipt(id string, t *binaryTransfer) map[string]any {
 	receipt := map[string]any{"transfer_id": id, "path": t.path, "direction": t.direction,
 		"size": t.size, "sha256": t.digest, "received": t.received, "completed": t.completed,
-		"chunk_bytes": transferChunkLimit, "expires_at": t.expires.UTC().Format(time.RFC3339),
+		"chunk_bytes": t.chunkBytes, "expires_at": t.expires.UTC().Format(time.RFC3339),
 		"resume": "transport reconnect only; node restart requires a new transfer"}
 	if t.replace {
 		receipt["replace"] = true
@@ -201,14 +202,15 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 	if s.transfers.items == nil {
 		s.transfers.items = make(map[string]*binaryTransfer)
 	}
+	limits := transferlimits.Resolve(transferlimits.Settings{ChunkBytes: s.transfers.chunkBytes, Concurrency: s.transfers.concurrency, ExpirySeconds: s.transfers.expirySeconds}, nil)
 	if req.Action == "upload_begin" || req.Action == "upload_replace" || req.Action == "download_begin" {
-		if len(s.transfers.items) >= transferSlots {
+		if len(s.transfers.items) >= limits.Concurrency {
 			return nil, errors.New("file transfer capacity reached; abort unused transfers or wait for expiry")
 		}
 		if req.Size < 0 {
 			return nil, errors.New("file size must not be negative")
 		}
-		t := &binaryTransfer{path: req.Path, owner: owner, direction: "upload", size: req.Size, digest: req.SHA256}
+		t := &binaryTransfer{path: req.Path, owner: owner, direction: "upload", size: req.Size, digest: req.SHA256, chunkBytes: limits.ChunkBytes}
 		if read {
 			t.direction = "download"
 			before, e := root.Lstat(rel)
@@ -317,9 +319,10 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 			return nil, e
 		}
 		id := hex.EncodeToString(random[:])
-		t.expires = time.Now().Add(transferTTL)
+		ttl := time.Duration(limits.ExpirySeconds) * time.Second
+		t.expires = time.Now().Add(ttl)
 		s.transfers.items[id] = t
-		t.timer = time.AfterFunc(transferTTL, func() {
+		t.timer = time.AfterFunc(ttl, func() {
 			s.transfers.Lock()
 			defer s.transfers.Unlock()
 			if current := s.transfers.items[id]; current == t {
@@ -348,11 +351,11 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if t.completed {
 			return nil, errors.New("upload is already committed")
 		}
-		if len(req.Data) > base64.StdEncoding.EncodedLen(transferChunkLimit) {
-			return nil, fmt.Errorf("chunk exceeds %s", transferChunkLimitLabel)
+		if len(req.Data) > base64.StdEncoding.EncodedLen(t.chunkBytes) {
+			return nil, fmt.Errorf("chunk exceeds %d bytes", t.chunkBytes)
 		}
 		data, e := base64.StdEncoding.Strict().DecodeString(req.Data)
-		if e != nil || len(data) == 0 || len(data) > transferChunkLimit || base64.StdEncoding.EncodeToString(data) != req.Data {
+		if e != nil || len(data) == 0 || len(data) > t.chunkBytes || base64.StdEncoding.EncodeToString(data) != req.Data {
 			return nil, errors.New("chunk requires canonical nonempty base64")
 		}
 		if req.SHA256 != "" && transferDigest(data) != req.SHA256 {
@@ -419,10 +422,10 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		}
 		count := req.MaxBytes
 		if count == 0 {
-			count = transferChunkLimit
+			count = t.chunkBytes
 		}
-		if count < 1 || count > transferChunkLimit {
-			return nil, fmt.Errorf("max_bytes must be 1..%d", transferChunkLimit)
+		if count < 1 || count > t.chunkBytes {
+			return nil, fmt.Errorf("max_bytes must be 1..%d", t.chunkBytes)
 		}
 		end := req.Offset + int64(count)
 		if end > t.size {
@@ -672,7 +675,7 @@ func (s *Server) transferList(policy *fsacl.Policy, req transferArgs) (map[strin
 }
 
 func fileTransferToolDefinition() map[string]any {
-	return map[string]any{"name": "file_transfer", "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space, four transfers per node, 1 MiB chunks, 15-minute TTL. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.",
+	return map[string]any{"name": "file_transfer", "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space; concurrency and expiry are configurable, and the begin receipt gives the effective chunk size. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"action":          map[string]any{"type": "string", "enum": []string{"upload_begin", "upload_replace", "upload_chunk", "upload_status", "upload_commit", "upload_abort", "download_begin", "download_chunk", "download_abort", "stat", "list"}},
 			"path":            map[string]any{"type": "string"},

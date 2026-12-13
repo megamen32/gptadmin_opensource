@@ -39,6 +39,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
+	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
 
 var BuildVersion = "go-dev"
@@ -430,6 +431,15 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
+	{Key: "exec_output_default_bytes", Type: "integer", Category: "transport", Title: "Default exec result bytes", Description: "Default output budget; a request may override it up to exec_output_max_bytes.", Default: codeModeDefaultOutBytes, Minimum: intPtr(256), Maximum: intPtr(codeModeMaxOutBytes), Unit: "bytes", Advanced: true, Order: 53},
+	{Key: "exec_output_max_bytes", Type: "integer", Category: "transport", Title: "Maximum exec result bytes", Description: "Per-request output ceiling within the Hub safety envelope.", Default: codeModeMaxOutBytes, Minimum: intPtr(256), Maximum: intPtr(codeModeMaxOutBytes), Unit: "bytes", Advanced: true, Order: 54},
+	{Key: "content_source_max_bytes", Type: "integer", Category: "transport", Title: "Maximum stored source", Description: "Maximum bytes per content source; takes effect when the content store opens.", Default: int(defaultExecContentLimits.MaxSourceBytes), Minimum: intPtr(1), Maximum: intPtr(64 << 20), Unit: "bytes", RestartRequired: true, Advanced: true, Order: 55},
+	{Key: "content_total_max_bytes", Type: "integer", Category: "transport", Title: "Maximum stored content", Description: "Total content quota; takes effect when the content store opens.", Default: int(defaultExecContentLimits.MaxTotalBytes), Minimum: intPtr(1), Maximum: intPtr(256 << 20), Unit: "bytes", RestartRequired: true, Advanced: true, Order: 56},
+	{Key: "content_max_sources", Type: "integer", Category: "transport", Title: "Maximum stored sources", Description: "Maximum content sources; takes effect when the content store opens.", Default: defaultExecContentLimits.MaxSources, Minimum: intPtr(1), Maximum: intPtr(1000), RestartRequired: true, Advanced: true, Order: 57},
+	{Key: "content_ttl_seconds", Type: "integer", Category: "transport", Title: "Stored content lifetime", Description: "Content lifetime; takes effect when the content store opens.", Default: int(defaultExecContentLimits.TTL / time.Second), Minimum: intPtr(1), Maximum: intPtr(int(maxContentTTL / time.Second)), Unit: "seconds", RestartRequired: true, Advanced: true, Order: 58},
+	{Key: "receipt_result_max_bytes", Type: "integer", Category: "transport", Title: "Durable receipt maximum", Description: "Maximum legacy durable receipt bytes.", Default: persistedResultLimit, Minimum: intPtr(256), Maximum: intPtr(contentMaxSourceBytes), Unit: "bytes", Advanced: true, Order: 59},
+	{Key: "receipt_string_max_bytes", Type: "integer", Category: "transport", Title: "Durable receipt string maximum", Description: "Maximum legacy durable receipt string tail.", Default: persistedStringLimit, Minimum: intPtr(1), Maximum: intPtr(contentMaxSourceBytes), Unit: "bytes", Advanced: true, Order: 60},
+	{Key: "receipt_spill_preview_bytes", Type: "integer", Category: "transport", Title: "Durable spilled preview", Description: "Maximum per-stream spilled output preview in legacy receipts.", Default: persistedSpillPreviewLimit, Minimum: intPtr(1), Maximum: intPtr(contentMaxSourceBytes), Unit: "bytes", Advanced: true, Order: 61},
 	{Key: "context_hints_disabled", Type: "string", Category: "transport", Title: "Отключённые контекстные подсказки", Description: "Список имён plugin через запятую, для которых Hub не доставляет контекстные подсказки.", Default: "", RestartRequired: false, Advanced: true, Order: 52},
 	{Key: "mcp_auto_cleanup_enabled", Type: "boolean", Category: "mcp_registry", Title: "Автоочистка stale MCP", Description: "Автоматически удалять stale non-shell MCP по retention policy.", Default: true, RestartRequired: false, Order: 5},
 	{Key: "stale_mcp_retention_days", Type: "integer", Category: "mcp_registry", Title: "Удаление stale MCP", Description: "Удалять stale non-shell MCP из registry после указанного срока.", Default: defaultStaleMCPRetentionDays, Minimum: intPtr(1), Maximum: intPtr(3650), Unit: "days", RestartRequired: false, Order: 10},
@@ -439,6 +449,9 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "orphan_shell_job_min_age_seconds", Type: "integer", Category: "jobs", Title: "Минимальный возраст orphan shell job", Description: "Running shell job переводится в failed только после max(этого порога, requested timeout + 300 секунд).", Default: 900, Minimum: intPtr(300), Maximum: intPtr(86400), Unit: "seconds", RestartRequired: false, Order: 20},
 	{Key: "audit_max_events", Type: "integer", Category: "audit", Title: "Audit events в памяти", Description: "Максимальное число последних audit events, удерживаемых Hub в памяти.", Default: 500, Minimum: intPtr(100), Maximum: intPtr(50000), Unit: "events", RestartRequired: false, Advanced: true, Order: 10},
 	{Key: "shell_queue_long_poll_seconds", Type: "integer", Category: "transport", Title: "Shell queue long-poll", Description: "Long-poll timeout для ShellMCP; явный MCP_RELAY_POLL_MAX_TIMEOUT сохраняется как дополнительный потолок и передаётся исполнителю при конфликте.", Default: 55, Minimum: intPtr(5), Maximum: intPtr(120), Unit: "seconds", RestartRequired: false, Order: 10},
+	{Key: "file_transfer_chunk_bytes", Type: "integer", Category: "transport", Title: "File transfer chunk", Description: "Maximum bytes per transfer chunk for compatible executors.", Default: transferlimits.DefaultChunkBytes, Minimum: intPtr(transferlimits.MinChunkBytes), Maximum: intPtr(transferlimits.MaxChunkBytes), Unit: "bytes", RestartRequired: false, Order: 50},
+	{Key: "file_transfer_concurrency", Type: "integer", Category: "transport", Title: "Concurrent file transfers", Description: "Maximum open file transfers per compatible executor.", Default: transferlimits.DefaultConcurrency, Minimum: intPtr(1), Maximum: intPtr(transferlimits.MaxConcurrency), RestartRequired: false, Order: 60},
+	{Key: "file_transfer_expiry_seconds", Type: "integer", Category: "transport", Title: "File transfer expiry", Description: "Lifetime of newly opened transfers on compatible executors.", Default: transferlimits.DefaultExpirySeconds, Minimum: intPtr(transferlimits.MinExpirySeconds), Maximum: intPtr(transferlimits.MaxExpirySeconds), Unit: "seconds", RestartRequired: false, Order: 70},
 	{Key: "shell_queue_retry_seconds", Type: "integer", Category: "transport", Title: "Retry после ошибки poll", Description: "Пауза ShellMCP после ошибки long-poll до следующей попытки.", Default: 5, Minimum: intPtr(1), Maximum: intPtr(300), Unit: "seconds", RestartRequired: false, Order: 20},
 	{Key: "shell_spool_retention_hours", Type: "integer", Category: "storage", Title: "Хранение spool/output", Description: "Удалять ShellMCP spool/output файлы старше этого возраста.", Default: 72, Minimum: intPtr(1), Maximum: intPtr(2160), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "shell_storage_max_mb", Type: "integer", Category: "storage", Title: "Максимум ShellMCP storage", Description: "Общий лимит spool/outbox/audit/backups. 0 = автоматически min(5% filesystem, 500 MB).", Default: 0, Minimum: intPtr(0), Maximum: intPtr(10240), Unit: "MB", RestartRequired: false, Advanced: true, Order: 20},
@@ -674,6 +687,7 @@ type Server struct {
 	memoryBudget                  *hubMemoryBudget
 	contentMu                     sync.Mutex
 	contentStore                  *ContentStore
+	contentEffectiveLimits        *ContentLimits
 	authRateMu                    sync.Mutex
 	cond                          *sync.Cond
 	agents                        map[string]*Agent
@@ -1621,7 +1635,7 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		}
 		return v, nil
 	case "integer":
-		if key == "shell_queue_long_poll_seconds" {
+		if key == "shell_queue_long_poll_seconds" || key == "file_transfer_chunk_bytes" || key == "file_transfer_concurrency" || key == "file_transfer_expiry_seconds" || key == "exec_output_default_bytes" || key == "exec_output_max_bytes" || strings.HasPrefix(key, "content_") || strings.HasPrefix(key, "receipt_") {
 			if _, ok := publicBindingExpectedRevision(value); !ok {
 				return nil, fmt.Errorf("%s must be an integer", key)
 			}
@@ -1794,6 +1808,18 @@ func (s *Server) applyHubSettingsLocked(updates map[string]any) (map[string]any,
 	if s.hubSettingIntLocked("shell_outbox_backoff_cap_seconds") < s.hubSettingIntLocked("shell_outbox_backoff_base_seconds") {
 		s.settings.Values = previous
 		return nil, fmt.Errorf("shell_outbox_backoff_cap_seconds must be >= shell_outbox_backoff_base_seconds")
+	}
+	if s.hubSettingIntLocked("exec_output_default_bytes") > s.hubSettingIntLocked("exec_output_max_bytes") {
+		s.settings.Values = previous
+		return nil, fmt.Errorf("exec_output_default_bytes must be <= exec_output_max_bytes")
+	}
+	if s.hubSettingIntLocked("content_source_max_bytes") > s.hubSettingIntLocked("content_total_max_bytes") {
+		s.settings.Values = previous
+		return nil, fmt.Errorf("content_source_max_bytes must be <= content_total_max_bytes")
+	}
+	if s.hubSettingIntLocked("receipt_spill_preview_bytes") > s.hubSettingIntLocked("receipt_string_max_bytes") || s.hubSettingIntLocked("receipt_string_max_bytes") > s.hubSettingIntLocked("receipt_result_max_bytes") {
+		s.settings.Values = previous
+		return nil, fmt.Errorf("receipt spill preview must be <= string maximum <= result maximum")
 	}
 	return changed, nil
 }
@@ -4212,6 +4238,9 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 	}
 	return map[string]any{
 		"queue_long_poll_seconds":     int(s.shellQueuePollMaxLocked() / time.Second),
+		"file_transfer_chunk_bytes": s.hubSettingIntLocked("file_transfer_chunk_bytes"),
+		"file_transfer_concurrency": s.hubSettingIntLocked("file_transfer_concurrency"),
+		"file_transfer_expiry_seconds": s.hubSettingIntLocked("file_transfer_expiry_seconds"),
 		"queue_retry_seconds":         s.hubSettingIntLocked("shell_queue_retry_seconds"),
 		"spool_retention_hours":       s.hubSettingIntLocked("shell_spool_retention_hours"),
 		"storage_max_mb":              s.hubSettingIntLocked("shell_storage_max_mb"),
@@ -4608,10 +4637,11 @@ func (s *Server) shellIdentityApprovedLocked(agentID string, identity map[string
 
 func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name string) {
 	var res struct {
-		Process *launchProcess `json:"process,omitempty"`
-		ID      string         `json:"id"`
-		Result  any            `json:"result"`
-		Error   any            `json:"error"`
+		SealedOutput []byte         `json:"sealed_output"`
+		Process      *launchProcess `json:"process,omitempty"`
+		ID           string         `json:"id"`
+		Result       any            `json:"result"`
+		Error        any            `json:"error"`
 	}
 	if err := readJSON(r, &res); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
@@ -4659,7 +4689,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	}
 	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/progress") {
 		defer s.mu.Unlock()
-		if !res.Process.valid() || res.Result != nil || res.Error != nil {
+		if !res.Process.valid() || res.Result != nil || res.Error != nil || res.SealedOutput != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid process start"})
 			return
 		}
@@ -4708,7 +4738,19 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "original redaction key unavailable; retain executor receipt"})
 		return
 	}
-	if res.Result != nil {
+	if res.SealedOutput != nil {
+		if res.Result != nil || res.Error != nil || (job.ToolName != "" && job.ToolName != "shell_exec") {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid protected receipt"})
+			return
+		}
+		res.Result, err = s.openReceiptOutput(job.ID, res.SealedOutput, secrets)
+		if err != nil {
+			s.mu.Unlock()
+			receiptUnavailable(w)
+			return
+		}
+	} else if res.Result != nil {
 		res.Result = s.maskOutput(nil, res.Result, true)
 	}
 	if res.Error != nil {
@@ -6733,7 +6775,12 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		}
 		return result, http.StatusOK
 	}
-	if name == "schema" || name == "discover" {
+	if name == "job" {
+		if err := s.authorizePublicFacade(r, name, args); err != nil {
+			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
+		}
+	}
+	if name == "schema" || name == "discover" || name == "job" {
 		result := mapValue(s.appsSDKCallForRequest(r, name, args))
 		if firstString(result, "status") == "failed" {
 			return result, http.StatusBadRequest
@@ -6870,7 +6917,11 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 	case "settings_schema":
 		return map[string]any{"schema": hubSettingsSchema()}, http.StatusOK
 	case "settings_get":
-		return map[string]any{"settings": s.hubSettingsLocked(), "revision": s.settingsRevision, "schema_version": 1}, http.StatusOK
+		result := map[string]any{"settings": s.hubSettingsLocked(), "revision": s.settingsRevision, "schema_version": 1}
+		if limits := s.contentEffectiveLimits; limits != nil {
+			result["effective_output_limits"] = map[string]any{"content_source_max_bytes": limits.MaxSourceBytes, "content_total_max_bytes": limits.MaxTotalBytes, "content_max_sources": limits.MaxSources, "content_ttl_seconds": int(limits.TTL / time.Second)}
+		}
+		return result, http.StatusOK
 	case "settings_set":
 		updates := args
 		if nested := mapValue(args["settings"]); len(nested) > 0 {
@@ -7297,7 +7348,7 @@ func hubTools() []map[string]any {
 			"annotations":  map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
 		},
 	}
-	tools = append(tools, expandToolDefinition(nil, nil))
+	tools = append(tools, jobToolDefinition(nil, nil), expandToolDefinition(nil, nil))
 	return instructionAwareFacadeTools(append(append(append(tools, accessProfileTool(), instructionSetTool()), accessClientTools()...), secretHubTools()...))
 }
 
@@ -8778,7 +8829,15 @@ func readJSON(r *http.Request, dst any) error {
 	if len(body) == 0 {
 		return errors.New("empty JSON body")
 	}
-	return json.Unmarshal(body, dst)
+	if err := json.Unmarshal(body, dst); err != nil {
+		return err
+	}
+	if p, ok := dst.(*map[string]any); ok && containsDraftKey(*p) {
+		if err := rejectDuplicateJSONKeys(body); err != nil {
+			return errors.New("invalid draft JSON")
+		}
+	}
+	return nil
 }
 
 type nilWriter struct{}
@@ -11407,6 +11466,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			} else {
 				structured = s.appsSDKCallForRequest(r, name, callArgs)
 			}
+			structured = compactExecPresentation(name, callArgs, structured)
 			if name == "schema" {
 				structured = ensureSchemaToolGuidance(structured, callArgs)
 				if payload, ok := structured.(map[string]any); ok && firstString(payload, "status") == "failed" && strings.HasPrefix(firstString(payload, "error"), "unknown tool: ") && payload["hint"] == nil {
@@ -12345,6 +12405,9 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 		s.mu.Lock()
 		child, exists := s.exposedAgentByIDLocked(target)
 		s.mu.Unlock()
+		if exists && !agentOwnerConnectionAllowed(r, child) {
+			return map[string]any{"server_id": target, "status": "failed", "error": "connection does not own this target"}
+		}
 		if exists && isChildMCPAgent(child) {
 			// Explicit tools/list is discovery, not executable work. Fail
 			// promptly if the owner is unavailable; never allocate a Job.
@@ -12364,8 +12427,20 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 		}
 	}
 	if response, ok := result["response"].(map[string]any); ok {
-		if raw, ok := response["tools"].([]map[string]any); ok {
-			response["tools"] = toolsForRequest(r, target, raw)
+		if response["tools"] != nil {
+			r = s.schemaResourceRequest(r)
+			if err := requestAccessStateFailure(r); err != nil {
+				return map[string]any{"server_id": target, "status": "failed", "error": err.Error()}
+			}
+			// Relay JSON decodes to []any; apply the same policy as local definitions.
+			tools, local := response["tools"].([]map[string]any)
+			if !local {
+				if !validChildToolsArray(response["tools"]) {
+					return map[string]any{"server_id": target, "status": "failed", "error": "invalid MCP tools list"}
+				}
+				tools = searchChildToolMaps(response["tools"])
+			}
+			response["tools"] = toolsForRequest(r, target, tools)
 		}
 	}
 	if tool := firstString(args, "tool"); tool != "" {
@@ -12588,16 +12663,7 @@ func appsSDKTools() []map[string]any {
 			"securitySchemes": execSecurity,
 			"_meta":           execMeta,
 		},
-		{
-			"name":            "job",
-			"title":           "Job",
-			"description":     "Read a long call's state/result without replay. Scoped IDs identify storage owners; legacy jobs need the receipt's owner hint.",
-			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "owner_target": map[string]any{"type": "string"}, "owner_endpoint": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "ack": map[string]any{"type": "boolean"}, "detail": toolOutputDetailSchema()}, "required": []string{"id"}, "additionalProperties": false},
-			"outputSchema":    map[string]any{"type": "object", "additionalProperties": true},
-			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
-			"securitySchemes": readSecurity,
-			"_meta":           readMeta,
-		},
+		jobToolDefinition(readSecurity, readMeta),
 	}
 	tools = append(append(tools, expandToolDefinition(readSecurity, readMeta)), secretAppsTools()...)
 	for _, tool := range tools {

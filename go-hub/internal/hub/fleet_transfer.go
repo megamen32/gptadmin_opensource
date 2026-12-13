@@ -16,6 +16,21 @@ import (
 
 const fleetTransferToolName = "fleet_transfer"
 
+func fleetChunkLimit(limit int64, endpoints ...map[string]any) (int64, error) {
+	for _, endpoint := range endpoints {
+		if raw, present := endpoint["chunk_bytes"]; present {
+			advertised, ok := publicBindingExpectedRevision(raw)
+			if !ok || advertised < 1 || advertised > transferChunkLimit {
+				return 0, errors.New("endpoint advertised invalid chunk limit")
+			}
+			if advertised < limit {
+				limit = advertised
+			}
+		}
+	}
+	return limit, nil
+}
+
 type fleetTransferAllowlistEntry struct {
 	Source      string `json:"source"`
 	Destination string `json:"destination"`
@@ -324,6 +339,12 @@ func (s *Server) fleetTransferForRequest(r *http.Request, args map[string]any) (
 		return receipt, http.StatusBadGateway
 	}
 
+	chunkLimit, err = fleetChunkLimit(chunkLimit, sourceBegin, destinationBegin)
+	if err != nil {
+		receipt["phase"] = phase
+		receipt["error"] = err.Error()
+		return receipt, http.StatusBadGateway
+	}
 	offset := int64(0)
 	for offset < size {
 		if r != nil {

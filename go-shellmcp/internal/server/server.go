@@ -34,18 +34,22 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/system"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
+	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
 
 var BuildVersion = "3"
 var GitCommit = "go-shellmcp"
 
 type Config struct {
-	OutputFilter func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	OutputFilter       func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	outputLimitInvalid bool
+	childLimitInvalid  bool
 	// Embedded executors are updated only with their containing node binary.
 	DisableSelfUpdate        bool
 	Addr                     string
 	Token                    string
 	LogLimit                 int64
+	ChildResponseLimit       int64
 	ExecTimeout              int
 	SpillDir                 string
 	Name                     string
@@ -95,7 +99,8 @@ type Config struct {
 func FromEnv() Config {
 	port := env("SHELL_PORT", env("SHELLMCP_PORT", env("PORT", "25900")))
 	host := env("SHELL_HOST", env("SHELLMCP_HOST", ""))
-	limit, _ := strconv.ParseInt(env("LOG_LIMIT_B", strconv.FormatInt(output.DefaultInlineTailBytes, 10)), 10, 64)
+	limit, limitErr := strconv.ParseInt(env("LOG_LIMIT_B", strconv.FormatInt(output.DefaultInlineTailBytes, 10)), 10, 64)
+	childLimit, childErr := strconv.ParseInt(env("MCP_CHILD_RESPONSE_LIMIT_B", strconv.FormatInt(output.DefaultChildResponseBytes, 10)), 10, 64)
 	timeout, _ := strconv.Atoi(env("EXEC_TIMEOUT", "300"))
 	spill := env("SHELL_SPOOL_DIR", env("SHELLMCP_SPOOL_DIR", env("SHELL_SPILL_DIR", env("SHELLMCP_SPILL_DIR", filepath.Join(os.TempDir(), "shellmcp-go-spool")))))
 	name := env("SHELL_NAME", env("SHELLMCP_NAME", ""))
@@ -143,7 +148,16 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+}
+func (c Config) Validate() error {
+	if c.outputLimitInvalid || c.LogLimit < 0 || c.LogLimit > output.MaximumInlineTailBytes {
+		return fmt.Errorf("LOG_LIMIT_B must be a positive integer no greater than %d", output.MaximumInlineTailBytes)
+	}
+	if c.childLimitInvalid || c.ChildResponseLimit < 0 || c.ChildResponseLimit > output.DefaultChildResponseBytes {
+		return fmt.Errorf("MCP_CHILD_RESPONSE_LIMIT_B must be a positive integer no greater than %d", output.DefaultChildResponseBytes)
+	}
+	return nil
 }
 
 // sshConfigured records SSH intent independently of whether a client could be
@@ -417,6 +431,7 @@ func New(cfg Config) *Server {
 	}
 
 	childMCP := mcpclient.New()
+	childMCP.SetResponseLimit(cfg.ChildResponseLimit)
 	oauthManager := oauth.New(oauth.StorePath(cfg.MCPConfig), cfg.BaseURL, childMCP.HTTP)
 	childMCP.SetOAuthResolver(func(ctx context.Context, agent supervisor.Agent) (string, error) {
 		if agent.OAuth == nil || !agent.OAuth.Enabled {
@@ -775,20 +790,29 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 func (s *Server) capabilities(w http.ResponseWriter, _ *http.Request) {
+	shellLimit, childLimit := s.cfg.LogLimit, s.cfg.ChildResponseLimit
+	if shellLimit <= 0 {
+		shellLimit = output.DefaultInlineTailBytes
+	}
+	if childLimit <= 0 {
+		childLimit = output.DefaultChildResponseBytes
+	}
 	writeJSON(w, 200, map[string]any{
-		"shell":           true,
-		"system":          true,
-		"tasks":           true,
-		"logs":            true,
-		"file_editor":     true,
-		"file_checkpoint": true,
-		"file_backup":     true,
-		"go_shellmcp":     true,
-		"real_mcp":        true,
-		"mcp_transports":  []string{"stdio", "streamable-http"},
-		"build_version":   parseBuildVersion(BuildVersion),
-		"git_commit":      GitCommit,
-		"mcp_agents":      s.mcpAgentsForCapabilities(),
+		"shell_output_limit_bytes":   shellLimit,
+		"child_response_limit_bytes": childLimit,
+		"shell":                      true,
+		"system":                     true,
+		"tasks":                      true,
+		"logs":                       true,
+		"file_editor":                true,
+		"file_checkpoint":            true,
+		"file_backup":                true,
+		"go_shellmcp":                true,
+		"real_mcp":                   true,
+		"mcp_transports":             []string{"stdio", "streamable-http"},
+		"build_version":              parseBuildVersion(BuildVersion),
+		"git_commit":                 GitCommit,
+		"mcp_agents":                 s.mcpAgentsForCapabilities(),
 	})
 }
 
@@ -1503,7 +1527,9 @@ func shellRequestFromQueueJob(q hub.QueueJob, spillDir string) shell.Request {
 		runAsUser, _ = q.Arguments["user"].(string)
 	}
 	req := shell.Request{ReceiptRedaction: q.ReceiptRedaction, Cmd: q.Cmd, TraceID: normalizeTraceID(q.TraceID), TraceParent: q.TraceParent, Cwd: q.Cwd, Timeout: q.Timeout, Env: q.Env, SpillDir: spillDir, RunAsUser: runAsUser}
-	req.WithholdOutput = q.WithholdOutput
+	// Legacy executors still see withhold_output and cannot spill plaintext.
+	req.WithholdOutput = q.WithholdOutput && len(q.OutputKey) == 0
+	req.OutputKey = q.OutputKey
 	if source, ok := q.Arguments["stdin"].(string); ok {
 		req.Stdin = source
 	}
@@ -1644,7 +1670,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 	runCtx = withExecutionTask(runCtx, jobID, req.TraceID)
 	s.auditLog.Event(audit.ExecStart, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "background": true})
 	var res shell.Result
-	if req.WithholdOutput && s.usesSSH() {
+	if (req.WithholdOutput || len(req.OutputKey) != 0) && s.usesSSH() {
 		res = shell.Result{ReturnCode: -1, Error: "protected output unavailable"}
 	} else {
 		res = s.runShell(runCtx, req)
@@ -1668,6 +1694,15 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 			out.Result = filtered
 		}
 		out.RedactionVersion = receiptredaction.Version
+	}
+	if len(req.OutputKey) != 0 && out.Result != nil {
+		sealed, err := receiptredaction.SealOutput(req.OutputKey, jobID, out.Result)
+		out.Result = nil
+		if err != nil {
+			out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
+		} else {
+			out.SealedOutput = sealed
+		}
 	}
 	s.deliverCallbackResult(out)
 }
@@ -1705,6 +1740,10 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	if len(v) == 0 {
 		return
 	}
+	s.transfers.Lock()
+	limits := transferlimits.Resolve(transferlimits.Settings{ChunkBytes: s.transfers.chunkBytes, Concurrency: s.transfers.concurrency, ExpirySeconds: s.transfers.expirySeconds}, v)
+	s.transfers.chunkBytes, s.transfers.concurrency, s.transfers.expirySeconds = limits.ChunkBytes, limits.Concurrency, limits.ExpirySeconds
+	s.transfers.Unlock()
 	// Publish one coherent update. Reuse the executor's short state lock,
 	// releasing it before cleanup, self-repair or any network operation.
 	s.callbackMu.Lock()

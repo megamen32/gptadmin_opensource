@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
 
@@ -59,7 +60,11 @@ type Client struct {
 	oauthResolver         OAuthResolver
 	protectedHeaders      func(supervisor.Agent) (map[string]string, error)
 	protectedEnvironment  func(supervisor.Agent) (map[string]string, error)
+	responseLimit         int64
 }
+
+// SetResponseLimit configures streamable HTTP child response bytes before sessions start.
+func (c *Client) SetResponseLimit(limit int64) { c.mu.Lock(); c.responseLimit = limit; c.mu.Unlock() }
 
 // OAuthResolver supplies a short-lived access token for one configured child.
 // It is called immediately before each remote request, so refresh and
@@ -92,6 +97,8 @@ type stdioClient struct {
 	stdin                io.WriteCloser
 	enc                  *json.Encoder
 	dec                  *json.Decoder
+	responseReader       *io.LimitedReader
+	responseLimit        int64
 	stderr               boundedBuffer
 	nextID               int64
 	startedAt            time.Time
@@ -404,7 +411,7 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		c.closeIfCurrent(agent.Ref, session)
 		return nil, stdioTransportError(err, contextErr)
 	}
-	res, err := readMatchingStdioResponse(session.dec, id)
+	res, err := readMatchingStdioResponseWithLimit(session.dec, session.responseReader, id, session.responseLimit)
 	finish()
 	if err != nil {
 		contextErr := ctx.Err()
@@ -487,6 +494,7 @@ func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Age
 	startCtx, cancel := context.WithCancel(ctx)
 	starting := &startingSession{cancel: cancel, done: make(chan struct{}), generation: generation}
 	c.starting[agent.Ref] = starting
+	responseLimit := c.responseLimit
 	c.mu.Unlock()
 
 	protectedValues, err := c.resolveProtectedStdioEnvironment(agent)
@@ -500,7 +508,7 @@ func (c *Client) getStdioForGeneration(ctx context.Context, agent supervisor.Age
 		}
 	}
 	if err == nil {
-		session, err = startStdioResolvedEnvironment(startCtx, agent, c.frozenEnv, protectedValues)
+		session, err = startStdioResolvedEnvironmentWithLimit(startCtx, agent, c.frozenEnv, protectedValues, responseLimit)
 	}
 	valid := err == nil
 	c.mu.Lock()
@@ -575,6 +583,12 @@ func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEn
 }
 
 func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string) (session *stdioClient, err error) {
+	return startStdioResolvedEnvironmentWithLimit(ctx, agent, frozenEnv, protectedValues, output.DefaultChildResponseBytes)
+}
+func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string, limit int64) (session *stdioClient, err error) {
+	if limit <= 0 {
+		limit = output.DefaultChildResponseBytes
+	}
 	protectedValues, err = validatedProtectedStdioEnvironment(agent, protectedValues)
 	if err != nil {
 		return nil, err
@@ -618,7 +632,8 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 	if err != nil {
 		return nil, err
 	}
-	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(stdout), nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion, protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
+	reader := &io.LimitedReader{R: stdout, N: limit + 1}
+	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(reader), responseReader: reader, responseLimit: limit, nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion, protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
 	cmd.Stderr = &session.stderr
 	if err := nodebudget.Start(cmd); err != nil {
 		return nil, fmt.Errorf("mcp child %q start: %w", agent.Ref, err)
@@ -648,7 +663,7 @@ func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, 
 		<-session.done
 		return session, stdioTransportError(err, contextErr)
 	}
-	initRes, err := readMatchingStdioResponse(session.dec, 1)
+	initRes, err := readMatchingStdioResponseWithLimit(session.dec, session.responseReader, 1, session.responseLimit)
 	if err != nil {
 		contextErr := ctx.Err()
 		session.terminate()
@@ -721,13 +736,24 @@ func cloneMap(input map[string]any) map[string]any {
 // Notifications may precede a reply. Server requests cannot be answered by this
 // one-way child adapter, so fail explicitly rather than discarding them.
 func readMatchingStdioResponse(dec *json.Decoder, expectedID any) (rpcResponse, error) {
+	return readMatchingStdioResponseWithLimit(dec, nil, expectedID, output.DefaultChildResponseBytes)
+}
+func readMatchingStdioResponseWithLimit(dec *json.Decoder, reader *io.LimitedReader, expectedID any, limit int64) (rpcResponse, error) {
 	// A busy MCP child may send many legitimate protocol notifications before
 	// its reply. Keep a finite bound for a child that never responds, while
 	// allowing bursts substantially larger than the previous 64-frame limit.
 	const maxFrames = 4096
 	for i := 0; i < maxFrames; i++ {
 		var frame rpcResponse
-		if err := dec.Decode(&frame); err != nil {
+		if reader != nil {
+			reader.N = limit + 1
+		}
+		before := dec.InputOffset()
+		err := dec.Decode(&frame)
+		if dec.InputOffset()-before > limit || (reader != nil && reader.N == 0 && err != nil) {
+			return rpcResponse{}, errors.New("mcp child: response exceeds configured byte limit")
+		}
+		if err != nil {
 			return rpcResponse{}, err
 		}
 		if frame.JSONRPC != "2.0" {

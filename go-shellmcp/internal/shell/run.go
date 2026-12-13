@@ -19,15 +19,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 )
 
-const DefaultLimitBytes int64 = 8192
+const DefaultLimitBytes int64 = output.DefaultInlineTailBytes
 const DefaultSpillThresholdBytes int64 = 1024 * 1024
 const DefaultTimeout = 300 * time.Second
 
 type Request struct {
+	OutputKey        []byte                           `json:"-"`
 	WithholdOutput   bool                             `json:"-"`
 	MaskChunk        func(string, bool) (string, int) `json:"-"`
 	ReceiptRedaction *receiptredaction.Policy         `json:"-"`
@@ -58,6 +60,7 @@ type Result struct {
 	Cwd          string   `json:"cwd_effective,omitempty"`
 	RunAsUser    string   `json:"run_as_user,omitempty"`
 	Spilled      bool     `json:"_spilled,omitempty"`
+	Truncated    bool     `json:"truncated,omitempty"`
 	StdoutPath   string   `json:"stdout_path,omitempty"`
 	StderrPath   string   `json:"stderr_path,omitempty"`
 	StdoutBytes  int64    `json:"stdout_bytes,omitempty"`
@@ -170,13 +173,18 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 		send := emit
 		emit = func(e Event) { frames.Lock(); defer frames.Unlock(); send(e) }
 	}
-	stdout, err := newCapture(limitBytes, stdoutPath, emit, "stdout")
+	makeCapture := newCapture
+	if len(req.OutputKey) != 0 {
+		// Only the issuing Hub may turn a sealed receipt into readable output.
+		makeCapture = memoryCapture
+	}
+	stdout, err := makeCapture(limitBytes, stdoutPath, emit, "stdout")
 	if err != nil {
 		res := Result{ReturnCode: -1, Error: err.Error(), DurationMS: time.Since(started).Milliseconds()}
 		return res, err
 	}
 	defer stdout.Close()
-	stderr, err := newCapture(limitBytes, stderrPath, emit, "stderr")
+	stderr, err := makeCapture(limitBytes, stderrPath, emit, "stderr")
 	if err != nil {
 		res := Result{ReturnCode: -1, Error: err.Error(), DurationMS: time.Since(started).Milliseconds()}
 		return res, err
@@ -242,10 +250,21 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	stderrSpilled := stderr.Spilled()
 	_ = stdout.Close()
 	_ = stderr.Close()
-	if !stdoutSpilled {
+	if len(req.OutputKey) != 0 {
+		// A tail alone can expose a fragment of a secret across the cutoff.
+		res.Truncated = stdoutSpilled || stderrSpilled
+		if stdoutSpilled {
+			res.Stdout, res.StdoutBase64 = "<output withheld>", ""
+		}
+		if stderrSpilled {
+			res.Stderr = "<output withheld>"
+		}
+		stdoutSpilled, stderrSpilled = false, false
+	}
+	if !stdoutSpilled && stdout.Path() != "" {
 		_ = os.Remove(stdout.Path())
 	}
-	if !stderrSpilled {
+	if !stderrSpilled && stderr.Path() != "" {
 		_ = os.Remove(stderr.Path())
 	}
 	files := make([]string, 0, 2)
@@ -305,6 +324,13 @@ type capture struct {
 	mu      sync.Mutex
 }
 
+func memoryCapture(limit int64, path string, _ func(Event), name string) (*capture, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	return &capture{limit: limit, name: name}, nil
+}
+
 func newCapture(limit int64, path string, emit func(Event), name string) (*capture, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -340,7 +366,10 @@ func (c *capture) flush() error {
 
 func (c *capture) publish(p []byte) error {
 	n := len(p)
-	_, err := c.file.Write(p)
+	var err error
+	if c.file != nil {
+		_, err = c.file.Write(p)
+	}
 	c.total += int64(n)
 	if c.limit > 0 {
 		if int64(len(p)) >= c.limit {

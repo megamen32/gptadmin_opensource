@@ -14,6 +14,10 @@ func codeModeInputSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"draft":        map[string]any{"type": "object", "description": "Opt in to a private scoped draft; supply literal strings separately.", "properties": map[string]any{"literals": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "status": map[string]any{"type": "boolean"}}, "required": []string{"literals"}, "additionalProperties": false},
+			"reuse":        map[string]any{"type": "object", "description": "Bind selected strings from an exact retained draft; never replays it.", "properties": map[string]any{"revision": map[string]any{"type": "string"}, "literals": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1}}, "required": []string{"revision", "literals"}, "additionalProperties": false},
+			"draft_read":   map[string]any{"type": "object", "description": "Read a bounded excerpt from a private draft.", "properties": map[string]any{"revision": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 4096}}, "required": []string{"revision"}, "additionalProperties": false},
+			"draft_delete": map[string]any{"type": "object", "properties": map[string]any{"revision": map[string]any{"type": "string"}}, "required": []string{"revision"}, "additionalProperties": false},
 			"code": map[string]any{
 				"type":        "string",
 				"minLength":   1,
@@ -33,7 +37,7 @@ func codeModeInputSchema() map[string]any {
 			},
 			"query":                   map[string]any{"type": "string", "description": "Rank chunks of an oversized result using these search terms (defaults to context)."},
 			"context":                 map[string]any{"type": "string", "description": "Instruction context returned by search when required."},
-			"verbose":                 map[string]any{"type": "boolean", "default": false, "description": "Include execution timings, limits and empty logs. Default result is compact."},
+			"verbose":                 map[string]any{"type": "boolean", "default": false, "description": "Include execution timings, limits, tool-call trace and empty logs. Default result is compact."},
 			"include_partial_results": map[string]any{"type": "boolean", "default": false, "description": "On failure, include bounded redacted receipts for calls already completed; the failure still stops the run."},
 			"timeout_ms": map[string]any{
 				"type": "integer", "minimum": 100,
@@ -120,6 +124,54 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 			return codeModeFailed("forbidden", err.Error(), 0), http.StatusForbidden
 		}
 	}
+	if args["draft"] != nil || args["reuse"] != nil || args["draft_read"] != nil || args["draft_delete"] != nil {
+		if issue := validateMCPToolArguments(codeModeInputSchema(), args); issue != nil {
+			return codeModeFailed("invalid_arguments", "invalid draft arguments", 0), http.StatusBadRequest
+		}
+	}
+	if raw, exists := args["draft_delete"]; exists {
+		query, ok := raw.(map[string]any)
+		if readonly || r == nil || len(args) != 1 || !ok || len(query) != 1 {
+			return codeModeFailed("forbidden", "draft deletion unavailable", 0), http.StatusForbidden
+		}
+		if err := s.deleteCodeDraft(r, firstString(query, "revision")); err != nil {
+			return codeModeFailed("draft_unavailable", "draft unavailable", 0), http.StatusNotFound
+		}
+		return map[string]any{"status": "completed", "calls": 0, "result": map[string]any{"deleted": true}}, http.StatusOK
+	}
+	if raw, exists := args["draft_read"]; exists {
+		if readonly || r == nil || len(args) != 1 {
+			return codeModeFailed("forbidden", "draft read unavailable", 0), http.StatusForbidden
+		}
+		query, ok := raw.(map[string]any)
+		if !ok {
+			return codeModeFailed("invalid_arguments", "draft_read must be an object", 0), http.StatusBadRequest
+		}
+		s.mu.Lock()
+		budget := s.hubSettingIntLocked("exec_output_default_bytes")
+		s.mu.Unlock()
+		maxExcerpt := (budget - 128) / 6
+		if maxExcerpt < 1 {
+			return codeModeFailed("output_too_large", "output budget is too small for a draft excerpt", 0), http.StatusTooManyRequests
+		}
+		draft, err := s.loadCodeDraft(r, firstString(query, "revision"))
+		if err != nil {
+			return codeModeFailed("draft_unavailable", "draft unavailable", 0), http.StatusNotFound
+		}
+		limit := intFromAny(query["limit"])
+		if limit == 0 {
+			limit = min(1024, maxExcerpt)
+		}
+		if limit > maxExcerpt {
+			return codeModeFailed("invalid_arguments", "excerpt exceeds configured output budget", 0), http.StatusBadRequest
+		}
+		offset := intFromAny(query["offset"])
+		excerpt, err := draftExcerpt(draft.Code, offset, limit)
+		if err != nil {
+			return codeModeFailed("invalid_arguments", err.Error(), 0), http.StatusBadRequest
+		}
+		return map[string]any{"status": "completed", "calls": 0, "result": map[string]any{"excerpt": excerpt, "offset": offset, "total_bytes": len(draft.Code)}}, http.StatusOK
+	}
 	code, codeErr := codeModeSource(args)
 	if codeErr != "" {
 		return codeModeFailed("invalid_arguments", codeErr, 0), http.StatusBadRequest
@@ -132,7 +184,10 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	if _, present := args["include_partial_results"]; present && !hasPartial {
 		return codeModeFailed("invalid_arguments", "include_partial_results must be a boolean", 0), http.StatusBadRequest
 	}
-	limits, err := resolveCodeModeLimits(args)
+	s.mu.Lock()
+	defaultOutput, maximumOutput := s.hubSettingIntLocked("exec_output_default_bytes"), s.hubSettingIntLocked("exec_output_max_bytes")
+	s.mu.Unlock()
+	limits, err := resolveCodeModeLimitsWithOutput(args, defaultOutput, maximumOutput)
 	if err != nil {
 		return codeModeFailed("invalid_arguments", err.Error(), 0), http.StatusBadRequest
 	}
@@ -141,12 +196,73 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 		// script with a synthesized privileged context.
 		return codeModeFailed("unauthenticated", "code_mode requires an authenticated caller", 0), http.StatusUnauthorized
 	}
+	if readonly && (args["draft"] != nil || args["reuse"] != nil || args["draft_read"] != nil) {
+		return codeModeFailed("forbidden", "read-only execution cannot access drafts", 0), http.StatusForbidden
+	}
+	revision := ""
+	retentionStatus := false
+	if raw, exists := args["draft"]; exists {
+		if args["reuse"] != nil || args["draft_read"] != nil {
+			return codeModeFailed("invalid_arguments", "draft cannot be combined with reuse or draft_read", 0), http.StatusBadRequest
+		}
+		draft, ok := raw.(map[string]any)
+		if !ok || len(draft) < 1 || len(draft) > 2 {
+			return codeModeFailed("invalid_arguments", "draft requires literals", 0), http.StatusBadRequest
+		}
+		if rawStatus, exists := draft["status"]; exists {
+			var valid bool
+			retentionStatus, valid = rawStatus.(bool)
+			if !valid {
+				return codeModeFailed("invalid_arguments", "draft status must be boolean", 0), http.StatusBadRequest
+			}
+		}
+		literals, err := draftBindings(draft["literals"])
+		if err != nil {
+			return codeModeFailed("invalid_arguments", err.Error(), 0), http.StatusBadRequest
+		}
+		expanded := draftExpanded(code, literals)
+		if len(expanded) <= codeModeMaxCodeBytes {
+			revision = s.saveCodeDraft(r, codeModeDraft{Code: code, Literals: literals})
+		}
+		code = expanded
+	}
+	if raw, exists := args["reuse"]; exists {
+		reuse, ok := raw.(map[string]any)
+		if !ok || len(reuse) != 2 {
+			return codeModeFailed("invalid_arguments", "reuse requires revision and literals", 0), http.StatusBadRequest
+		}
+		draft, err := s.loadCodeDraft(r, firstString(reuse, "revision"))
+		if err != nil {
+			return codeModeFailed("draft_unavailable", err.Error(), 0), http.StatusNotFound
+		}
+		names, ok := reuse["literals"].([]any)
+		if !ok || len(names) == 0 {
+			return codeModeFailed("invalid_arguments", "reuse literals must be a nonempty array", 0), http.StatusBadRequest
+		}
+		selected := make(map[string]string, len(names))
+		for _, rawName := range names {
+			name, ok := rawName.(string)
+			value, found := draft.Literals[name]
+			_, duplicate := selected[name]
+			if !ok || !found || duplicate || !draftIdentifier.MatchString(name) {
+				return codeModeFailed("invalid_arguments", "literal unavailable or duplicated", 0), http.StatusBadRequest
+			}
+			selected[name] = value
+		}
+		code = draftExpanded(code, selected)
+	}
 	if readonly {
 		r = requestWithReadOnlyExec(r)
 	}
 	run, runErr := s.runCodeMode(r.Context(), r, code, limits)
 	if runErr != nil {
 		failure := codeModeFailedWith(runErr.code, runErr.Error(), runErr.call, runErr.receipt)
+		if retentionStatus {
+			failure["retention"] = map[bool]string{true: "retained", false: "unavailable"}[revision != ""]
+		}
+		if revision != "" {
+			failure["revision"] = revision
+		}
 		if includePartial && len(runErr.completed) > 0 {
 			failure["error"].(map[string]any)["completed"] = runErr.completed
 		}
@@ -165,6 +281,9 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 	// A successful Code Mode run should read like a tool result, not an
 	// execution diagnostic dump. Keep full diagnostics via verbose:true.
 	out := map[string]any{"status": "completed", "result": run.result, "calls": run.calls}
+	if retentionStatus {
+		out["retention"] = map[bool]string{true: "retained", false: "unavailable"}[revision != ""]
+	}
 	if len(run.toolCalls) > 0 {
 		out["tool_calls"] = run.toolCalls
 	}

@@ -69,12 +69,15 @@ type codeModeLimits struct {
 }
 
 func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
+	return resolveCodeModeLimitsWithOutput(args, codeModeDefaultOutBytes, codeModeMaxOutBytes)
+}
+func resolveCodeModeLimitsWithOutput(args map[string]any, defaultOutput, maximumOutput int) (codeModeLimits, error) {
 	limits := codeModeLimits{
 		query:    firstString(args, "context"),
 		timeout:  codeModeDefaultTimeout,
 		maxCalls: codeModeDefaultMaxCalls,
 		heap:     codeModeDefaultHeapBytes,
-		maxOut:   codeModeDefaultOutBytes,
+		maxOut:   defaultOutput,
 	}
 	if q, present := args["query"]; present {
 		query, ok := q.(string)
@@ -102,12 +105,15 @@ func resolveCodeModeLimits(args map[string]any) (codeModeLimits, error) {
 		limits.maxCalls = n
 	}
 	if raw, ok := args["max_output_bytes"]; ok && raw != nil {
+		if _, valid := publicBindingExpectedRevision(raw); !valid {
+			return limits, errors.New("max_output_bytes must be an integer")
+		}
 		n := intFromAny(raw)
 		if n < 256 {
 			return limits, errors.New("max_output_bytes must be at least 256")
 		}
-		if n > codeModeMaxOutBytes {
-			return limits, fmt.Errorf("max_output_bytes must be at most %d", codeModeMaxOutBytes)
+		if n > maximumOutput {
+			return limits, fmt.Errorf("max_output_bytes must be at most %d", maximumOutput)
 		}
 		limits.maxOut = n
 	}
@@ -342,7 +348,7 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 			"source":      firstString(descriptor, "source"),
 			"bytes":       descriptor["bytes"],
 			"truncated":   true,
-			"next_action": "Use mcp.content.readAll for the full result or raise max_output_bytes up to 1048576.",
+			"next_action": "Use mcp.content.readAll for the saved result or check settings_get for the configured output ceiling.",
 		}
 		descriptorJSON, err = json.Marshal(descriptor)
 		if err != nil {
@@ -418,7 +424,7 @@ func (s *Server) saveCodeModeResult(r *http.Request, bridge *codeModeBridge, dec
 		"search":      map[string]any{"call": "mcp.content.search", "args": map[string]any{"source": source.ID, "query": "<term>"}},
 		"index":       map[string]any{"call": "mcp.content.indexSource", "args": map[string]any{"source": source.ID}},
 		"expand":      map[string]any{"call": "mcp.content.readAll", "args": map[string]any{"source": source.ID, "max_bytes": source.Bytes}},
-		"next_action": "Use mcp.content.readAll for the full result, mcp.files.download for a file, or raise max_output_bytes up to 1048576.",
+		"next_action": "Use mcp.content.readAll for the saved result, mcp.files.download for a file, or check settings_get for the output ceiling.",
 		"note":        "The result did not fit the output budget and was stored in full. It was not re-run. Unindexed exec results may be reclaimed oldest-first under storage pressure; indexSource retains this result until its expiry. Read it with mcp.content.read, find something in it with mcp.content.search (the first search builds the index), or build the index now with mcp.content.indexSource.",
 	}
 	s.mu.Lock()
@@ -440,7 +446,7 @@ func codeModeInlinePreview(encoded []byte, maxOut int) map[string]any {
 		"preview":     utf8Prefix(encoded, previewBytes),
 		"truncated":   true,
 		"bytes":       len(encoded),
-		"next_action": "Run exec again with max_output_bytes up to 1048576, or use mcp.files.download for a file.",
+		"next_action": "Check settings_get for the output ceiling, or use mcp.files.download for a file.",
 	}
 }
 

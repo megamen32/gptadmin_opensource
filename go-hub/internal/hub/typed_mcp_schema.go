@@ -25,12 +25,13 @@ var mcpSchemaCache = struct {
 }{items: make(map[string]*jsonschema.Schema)}
 
 type mcpArgumentError struct {
-	Code     string
-	Path     string
-	Keyword  string
-	Expected any
-	Actual   string
-	Message  string
+	signature string
+	Code      string
+	Path      string
+	Keyword   string
+	Expected  any
+	Actual    string
+	Message   string
 }
 
 func (e *mcpArgumentError) Error() string {
@@ -53,6 +54,9 @@ func (e *mcpArgumentError) metadata() map[string]any {
 	}
 	if e.Expected != nil {
 		out["expected"] = e.Expected
+	}
+	if e.signature != "" {
+		out["typescript"] = e.signature
 	}
 	if e.Actual != "" {
 		out["actual"] = e.Actual

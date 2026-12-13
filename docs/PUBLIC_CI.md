@@ -11,7 +11,13 @@ automatically after successful public product CI on `main`.
 
 Private-only mirror-policy and website-source contract tests stay in the
 authoritative source because their protected inputs are intentionally excluded
-from the public tree. Public CI keeps Go, Python/CLI, admin UI, real candidate,
+from the public tree. The guarded publisher runs the existing website branding
+and image-safety tests against an isolated snapshot of the exact committed
+source before export; missing inputs, test failures or stale source refuse
+publication. The reviewed receipt binds those results to the source commit and
+tree, and push rejects missing or mismatched evidence. The public gate checks
+that the website and its private tests are absent while the public installer
+role contract remains. Public CI keeps Go, Python/CLI, admin UI, real candidate,
 installer/failover and platform checks. It must report failures honestly.
 
 In the private checkout, install the local pre-push hook once:

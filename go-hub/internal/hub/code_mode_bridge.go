@@ -155,7 +155,7 @@ globalThis.mcp = Object.freeze({
   }),
   discover: (...a) => __discoverMCP(...a),
   schema: (...a) => __schemaMCP(...a),
-  inspect: (target,tool) => __inspectMCP(target,tool),
+  inspect: (target,tool,options) => __inspectMCP(target,tool,options),
   search, call, shell, sh, raw,
   tasks: Object.freeze({
     start: (target,tool,args={},opts={}) => call(target,tool,args,{...opts,task:true}),
@@ -624,7 +624,10 @@ func (b *codeModeBridge) search(this *qjs.This) (*qjs.Value, error) {
 	if raw := this.Args(); len(raw) > 0 && raw[0] != nil && raw[0].IsString() {
 		args["query"] = raw[0].String()
 	}
-	request := b.request.WithContext(b.ctx)
+	request, err := b.currentRequest()
+	if err != nil {
+		return nil, err
+	}
 	if err := b.server.normalizePublicTargetArgs(args); err != nil {
 		return nil, b.fail("invalid_target", err.Error(), nil)
 	}
@@ -656,7 +659,10 @@ func (b *codeModeBridge) facade(this *qjs.This) (*qjs.Value, error) {
 	if name != "job" && name != "expand" {
 		return nil, b.fail("invalid_arguments", "only job and expand facade helpers are available", nil)
 	}
-	request := b.request.WithContext(b.ctx)
+	request, err := b.currentRequest()
+	if err != nil {
+		return nil, err
+	}
 	if b.readOnly && name == "job" && (!profileAllowsTarget(request, "hub") || !profileAllowsTool(request, "job")) {
 		return nil, b.fail("forbidden", "access profile denies this facade", nil)
 	}
@@ -822,7 +828,10 @@ func (b *codeModeBridge) discover(this *qjs.This) (*qjs.Value, error) {
 	if query != "" {
 		args["query"] = query
 	}
-	request := b.request.WithContext(b.ctx)
+	request, err := b.currentRequest()
+	if err != nil {
+		return nil, err
+	}
 	if b.readOnly && !profileAllowsTarget(request, "hub") {
 		return nil, b.fail("forbidden", "access profile denies this target", nil)
 	}
@@ -877,6 +886,7 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		return nil, b.fail("invalid_target", aliasErr.Error(), nil)
 	}
 	tool := codeModeStringArg(this, 1)
+	wantTypeScript := firstString(codeModeObjectArg(this, 2), "format") == "typescript"
 	if inspect && tool == "" {
 		return nil, b.fail("invalid_arguments", "mcp.inspect requires an exact target and tool", nil)
 	}
@@ -886,16 +896,9 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 	// Use the ordinary facade result so the call reference and the optional
 	// schema contract metadata are exactly what a direct execute would receive.
 	// The run context is applied so an aborted caller stops the schema path.
-	schemaRequest := b.request.WithContext(b.ctx)
-	if inspect {
-		// A script may outlive an administrator's profile change. Refresh its
-		// own binding before either returning a cached schema or reading a new one.
-		if claims, ok := schemaRequest.Context().Value(authClaimsContextKey{}).(map[string]any); ok {
-			schemaRequest = b.server.applyAccessProfileContext(schemaRequest, cloneMap(claims))
-			if err := requestAccessStateFailure(schemaRequest); err != nil {
-				return nil, b.fail("access_state_unavailable", err.Error(), nil)
-			}
-		}
+	schemaRequest, err := b.currentRequest()
+	if err != nil {
+		return nil, err
 	}
 	if b.readOnly && !profileAllowsTarget(schemaRequest, target) {
 		return nil, b.fail("forbidden", "access profile denies this target", nil)
@@ -905,10 +908,12 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		return nil, b.fail("forbidden", err.Error(), nil)
 	}
 	key := target + "\x00" + tool
-	if inspect {
+	if tool != "" {
 		if err := authorizeToolCall(schemaRequest, target, tool); err != nil {
 			return nil, b.fail("forbidden", err.Error(), nil)
 		}
+	}
+	if inspect {
 		if _, status, detail := b.server.selectMCPRelayTarget(target); status != http.StatusOK {
 			return nil, b.fail("invalid_target", detail, nil)
 		}
@@ -925,7 +930,7 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		cached := b.inspectedSchemas[key]
 		b.mu.Unlock()
 		if cached != nil {
-			return b.jsonValue(this, cached), nil
+			return b.jsonValue(this, schemaPresentation(target, cached, wantTypeScript)), nil
 		}
 	}
 	result := mapValue(b.server.appsSDKCallForRequest(schemaRequest, "schema", schemaArgs))
@@ -974,6 +979,9 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		}
 		payload["tool"] = tool
 		payload["inputSchema"] = definition["inputSchema"]
+		if output, exists := definition["outputSchema"]; exists {
+			payload["outputSchema"] = output
+		}
 		payload["description"] = definition["description"]
 		if schema, exists := definition["inputSchema"]; exists {
 			b.cachePreparedSchema(target, tool, schema)
@@ -993,7 +1001,7 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 			b.inspectedSchemas[key] = payload
 			b.mu.Unlock()
 		}
-		return b.jsonValue(this, payload), nil
+		return b.jsonValue(this, schemaPresentation(target, payload, wantTypeScript)), nil
 	}
 	// An unknown tool is an explicit miss, not a silent empty result.
 	return nil, b.fail("unknown_tool", fmt.Sprintf("target %q has no tool %q. Use schema({target:%q}) to list accessible names", target, tool, target), nil)
@@ -1168,6 +1176,10 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	if err != nil {
 		return nil, err
 	}
+	request, requestErr := b.currentRequest()
+	if requestErr != nil {
+		return nil, requestErr
+	}
 	ref := firstString(args, "ref")
 	indexResult := truthy(args["__indexResult"])
 	asTask := truthy(args["__task"])
@@ -1183,7 +1195,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	// A reference alone is enough: it carries the resolved target and tool.
 	resolvedArgs := map[string]any{}
 	if ref != "" {
-		resolved, err := b.server.resolveExecutionReference(b.request, map[string]any{"ref": ref})
+		resolved, err := b.server.resolveExecutionReference(request, map[string]any{"ref": ref})
 		if err != nil {
 			return nil, b.fail("reference_unavailable", err.Error(), nil)
 		}
@@ -1200,7 +1212,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		return nil, b.fail("invalid_arguments", "mcp.call requires ref, or target and tool", nil)
 	}
 	// Re-check recursion after resolution: the canonical tool is what runs.
-	if target == "hub" && tool == codeModeTool {
+	if target == "hub" && (tool == codeModeTool || tool == "ro") {
 		return nil, b.fail("recursive_call_denied", "a code_mode script cannot call code_mode", nil)
 	}
 	if target == "hub" && tool == "code_exec" {
@@ -1218,6 +1230,9 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 			target, tool, resolvedArgs = childTarget, childTool, childArgs
 		}
 	}
+	if err := authorizeToolAction(request, target, tool, resolvedArgs); err != nil {
+		return nil, b.fail("forbidden", err.Error(), nil)
+	}
 	inputSchema, prepared := b.preparedSchema(target, tool)
 	if !prepared {
 		inputSchema, prepared = b.server.builtInInputSchemaForTarget(target, tool)
@@ -1227,7 +1242,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 			if issue.Code == "invalid_arguments" {
 				// No dispatch, approval, job or side effect occurred. Allow the
 				// model to repair the arguments within this same Code Mode run.
-				b.recordValidation(target, tool, issue)
+				b.recordValidation(target, tool, issue, inputSchema)
 				return nil, &recoverableMCPValidationError{issue: issue}
 			}
 			return nil, b.fail(issue.Code, issue.Error(), map[string]any{"target": target, "tool": tool, "validation": issue.metadata(), "dispatched": false})
@@ -1258,9 +1273,9 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	// Every dispatch can return a durable running handle. Reserve time for
 	// QuickJS to collect it before the actual caller/run deadline closes it.
 	callWait = min(callWait, max(time.Millisecond, time.Until(b.deadline)-250*time.Millisecond))
-	callCtx, cancel := context.WithTimeout(b.ctx, callWait)
+	callCtx, cancel := context.WithTimeout(request.Context(), callWait)
 	defer cancel()
-	callRequest := b.request.WithContext(callCtx)
+	callRequest := request.WithContext(callCtx)
 	response, status := b.dispatchMode(callRequest, target, tool, resolvedArgs, contract, callWait, firstString(args, "idempotency_key"), asTask)
 	if asTask && status >= 200 && status < 300 {
 		if result, ok, taskErr := b.createdTask(callRequest, response, target, tool); ok || taskErr != nil {
@@ -1358,7 +1373,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 			// complete output of this exact operation, so the confirmed source
 			// is used instead of making the caller hunt for a path.
 			jobID := firstString(receipt, "job_id", "task_id")
-			output, confirmed := b.server.codeModeConfirmedFullOutput(b.request, jobID, target)
+			output, confirmed := b.server.codeModeConfirmedFullOutput(request, jobID, target)
 			if confirmed {
 				text, format, partial, complete = output.Text, "stdout", false, true
 			} else {

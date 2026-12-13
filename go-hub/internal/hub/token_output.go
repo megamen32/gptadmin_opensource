@@ -91,6 +91,19 @@ type tokenOperation struct {
 	Data                                    []byte
 }
 
+func jobToolDefinition(security []map[string]any, meta map[string]any) map[string]any {
+	return map[string]any{
+		"name":            "job",
+		"title":           "Job",
+		"description":     "Read a long call's state/result without replay. Scoped IDs identify storage owners; legacy jobs need the receipt's owner hint.",
+		"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "owner_target": map[string]any{"type": "string"}, "owner_endpoint": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "ack": map[string]any{"type": "boolean"}, "detail": toolOutputDetailSchema()}, "required": []string{"id"}, "additionalProperties": false},
+		"outputSchema":    map[string]any{"type": "object", "additionalProperties": true},
+		"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
+		"securitySchemes": security,
+		"_meta":           meta,
+	}
+}
+
 func expandToolDefinition(security []map[string]any, meta map[string]any) map[string]any {
 	return map[string]any{
 		"name": "expand", "title": "Раскрыть операцию",

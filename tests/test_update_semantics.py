@@ -4,11 +4,70 @@ import json
 import hashlib
 import pytest
 import subprocess
+import os
+import sys
 
 import cli
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "cli.py"
+
+
+def test_newer_installed_version_skip_preserves_existing_config_bytes(tmp_path):
+    config = tmp_path / 'config'
+    config.mkdir()
+    original = b'# unchanged legacy file\nINSTALL_HUB=false\nINSTALL_SHELLMCP=true\nGPTADMIN_AUTO_UPDATE=false\n'
+    (config / 'gptadmin.env').write_bytes(original)
+    install = tmp_path / 'install'
+    install.mkdir()
+    (install / 'gptadmin_installed_build.json').write_text('{"build_version": 9999}')
+    package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
+    package.write_bytes(b'candidate')
+    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+        'build_version': 1246, 'artifacts': [{'file': package.name, 'size': 9, 'sha256': hashlib.sha256(b'candidate').hexdigest()}]}))
+    env = dict(os.environ, GPTADMIN_INSTALL_MODE='user', GPTADMIN_USER_HOME=str(tmp_path / 'home'),
+               GPTADMIN_CONFIG_DIR=str(config), GPTADMIN_HOME=str(install),
+               GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'), PYTHONDONTWRITEBYTECODE='1')
+    for key in ('GPTADMIN_AUTH_MODE', 'GPTADMIN_UPDATE_SKIP_MANIFEST', 'GPTADMIN_RELEASE_MATRIX_URL'):
+        env.pop(key, None)
+    result = subprocess.run([sys.executable, str(CLI), '--user', 'update', '--pkg-shellmcp', str(package)],
+                            env=env, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0 and 'already up to date' in result.stdout, result.stderr
+    assert (config / 'gptadmin.env').read_bytes() == original
+
+
+@pytest.mark.parametrize(('flags', 'artifact'), [
+    ((True, True), 'gptadmin-ubuntu-x64-full.tar.gz'),
+    ((True, False), 'gptadmin-ubuntu-x64-full.tar.gz'),
+    ((False, True), 'gptadmin-ubuntu-x64-client.tar.gz'),
+])
+def test_legacy_update_resolves_numeric_full_release_before_manifest(monkeypatch, tmp_path, flags, artifact):
+    base = 'https://github.com/megamen32/gptadmin_opensource/releases/'
+    monkeypatch.setattr(cli, 'need_root', lambda: None)
+    monkeypatch.setattr(cli, '_reject_legacy_update_for_unified_node', lambda: None)
+    monkeypatch.setattr(cli, '_update_runtime_paths', lambda: [])
+    monkeypatch.setattr(cli, 'env_read', lambda: {'INSTALL_HUB': str(flags[0]).lower(), 'INSTALL_SHELLMCP': str(flags[1]).lower()})
+    monkeypatch.setattr(cli, 'env_set_many', lambda *_: None)
+    monkeypatch.setattr(cli, 'env_remove_keys', lambda *_: None)
+    monkeypatch.setattr(cli, 'ensure_shellmcp_default_user', lambda *_: None)
+    monkeypatch.setattr(cli, 'ensure_shellmcp_identity_env', lambda *_: None)
+    monkeypatch.setattr(cli, '_remove_known_legacy_standalone_token', lambda *_: None)
+    monkeypatch.setattr(cli, '_known_standalone_admin_credentials', lambda *_: [])
+    monkeypatch.setattr(cli, '_prepare_standalone_credentials', lambda *_: None)
+    monkeypatch.setattr(cli, '_published_full_release', lambda: (1246, {artifact}))
+    monkeypatch.delenv('GPTADMIN_UPDATE_SKIP_MANIFEST', raising=False)
+    seen = []
+    def metadata(url):
+        seen.append(url)
+        return {'sha256': 'a' * 64, 'size': 1, 'build_version': 1246}
+    monkeypatch.setattr(cli, '_remote_artifact_build_info', metadata)
+    monkeypatch.setattr(cli, '_installed_build_info', lambda *_: {'build_version': 1247})
+    args = SimpleNamespace(hub=False, shellmcp=False, no_hub=False, no_shellmcp=False,
+        pkg_all=base+'latest/download/gptadmin-ubuntu-x64-full.tar.gz',
+        pkg_hub=base+'latest/download/gptadmin-ubuntu-x64-full.tar.gz',
+        pkg_shellmcp=base+'latest/download/gptadmin-ubuntu-x64-client.tar.gz', force=False, auto=False)
+    cli.cmd_update(args)
+    assert seen == [base+'download/v1246/'+artifact]
 
 
 def test_local_hub_health_accepts_current_go_hub_version_contract(monkeypatch):

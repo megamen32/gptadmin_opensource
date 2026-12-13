@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const taskStateFilename = "tasks_state.json"
@@ -151,7 +152,7 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 			return err
 		}
 		j = &safe
-		relayResult, err := boundPersistedMapResult(j.Result)
+		relayResult, err := boundPersistedMapResultWithLimit(j.Result, s.hubSettingIntLocked("receipt_result_max_bytes"))
 		if err != nil {
 			return fmt.Errorf("bound relay result: %w", err)
 		}
@@ -298,8 +299,13 @@ func persistableShellResult(j *shellJob) any {
 // agent transcript cannot dominate SQLite write amplification. Marshal errors
 // still propagate so unserializable state keeps failing the transaction.
 const persistedResultLimit = 1 << 20
+const persistedStringLimit = 64 << 10
+const persistedSpillPreviewLimit = 8 << 10
 
 func boundPersistedResult(value any) (any, error) {
+	return boundPersistedResultWithLimit(value, persistedResultLimit)
+}
+func boundPersistedResultWithLimit(value any, limit int) (any, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -307,14 +313,17 @@ func boundPersistedResult(value any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) <= persistedResultLimit {
+	if len(data) <= limit {
 		return value, nil
 	}
 	return map[string]any{"persisted_result_truncated": true,
-		"reason": "result exceeds the 1 MiB durable copy limit"}, nil
+		"reason": fmt.Sprintf("result exceeds the %d-byte durable copy limit", limit)}, nil
 }
 
 func boundPersistedMapResult(value map[string]any) (map[string]any, error) {
+	return boundPersistedMapResultWithLimit(value, persistedResultLimit)
+}
+func boundPersistedMapResultWithLimit(value map[string]any, limit int) (map[string]any, error) {
 	if value == nil {
 		return nil, nil
 	}
@@ -322,51 +331,60 @@ func boundPersistedMapResult(value map[string]any) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(data) <= persistedResultLimit {
+	if len(data) <= limit {
 		return value, nil
 	}
 	return map[string]any{"persisted_result_truncated": true,
-		"reason": "result exceeds the 1 MiB durable copy limit"}, nil
+		"reason": fmt.Sprintf("result exceeds the %d-byte durable copy limit", limit)}, nil
 }
 
 func compactPersistedOutput(value any) any {
+	return compactPersistedOutputWithLimits(value, persistedStringLimit, persistedSpillPreviewLimit)
+}
+func compactPersistedOutputWithLimits(value any, stringLimit, spillLimit int) any {
 	switch v := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(v))
 		spilled := truthy(v["_spilled"])
 		for key, item := range v {
 			if spilled && (key == "stdout" || key == "stderr") {
-				if text, ok := item.(string); ok && len(text) > 8192 {
-					out[key] = text[len(text)-8192:]
+				if text, ok := item.(string); ok && len(text) > spillLimit {
+					out[key] = receiptTail(text, spillLimit)
 					continue
 				}
 			}
-			out[key] = compactPersistedOutput(item)
+			out[key] = compactPersistedOutputWithLimits(item, stringLimit, spillLimit)
 		}
 		return out
 	case []any:
 		out := make([]any, len(v))
 		for i, item := range v {
-			out[i] = compactPersistedOutput(item)
+			out[i] = compactPersistedOutputWithLimits(item, stringLimit, spillLimit)
 		}
 		return out
 	case []map[string]any:
 		out := make([]map[string]any, len(v))
 		for i, item := range v {
-			if compact, ok := compactPersistedOutput(item).(map[string]any); ok {
+			if compact, ok := compactPersistedOutputWithLimits(item, stringLimit, spillLimit).(map[string]any); ok {
 				out[i] = compact
 			}
 		}
 		return out
 	case string:
-		const maxPersistedString = 64 * 1024
-		if len(v) > maxPersistedString {
-			return "<persisted-output-truncated>\n" + v[len(v)-maxPersistedString:]
+		if len(v) > stringLimit {
+			return "<persisted-output-truncated>\n" + receiptTail(v, stringLimit)
 		}
 		return v
 	default:
 		return value
 	}
+}
+func receiptTail(text string, limit int) string {
+	start := len(text) - limit
+	for start < len(text) && !utf8.RuneStart(text[start]) {
+		start++
+	}
+	return text[start:]
 }
 
 func (s *Server) loadTaskState() error {

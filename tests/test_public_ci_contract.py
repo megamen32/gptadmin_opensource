@@ -224,6 +224,14 @@ def test_public_python_scope_flags_are_in_the_same_shell_command():
     assert '--ignore=tests/test_release_workflow_contract.py' in pytest_command
     assert '--deselect=tests/test_completion_matrix.py::test_completion_matrix_commands_execute' in pytest_command
 
+def test_private_website_inputs_are_absent_and_public_role_contract_remains():
+    assert not (ROOT / 'website').exists()
+    assert not (ROOT / 'tests/test_bezhands_site.py').exists()
+    assert not (ROOT / 'tests/test_website_image_safety.py').exists()
+    public_test = (ROOT / 'tests/test_bezhands_brand.py').read_text()
+    assert 'test_installer_role_copy_names_two_components' in public_test
+    assert 'GPTADMIN_INSTALL_ROLE' in public_test
+
 
 def test_node_release_publishes_only_the_exact_commit_after_all_public_gates():
     workflow = (ROOT / '.github/workflows/publish-node-release.yml').read_text()

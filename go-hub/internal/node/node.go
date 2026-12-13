@@ -26,6 +26,9 @@ func RunActivated(ctx context.Context, listener net.Listener, cfg hub.Config, ex
 
 func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Config, executorConfig shell.Config) error {
 	defer listener.Close()
+	if err := executorConfig.Validate(); err != nil {
+		return err
+	}
 	closeDiagnostics, err := startDiagnostics()
 	if err != nil {
 		return err

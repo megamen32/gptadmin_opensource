@@ -266,7 +266,7 @@ func (s *Server) sealOriginalReceiptSecrets(j *shellJob) (json.RawMessage, error
 	if len(j.receiptRedactionSealed) > 0 {
 		return j.receiptRedactionSealed, nil
 	}
-	if len(j.SecretValues) == 0 || s.receiptCopyGeneration() == "" {
+	if len(j.SecretValues) == 0 {
 		return nil, nil
 	}
 	data, err := json.Marshal(j.SecretValues)
@@ -281,7 +281,7 @@ func (s *Server) sealOriginalReceiptSecrets(j *shellJob) (json.RawMessage, error
 }
 func (s *Server) originalReceiptSecrets(j *shellJob) ([]string, error) {
 	if len(j.receiptRedactionSealed) == 0 {
-		if len(j.SecretValues) == 0 || s.receiptCopyGeneration() == "" {
+		if len(j.SecretValues) == 0 {
 			return nil, nil
 		}
 		return j.SecretValues, nil

@@ -45,7 +45,10 @@ func (s *Server) contentStoreForExec() (*ContentStore, error) {
 			return nil, err
 		}
 	}
-	store, err := OpenContentStore(path, defaultExecContentLimits)
+	s.mu.Lock()
+	limits := ContentLimits{MaxSourceBytes: int64(s.hubSettingIntLocked("content_source_max_bytes")), MaxTotalBytes: int64(s.hubSettingIntLocked("content_total_max_bytes")), MaxSources: s.hubSettingIntLocked("content_max_sources"), TTL: time.Duration(s.hubSettingIntLocked("content_ttl_seconds")) * time.Second}
+	s.mu.Unlock()
+	store, err := OpenContentStore(path, limits)
 	if err != nil {
 		return nil, err
 	}
@@ -64,6 +67,9 @@ func (s *Server) contentStoreForExec() (*ContentStore, error) {
 	}
 	store.ownerID = s.localReadbackOwnerID
 	s.contentStore = store
+	s.mu.Lock()
+	s.contentEffectiveLimits = &limits
+	s.mu.Unlock()
 	return store, nil
 }
 

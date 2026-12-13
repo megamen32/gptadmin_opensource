@@ -31,6 +31,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 |-----|---------|---------|
 | `EXEC_TIMEOUT` | 120 | Max command execution time (seconds) |
 | `LOG_LIMIT_B` | 65536 | Per-ShellMCP-agent inline stdout/stderr tail budget. Larger command output is spooled to disk; hub/client response budgets are configured separately. |
+| `MCP_CHILD_RESPONSE_LIMIT_B` | 67108864 | Maximum response bytes per child MCP frame or event (stdio, SSE, streamable HTTP). Oversized responses fail rather than returning partial JSON. Restart the executor to apply. |
 | `HEARTBEAT_TIMEOUT` | 60 | Seconds before an agent is marked offline |
 | `BACKGROUND_TASK_TTL` | 3600 | How long completed background jobs are kept (seconds) |
 | `GPTADMIN_STARTUP_INSTRUCTIONS_FILE` | `$GPTADMIN_CONFIG_DIR/startup_instructions.md` | Optional local Markdown startup instructions for MCP clients. |
@@ -39,6 +40,19 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `GPTADMIN_VIRTUAL_MCP_STATE_FILE` | `$GPTADMIN_CONFIG_DIR/virtual_mcps_state.json` | Persisted on/off state for `network-proxy` and `webhooks`; if the file is absent, both stay off. |
 | `GPTADMIN_WEBHOOK_CONFIG_FILE` | `$GPTADMIN_CONFIG_DIR/webhooks.json` | Operator-owned universal webhook route definitions. |
 | `GPTADMIN_WEBHOOK_STATE_FILE` | `$GPTADMIN_CONFIG_DIR/webhook_state.json` | Durable webhook jobs and replay keys; written with mode `0600`. |
+
+Output controls are independent: an explicit `LOG_LIMIT_B` is the executor's
+per-stream tail limit and is never raised by a Hub request. The Hub's
+`settings_get` and `settings_schema` expose `exec_output_default_bytes`,
+`exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
+`receipt_*` projection budgets. Use `settings_set` to change them; an exec
+request's `max_output_bytes` overrides its default but cannot exceed the Hub
+maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
+source ≤ content total. Content quotas take effect when the store is opened;
+`settings_get.effective_output_limits` reports the currently opened values,
+which may differ from pending settings until restart. The fixed safety
+ceilings in the schema protect the Hub's memory budget. Neither setting
+causes a completed command to rerun.
 
 ### MCP startup instructions
 

@@ -28,6 +28,42 @@ func TestFromEnvDefaultLogLimit(t *testing.T) {
 		t.Fatalf("LogLimit=%d want %d", cfg.LogLimit, output.DefaultInlineTailBytes)
 	}
 }
+func TestOutputLimitEnvironmentRejectsInvalidAndHonorsOverride(t *testing.T) {
+	for _, value := range []string{"-1", "0", "invalid"} {
+		t.Setenv("LOG_LIMIT_B", value)
+		if err := FromEnv().Validate(); err == nil {
+			t.Fatalf("accepted invalid LOG_LIMIT_B=%q", value)
+		}
+	}
+	t.Setenv("LOG_LIMIT_B", "100000")
+	cfg := FromEnv()
+	if cfg.LogLimit != 100000 || cfg.Validate() != nil {
+		t.Fatalf("override ignored: %v", cfg.LogLimit)
+	}
+	for _, value := range []string{"-1", "0", "invalid"} {
+		t.Setenv("MCP_CHILD_RESPONSE_LIMIT_B", value)
+		if err := FromEnv().Validate(); err == nil {
+			t.Fatalf("accepted invalid child limit %q", value)
+		}
+	}
+	t.Setenv("MCP_CHILD_RESPONSE_LIMIT_B", "100000")
+	cfg = FromEnv()
+	if cfg.ChildResponseLimit != 100000 || cfg.Validate() != nil {
+		t.Fatalf("child override ignored: %d", cfg.ChildResponseLimit)
+	}
+}
+func TestCapabilitiesExposeEffectiveOutputLimits(t *testing.T) {
+	s := New(Config{Token: "fixture", LogLimit: 100000, ChildResponseLimit: 90000})
+	defer s.Close()
+	req := httptest.NewRequest(http.MethodGet, "/capabilities", nil)
+	req.Header.Set("Authorization", "Bearer fixture")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	var got map[string]any
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got["shell_output_limit_bytes"] != float64(100000) || got["child_response_limit_bytes"] != float64(90000) {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+}
 
 func TestFileEndpointRejectsSymlinkEvenWhenLinkIsInsideSpillRoot(t *testing.T) {
 	root := t.TempDir()

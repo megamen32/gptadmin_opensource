@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 	"strings"
 )
 
@@ -15,7 +16,7 @@ const legacyTransferChunkLimit = 32 << 10
 // A v3 executor uses disk-backed transfers and has no Hub-side file-size cap.
 // The zero value means unlimited in the schema helper and fleet relay.
 const transferFileLimit int64 = 0
-const transferChunkLimit = 1 << 20
+const transferChunkLimit = transferlimits.DefaultChunkBytes
 
 func fileTransferToolDefinition() map[string]any {
 	return fileTransferToolDefinitionForLimits(legacyTransferFileLimit, legacyTransferChunkLimit, false)
@@ -44,8 +45,14 @@ func fileToolsForAgent(agent Agent) []map[string]any {
 			result = append(result, tool)
 		case 2:
 			result = append(result, fileTransferToolDefinitionV2())
-		default:
+		case 3:
 			result = append(result, fileTransferToolDefinitionV3())
+		default:
+			tool := fileTransferToolDefinitionV3()
+			description := tool["description"].(string)
+			description = strings.Replace(description, "four transfers per node, ", "configured transfer concurrency, ", 1)
+			tool["description"] = strings.Replace(description, "15-minute TTL", "configured expiry; the begin receipt gives the effective chunk size", 1)
+			result = append(result, tool)
 		}
 	}
 	return result

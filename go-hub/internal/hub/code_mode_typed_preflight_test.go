@@ -29,6 +29,26 @@ func TestCodeModeTypedToolsRejectWrongTypeBeforeMCPDispatch(t *testing.T) {
 	}
 }
 
+func TestCodeModeInvalidArgumentsIncludeAuthorizedSignature(t *testing.T) {
+	host := codeModeQuotedShellHost(t)
+	r := codeModeHostRequest(t, host)
+	result, status := codeModeRun(t, host.server, r, map[string]any{"code": `return await tools["shell:fixture"].shell_exec({cmd: 42});`})
+	validation := mapValue(mapValue(mapValue(result["error"])["receipt"])["validation"])
+	if status == http.StatusOK || !strings.Contains(firstString(validation, "typescript"), `"cmd"`) || host.agent.callCount() != 0 {
+		t.Fatalf("missing authorized signature or dispatched invalid call: %#v", result)
+	}
+}
+
+func TestCodeModeCaughtValidationHint(t *testing.T) {
+	for _, call := range []string{`tools.hub.resource_receipt({uri:42})`, `mcp.call('hub','resource_receipt',{uri:42})`} {
+		s, r := codeModeFixture(t)
+		got, status := codeModeRun(t, s, r, map[string]any{"code": `try {await ` + call + `} catch(e){return e.validation.typescript}`})
+		if status != 200 || !strings.Contains(firstString(got, "result"), `"uri": string`) || intFromAny(got["calls"]) > 1 {
+			t.Fatalf("%s: %#v", call, got)
+		}
+	}
+}
+
 func TestCodeModeTypedToolsRejectUnknownPropertyAndMissingField(t *testing.T) {
 	host := codeModeQuotedShellHost(t)
 	r := codeModeHostRequest(t, host)

@@ -229,7 +229,7 @@ def hub_contract(
             "PUBLIC_ORIGIN": f"http://127.0.0.1:{port}",
             "MCP_RESOURCE": f"http://127.0.0.1:{port}",
             "MCP_RELAY_DEFAULT_TIMEOUT": "1",
-            "MCP_RELAY_POLL_MAX_TIMEOUT": "1",
+            "MCP_RELAY_POLL_MAX_TIMEOUT": "5",
             "NO_PROXY": "localhost,127.0.0.1",
             "no_proxy": "localhost,127.0.0.1",
             "HTTP_PROXY": "",

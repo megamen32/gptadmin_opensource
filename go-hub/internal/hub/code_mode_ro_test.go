@@ -54,15 +54,16 @@ func startCodeModeShellHost(t *testing.T, handler func(tool string, args map[str
 		ActionSyncWait: 5 * time.Second,
 	})
 	t.Cleanup(func() { _ = s.Close() })
-	s.mu.Lock()
-	s.agents["shell:fixture"] = &Agent{
-		AgentID: "shell:fixture", Name: "fixture", Kind: "shell", Transport: "long_poll", Status: "online",
-		Meta: map[string]any{"approved": true, "build_version": 1074, "enabled": true},
+	token := strings.Repeat("f", 32)
+	if err := s.RegisterLocalExecutor("fixture", map[string]string{"server_id": "fixture", "public_key": "fixture-key", "fingerprint": "fixture-fingerprint"}, token); err != nil {
+		t.Fatal(err)
 	}
+	s.mu.Lock()
+	s.agents["shell:fixture"].Meta["build_version"] = 1074
 	s.mu.Unlock()
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	agent := &codeModeShellAgent{name: "fixture", token: "shell-secret", base: ts.URL, stop: make(chan struct{}), handler: handler}
+	agent := &codeModeShellAgent{name: "fixture", token: token, base: ts.URL, stop: make(chan struct{}), handler: handler}
 	go agent.run()
 	t.Cleanup(agent.close)
 	return &codeModeShellHost{server: s, http: ts, agent: agent}
@@ -111,7 +112,7 @@ func (a *codeModeShellAgent) run() {
 }
 
 func (a *codeModeShellAgent) pollOnce(client *http.Client) {
-	endpoint := a.base + "/queue/" + url.PathEscape(a.name) + "?timeout=1"
+	endpoint := a.base + "/queue/" + url.PathEscape(a.name) + "?timeout=1&protected_output=1&local_filter=1&server_id=fixture&public_key=fixture-key&fingerprint=fixture-fingerprint&build_version=1074"
 	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return
@@ -143,7 +144,9 @@ func (a *codeModeShellAgent) pollOnce(client *http.Client) {
 	args := mapValue(job["arguments"])
 	a.record(tool, args)
 	payload := map[string]any{"id": id}
-	if a.handler == nil {
+	if truthy(job["withhold_output"]) {
+		payload["error"] = "fixture cannot return protected remote output"
+	} else if a.handler == nil {
 		payload["error"] = "no handler"
 	} else {
 		result, err := a.handler(tool, args)

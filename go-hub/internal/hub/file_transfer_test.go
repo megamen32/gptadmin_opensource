@@ -1,9 +1,25 @@
 package hub
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
+
+func TestTransferSettingsRejectInvalidInputs(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), CtlToken: "fixture-control"})
+	defer s.Close()
+	for _, payload := range []string{`{"file_transfer_chunk_bytes":0}`, `{"file_transfer_chunk_bytes":1024.5}`, `{"file_transfer_chunk_bytes":1048577}`, `{"file_transfer_concurrency":0}`, `{"file_transfer_concurrency":"2"}`, `{"file_transfer_expiry_seconds":4}`, `{"file_transfer_expiry_seconds":86401}`} {
+		req := httptest.NewRequest(http.MethodPut, "/admin/api/settings", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer fixture-control")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("accepted %s: %d", payload, w.Code)
+		}
+	}
+}
 
 func TestFileTransferPreservesProfileRootsAndReadOnly(t *testing.T) {
 	roots := []string{"/srv/files"}
@@ -101,5 +117,20 @@ func TestFileTransferV3PublishesArchiveBoundary(t *testing.T) {
 	}
 	if _, limited := mapValue(currentSize)["maximum"]; limited {
 		t.Fatalf("v3 size schema retained an artificial maximum: %v", currentSize)
+	}
+}
+
+func TestFileTransferVersionedSettingsDescription(t *testing.T) {
+	for _, tc := range []struct {
+		version int
+		want    string
+	}{{3, "four transfers per node"}, {4, "configured transfer concurrency"}} {
+		for _, tool := range fileToolsForAgent(Agent{AgentID: "file:test", Meta: map[string]any{"file_transfer_version": tc.version}}) {
+			if tool["name"] == "file_transfer" && strings.Contains(tool["description"].(string), tc.want) {
+				goto found
+			}
+		}
+		t.Fatalf("version %d lacks %q", tc.version, tc.want)
+	found:
 	}
 }

@@ -227,7 +227,13 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		}
 		target := "shell:" + job.Server
 		local := s.localShellIdentityLocked(target) != nil && tokenMatches(r, s.localExecutorTokens[target])
-		payload["withhold_output"] = !local || r.URL.Query().Get("local_filter") != "1"
+		withhold := !local || r.URL.Query().Get("local_filter") != "1"
+		if withhold && r.URL.Query().Get("sealed_output") == "1" {
+			if key, err := s.receiptOutputKey(job.ID); err == nil {
+				payload["output_key"] = key.PublicKey().Bytes()
+			}
+		}
+		payload["withhold_output"] = withhold
 	}
 	if policy != nil {
 		payload["receipt_redaction"] = policy

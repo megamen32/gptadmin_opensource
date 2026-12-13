@@ -69,7 +69,8 @@ On completion, the `exec` structured response has `status: "completed"` and
 stops the script rather than silently returning a measurement.
 
 Use `mcp.inspect(target, tool)` for one exact tool's description and full
-`inputSchema`. It requires a tool name and never returns the target's catalog.
+`inputSchema`, plus `outputSchema` when declared. It requires a tool name and
+never returns the target's catalog.
 Repeated inspection of the same tool within one script reuses the schema;
 each call still checks permissions, and the cache ends with that script.
 Optional schema-contract metadata and the existing call reference are retained.
@@ -77,13 +78,31 @@ The upstream MCP may still require one `tools/list` request to obtain its schema
 this API does not claim a new upstream per-tool protocol.
 
 ```javascript
-const spec = await mcp.inspect("hub", "demo");
-const value = await call("hub", "demo", {});
-return {tool: spec.tool, status: value.status};
+const names = mcp.schema("hub").tools;
+if (!names.includes("resource_receipt")) return {available: false};
+const spec = mcp.inspect("hub", "resource_receipt", {format: "typescript"});
+const value = await tools.hub[spec.tool]({uri: "ui://widget/admin-v3.html"});
+return {signature: spec.typescript, digest: value.sha256};
 ```
 
-`mcp.schema(target, tool)` remains compatible, including its names-only mode
-when no tool is supplied.
+`mcp.schema(target)` returns names only. Both `mcp.schema(target, tool)` and
+`mcp.inspect(target, tool)` accept `{format: "typescript"}` as a third argument.
+The optional `typescript` field illustrates the call; missing output types and
+unsupported shapes are `unknown`. JSON Schema remains authoritative. QuickJS
+runs JavaScript, not TypeScript.
+
+`tools[target][tool](args)` validates at invocation, before dispatch. Direct
+`mcp.call` validates built-in and already inspected inputs without a mandatory
+remote lookup. Catch `invalid_arguments` and read `e.validation.path` and, when
+available, `e.validation.typescript` to correct a rejected call. There is no
+whole-script static analysis: even a literal call later in the script is not
+checked in advance. Earlier or concurrent calls may already have run. The Hub
+does not replay the script or roll back those effects.
+
+Use `mcp.job(id, owner)` and `mcp.expand(id, path)` to read existing results,
+and `mcp.tasks` for task operations. The public Hub tools, including `job`,
+`file_share`, `fleet_transfer` and `secret_request`, use the caller's ordinary
+permissions. Neither `exec` nor `ro` can start another Code Mode run.
 
 Root Hub tools, registered independent MCP roots and registered child MCP tools
 are searchable/callable through `mcp.call`; this does not make native ChatGPT

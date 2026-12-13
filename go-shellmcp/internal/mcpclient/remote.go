@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
 
@@ -40,6 +41,7 @@ type streamableSession struct {
 	initialized     atomic.Bool
 	frozenHeaders   bool
 	protectedValues []string
+	responseLimit   int64
 	oauthResolver   OAuthResolver
 	generation      uint64 // guarded by mu, including across reused session IDs
 	closed          bool   // prevents an admitted waiter from reopening an evicted session
@@ -101,6 +103,7 @@ type legacySSESession struct {
 	frozenHeaders   bool
 	protectedValues []string
 	oauthResolver   OAuthResolver
+	responseLimit   int64
 }
 
 type httpStatusError struct {
@@ -190,11 +193,11 @@ func (c *Client) getRemoteSession(agent supervisor.Agent) (remoteSession, []stri
 		} else {
 			switch agent.Transport {
 			case "streamable-http":
-				streamable := &streamableSession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues}
+				streamable := &streamableSession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues, responseLimit: c.responseLimit}
 				streamable.protocolVersion.Store(remoteProtocolVersion(agent))
 				session = streamable
 			case "sse":
-				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues}
+				session = &legacySSESession{httpClient: client, agent: agent, frozenHeaders: frozen, oauthResolver: resolver, protectedValues: protectedValues, responseLimit: c.responseLimit}
 			default:
 				c.mu.Unlock()
 				return nil, nil, fmt.Errorf("mcp child %q has unsupported remote transport %q", agent.Ref, agent.Transport)
@@ -369,7 +372,11 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return map[string]any{}, sessionID, nil
 	}
-	decoded, err := readMatchingRPCResponse(resp, payload.ID)
+	limit := s.responseLimit
+	if limit <= 0 {
+		limit = output.DefaultChildResponseBytes
+	}
+	decoded, err := readMatchingRPCResponseWithLimit(resp, payload.ID, limit)
 	if err != nil {
 		return nil, sessionID, fmt.Errorf("mcp child %q decode: %w", s.agent.Ref, err)
 	}
@@ -491,8 +498,12 @@ func (s *legacySSESession) open(ctx context.Context) error {
 		cancel()
 		return &httpStatusError{status: resp.StatusCode, err: fmt.Errorf("mcp child %q SSE GET HTTP %d", s.agent.Ref, resp.StatusCode)}
 	}
-	scanner := newSSEScanner(resp.Body)
-	endpoint, err := readSSEData(scanner)
+	limit := s.responseLimit
+	if limit <= 0 {
+		limit = output.DefaultChildResponseBytes
+	}
+	scanner := newSSEScannerWithLimit(resp.Body, limit)
+	endpoint, err := readSSEDataWithLimit(scanner, limit)
 	if err != nil {
 		stopCancellation()
 		resp.Body.Close()
@@ -566,7 +577,11 @@ func (s *legacySSESession) rpc(ctx context.Context, payload rpcRequest) (map[str
 		return map[string]any{}, nil
 	}
 	for {
-		data, err := readSSEData(s.scanner)
+		limit := s.responseLimit
+		if limit <= 0 {
+			limit = output.DefaultChildResponseBytes
+		}
+		data, err := readSSEDataWithLimit(s.scanner, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -743,10 +758,16 @@ func setRemoteHeadersForRequest(ctx context.Context, req *http.Request, agent su
 }
 
 func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, error) {
+	return readMatchingRPCResponseWithLimit(resp, expectedID, output.DefaultChildResponseBytes)
+}
+func readMatchingRPCResponseWithLimit(resp *http.Response, expectedID any, limit int64) (rpcResponse, error) {
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
 			return rpcResponse{}, err
+		}
+		if int64(len(data)) > limit {
+			return rpcResponse{}, errors.New("mcp child: response exceeds configured byte limit")
 		}
 		var decoded rpcResponse
 		if err := json.Unmarshal(data, &decoded); err != nil {
@@ -760,9 +781,9 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 		}
 		return decoded, nil
 	}
-	scanner := newSSEScanner(io.LimitReader(resp.Body, 64<<20))
+	scanner := newSSEScannerWithLimit(io.LimitReader(resp.Body, limit+1), limit)
 	for {
-		data, err := readSSEData(scanner)
+		data, err := readSSEDataWithLimit(scanner, limit)
 		if err != nil {
 			return rpcResponse{}, err
 		}
@@ -804,13 +825,20 @@ func validateRemoteRPCResponse(data []byte, decoded rpcResponse) error {
 }
 
 func newSSEScanner(reader io.Reader) *bufio.Scanner {
+	return newSSEScannerWithLimit(reader, output.DefaultChildResponseBytes)
+}
+func newSSEScannerWithLimit(reader io.Reader, limit int64) *bufio.Scanner {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 4096), 64<<20)
+	scanner.Buffer(make([]byte, min(int64(4096), limit)), int(limit))
 	return scanner
 }
 
 func readSSEData(scanner *bufio.Scanner) ([]byte, error) {
+	return readSSEDataWithLimit(scanner, output.DefaultChildResponseBytes)
+}
+func readSSEDataWithLimit(scanner *bufio.Scanner, limit int64) ([]byte, error) {
 	var lines []string
+	var size int64
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
@@ -820,7 +848,12 @@ func readSSEData(scanner *bufio.Scanner) ([]byte, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
-			lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			value := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			size += int64(len(value)) + 1
+			if size-1 > limit {
+				return nil, errors.New("mcp child: response exceeds configured byte limit")
+			}
+			lines = append(lines, value)
 		}
 	}
 	if err := scanner.Err(); err != nil {

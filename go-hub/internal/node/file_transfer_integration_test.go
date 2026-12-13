@@ -58,6 +58,16 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 	defer router.Close()
 	web := httptest.NewServer(router.Handler())
 	defer web.Close()
+	settings, _ := http.NewRequest(http.MethodPut, web.URL+"/admin/api/settings", strings.NewReader(`{"file_transfer_chunk_bytes":32768,"file_transfer_concurrency":2,"file_transfer_expiry_seconds":60}`))
+	settings.Header.Set("Authorization", "Bearer binary-test-control-token")
+	settingsResponse, err := http.DefaultClient.Do(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsResponse.Body.Close()
+	if settingsResponse.StatusCode != http.StatusOK {
+		t.Fatalf("transfer settings rejected: %d", settingsResponse.StatusCode)
+	}
 	cfg := shell.Config{Name: "binary-transfer-integration", Token: "binary-test-local-token-12345678901234567890", HubURL: web.URL, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, HeartbeatEnabled: true, HeartbeatInterval: time.Second, PollInterval: time.Second, ExecTimeout: 20, LogLimit: 8192, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir, InspectRoots: []string{dir}}
 	executor := shell.New(cfg)
 	defer executor.Close()
@@ -111,6 +121,19 @@ func TestRealPrivateBinaryTransferThroughHub(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	path := filepath.Join(dir, "real-binary.bin")
 	begin := must(map[string]any{"action": "upload_begin", "path": path, "size": len(data), "sha256": digest})
+	if begin["chunk_bytes"] != float64(32768) {
+		t.Fatalf("executor did not use configured chunk: %v", begin)
+	}
+	expires, err := time.Parse(time.RFC3339, begin["expires_at"].(string))
+	if err != nil || time.Until(expires) < 45*time.Second || time.Until(expires) > 61*time.Second {
+		t.Fatalf("executor did not use configured expiry: %v", begin)
+	}
+	secondPath := filepath.Join(dir, "second.bin")
+	second := must(map[string]any{"action": "upload_begin", "path": secondPath, "size": len(data), "sha256": digest})
+	if r, raw := call(map[string]any{"action": "upload_begin", "path": filepath.Join(dir, "third.bin"), "size": len(data), "sha256": digest}); r != nil || !strings.Contains(raw, "capacity") {
+		t.Fatalf("configured concurrency not enforced: %s", raw)
+	}
+	must(map[string]any{"action": "upload_abort", "path": secondPath, "transfer_id": second["transfer_id"]})
 	id := begin["transfer_id"]
 	for offset := 0; offset < len(data); {
 		end := offset + 32768

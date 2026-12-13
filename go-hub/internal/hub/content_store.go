@@ -22,6 +22,8 @@ type ContentLimits struct {
 	TTL            time.Duration
 }
 
+const maxContentTTL = 7 * 24 * time.Hour
+
 func (l ContentLimits) normalized() ContentLimits {
 	if l.MaxSourceBytes <= 0 {
 		l.MaxSourceBytes = 2 << 20
@@ -44,8 +46,8 @@ func (l ContentLimits) normalized() ContentLimits {
 	if l.MaxSources > 1000 {
 		l.MaxSources = 1000
 	}
-	if l.TTL > 7*24*time.Hour {
-		l.TTL = 7 * 24 * time.Hour
+	if l.TTL > maxContentTTL {
+		l.TTL = maxContentTTL
 	}
 	return l
 }

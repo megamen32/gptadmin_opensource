@@ -133,8 +133,8 @@ def test_install_role_matrix_covers_executor_and_explicit_legacy_split(monkeypat
 
 def test_install_menu_has_only_unified_node_and_executor_choices() -> None:
     source = inspect.getsource(cli.setup_interactive)
-    assert '1) Node' in source
-    assert '2) Executor only' in source
+    assert '1) Server + Client' in source
+    assert '2) Client (ShellMCP' in source
     assert 'gptadmin_hub и ShellMCP agent' not in source
 
 

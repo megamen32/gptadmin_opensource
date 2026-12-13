@@ -40,15 +40,16 @@ func (b *codeModeBridge) shellFailureDetail(target string, status int, detail st
 	if status != http.StatusNotFound || !strings.Contains(detail, "unknown shell server") {
 		return detail + ". Inspect the shell receipt and target status with mcp.discover()."
 	}
-	if err := b.server.authorizePublicFacade(b.request, "discover", map[string]any{}); err != nil {
+	request, err := b.currentRequest()
+	if err != nil || b.server.authorizePublicFacade(request, "discover", map[string]any{}) != nil {
 		return detail + ". Check the target with mcp.discover()."
 	}
-	result := mapValue(b.server.appsSDKCallRawForRequest(b.request, "discover", map[string]any{}))
+	result := mapValue(b.server.appsSDKCallRawForRequest(request, "discover", map[string]any{}))
 	var online []string
 	for _, item := range outputRows(result["servers"]) {
 		row := mapValue(item)
 		name, ok := strings.CutPrefix(firstString(row, "server_id"), "shell:")
-		if ok && row["status"] == "online" && profileAllowsTarget(b.request, "shell:"+name) {
+		if ok && row["status"] == "online" && profileAllowsTarget(request, "shell:"+name) {
 			online = append(online, name)
 		}
 	}

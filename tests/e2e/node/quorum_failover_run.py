@@ -304,7 +304,7 @@ def main(services):
                 env["GPTADMIN_READER_OFFLINE_SHARED_SIGNER"] = "1"
             nodes[i]["group"] = 31000 + i  # identifies this voter's sockets in the isolated netns
             env["QUEUE_LONG_POLL_TIMEOUT_S"] = "3"
-            env["MCP_RELAY_POLL_MAX_TIMEOUT"] = "3"
+            env["MCP_RELAY_POLL_MAX_TIMEOUT"] = "5"
             (directory / "executor-name").write_text(f"node{i}")
     if member_matrix:
         import quorum_matrix as matrix

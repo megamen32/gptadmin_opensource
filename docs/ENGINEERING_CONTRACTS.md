@@ -41,6 +41,12 @@ For GPTAdmin's ШТАТНО incident workflow, protect the already working path:
 <!-- owner-mcp-modernization:begin -->
 ## MCP: этапы перехода и совместимость (владелец, 2026-11-06)
 
+Code Mode must expose every externally permitted MCP capability, including exact
+schema discovery and inspection, under the same caller and without broadening
+permissions. Recursive Code Mode execution is forbidden. Exact lookup preserves
+declared input and output schemas; compact listings stay compact. Missing output
+schemas are unknown, not invented, and schema hashes remain optional.
+
 Владелец называет актуальный протокол «MCP 2.0», а старых клиентов —
 «legacy 1.0». Для точной реализации использовать датированные версии MCP:
 зафиксированный ориентир — спецификация `2026-07-28`; перед началом работы

@@ -14,6 +14,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	cfg := server.FromEnv()
+	if err := cfg.Validate(); err != nil {
+		log.Fatal(err)
+	}
 	srv := server.New(cfg)
 	defer srv.Close()
 	if server.MCPTransportRequested(os.Args[1:], os.Getenv("SHELLMCP_TRANSPORT")) {

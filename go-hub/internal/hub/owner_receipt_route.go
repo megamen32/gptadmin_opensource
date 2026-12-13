@@ -257,7 +257,7 @@ func (s *Server) persistedExecutorReceiptLocked(j *shellJob) (any, error) {
 	if err == nil && scoped && h.Kind == "task" && h.OwnerID == s.localReadbackOwnerIDLocked() && s.ownerReceiptStoreIsLocal() {
 		return value, nil
 	}
-	return boundPersistedResult(compactPersistedOutput(value))
+	return boundPersistedResultWithLimit(compactPersistedOutputWithLimits(value, s.hubSettingIntLocked("receipt_string_max_bytes"), s.hubSettingIntLocked("receipt_spill_preview_bytes")), s.hubSettingIntLocked("receipt_result_max_bytes"))
 }
 
 func (s *Server) ownerReceiptStoreIsLocal() bool {

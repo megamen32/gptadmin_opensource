@@ -217,6 +217,7 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	OutputKey         []byte                   `json:"output_key,omitempty"`
 	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
 	IdentityChallenge string                   `json:"identity_challenge,omitempty"`
 	ReceiptRedaction  *receiptredaction.Policy `json:"receipt_redaction,omitempty"`
@@ -259,6 +260,7 @@ type FilesystemACLCheck struct {
 }
 
 type TaskResult struct {
+	SealedOutput     []byte         `json:"sealed_output,omitempty"`
 	Process          *LaunchProcess `json:"process,omitempty"`
 	RedactionVersion int            `json:"receipt_redaction_version,omitempty"`
 	ID               string         `json:"id"`
@@ -297,6 +299,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	q.Set("max_response_bytes", fmt.Sprint(queueResponseMaxBytes))
 	q.Set("receipt_redaction", fmt.Sprint(receiptredaction.Version))
 	q.Set("protected_output", "1")
+	q.Set("sealed_output", "1")
 	if c.LocalFilter && c.LocalReceipt != nil {
 		q.Set("local_filter", "1")
 	}
@@ -530,7 +533,7 @@ func NewBeat(id *security.Identity, baseURL, mode string, build int) Beat {
 	if id != nil && id.Name != "" {
 		name = id.Name
 	}
-	b := Beat{Name: name, Hostname: info.Host, BaseURL: baseURL, Cores: info.Cores, MemMB: info.MemMB, Time: time.Now().Unix(), Mode: mode, TransportRole: "shellmcp_transport_layer", Backend: "local", OS: info.OS, Arch: info.Arch, BuildVersion: build, FilesystemACLVersion: 1, FileTransferVersion: 3, GitCommit: "go-shellmcp"}
+	b := Beat{Name: name, Hostname: info.Host, BaseURL: baseURL, Cores: info.Cores, MemMB: info.MemMB, Time: time.Now().Unix(), Mode: mode, TransportRole: "shellmcp_transport_layer", Backend: "local", OS: info.OS, Arch: info.Arch, BuildVersion: build, FilesystemACLVersion: 1, FileTransferVersion: 4, GitCommit: "go-shellmcp"}
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		b.FilesystemACLVersion = FullInspectionACLVersion
 	}
