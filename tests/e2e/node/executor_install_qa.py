@@ -94,6 +94,13 @@ def main():
                                 data = source.recv(65536)
                                 if not data:
                                     return
+                                if data.startswith((b'GET ', b'POST ')):
+                                    path = data.split(b' ')[1].split(b'?')[0]
+                                    kind = next((k for k in ('result','progress','heartbeat','queue') if k.encode() in path), 'other')
+                                    print(round(time.monotonic()-started, 2), 'request', kind)
+                                elif data.startswith(b'HTTP/'):
+                                    status = data.split(b' ')[1]
+                                    print(round(time.monotonic()-started, 2), 'response', int(status), 'bytes', len(data))
                                 (upstream if source is client else client).sendall(data)
                 except (OSError, ssl.SSLError):
                     return
@@ -135,7 +142,7 @@ def main():
         request['args']['cwd'] = str(Path.home())
         result = hub.api('/mcp-relay/call', request)
         job = result.get('job_id') or result.get('task_id')
-        deadline = time.monotonic() + 95
+        deadline = time.monotonic() + 65
         previous = None
         while result.get('status') != 'completed':
             state = result.get('status')
@@ -145,7 +152,10 @@ def main():
             if not job or state in ('failed','cancelled','timeout','expired') or time.monotonic() >= deadline:
                 log = Path.home() / ('Library/Logs/gptadmin/shellmcp.log' if sys.platform == 'darwin' else '.local/state/gptadmin/logs/shellmcp.log')
                 text = (log.read_text(errors='replace')[-8000:] if log.exists() else '') + json.dumps(result)
-                print('diagnostic:', [s for s in ('x509', 'permission denied', 'not found', 'timeout', 'queue', 'forbidden', 'unauthorized', 'invalid', 'failed', 'connection refused') if s in text.lower()])
+                print('file exists:', (Path.home() / marker).is_file(), 'claims:',len(list((config.parent/'shellmcp-dispatch').glob('*.v2'))))
+                import re
+                for line in text.splitlines()[-12:]:
+                    print('diagnostic:', re.findall(r'queue poll failed|dispatch admission failed|receipt|x509|permission denied|not found|timeout|forbidden|unauthorized|invalid|connection refused|sync|operation not permitted|HTTP [0-9]{3}|EOF|reset by peer|broken pipe|certificate|unsupported|mkdir|no such file|heartbeat|context canceled|signature|denied|address already in use|expired|self-repair|retry',line.lower(),re.I)[:12])
                 raise AssertionError('no successful receipt')
             time.sleep(.25)
             result = hub.api('/mcp-relay/job/' + job)

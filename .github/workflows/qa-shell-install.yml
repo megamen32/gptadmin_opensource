@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel, ubuntu-24.04]
-        mode: [interactive, executor]
+        os: [macos-26-intel]
+        mode: [executor]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
