@@ -32,6 +32,14 @@ func (s *Server) storeOutbox(payload hub.TaskResult) error {
 	if err := os.MkdirAll(s.cfg.OutboxDir, 0700); err != nil {
 		return err
 	}
+	result, resultErr := s.filterOutput(payload.Result, payload.ID)
+	failure, failureErr := s.filterOutput(payload.Error, payload.ID)
+	if resultErr != nil || failureErr != nil {
+		payload.Result = nil
+		payload.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
+	} else {
+		payload.Result, payload.Error = result, failure
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return err

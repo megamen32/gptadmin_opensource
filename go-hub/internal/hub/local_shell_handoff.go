@@ -221,6 +221,14 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		return nil, errReceiptRedactionCapability
 	}
 	payload := map[string]any{"id": job.ID, "trace_id": job.TraceID, "traceparent": job.TraceParent, "tool_name": job.ToolName, "arguments": job.Arguments, "cmd": job.Cmd, "cwd": job.Cwd, "timeout": job.Timeout, "env": job.Env, "runtime_settings": s.shellRuntimeSettingsLocked()}
+	if s.protectShellOutput(job) {
+		if r == nil || r.URL.Query().Get("protected_output") != "1" {
+			return nil, errReceiptRedactionCapability
+		}
+		target := "shell:" + job.Server
+		local := s.localShellIdentityLocked(target) != nil && tokenMatches(r, s.localExecutorTokens[target])
+		payload["withhold_output"] = !local || r.URL.Query().Get("local_filter") != "1"
+	}
 	if policy != nil {
 		payload["receipt_redaction"] = policy
 	}

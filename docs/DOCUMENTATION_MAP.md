@@ -1,5 +1,10 @@
 # Documentation map
 
+BezHands was formerly called GPTAdmin. Server means Hub, Client means Shell MCP,
+and Node combines Server and Client; an AI MCP client is a different client.
+BezHarness was formerly called Agent Herder. Technical identifiers and existing
+links retain their current names until migrated.
+
 This is the canonical entry-point map for the supported product paths. Start
 with [Getting Started](./GETTING_STARTED.md); the other pages are contracts or
 operational references, not competing quickstarts. Changes to a supported path

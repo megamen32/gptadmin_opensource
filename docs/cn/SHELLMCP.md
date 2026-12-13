@@ -23,22 +23,15 @@ hub，在本地执行命令，并返回真实的输出。
 ## 在目标机器上安装
 
 ```bash
-# Linux / macOS (installs the Go binary in user-mode by default)
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+# Linux / macOS：将 https://hub.example 替换为管理 Hub 的地址
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-安装程序：
-- 自动检测模式：无 sudo → 用户模式 (`~/.local/share/gptadmin`)，
-  使用 sudo → 系统模式 (`/opt/gptadmin`)
-- 注册用户服务（Linux 上为 `systemctl --user`，macOS 上为 `LaunchAgents`）
-  - 打印 Hub URL 和代理名称；连接凭据由以下人员管理
-    安装人员和服务
+此命令将 ShellMCP 安装为用户服务。批准设备前，请核对 Hub 和安装程序显示的设备指纹。
 
 ## 手动运行
 
-对于仅手动代理设置，请运行 `gptadmin setup --no-hub --shellmcp` 并
-出现提示时完成集线器连接页面。不要复制服务
-凭证进入终端或聊天。
+要交互式配置执行器，请运行 `gptadmin setup --user --role executor` 并输入 Hub 地址。
 
 ## 环境变量
 

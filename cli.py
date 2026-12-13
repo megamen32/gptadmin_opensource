@@ -820,6 +820,8 @@ def _role_package_url(url):
 
 def _verify_role_install_download(url, archive):
     if re.fullmatch(r'https://github[.]com/megamen32/gptadmin_opensource/releases/download/v[1-9][0-9]*/[^/]+', url):
+        if _release_manifest_bypass_enabled():
+            raise ValueError('Role installation requires release verification')
         _verify_downloaded_artifact(archive, _remote_artifact_build_info(url), require_metadata=True)
 
 
@@ -1043,6 +1045,9 @@ def install_component_from_pkg(pkg_tgz: Path, component: str):
         tdp = Path(td)
         extract_tgz(pkg_tgz, tdp)
         _copy_pkg_runtime_payloads(tdp)
+        indicator = tdp / 'bin' / 'gptadmin-status'
+        if IS_USER_INSTALL and sys.platform == 'linux' and indicator.is_file() and _binary_looks_native(indicator):
+            _install_runtime_binary(indicator, INSTALL_DIR / 'setup' / 'gptadmin-status')
         if component == 'node':
             src = tdp / 'bin' / 'gptadmin-node'
             if not src.is_file() or not _binary_looks_native(src):
@@ -1398,7 +1403,7 @@ if IS_MACOS:
     def svc_frpc_name():  return SVC_FRPC_LABEL
     def svc_cloudflared_name(): return SVC_CLOUDFLARED_LABEL
 
-    def timer_enable(timer_unit: str):
+    def timer_enable(timer_unit: str, *, run_now: bool = True):
         env = env_read()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         BIN_DIR.mkdir(parents=True, exist_ok=True)
@@ -1414,7 +1419,11 @@ if IS_MACOS:
         UNIT_PATH_AUTO_UPDATE.write_text(
             _plist_oneshot(SVC_AUTO_UPDATE_LABEL, wrapper, LOG_DIR / 'auto-update.log',
                            interval=auto_update_interval_seconds(env)))
-        svc_enable_start(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
+        # A concurrent updater can restart ShellMCP after it leases its first job.
+        if run_now:
+            svc_enable_start(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
+        else:
+            svc_enable(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
 
     def timer_disable(timer_unit: str):
         # Rewrite the plist WITHOUT StartInterval so launchd stops scheduling
@@ -2700,9 +2709,10 @@ def setup_interactive(args):
             die(f'required: {c}')
 
     silent = bool(getattr(args, 'silent', False) or getattr(args, 'yes', False))
-    print('=== GPTAdmin setup ===')
+    print('=== BezHands setup ===')
     print(f'Install mode: {INSTALL_SCOPE}  install_dir={INSTALL_DIR}  config_dir={ETC_DIR}')
     env = env_read()
+    fresh_desktop = not env and not ENV_FILE.exists()
     role = selected_install_role(args, env)
     if role == 'legacy-split':
         print('Migration layout: legacy split Hub + ShellMCP is enabled explicitly.')
@@ -2732,8 +2742,8 @@ def setup_interactive(args):
         print(f'Non-interactive install: hub={install_hub} shellmcp={install_shellmcp}')
     else:
         print('Что устанавливать?')
-        print('  1) Node (единый GPTAdmin Node)')
-        print('  2) Executor only (ShellMCP под управлением существующего Hub)')
+        print('  1) Server + Client (полная установка)')
+        print('  2) Client (ShellMCP под управлением существующего Server)')
         print('  Для миграции старой схемы используйте --legacy-split.')
         ch = ask('Ваш выбор', '1')
         install_hub = ch == '1'
@@ -3048,22 +3058,28 @@ def setup_interactive(args):
          UNIT_PATH_CLOUDFLARED if env.get('TUNNEL_MODE') == 'cloudflare' or env.get('CLOUDFLARE_TUNNEL_ENABLE', 'false') == 'true' else None)
     ] if p and Path(p).exists()]
     print("Сервисы: " + ", ".join(installed))
+    indicator = INSTALL_DIR / 'setup' / 'gptadmin-status'
+    if IS_USER_INSTALL and sys.platform == 'linux' and indicator.is_file() and role in ('node', 'executor'):
+        url = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}" if role == 'node' else env.get('HUB_URL', '')
+        receipt = {'install_id': 'desktop', 'role': role, 'hub_url': url}
+        (indicator.parent / 'install-result.json').write_text(json.dumps(receipt), encoding='utf-8')
+        print('GPTAdmin: gptadmin --user indicator show | hide | status')
+        desktop = os.environ.get('DBUS_SESSION_BUS_ADDRESS') and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+        if fresh_desktop and not silent and desktop and sys.stdin.isatty():
+            choice = input('Show GPTAdmin in the notification area? [Y/n] ').strip().lower()
+            if choice in ('', 'y', 'yes'):
+                run_indicator('show')
     if IS_USER_INSTALL and str(CLI_PATH.parent) not in os.environ.get('PATH', '').split(os.pathsep):
         print(f'Добавьте CLI в PATH: export PATH="{CLI_PATH.parent}:$PATH"')
 
     if install_hub:
-        print(f'''
--------------------
-1) Перейдите на chatgpt.com/gpts/editor
-
-2) Нажмите «Создать новое действие».
-
-3) Выберите импорт по URL: https://became.bezrabotnyi.com/api.json
-
-4) Замените в "servers": "url": на свой Hub URL {env.get('HUB_PUBLIC_URL') or env.get('HUB_URL', '—')}
-
-5) Завершите OAuth-подключение через страницу Hub; bearer-копирование больше не используется.
----------------------''')
+        public = env.get('HUB_PUBLIC_URL', '')
+        if public:
+            print('ChatGPT MCP / Claude: ' + _join_url(public, '/mcp'))
+            print('ChatGPT Custom GPT → импорт действия: ' + _join_url(public, '/actions/openapi.yaml'))
+            print('Завершите OAuth-подключение через страницу Hub.')
+        else:
+            print('Для подключения облачного клиента настройте публичный HTTPS-адрес. Проверка: gptadmin urls')
 
 # ===== Commands =====
 
@@ -4711,7 +4727,7 @@ def autoupdate_unit_pairs():
     return [(SYSTEMD_AUTO_UPDATE, UNIT_PATH_AUTO_UPDATE), (SYSTEMD_AUTO_UPDATE_TIMER, UNIT_PATH_AUTO_UPDATE_TIMER)]
 
 
-def svc_autoupdate_enable_start(env: dict):
+def svc_autoupdate_enable_start(env: dict, *, run_now: bool = False):
     # Always write the service unit (needed for manual update button).
     write_autoupdate_unit(env)
 
@@ -4721,7 +4737,7 @@ def svc_autoupdate_enable_start(env: dict):
 
     svc_daemon_reload()
     if IS_MACOS:
-        timer_enable(SVC_AUTO_UPDATE_LABEL)
+        timer_enable(SVC_AUTO_UPDATE_LABEL, run_now=run_now)
     else:
         timer_enable(SYSTEMD_AUTO_UPDATE_TIMER)
 
@@ -4755,7 +4771,7 @@ def cmd_autoupdate(args):
         env['GPTADMIN_AUTO_UPDATE'] = 'true'
         env.setdefault('GPTADMIN_AUTO_UPDATE_INTERVAL_SEC', '21600')
         env_set_many(env)
-        svc_autoupdate_enable_start(env)
+        svc_autoupdate_enable_start(env, run_now=True)
         print('GPTAdmin auto-update enabled.')
         return
     if action == 'disable':
@@ -5428,7 +5444,7 @@ def cmd_enable(_):
     env = env_read()
     env.setdefault('GPTADMIN_AUTO_UPDATE', 'true')
     env_set_many(env)
-    svc_autoupdate_enable_start(env)
+    svc_autoupdate_enable_start(env, run_now=True)
 
 def cmd_disable(_):
     need_root()
@@ -8711,6 +8727,19 @@ def safe_rm(p: Path):
     except Exception as e:
         print(f'WARN: не удалось удалить {p}: {e}', file=sys.stderr)
 
+def run_indicator(action):
+    helper = INSTALL_DIR / 'setup' / 'gptadmin-status'
+    if not IS_USER_INSTALL or not helper.is_file():
+        die('Install the desktop indicator using the per-user desktop installer first.')
+    if action == 'show':
+        if sys.platform == 'linux' and not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            die('Run this command inside your desktop session.')
+        subprocess.Popen([helper, action], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    else:
+        raise SystemExit(subprocess.call([helper, action]))
+
+
 def cmd_uninstall(args):
     need_root()
     failures = []
@@ -8741,6 +8770,11 @@ def cmd_uninstall(args):
     if local_cloudflared.exists():
         safe_rm(local_cloudflared)
 
+    if IS_USER_INSTALL and (INSTALL_DIR / 'setup' / 'gptadmin-status').is_file():
+        if IS_MACOS:
+            safe_rm(USER_HOME / 'Library/LaunchAgents/com.gptadmin.status.plist')
+        else:
+            safe_rm(Path(os.environ.get('XDG_CONFIG_HOME') or USER_HOME / '.config') / 'autostart/gptadmin-status.desktop')
     safe_rm(INSTALL_DIR)
     safe_rm(ETC_DIR)
 
@@ -9205,8 +9239,12 @@ def main():
     tun_sub.add_parser('disable', help='Выключить туннель').set_defaults(func=cmd_tunnel_disable)
 
     sub.add_parser('uninstall', help='Полное удаление GPTAdmin и всех сервисов').set_defaults(func=cmd_uninstall)
+    indicator = sub.add_parser('indicator', help='Показать или скрыть значок GPTAdmin без перезапуска службы')
+    indicator.add_argument('action', choices=['show', 'hide', 'status'])
 
     args = ap.parse_args()
+    if args.cmd == 'indicator':
+        return run_indicator(args.action)
     if not getattr(args, 'cmd', None):
         ap.print_help(); return
     if args.cmd == 'mcp' and not getattr(args, 'mcp_cmd', None):

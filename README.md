@@ -1,258 +1,90 @@
-# GPT‑Админ
+# BezHands (formerly GPTAdmin)
 
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
-[![Self-hosted](https://img.shields.io/badge/Self--hosted-yes-green.svg)](#)
-[![MCP](https://img.shields.io/badge/MCP-compatible-violet.svg)](#how-it-works)
+[Русский](README.ru.md) · [简体中文](README.zh.md) · [Documentation](docs/Home.md) · [Ecosystem](docs/ECOSYSTEM.md)
 
-**One MCP hub — any AI controls any infrastructure.**
+Run a command on an approved machine from your AI client. BezHands Server (the Hub) checks access and routes the request to BezHands Client (Shell MCP). A Node combines Server and Client. Client here means the installed executor, not the AI's MCP client.
 
-GPT‑Админ is a self-hosted MCP hub that sits between your AI assistant and your
-servers. Plug servers and any MCP tools into the hub, then connect your AI via
-one of three adapters. Manage everything from server admin to running subagents
-— from ChatGPT, Claude, Codex, DeepSeek, Qwen, even Yandex Alice or Sber
-GigaChat.
+![AI client connects through BezHands Server to a Client on an approved machine](docs/assets/client-hub-machine.svg)
 
-> 🌐 Website & live docs: **https://became.bezrabotnyi.com**
-> 📚 Full docs: **[docs/](./docs/Home.md)** — architecture, adapters, hub, install, config, API, security, FAQ
-> 🧭 [Ecosystem and component boundaries](./docs/ECOSYSTEM.md)
-> 📦 Install: `curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash`
+## Install a Node
 
----
-
-## Why
-
-Most "AI server admin" tools are either cloud-only, tied to one AI, or require
-a paid API. GPT‑Админ is different:
-
-- **Self-hosted** — your servers, your hub, your tokens. Nothing leaves your
-  infra.
-- **Any AI** — ChatGPT, Claude, Codex, OpenCode, DeepSeek, Qwen, Alice,
-  GigaChat. Even free web chats work via a browser extension.
-- **MCP-native** — the hub speaks MCP remote SSE, so any MCP client connects.
-  Plug in chrome-devtools, openmemory, or any other MCP too.
-- **Real execution** — not "here's the command, copy it". The agent reads
-  state, runs commands, validates, and reports actual output.
-- **Optional relay and webhook capabilities** — when you need them, GPTAdmin
-  can expose a single MCP server or route webhook events through dedicated
-  documented surfaces. Start from the quick path below; see the linked docs
-  only if you need those extra capabilities.
-
-## How it works
-
-```
-   MCP tools plug IN            AIs connect OUT (3 adapters)
-  ┌─────────────────┐          ┌──────────────────────┐
-  │ shellmcp        │          │ Claude · Codex       │ (MCP client)
-  │ chrome-devtools │  ──►  ┌──┴──────────────┐       │
-  │ openmemory      │       │   GPT‑Админ     │  ──►  │ DeepSeek · Qwen  │ (browser ext)
-  │ any MCP         │  ◄──  │   MCP hub       │       │ Alice · GigaChat │
-  └─────────────────┘       └──┬──────────────┘  ──►  │ ChatGPT · OpenUI │ (OpenAI Action)
-                              │                │       └──────────────────────┘
-                              ▼
-                        your servers
-                     (Linux · macOS · Windows)
-```
-
-The hub is one process. Tools plug into it. AIs connect to it via one of three
-adapters. Capabilities (admin, code, logs, search, subagents) come from the hub
-— independent of which AI you use.
-
-## Quickstart
+On the [landing page](https://became.bezrabotnyi.com/), select your OS. Download the [Windows installer](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe) ([SHA-256](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe.sha256)) or the [Linux/macOS setup script](https://became.bezrabotnyi.com/install.sh). The Unix download is a Bash script, not a graphical installer. Alternatively, copy the command for your terminal:
 
 ```bash
 # 1. Install (Linux / macOS — auto-detects user/system mode)
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -s https://became.bezrabotnyi.com/install.sh | bash
+```
 
+```powershell
 # Windows (PowerShell, no Administrator needed)
 iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
-The installer prints one **Hub URL**. Open that URL, then pick the shortest
-path for the client you want:
+On Unix, a fresh install opens interactive setup for a full Node; rerunning the script updates an existing installation. For an executor-only machine,
+use the explicit [ShellMCP install](docs/SHELLMCP.md#install-a-managed-executor).
+If the landing host is unavailable, the [GitHub installer](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh) is an alternative; the two served scripts may be updated at different times.
 
-```text
-ChatGPT Custom GPT → import https://your-hub.example/actions/openapi.yaml
-```
+## Try a read-only command
 
-That Actions file is generated from the Hub's current MCP tool list. It is the
-schema the GPT should import; you do not hand-write it.
+1. Finish setup and note your Hub’s public HTTPS URL.
+2. Connect Claude or a supported ChatGPT MCP client to the URL ending in `/mcp`, sign in and review the tools. For a Custom GPT Action, import `/actions/openapi.yaml` instead.
+3. Check the device fingerprint before approving it. Ask the client to run `pwd` on that Unix machine. Check that the result shows the working directory.
 
-For authentication, choose one of these two paths:
+[Getting started](docs/GETTING_STARTED.md) · [Client adapters](docs/ADAPTERS.md) · [Security](docs/SECURITY_DOCS.md)
 
-```text
-Bearer → paste only a scoped token value issued by the Hub
-OAuth → use the Hub authorize/token flow from the Hub URL
-```
+## What happens during an outage?
 
-### Canonical MCP/OAuth connector identity
+New installations default to [Ordered Mesh](docs/ORDERED_MESH.md). Each node observes a signed candidate list and selects a coordinator by priority and node ID. This is not majority consensus: a network partition can leave each side with a writer. The optional guarded ingress has its own admission checks.
 
-For the shared ChatGPT/Codex/native-MCP connector, the canonical public origin
-is `https://mcp.bezrabotnyi.com` and the MCP endpoint is:
-
-```text
-https://mcp.bezrabotnyi.com/mcp
-```
-
-Use that same origin when following OAuth discovery and reconnecting a client.
-The per-tunnel `u-f<ID>.t.became.bezrabotnyi.com` hostname is a legacy FRP
-transport/recovery fallback, not the connector identity for new ChatGPT or
-Codex setup. Do not replace the canonical origin with a loopback Hub URL or a
-transient tunnel name.
-
-If an existing connector still points at an `u-f<ID>` URL, update it to the
-canonical endpoint above and complete OAuth again. Verify the live metadata at
-`https://mcp.bezrabotnyi.com/.well-known/oauth-authorization-server` before
-retrying the connector.
+Alternatively, an installation can explicitly use [Raft quorum](docs/QUORUM_FAILOVER.md): in a three-voter configuration any two voters can elect a leader. [Standby recovery](docs/FAILOVER.md) is a separate mode. Task output normally remains on its accepting Hub and can be unavailable while that owner is offline.
 
 An existing legacy compatibility token remains valid until its owner explicitly rotates or removes it.
 
-Never paste an internal service secret into a GPT or client. If you need a
-different adapter, use the dedicated docs below.
+### Memory: measured container baseline
 
-```bash
-# 2. Connect your AI — pick one adapter:
-#    - OpenAI Action (ChatGPT Custom GPT / Open WebUI) → see docs
-#    - MCP remote SSE (Claude / Codex / OpenCode)      → see docs
-#    - Browser extension (free web AIs)                → see docs
+This is a **Linux container**, not a VPS measurement. On 2026-12-13 we built
+Hub, standalone Shell MCP and unified Node from source commit
+`6f8c868c0a6eb151d1e20f84d3d71deb446cbd00` (`VERSION` 1246), using Go 1.26.4
+on linux/amd64. These are source builds, not the published release binaries:
+their embedded Hub version is `go-dev`, and standalone Shell MCP reports `3`.
+Published v1246 points to source `0269a245dd135c2debe2bb812ac1b2b80fa51b90`;
+between that source and the measured commit, changes under the two Go modules
+are tests only. A deployment may run different binaries or configuration.
 
-# 3. Use it:
-#    "поставь nginx", "почини сайт", "покажи логи", "запусти codex для фикса бага"
-```
+Each component ran alone in a fresh Docker cgroup with one CPU, 1 GiB memory,
+no swap and no network outside the container. After MCP initialization, idle
+was sampled for five seconds, followed by 60 seconds of sequential, validated
+real MCP calls. Hub and Node executed a sandboxed JavaScript marker; Shell MCP
+executed `printf benchmark_ok`. Load therefore differs across components and
+does not model remote traffic or large results. The sampler reads `/proc` every
+100 ms; peaks below are observed samples, not guaranteed true maxima. RSS can
+double-count shared pages. MB below is decimal; 1 MiB = 1,048,576 bytes.
 
-Full per-adapter instructions: **https://became.bezrabotnyi.com/#/docs**
+| Component | Startup process peak | Idle process peak | Loaded process peak | Loaded children peak | Loaded combined tree peak | Successful calls / errors |
+|---|---:|---:|---:|---:|---:|---:|
+| Hub | 20,308,992 B (20.3 MB) | 23,629,824 B (23.6 MB) | 102,137,856 B (102.1 MB) | 0 B | 102,137,856 B (102.1 MB) | 2,469 / 0 |
+| Shell MCP | 3,121,152 B (3.1 MB) | 12,992,512 B (13.0 MB) | 19,259,392 B (19.3 MB) | 3,391,488 B (3.4 MB) | 22,548,480 B (22.5 MB) | 250 / 0 |
+| Node | 27,930,624 B (27.9 MB) | 31,993,856 B (32.0 MB) | 100,696,064 B (100.7 MB) | 0 B | 100,696,064 B (100.7 MB) | 2,527 / 0 |
 
-### Администрирование и CloudOS
+Startup had 5/1/13 samples, idle 50/49/50, load 593/594/592 respectively;
+especially the Shell MCP startup value is only one sample. Child and process
+peaks can occur at different times: the tree peak is the maximum sum in the
+same sample. No container reported an OOM event. Cgroup memory peak includes
+the sampler and cache, and is not process RSS (Hub/Shell/Node respectively
+98,054,144 / 22,016,000 / 86,200,320 bytes). Kernel RSS and cgroup accounting
+use different accounting and sampling, so these numbers need not order alike.
+Under this workload the blanket claims “Hub under 30 MB” and “Node around
+60 MB” do not describe the loaded peaks; they might describe other workloads.
+This does not invalidate historical measurements on different VPSs.
 
-Основная веб-консоль — `https://your-hub.example/admin/`. Она защищена
-настроенным паролем администратора и включает настройки, серверы, доступ и
-операции Hub. Корневой адрес Hub направляет туда же.
-
-CloudOS не входит в обычный hub-пакет: это отдельный аддон примерно на 56 MiB.
-Если desktop-интерфейс нужен, соберите `tools/build_cloudos_ui.sh`, распакуйте
-`build/gptadmin-cloudos-addon.tar.gz` рядом с Hub и запустите `./install.sh`.
-После установки он доступен авторизованному администратору по `/cloudos/`.
-
-## What you can do through the hub
-
-| Capability | Example |
-|------------|---------|
-| **Server administration** | restart systemd services, manage firewall/nginx/fail2ban/sshd, install packages |
-| **Write & run code** | edit files, run type-check/lint/build, launch subagents ("run codex to fix this bug") |
-| **[Code Mode](docs/CODE_MODE.md)** | chain authorized MCP calls in a short JavaScript script and return only the selected JSON result |
-| **[Profile context](docs/INSTRUCTION_CONTEXT.md)** | deliver current instructions before execution; reuse context with compact results |
-| **Fix & clean PRs** | find fork in memory, keep one feature commit, force-push via SSH |
-| **Check logs** | parse journalctl/nginx/postgres, find anomalies, suggest & apply fixes |
-| **Web search** | via chrome-devtools MCP — agent opens pages, reads docs, searches |
-| **Diagnose incidents** | find downed service, read logs, understand cause (ECONNREFUSED, 503, OOM), fix it |
-
-## Three adapters
-
-| Adapter | For | How |
-|---------|-----|-----|
-| **OpenAI Action** | ChatGPT, Open WebUI | Import the generated OpenAPI schema, then choose Bearer or OAuth. No Codex limits. |
-| **MCP remote SSE** | Claude Desktop, Codex, OpenCode | Hub is an MCP server (Streamable HTTP). Add to `claude_desktop_config.json`. |
-| **Browser extension** | DeepSeek, Qwen, Alice, GigaChat, ChatGPT (free) | Userscript (Tampermonkey/Firefox) adds MCP buttons to web chat UIs. No paid API. |
-
-All three connect to the **same hub**. Same capabilities. Pick what fits your AI.
-
-## Install paths
-
-The default installation is one unified GPTAdmin Node with the control plane,
-routing and embedded executor. To install an executor-only machine, set
-`GPTADMIN_INSTALL_ROLE=executor` or run
-`gptadmin setup --role executor --hub-url URL`. Standalone ShellMCP is managed
-by a Node and contains no Hub or control-plane code.
-
-| OS | user-mode (default) | system-mode (`sudo`) |
-|----|---------------------|----------------------|
-| Linux / macOS | `~/.local/share/gptadmin` | `/opt/gptadmin` |
-| Windows | `%LOCALAPPDATA%\gptadmin` | `C:\Program Files\gptadmin` |
-
-The installer auto-detects the mode: no `sudo` → user-mode (home dir, user
-service); `sudo` → system-mode. No domain needed — auto-tunnel via FRP or
-Cloudflare gives a public URL.
-
-## macOS local approval
-
-[GPTAdmin Approval](extras/os/macos/approval/README.md) is an optional Rust menu-bar companion for displaying the exact arguments of a privileged operation and asking the active console user for Touch ID. Build and install it on macOS with `cd extras/os/macos/approval && ./install.sh`. It does not change sudo policy, install a root daemon, or automatically intercept Node/ShellMCP commands.
-
-## Project layout
-
-```
-go-hub/                  # the Go MCP hub — proxies commands to agents
-server_for_installer.py # serves install scripts + OpenAPI
-gptadmin_security.py    # auth, OAuth, token validation
-cli.py                  # `gptadmin` CLI (setup, tunnel, status, logs)
-telegram_logs_bot.py    # optional Telegram alerts
-go-shellmcp/            # primary shell agent (Go) — runs on target machines
-extras/os/macos/approval/        # optional local Touch ID approval companion (Rust + AppKit)
-public/                 # OpenAPI schema, install scripts, mcp-bridge.user.js
-deploy/                 # install scripts, systemd, nginx configs
-tests/                  # test_hub.py, test_rootd.py
-docs/                   # OPEN_CORE_PLAN.md
-```
-
-> Structure is being cleaned up — see `docs/OPEN_CORE_PLAN.md` for the target
-> layout and the open-core launch plan.
-
-## Running from source
-
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install fastapi uvicorn requests
-
-# hub (terminal 1)
-python3 cli.py setup --hub --tunnel none --user
-
-# agent on a target machine (terminal 2)
-python3 cli.py setup --no-hub --shellmcp --hub-url http://127.0.0.1:9001 --user
-
-# smoke test (terminal 3)
-python tests/test_hub.py
-```
-
-## Contributing
-
-PRs welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for dev setup, code style,
-and the PR process. For security issues see [SECURITY.md](SECURITY.md).
-
-## License
-
-**GNU AGPL-3.0** — see [LICENSE](LICENSE).
-
-The hub, shellmcp, all three adapters, and the basic web panel are **free
-forever**. Future paid offerings (hosted cloud, enterprise SSO/audit/RBAC,
-advanced panel, support) will live in a separate repo — the core stays open.
-
-## Links
-
-- 🌐 Website & docs: https://became.bezrabotnyi.com
-- 💬 Telegram: [@careviolan](https://t.me/careviolan)
-- 📦 Other projects: https://bezrabotnyi.com
-
-## Running commands during a node outage
-
-In a three-voter installation, any two servers can elect a leader and authorize new commands. Clients reconnect at the same MCP URL and can use reachable executors, including Android. Each task's accepting Hub stores its history and output locally. When that Hub is offline, a read returns `owner_unavailable`. The same task ID works again if its owner returns with the result.
-
-The quorum replicates access policy, routes, and short records for keyed retries. Phones and other executors receive only their own work. See the [quorum architecture and acceptance tests](./docs/QUORUM_FAILOVER.md). For installations using a standby Hub, see the [standby recovery guide](./docs/FAILOVER.md).
-
-## Show current public URLs
-
-Use the CLI to print the active hub URL, tunnel mode, MCP endpoints and per-server OpenAPI Action schema URLs:
-
-```bash
-sudo gptadmin urls
-sudo gptadmin urls --all
-sudo gptadmin urls --json
-```
-
-The default output focuses on the hub and ShellMCP endpoints. `--all` also includes every registered MCP server such as OpenMemory, FileShare and Chrome DevTools.
-
-## Optional capabilities
-
-- [MCP Proxy Relay](./docs/MCP_PROXY_RELAY.md)
-- [Webhooks](./docs/WEBHOOKS.md)
-- [Self-hosted DNS and ingress adapters](./docs/INGRESS_ADAPTERS.md) and [the AI skill for adding your provider](./plugins/gptadmin/skills/gptadmin-dns-adapter/SKILL.md)
-
-For HTTPS upload and download from a local shell, see [File sharing](docs/FILE_SHARE.md).
+Reproduce on Linux with Docker, Go, and a private empty output directory:
+`bash scripts/run_memory_benchmark.sh /absolute/path/to/output 60`.
+The runner builds with at most two Go compiler workers, then executes the
+components sequentially in isolated containers. The default image is
+`node:22-bookworm` (Python is only the benchmark driver, not the measured
+Node); set `BENCH_IMAGE` to another image containing Python 3 and `/bin/sh`.
+The results above used local image
+`sha256:c94ae5a0388dcee5864a17df9141ee722ce4f1c89fa5cdef7ffc39a2caf326c6`.
+The runner records image identity, compiler, source commit, binary hashes and
+JSON results. It uses disposable local-only credentials and exits nonzero on
+failed calls. Do not run this as a production load test.

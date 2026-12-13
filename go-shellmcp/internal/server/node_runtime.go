@@ -7,6 +7,20 @@ import (
 	"time"
 )
 
+func (s *Server) filterOutput(v any, jobID string) (any, error) {
+	if s.cfg.OutputFilter == nil || v == nil {
+		return v, nil
+	}
+	_, filter, err := s.cfg.OutputFilter(jobID)
+	if err != nil {
+		return nil, err
+	}
+	if filter == nil {
+		return v, nil
+	}
+	return filter(v)
+}
+
 // SetLocalReceiptHandler binds the embedded executor to its own Hub without
 // sending result acknowledgements through the listener during handoff.
 func (s *Server) SetLocalReceiptHandler(handler http.Handler) {

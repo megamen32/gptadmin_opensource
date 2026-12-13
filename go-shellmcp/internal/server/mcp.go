@@ -151,7 +151,15 @@ func (s *Server) handleMCPJSON(ctx context.Context, raw json.RawMessage) (any, b
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return mcpError(nil, -32700, err.Error()), true
 	}
-	return s.handleMCPRequest(ctx, req)
+	response, reply := s.handleMCPRequest(ctx, req)
+	if !reply {
+		return nil, false
+	}
+	safe, err := s.filterOutput(response, "")
+	if err != nil {
+		return mcpError(nil, -32603, "output withheld"), true
+	}
+	return safe, true
 }
 
 func (s *Server) handleMCPRequest(ctx context.Context, req mcpRequest) (any, bool) {

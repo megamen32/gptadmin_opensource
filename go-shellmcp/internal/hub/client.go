@@ -29,6 +29,7 @@ import (
 )
 
 type Client struct {
+	LocalFilter  bool
 	BaseURL      string
 	HTTP         *http.Client
 	Identity     *security.Identity
@@ -216,6 +217,7 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
 	IdentityChallenge string                   `json:"identity_challenge,omitempty"`
 	ReceiptRedaction  *receiptredaction.Policy `json:"receipt_redaction,omitempty"`
 	ExecutionOrigin   map[string]any           `json:"execution_origin,omitempty"`
@@ -294,6 +296,10 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	}
 	q.Set("max_response_bytes", fmt.Sprint(queueResponseMaxBytes))
 	q.Set("receipt_redaction", fmt.Sprint(receiptredaction.Version))
+	q.Set("protected_output", "1")
+	if c.LocalFilter && c.LocalReceipt != nil {
+		q.Set("local_filter", "1")
+	}
 	if timeout > 0 {
 		q.Set("timeout", fmt.Sprintf("%d", timeout))
 	}
@@ -393,7 +399,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	if enc := q.Encode(); enc != "" {
 		p += "?" + enc
 	}
-	resp, body, err := c.doWithResponseLimit(ctx, http.MethodGet, p, nil, queueResponseMaxBytes)
+	resp, body, err := c.doWithPollTimeout(ctx, p, queueResponseMaxBytes, timeout)
 	if err != nil {
 		return QueueJob{}, false, err
 	}
@@ -548,12 +554,23 @@ func (c *Client) do(ctx context.Context, method, p string, body []byte) (*http.R
 }
 
 func (c *Client) doWithResponseLimit(ctx context.Context, method, p string, body []byte, maxBytes int64) (*http.Response, []byte, error) {
+	return c.doRequest(ctx, method, p, body, maxBytes, 0)
+}
+func (c *Client) doWithPollTimeout(ctx context.Context, p string, maxBytes int64, timeout int) (*http.Response, []byte, error) {
+	return c.doRequest(ctx, http.MethodGet, p, nil, maxBytes, time.Duration(timeout)*time.Second)
+}
+func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, maxBytes int64, pollTimeout time.Duration) (*http.Response, []byte, error) {
 	origin := c.routes.Current()
 	client := c.HTTP
 	if origin == "" {
 		origin = c.BaseURL
 	} else if origin != c.BaseURL {
 		client = c.unpinned
+	}
+	if pollTimeout > 0 && client.Timeout > 0 {
+		copy := *client
+		copy.Timeout += pollTimeout
+		client = &copy
 	}
 	u, err := url.Parse(origin)
 	if err != nil {

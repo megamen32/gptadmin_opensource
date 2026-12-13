@@ -206,6 +206,10 @@ func (s *SecretStore) ResolveRefOrName(refOrName, owner string) (string, error) 
 
 // Forget deletes one owner's secret by ref or name.
 func (s *SecretStore) Forget(refOrName, owner string) (SecretMeta, error) {
+	return s.forget(refOrName, owner, false)
+}
+
+func (s *SecretStore) forget(refOrName, owner string, exactRemembered bool) (SecretMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ref, ok := s.lookupRefLocked(strings.TrimSpace(refOrName), owner)
@@ -213,6 +217,9 @@ func (s *SecretStore) Forget(refOrName, owner string) (SecretMeta, error) {
 		return SecretMeta{}, ErrSecretNotFound
 	}
 	request := s.requests[ref]
+	if exactRemembered && (ref != refOrName || !request.Remember || request.Status != "ready") {
+		return SecretMeta{}, ErrSecretNotFound
+	}
 	delete(s.requests, ref)
 	if err := s.saveStateLocked(); err != nil {
 		s.requests[ref] = request

@@ -203,7 +203,7 @@ func (s *Server) serveManagedResourceSubscription(w http.ResponseWriter, r *http
 			markAuthClosed()
 			return errors.New("subscription authorization or binding changed")
 		}
-		data, err := json.Marshal(output)
+		data, err := json.Marshal(s.maskOutput(r, output, false))
 		if err != nil || len(data) > mcpSubscriptionMaxFrame {
 			return errors.New("invalid outgoing subscription frame")
 		}

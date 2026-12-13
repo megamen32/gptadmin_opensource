@@ -42,7 +42,7 @@ after the former writer's membership expires and checks its return to service.
 
 Create the private receipt directory first. The publisher reads committed bytes,
 uses the existing `.gitpublic` exclusions/replacements/scanner and the installed
-authorized Git SSH connection. It appends a normal commit and refuses source or
+authorized Git HTTPS connection. It appends a normal commit and refuses source or
 public-parent drift. It never resets or force-pushes either repository. The old
 snapshot publisher has `push_force=false`, so it fails closed rather than erasing
 this public CI history. The public workflow overlay is versioned under

@@ -40,6 +40,7 @@ var BuildVersion = "3"
 var GitCommit = "go-shellmcp"
 
 type Config struct {
+	OutputFilter func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
 	// Embedded executors are updated only with their containing node binary.
 	DisableSelfUpdate        bool
 	Addr                     string
@@ -355,6 +356,7 @@ func New(cfg Config) *Server {
 	var hc *hub.Client
 	if cfg.HubURL != "" {
 		hc = hub.New(cfg.HubURL, ident, cfg.Token, cfg.HubDNSServer, cfg.HubResolveTo)
+		hc.LocalFilter = cfg.OutputFilter != nil && !cfg.sshConfigured()
 		hc.RestoreQuorumRoutes(cfg.IdentityDir)
 	}
 
@@ -458,6 +460,9 @@ func New(cfg Config) *Server {
 	}
 	server.mcpHealth.Store(map[string]map[string]any{})
 	if auditLog != nil {
+		if cfg.OutputFilter != nil {
+			auditLog.Filter = func(v any) (any, error) { return server.filterOutput(v, "") }
+		}
 		auditLog.SetAfterWrite(func() {
 			protected := map[string]bool{}
 			if cfg.AuditLog != "" {
@@ -1498,6 +1503,7 @@ func shellRequestFromQueueJob(q hub.QueueJob, spillDir string) shell.Request {
 		runAsUser, _ = q.Arguments["user"].(string)
 	}
 	req := shell.Request{ReceiptRedaction: q.ReceiptRedaction, Cmd: q.Cmd, TraceID: normalizeTraceID(q.TraceID), TraceParent: q.TraceParent, Cwd: q.Cwd, Timeout: q.Timeout, Env: q.Env, SpillDir: spillDir, RunAsUser: runAsUser}
+	req.WithholdOutput = q.WithholdOutput
 	if source, ok := q.Arguments["stdin"].(string); ok {
 		req.Stdin = source
 	}
@@ -1637,7 +1643,20 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 	req.TraceID = normalizeTraceID(req.TraceID)
 	runCtx = withExecutionTask(runCtx, jobID, req.TraceID)
 	s.auditLog.Event(audit.ExecStart, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "background": true})
-	res := s.runShell(runCtx, req)
+	var res shell.Result
+	if req.WithholdOutput && s.usesSSH() {
+		res = shell.Result{ReturnCode: -1, Error: "protected output unavailable"}
+	} else {
+		res = s.runShell(runCtx, req)
+	}
+	if req.WithholdOutput {
+		// Even early failures can include command paths or environment details.
+		failed := res.Error != ""
+		res = shell.Result{ReturnCode: res.ReturnCode, TimedOut: res.TimedOut, DurationMS: res.DurationMS, Stdout: "<output withheld>", Stderr: "<output withheld>"}
+		if failed {
+			res.Error = "execution failed; output withheld"
+		}
+	}
 	s.auditLog.Event(audit.ExecEnd, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "return_code": res.ReturnCode, "elapsed_ms": res.DurationMS})
 	out := hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}
 	if p := req.ReceiptRedaction; p != nil {

@@ -185,7 +185,15 @@ func FromEnv() Config {
 	root := env("GPTADMIN_ROOT", ".")
 	cfgDir := env("GPTADMIN_CONFIG_DIR", filepath.Join(root, "config"))
 	defTimeout := secondsEnv("MCP_RELAY_DEFAULT_TIMEOUT", 30)
-	pollTimeout := secondsEnv("MCP_RELAY_POLL_MAX_TIMEOUT", 55)
+	pollTimeout := 0
+	if raw := strings.TrimSpace(os.Getenv("MCP_RELAY_POLL_MAX_TIMEOUT")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 5 || value > 120 {
+			pollTimeout = -1
+		} else {
+			pollTimeout = value
+		}
+	}
 	actionSyncWaitMS := positiveIntEnv("GPTADMIN_ACTION_SYNC_WAIT_MS", 2000)
 	shutdownGrace := secondsEnv("GPTADMIN_SHUTDOWN_GRACE_SECS", 10)
 	if shutdownGrace < 5 || shutdownGrace > 120 {
@@ -430,7 +438,7 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "completed_job_retention_hours", Type: "integer", Category: "jobs", Title: "Хранение завершённых jobs", Description: "Сколько часов сохранять завершённые shell/MCP jobs в persisted task state.", Default: 24, Minimum: intPtr(1), Maximum: intPtr(720), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "orphan_shell_job_min_age_seconds", Type: "integer", Category: "jobs", Title: "Минимальный возраст orphan shell job", Description: "Running shell job переводится в failed только после max(этого порога, requested timeout + 300 секунд).", Default: 900, Minimum: intPtr(300), Maximum: intPtr(86400), Unit: "seconds", RestartRequired: false, Order: 20},
 	{Key: "audit_max_events", Type: "integer", Category: "audit", Title: "Audit events в памяти", Description: "Максимальное число последних audit events, удерживаемых Hub в памяти.", Default: 500, Minimum: intPtr(100), Maximum: intPtr(50000), Unit: "events", RestartRequired: false, Advanced: true, Order: 10},
-	{Key: "shell_queue_long_poll_seconds", Type: "integer", Category: "transport", Title: "Shell queue long-poll", Description: "Рекомендуемый long-poll timeout для ShellMCP. Hub также ограничивает queue poll этим значением.", Default: 55, Minimum: intPtr(5), Maximum: intPtr(120), Unit: "seconds", RestartRequired: false, Order: 10},
+	{Key: "shell_queue_long_poll_seconds", Type: "integer", Category: "transport", Title: "Shell queue long-poll", Description: "Long-poll timeout для ShellMCP; явный MCP_RELAY_POLL_MAX_TIMEOUT сохраняется как дополнительный потолок и передаётся исполнителю при конфликте.", Default: 55, Minimum: intPtr(5), Maximum: intPtr(120), Unit: "seconds", RestartRequired: false, Order: 10},
 	{Key: "shell_queue_retry_seconds", Type: "integer", Category: "transport", Title: "Retry после ошибки poll", Description: "Пауза ShellMCP после ошибки long-poll до следующей попытки.", Default: 5, Minimum: intPtr(1), Maximum: intPtr(300), Unit: "seconds", RestartRequired: false, Order: 20},
 	{Key: "shell_spool_retention_hours", Type: "integer", Category: "storage", Title: "Хранение spool/output", Description: "Удалять ShellMCP spool/output файлы старше этого возраста.", Default: 72, Minimum: intPtr(1), Maximum: intPtr(2160), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "shell_storage_max_mb", Type: "integer", Category: "storage", Title: "Максимум ShellMCP storage", Description: "Общий лимит spool/outbox/audit/backups. 0 = автоматически min(5% filesystem, 500 MB).", Default: 0, Minimum: intPtr(0), Maximum: intPtr(10240), Unit: "MB", RestartRequired: false, Advanced: true, Order: 20},
@@ -583,6 +591,8 @@ type oauthCode struct {
 // managedMCPToken is safe to marshal as inventory. TokenValue is serialized
 // only by the private on-disk state envelope and the explicit owner read API.
 type managedMCPToken struct {
+	SecretSet           string   `json:"secret_set,omitempty"`
+	InstructionOverride string   `json:"instruction_override,omitempty"`
 	OAuthBindingID      string   `json:"oauth_binding_id,omitempty"`
 	ConnectionID        string   `json:"connection_id,omitempty"`
 	TokenValue          string   `json:"-"`
@@ -913,6 +923,9 @@ func New(cfg Config) *Server {
 		settingsHistory:   []settingsRevision{},
 		agentPolicies:     map[string]agentCleanupPolicy{},
 		tombstones:        []agentTombstone{},
+	}
+	if cfg.PollMaxTimeout >= 5*time.Second && cfg.PollMaxTimeout <= 120*time.Second {
+		s.settings.Values["shell_queue_long_poll_seconds"] = int(cfg.PollMaxTimeout / time.Second)
 	}
 	s.toolSearches = map[string]*toolSearchCacheEntry{}
 	s.memoryBudget = &hubMemoryBudget{limit: hubManagedMemoryBudget}
@@ -1608,6 +1621,11 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		}
 		return v, nil
 	case "integer":
+		if key == "shell_queue_long_poll_seconds" {
+			if _, ok := publicBindingExpectedRevision(value); !ok {
+				return nil, fmt.Errorf("%s must be an integer", key)
+			}
+		}
 		v := intFromAny(value)
 		if def.Minimum != nil && v < *def.Minimum {
 			return nil, fmt.Errorf("%s must be >= %d", key, *def.Minimum)
@@ -1842,6 +1860,9 @@ func (s *Server) ListenAndServe() error {
 func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error {
 	defer s.Close()
 	defer listener.Close()
+	if s.cfg.PollMaxTimeout < 0 {
+		return fmt.Errorf("MCP_RELAY_POLL_MAX_TIMEOUT must be an integer from 5 to 120 seconds")
+	}
 	if err := s.InitializeAuthContinuity(); err != nil {
 		return err
 	}
@@ -2082,6 +2103,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/clients/revoke-all", s.requireCtl(s.adminClientsRevokeAll))
 	mux.HandleFunc("/admin/api/clients/", s.requireCtl(s.adminClientDeleteDispatch))
 	mux.HandleFunc("/admin/api/overview", s.requireCtl(s.adminOverview))
+	mux.HandleFunc("/admin/api/secrets", s.adminSecrets)
 	mux.HandleFunc("/admin/api/machines", s.requireCtl(s.adminMachines))
 	mux.HandleFunc("/admin/api/servers/resources", s.requireCtl(s.adminServerResources))
 	mux.HandleFunc("/admin/api/instruction-sets/default", s.requireCtl(s.adminDefaultInstructionSet))
@@ -4189,7 +4211,7 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		desired = intFromAny(BuildVersion)
 	}
 	return map[string]any{
-		"queue_long_poll_seconds":     s.hubSettingIntLocked("shell_queue_long_poll_seconds"),
+		"queue_long_poll_seconds":     int(s.shellQueuePollMaxLocked() / time.Second),
 		"queue_retry_seconds":         s.hubSettingIntLocked("shell_queue_retry_seconds"),
 		"spool_retention_hours":       s.hubSettingIntLocked("shell_spool_retention_hours"),
 		"storage_max_mb":              s.hubSettingIntLocked("shell_storage_max_mb"),
@@ -4217,7 +4239,6 @@ func shellQueueResponseLimit(r *http.Request) int {
 func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name string) {
 	// Executor authentication precedes dispatch; idle polls must not pin auth.
 	releaseAuthAdmission(r)
-	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
 	// A reader-mode ordered member whose identity file lost the hub list
 	// drains its local queue first and then forwards the idle poll to the
 	// pinned writer origin, so remotely submitted work still reaches the
@@ -4225,6 +4246,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	fallbackOrigin := s.memberPollOriginFallback()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
 	localWindow, remoteSeconds := timeout, 0
 	if fallbackOrigin != "" && s.localExecutors["shell:"+name] != nil &&
 		tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
@@ -4686,6 +4708,12 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "original redaction key unavailable; retain executor receipt"})
 		return
 	}
+	if res.Result != nil {
+		res.Result = s.maskOutput(nil, res.Result, true)
+	}
+	if res.Error != nil {
+		res.Error = s.maskOutput(nil, res.Error, true)
+	}
 	if len(secrets) > 0 {
 		res.Result = receiptredaction.SanitizedResult(res.Result, secrets)
 		res.Error = redactSecretValues(res.Error, secrets)
@@ -4889,10 +4917,10 @@ func (s *Server) mcpRelayPoll(w http.ResponseWriter, r *http.Request) {
 	}
 	// The relay credential is verified; release before an empty queue waits.
 	releaseAuthAdmission(r)
-	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
-	deadline := time.Now().Add(timeout)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
+	deadline := time.Now().Add(timeout)
 	for {
 		if s.stoppingPolls {
 			writeJSON(w, http.StatusOK, map[string]any{})
@@ -5011,10 +5039,10 @@ func (s *Server) mcpRelayResult(w http.ResponseWriter, r *http.Request) {
 	}
 	change := s.beginTaskMutationLocked(job.ID)
 	job.DoneAt = nowFloat()
-	job.Result = res.Result
+	job.Result = mapValue(s.maskOutput(nil, res.Result, true))
 	if res.OK != nil && !*res.OK {
 		job.Status = "failed"
-		job.Error = res.Error
+		job.Error = s.maskOutput(nil, res.Error, true)
 	} else {
 		job.Status = "completed"
 	}
@@ -5773,7 +5801,7 @@ func (s *Server) mcpRelayCall(w http.ResponseWriter, r *http.Request) {
 	// calls return job_id/task_id and are read through the job endpoint.
 	waitTimeout := s.cfg.ActionSyncWait
 	resp, status := s.executeMCPTool(r, target, toolName, args, truthy(req["background"]), waitTimeout, firstString(req, "idempotency_key"))
-	writeJSON(w, status, s.presentTokenOutput(r, "execute", req, resp))
+	writeJSON(w, status, s.maskOutput(r, s.presentTokenOutput(r, "execute", req, resp), false))
 }
 
 const (
@@ -6467,7 +6495,7 @@ func (s *Server) mcpRelayShellExec(w http.ResponseWriter, r *http.Request) {
 	}
 	r = requestWithInstructionContext(r, req)
 	resp, responseStatus := s.executeMCPTool(r, target, "shell_exec", args, truthy(req["background"]), timeoutFromReq(req, s.cfg.DefaultTimeout), firstString(req, "idempotency_key"))
-	writeJSON(w, responseStatus, resp)
+	writeJSON(w, responseStatus, s.maskOutput(r, resp, false))
 }
 
 func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
@@ -6531,7 +6559,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 			delete(s.relayJobs, jobID)
 		}
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, s.formatToolOutput(resp, "", outputDetail))
+		writeJSON(w, http.StatusOK, s.maskOutput(r, s.formatToolOutput(resp, "", outputDetail), false))
 		return
 	}
 	if shell != nil {
@@ -6572,7 +6600,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, resp)
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
 		return
 	}
 	if s.forwardRememberedRemoteJob(w, r, jobID, outputDetail, ack) {
@@ -7436,8 +7464,9 @@ func (s *Server) adminSettings(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		settings := s.hubSettingsLocked()
 		revision := s.settingsRevision
+		effectivePoll := int(s.shellQueuePollMaxLocked() / time.Second)
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "revision": revision, "schema": hubSettingsSchema()})
+		writeJSON(w, http.StatusOK, map[string]any{"settings": settings, "revision": revision, "schema": hubSettingsSchema(), "shell_queue_long_poll_effective_seconds": effectivePoll})
 	case http.MethodPut, http.MethodPost:
 		var req map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -7988,6 +8017,7 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		replacement.ExpiresAt = record.ExpiresAt
 		replacement.ProfileVersion = record.ProfileVersion
+		replacement.SecretSet, replacement.InstructionOverride = record.SecretSet, record.InstructionOverride
 		record.RevokedAt = s.now().Unix()
 		s.managedMCP[id] = record
 		s.managedMCP[replacement.ID] = replacement
@@ -8605,8 +8635,8 @@ func (s *Server) renderAdminLogin(w http.ResponseWriter, r *http.Request, errMsg
 </script>`
 		}
 	}
-	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GPTAdmin Login</title><style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 0,#1d2b64 0,#090d18 36%,#05070c 100%);color:#e5eefc;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.card{width:min(460px,calc(100vw - 32px));padding:30px;border:1px solid rgba(148,163,184,.24);border-radius:26px;background:rgba(15,23,42,.86);box-shadow:0 24px 80px rgba(0,0,0,.42);backdrop-filter:blur(16px)}h1{margin:0 0 8px;font-size:28px}.muted{margin:0 0 22px;color:#94a3b8;line-height:1.45}.hint{margin:0 0 18px;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}.hint code{color:#fff}.err{margin:0 0 14px;padding:10px 12px;border-radius:14px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.35);color:#fecaca}label{display:block;margin-bottom:8px;color:#cbd5e1;font-size:14px}input,button{width:100%;padding:14px 15px;border-radius:16px;font-size:16px}input{border:1px solid #334155;background:#0b1220;color:#fff;outline:none}input:focus{border-color:#38bdf8;box-shadow:0 0 0 3px rgba(56,189,248,.16)}button{margin-top:14px;border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:white;font-weight:800;cursor:pointer}.foot{margin-top:16px;color:#64748b;font-size:12px;text-align:center}</style></head><body><main class="card"><h1>GPTAdmin</h1><p class="muted">Введите пароль администратора вашей установки. Если GPTAdmin устанавливали не вы, запросите пароль у администратора. При стандартной установке Linux/macOS пароль хранится в защищённом файле настроек, а Windows-установщик показывает его в конце установки. Пароля по умолчанию нет.</p><div class="hint"><a href="https://became.bezrabotnyi.com/#/docs/CONFIGURATION" target="_blank" rel="noopener">Где найти пароль и как задать его в настройках</a></div>` + errHTML + `<form id="login-form" method="post" action="/admin/login"><input type="hidden" name="next" value="` + html.EscapeString(next) + `"><label for="password">Пароль администратора</label><input id="password" name="password" type="password" autocomplete="current-password" autofocus required>` + mfaHTML + `<button type="submit">Войти</button></form><div class="foot">session cookie · 12h</div></main></body></html>`
+	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>BezHands Login</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(circle at 20% 0,#1d2b64 0,#090d18 36%,#05070c 100%);color:#e5eefc;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}.card{width:min(460px,calc(100vw - 32px));padding:30px;border:1px solid rgba(148,163,184,.24);border-radius:26px;background:rgba(15,23,42,.86);box-shadow:0 24px 80px rgba(0,0,0,.42);backdrop-filter:blur(16px)}h1{margin:0 0 8px;font-size:28px}.muted{margin:0 0 22px;color:#94a3b8;line-height:1.45}.hint{margin:0 0 18px;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}.hint code{color:#fff}.err{margin:0 0 14px;padding:10px 12px;border-radius:14px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.35);color:#fecaca}label{display:block;margin-bottom:8px;color:#cbd5e1;font-size:14px}input,button{width:100%;padding:14px 15px;border-radius:16px;font-size:16px}input{border:1px solid #334155;background:#0b1220;color:#fff;outline:none}input:focus{border-color:#38bdf8;box-shadow:0 0 0 3px rgba(56,189,248,.16)}button{margin-top:14px;border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:white;font-weight:800;cursor:pointer}.foot{margin-top:16px;color:#64748b;font-size:12px;text-align:center}</style></head><body><main class="card"><h1>BezHands</h1><p class="muted">Введите пароль администратора вашей установки. Если BezHands устанавливали не вы, запросите пароль у администратора. При стандартной установке Linux/macOS пароль хранится в защищённом файле настроек, а Windows-установщик показывает его в конце установки. Пароля по умолчанию нет.</p><div class="hint"><a href="https://became.bezrabotnyi.com/#/docs/CONFIGURATION" target="_blank" rel="noopener">Где найти пароль и как задать его в настройках</a></div>` + errHTML + `<form id="login-form" method="post" action="/admin/login"><input type="hidden" name="next" value="` + html.EscapeString(next) + `"><label for="password">Пароль администратора</label><input id="password" name="password" type="password" autocomplete="current-password" autofocus required>` + mfaHTML + `<button type="submit">Войти</button></form><div class="foot">session cookie · 12h</div></main></body></html>`
 	_, _ = io.WriteString(w, page)
 }
 
@@ -8705,6 +8735,7 @@ func safeAdminNext(v string) string {
 }
 
 func (s *Server) addAuditLocked(name string, fields map[string]any) {
+	fields = mapValue(s.maskOutput(nil, fields, false))
 	event := auditEvent{Time: time.Now().Format(time.RFC3339), Name: name, Fields: fields}
 	s.appendAuditMemoryLocked(event)
 	s.enqueueTelemetryAudit(event)
@@ -9340,6 +9371,9 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	signedIn := s.authenticatedAdminCookie(r)
 	if signedIn || s.cfg.AdminPassword == "" {
 		credentialField = reconnectHidden("consent", s.oauthConsentToken(consentForm))
+		if signedIn {
+			credentialField += `<p class="muted">Вы вошли как владелец BezHands.</p>`
+		}
 	}
 	selectedConnection := connectionID
 	if connectionID == "" {
@@ -9365,10 +9399,10 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	if errMsg != "" {
 		errorNote = `<p class="error" role="alert">` + html.EscapeString(errMsg) + `</p>`
 	}
-	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключение к GPTAdmin</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}.rights{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.rights td{padding:6px 0;border-bottom:1px solid #1e293b;vertical-align:top}.rights td:first-child{color:#94a3b8;width:180px}.rights tr:last-child td{border-bottom:0}.level{font-size:12px;color:#7dd3fc;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 6px}.box.common{border:1px solid #7c3aed;border-radius:14px;margin:8px 0;padding:10px 14px}.rule .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:14px}.seg{display:inline-flex;border:1px solid #334155;border-radius:999px;overflow:hidden;margin-left:8px}.seg label{display:inline-block!important;padding:5px 12px;margin:0!important;font-size:13px;font-weight:400;cursor:pointer}.seg label:has(input:checked){background:#7c3aed;color:#fff}.seg input{position:absolute;opacity:0;width:0;height:0;margin:0}.seg input:disabled+*{opacity:.4}.seg label:has(input:disabled){opacity:.4;cursor:not-allowed}.folders{width:100%;box-sizing:border-box;margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b111e;color:#fff;border:1px solid #334155;font:13px/1.4 ui-monospace,monospace;resize:vertical}.fold{border:1px solid #334155;border-radius:14px;margin:10px 0;padding:8px 12px}.fold>summary{cursor:pointer;font-weight:700}.fold .fold{margin:6px 0}.fold .muted{font-weight:400;font-size:13px}.os{font-weight:400;color:#94a3b8;font-size:13px}.inherited{padding:8px 0 4px 20px;color:#cbd5e1;font-size:14px;line-height:1.6}.fine{margin:8px 0!important}.own{padding:0 0 4px 20px}.save{display:block;margin:8px 0}.save input[type=text]{margin-left:8px;padding:6px 10px;border-radius:10px;background:#111827;color:#fff;border:1px solid #334155}.machine.excluded{opacity:.45}#rights-effect ul{margin:4px 0;padding-left:20px;line-height:1.55}#rights-effect li ul{list-style:none;padding-left:14px;color:#94a3b8}#rights-effect b{color:#fff}</style></head><body><main class="card"><h1>Подключение к GPTAdmin</h1><p class="muted">Приложение подключается к GPTAdmin с правами, которые вы подтвердите на этом экране.</p><p class="muted">Подключение: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Возврат: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Ресурс: ` + html.EscapeString(resource) + `</p>` + errorNote + `<form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + map[bool]string{true: `<h2>` + heading + `</h2><div class="hint" id="access-effect" aria-live="polite">` + summary + `</div>`}[heading != ""] + `<button type="submit">` + button + `</button></form></main></body></html>`
+	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключение к BezHands</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}.rights{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.rights td{padding:6px 0;border-bottom:1px solid #1e293b;vertical-align:top}.rights td:first-child{color:#94a3b8;width:180px}.rights tr:last-child td{border-bottom:0}.level{font-size:12px;color:#7dd3fc;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 6px}.box.common{border:1px solid #7c3aed;border-radius:14px;margin:8px 0;padding:10px 14px}.rule .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:14px}.seg{display:inline-flex;border:1px solid #334155;border-radius:999px;overflow:hidden;margin-left:8px}.seg label{display:inline-block!important;padding:5px 12px;margin:0!important;font-size:13px;font-weight:400;cursor:pointer}.seg label:has(input:checked){background:#7c3aed;color:#fff}.seg input{position:absolute;opacity:0;width:0;height:0;margin:0}.seg input:disabled+*{opacity:.4}.seg label:has(input:disabled){opacity:.4;cursor:not-allowed}.folders{width:100%;box-sizing:border-box;margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b111e;color:#fff;border:1px solid #334155;font:13px/1.4 ui-monospace,monospace;resize:vertical}.fold{border:1px solid #334155;border-radius:14px;margin:10px 0;padding:8px 12px}.fold>summary{cursor:pointer;font-weight:700}.fold .fold{margin:6px 0}.fold .muted{font-weight:400;font-size:13px}.os{font-weight:400;color:#94a3b8;font-size:13px}.inherited{padding:8px 0 4px 20px;color:#cbd5e1;font-size:14px;line-height:1.6}.fine{margin:8px 0!important}.own{padding:0 0 4px 20px}.save{display:block;margin:8px 0}.save input[type=text]{margin-left:8px;padding:6px 10px;border-radius:10px;background:#111827;color:#fff;border:1px solid #334155}.machine.excluded{opacity:.45}#rights-effect ul{margin:4px 0;padding-left:20px;line-height:1.55}#rights-effect li ul{list-style:none;padding-left:14px;color:#94a3b8}#rights-effect b{color:#fff}</style></head><body><main class="card"><h1>Подключение к BezHands</h1><p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p><p class="muted">Подключение: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Возврат: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Ресурс: ` + html.EscapeString(resource) + `</p>` + errorNote + `<form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + map[bool]string{true: `<h2>` + heading + `</h2><div class="hint" id="access-effect" aria-live="polite">` + summary + `</div>`}[heading != ""] + `<button type="submit">` + button + `</button></form></main></body></html>`
 	page = strings.Replace(page, `</style>`, `body{place-items:start center;padding:24px 12px}.card{max-width:720px;width:100%;box-sizing:border-box}h1{font-size:22px;margin:0 0 6px}h2{font-size:17px;margin:22px 0 8px}fieldset{padding:12px 14px;border:1px solid #334155;border-radius:14px}label.choice{padding:10px 12px;border-radius:12px;border:1px solid #1e293b;cursor:pointer}label.choice:has(input:checked){border-color:#7c3aed;background:rgba(124,58,237,.12)}input[type=radio],input[type=checkbox]{accent-color:#7c3aed;width:17px;height:17px;vertical-align:-3px;margin-right:6px}.sub{margin:8px 0 4px 26px;padding:10px 12px;border-left:2px solid #7c3aed}select{max-width:100%;padding:10px;border-radius:12px}[hidden]{display:none!important}</style>`, 1)
 	page = strings.Replace(page, `<p class="muted">Подключение: `+html.EscapeString(q.Get("client_id"))+`</p>`, `<p class="muted">Приложение: <b>`+html.EscapeString(application)+`</b></p>`, 1)
-	page = strings.Replace(page, `<p class="muted">Приложение подключается к GPTAdmin с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
+	page = strings.Replace(page, `<p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
 	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
 	page = strings.Replace(page, `</style>`, `.profile-select{display:block;width:100%;box-sizing:border-box;margin-top:6px}.choice small{display:block;margin-left:22px;color:#94a3b8;font-size:13px}p.muted{margin:6px 0;font-size:14px;overflow-wrap:anywhere}@media(max-width:480px){.card{padding:22px 20px}fieldset{padding:10px}.sub{margin-left:14px}h1{overflow-wrap:anywhere}}</style>`, 1)
 	setOAuthConsentHeaders(w)
@@ -10083,7 +10117,7 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
 }
 
 // agentMCPEndpoint is a deprecated compatibility alias for old pinned MCP URLs.
@@ -11460,7 +11494,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
 }
 
 func shellJobOutputResources(job *shellJob) []map[string]any {
@@ -12703,7 +12737,7 @@ func appsSDKWidgetHTML(origin string) string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GPTAdmin MCP</title>
+<title>BezHands MCP</title>
 <style>
 :root{color-scheme:dark;--bg:#070a12;--card:#0f1623;--card2:#111827;--line:#243244;--text:#dbeafe;--muted:#94a3b8;--ok:#22c55e;--warn:#f59e0b;--bad:#fb7185;--accent:#8b5cf6;--accent2:#38bdf8}
 *{box-sizing:border-box}body{margin:0;background:linear-gradient(135deg,#050711,#0b1020);color:var(--text);font:13px/1.45 ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:10px}.wrap{display:grid;gap:10px}.card{background:rgba(15,22,35,.95);border:1px solid var(--line);border-radius:14px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.22)}.top{display:flex;align-items:center;gap:10px}.logo{font-weight:800;color:#fff;font-size:16px}.pill{font-size:11px;color:#c4b5fd;border:1px solid #4c1d95;background:#2e1065;border-radius:999px;padding:2px 8px}.muted{color:var(--muted)}.grid{display:grid;grid-template-columns:minmax(210px,.9fr) minmax(260px,1.1fr);gap:10px}@media(max-width:720px){.grid{grid-template-columns:1fr}}button,input,select,textarea{font:inherit}button{border:1px solid var(--line);background:#172033;color:var(--text);border-radius:9px;padding:7px 10px;cursor:pointer}button:hover{border-color:var(--accent2);color:white}button.primary{background:linear-gradient(135deg,#4f46e5,#7c3aed);border-color:#6d5dfc}.row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}.stack{display:grid;gap:8px}.list{display:grid;gap:6px;max-height:310px;overflow:auto}.item{border:1px solid var(--line);background:var(--card2);border-radius:10px;padding:8px;cursor:pointer}.item:hover,.item.sel{border-color:var(--accent2)}.title{font-weight:700}.small{font-size:11px}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}input,select,textarea{width:100%;border:1px solid var(--line);background:#08111f;color:var(--text);border-radius:9px;padding:8px}textarea{min-height:96px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;resize:vertical}.pre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#bfdbfe;background:#06101e;border:1px solid var(--line);border-radius:10px;padding:9px;max-height:260px;overflow:auto}.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 8px}.dot{width:8px;height:8px;border-radius:99px;background:var(--ok);display:inline-block}.dot.w{background:var(--warn)}.dot.b{background:var(--bad)}
@@ -12711,7 +12745,7 @@ func appsSDKWidgetHTML(origin string) string {
 </head>
 <body>
 <div class="wrap">
-  <div class="card top"><span id="dot" class="dot"></span><div><div class="logo">GPTAdmin MCP</div><div id="status" class="muted small">loading...</div></div><span class="pill">Apps SDK</span><button id="refresh" style="margin-left:auto">Refresh</button></div>
+  <div class="card top"><span id="dot" class="dot"></span><div><div class="logo">BezHands MCP</div><div id="status" class="muted small">loading...</div></div><span class="pill">Apps SDK</span><button id="refresh" style="margin-left:auto">Refresh</button></div>
   <div class="grid">
     <div class="card stack"><div class="row"><button id="serversBtn" class="primary">Servers</button></div><input id="filter" placeholder="filter servers..."><div id="servers" class="list"></div></div>
     <div class="card stack"><div class="kv small"><div class="muted">Target</div><div id="target">—</div><div class="muted">Tools</div><div id="toolCount">—</div></div><select id="tool"></select><textarea id="args" spellcheck="false">{}</textarea><div class="row"><button id="listTools">List tools</button><button id="call" class="primary">Call tool</button><button id="poll" style="display:none">Poll job</button></div><div id="out" class="pre">Waiting for tool result...</div></div>
@@ -12959,7 +12993,7 @@ func (s *Server) authAudit(name string, r *http.Request, fields map[string]any) 
 	s.mu.Lock()
 	s.addAuditLocked(name, fields)
 	s.mu.Unlock()
-	if b, err := json.Marshal(fields); err == nil {
+	if b, err := json.Marshal(s.maskOutput(nil, fields, false)); err == nil {
 		log.Printf("auth_audit name=%s fields=%s", name, string(b))
 	}
 }

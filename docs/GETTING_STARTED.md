@@ -8,7 +8,7 @@ On the machine that will run the hub (your PC, a VPS, or a server):
 
 ```bash
 # Linux / macOS — auto-detects user/system mode
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -s https://became.bezrabotnyi.com/install.sh | bash
 ```
 
 ```powershell
@@ -27,22 +27,19 @@ own stable public Hub URL.
 
 ## 2. Install an agent on a target machine
 
-On each server you want to manage:
+For a fresh Linux or macOS executor, replace `https://hub.example` with your managing Hub's HTTPS URL:
 
 ```bash
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-Pick "agent only" when prompted. The agent registers with your hub automatically.
-
-No terminal on the hub? The dashboard prints the exact code: open
-**Серверы → Подключить новый shell MCP → Показать код подключения** and copy
-the install command plus the agent env block (`HUB_URL`, `SHELL_TOKEN`,
-`SHELL_NAME`).
+The bare interactive command installs a full Node. For a [managed executor](./SHELLMCP.md#install-a-managed-executor), compare the printed fingerprint with the pending device on your Hub before approving it. Ask the connected client to run `pwd` on that device and check the returned directory.
 
 ## 3. Connect your AI
 
-If the client already speaks MCP, register the Hub once:
+For ChatGPT custom MCP apps or Claude custom connectors, add your public HTTPS Hub URL ending in `/mcp`, sign in and review the tools. Workspace policy may require an administrator. A ChatGPT Custom GPT Action instead imports `https://<your-hub>/actions/openapi.yaml`. See [OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+
+For locally supported MCP clients, register the Hub once:
 
 ```bash
 gptadmin connect-mcp

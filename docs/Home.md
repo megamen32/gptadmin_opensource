@@ -1,8 +1,10 @@
-# GPT‑Админ — Documentation
+# BezHands documentation (formerly GPTAdmin / GPT‑Админ)
 
-Welcome to the GPT‑Админ docs. GPT‑Админ is a self-hosted MCP hub: plug your
-servers and any MCP tools into it, then connect any AI via one of three
-adapters.
+BezHands Server is the Hub; BezHands Client is Shell MCP; a Node combines Server
+and Client. The AI's MCP client is distinct from the BezHands Client executor.
+Existing commands, paths and endpoints can still use their technical GPTAdmin names.
+BezHarness is the new product name for Agent Herder; existing technical names and
+links remain unchanged until their corresponding migration.
 
 Start with the [Product philosophy](./PHILOSOPHY.md) for the decisions that
 govern setup, resilience, MCP context cost and progressive configuration.
@@ -19,8 +21,8 @@ govern setup, resilience, MCP context cost and progressive configuration.
 | [Architecture](./ARCHITECTURE.md) | How the hub, shellmcp, and 3 adapters fit together |
 | [Getting Started](./GETTING_STARTED.md) | Install + first command in 5 minutes |
 | [Adapters](./ADAPTERS.md) | The 3 ways to connect your AI (MCP / extension / Custom GPT) |
-| [Hub](./HUB.md) | gptadmin_hub: config, env vars, endpoints, web panel |
-| [ShellMCP](./SHELLMCP.md) | The agent that runs on target machines |
+| [Server (Hub)](./HUB.md) | gptadmin_hub: config, env vars, endpoints, web panel |
+| [Client (Shell MCP)](./SHELLMCP.md) | The executor that runs on target machines |
 | [Install Paths](./INSTALL_PATHS.md) | Where GPT‑Админ lives on Linux/macOS/Windows |
 | [Configuration](./CONFIGURATION.md) | Full env-var reference, auth model, OAuth |
 | [API Reference](./API_REFERENCE.md) | REST + MCP endpoints |

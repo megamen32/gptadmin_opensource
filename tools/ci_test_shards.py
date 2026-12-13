@@ -22,6 +22,42 @@ def selected_names(names, index, count):
     return sorted(name for name in set(names) if shard_for(name, count) == index)
 
 
+def new_program_source(path):
+    parts = Path(path).parts
+    excluded = {"vendor", "node_modules", "third_party", "generated", "gen", "fixtures", "testdata", "tests"}
+    name = Path(path).name
+    return (not excluded.intersection(parts) and not name.endswith(("_test.go", ".test.ts", ".test.js", ".spec.ts", ".spec.js", ".generated.go", ".pb.go"))
+            and Path(path).suffix.lower() in {".go", ".rs", ".py", ".js", ".jsx", ".ts", ".tsx", ".swift", ".kt", ".c", ".h", ".cc", ".cpp", ".hpp", ".sh"})
+
+
+def source_size_violations(paths, contents):
+    counts = {path: contents[path].count(b"\n") + int(bool(contents[path]) and not contents[path].endswith(b"\n")) for path in paths}
+    return [(path, counts[path]) for path in paths
+            if new_program_source(path) and not re.search(rb"(?im)^\s*(?://|#|/\*)\s*(?:code generated .*do not edit|@generated|generated file)", contents[path][:4096])
+            and counts[path] > 600]
+
+
+def check_new_source_sizes(base):
+    subprocess.run(["git", "rev-parse", "--verify", base + "^{commit}"], check=True, stdout=subprocess.DEVNULL)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    diff = subprocess.check_output(["git", "diff", "--name-status", "-z", "--find-renames", base, head])
+    fields = diff.split(b"\0")
+    added, i = [], 0
+    while i < len(fields) and fields[i]:
+        status = fields[i].decode("ascii")
+        path = fields[i + 1].decode("utf-8", "surrogateescape")
+        i += 2
+        if status.startswith(("R", "C")):
+            i += 1
+        elif status == "A" and new_program_source(path):
+            added.append(path)
+    contents = {path: subprocess.check_output(["git", "show", f"{head}:{path}"]) for path in added}
+    violations = source_size_violations(added, contents)
+    for path, lines in violations:
+        print(f"{path}: {lines} physical lines (maximum 600)")
+    return 1 if violations else 0
+
+
 class PytestShard:
     def __init__(self, index, count):
         self.index, self.count = index, count
@@ -70,6 +106,12 @@ def run_go(module: str, index: int, count: int) -> None:
 
 
 def main(argv=None) -> int:
+    if (argv or sys.argv[1:])[:1] == ["file-size"]:
+        parser = argparse.ArgumentParser(description="Check added program source files")
+        parser.add_argument("kind", choices=("file-size",))
+        parser.add_argument("--base", required=True)
+        options = parser.parse_args(argv)
+        return check_new_source_sizes(options.base)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=("go", "pytest"))
     parser.add_argument("--index", type=int, required=True)

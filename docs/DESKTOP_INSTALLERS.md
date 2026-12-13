@@ -12,6 +12,30 @@ An update retains the existing role, scope, center URL and device identity.
 A fresh executor explains enrollment approval. An update explains that the
 existing connection settings were retained, without asking for approval again.
 
+## Optional status indicator
+
+The session helper is separate from the Node and executor. Hiding it leaves
+the service running. It reads a non-secret installation receipt, checks the
+Hub's `/healthz` and, for executors, checks the installed executable. “Hub
+reachable” does not assert that a device has been approved. The setting is
+per user. A second launch reuses the active indicator.
+
+- Windows: the fresh interactive wizard checks **Показывать значок** by default.
+  Use **Показать значок** or **Скрыть значок** in the GPT Admin Start Menu
+  folder at any time. Silent setup does not opt a new user in. Installed Apps
+  removes the helper and shortcuts while preserving settings.
+- macOS: select the menu bar checkbox in the graphical installer. To restore
+  the icon after hiding it, run `gptadmin --user indicator show`.
+- Linux: per-user interactive setup offers the indicator in a desktop session.
+  Use `gptadmin --user indicator show`, `hide` or `status`. A StatusNotifier
+  host displays the icon; without one, `notify-send` reports changes through
+  the desktop notification service. System installs require no GUI packages.
+- Android: use Termux and Termux:API from compatible sources, install the
+  `termux-api` package and grant notification permission. Use `gptadmin-status
+  show`, `gptadmin-status hide` or `gptadmin-status status`. The optional
+  notification uses its own ID. Android and Termux own the foreground-service
+  notification. Neither tested app provides a custom Quick Settings tile.
+
 ## Delivery formats
 
 | Platform | Installer | Runtime setup |

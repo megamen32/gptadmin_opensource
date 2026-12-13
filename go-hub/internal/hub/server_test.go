@@ -1494,6 +1494,9 @@ func TestConnectionPageExposesCanonicalClientChoicesWithoutSecrets(t *testing.T)
 			t.Fatalf("connection page %s status=%d body=%s", path, w.Code, w.Body.String())
 		}
 		body := w.Body.String()
+		if path == "/connect" && !strings.Contains(body, "<title>Connect to BezHands</title>") {
+			t.Fatal("connection page does not display BezHands")
+		}
 		for _, forbidden := range []string{"hidden-ctl", "hidden-password", "access_token", "client_secret"} {
 			if strings.Contains(body, forbidden) {
 				t.Fatalf("connection page %s leaked %q: %s", path, forbidden, body)

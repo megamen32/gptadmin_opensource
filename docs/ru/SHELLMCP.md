@@ -23,22 +23,15 @@ ShellMCP — это агент, который работает на каждо�
 ## Установить на целевую машину
 
 ```bash
-# Linux / macOS (installs the Go binary in user-mode by default)
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+# Linux / macOS: замените https://hub.example на адрес вашего хаба
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-Установщик:
-- Режим автоматического определения: нет sudo → пользовательский режим (`~/.local/share/gptadmin`),
-  с помощью sudo → системный режим (`/opt/gptadmin`)
-- Регистрирует пользовательскую службу (`systemctl --user` в Linux, `LaunchAgents` в macOS)
-  - Печатает URL-адрес хаба и имя агента; учетные данные подключения остаются под управлением
-    установщик и сервис
+Команда устанавливает пользовательскую службу ShellMCP. Сверьте отпечаток устройства на хабе с выводом установщика перед подтверждением.
 
 ## Запуск вручную
 
-Для ручной настройки только агента запустите `gptadmin setup --no-hub --shellmcp` и
-при появлении соответствующего запроса заполните страницу подключения к концентратору. Не копируйте сервис
-учетные данные в терминал или чат.
+Для интерактивной настройки запустите `gptadmin setup --user --role executor` и укажите адрес хаба.
 
 ## Переменные среды
 

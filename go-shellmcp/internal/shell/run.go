@@ -28,22 +28,24 @@ const DefaultSpillThresholdBytes int64 = 1024 * 1024
 const DefaultTimeout = 300 * time.Second
 
 type Request struct {
-	ReceiptRedaction *receiptredaction.Policy `json:"-"`
-	Cmd              string                   `json:"cmd,omitempty"`
-	Argv             []string                 `json:"argv,omitempty"`
-	Stdin            string                   `json:"stdin,omitempty"`
-	TraceID          string                   `json:"trace_id,omitempty"`
-	TraceParent      string                   `json:"traceparent,omitempty"`
-	Env              map[string]string        `json:"env,omitempty"`
-	Cwd              string                   `json:"cwd,omitempty"`
-	Timeout          int                      `json:"timeout,omitempty"`
-	SpillDir         string                   `json:"spill_dir,omitempty"`
-	Background       bool                     `json:"background,omitempty"`
-	RunAsUser        string                   `json:"run_as_user,omitempty"`
-	User             string                   `json:"user,omitempty"`
-	DefaultUser      string                   `json:"-"`
-	DefaultCwd       string                   `json:"-"`
-	OnStarted        func(int) error          `json:"-"`
+	WithholdOutput   bool                             `json:"-"`
+	MaskChunk        func(string, bool) (string, int) `json:"-"`
+	ReceiptRedaction *receiptredaction.Policy         `json:"-"`
+	Cmd              string                           `json:"cmd,omitempty"`
+	Argv             []string                         `json:"argv,omitempty"`
+	Stdin            string                           `json:"stdin,omitempty"`
+	TraceID          string                           `json:"trace_id,omitempty"`
+	TraceParent      string                           `json:"traceparent,omitempty"`
+	Env              map[string]string                `json:"env,omitempty"`
+	Cwd              string                           `json:"cwd,omitempty"`
+	Timeout          int                              `json:"timeout,omitempty"`
+	SpillDir         string                           `json:"spill_dir,omitempty"`
+	Background       bool                             `json:"background,omitempty"`
+	RunAsUser        string                           `json:"run_as_user,omitempty"`
+	User             string                           `json:"user,omitempty"`
+	DefaultUser      string                           `json:"-"`
+	DefaultCwd       string                           `json:"-"`
+	OnStarted        func(int) error                  `json:"-"`
 }
 
 type Result struct {
@@ -162,6 +164,12 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	spoolID := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
 	stdoutPath := filepath.Join(spillDir, spoolID+".stdout")
 	stderrPath := filepath.Join(spillDir, spoolID+".stderr")
+	// os/exec drains the two pipes concurrently; serialize each complete frame.
+	if emit != nil {
+		var frames sync.Mutex
+		send := emit
+		emit = func(e Event) { frames.Lock(); defer frames.Unlock(); send(e) }
+	}
 	stdout, err := newCapture(limitBytes, stdoutPath, emit, "stdout")
 	if err != nil {
 		res := Result{ReturnCode: -1, Error: err.Error(), DurationMS: time.Since(started).Milliseconds()}
@@ -175,8 +183,12 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	}
 	defer stderr.Close()
 
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	stdout.mask, stderr.mask = req.MaskChunk, req.MaskChunk
+	// nil connects each descriptor directly to the null device, before capture.
+	if !req.WithholdOutput {
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+	}
 
 	if err := nodebudget.Start(cmd); err != nil {
 		res := Result{ReturnCode: -1, Error: err.Error(), DurationMS: time.Since(started).Milliseconds()}
@@ -200,6 +212,9 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	}()
 	waitErr := cmd.Wait()
 	close(processDone)
+	if err := errors.Join(stdout.flush(), stderr.flush()); err != nil {
+		waitErr = err
+	}
 	if ctx.Err() != nil {
 		killProcessGroup(cmd)
 	}
@@ -264,6 +279,11 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	if startAuditErr != nil {
 		res.Error = strings.TrimSpace(res.Error + "; process started; execution audit write failed")
 	}
+	if req.MaskChunk != nil {
+		res.Error, _ = req.MaskChunk(res.Error, true)
+		res.Cwd, _ = req.MaskChunk(res.Cwd, true)
+		res.RunAsUser, _ = req.MaskChunk(res.RunAsUser, true)
+	}
 	if emit != nil {
 		b, _ := json.Marshal(res)
 		emit(Event{Type: "exit", ReturnCode: res.ReturnCode, Error: res.Error, TimedOut: res.TimedOut, Data: string(b)})
@@ -272,15 +292,17 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 }
 
 type capture struct {
-	limit int64
-	buf   bytes.Buffer
-	path  string
-	file  *os.File
-	total int64
-	seq   int64
-	emit  func(Event)
-	name  string
-	mu    sync.Mutex
+	mask    func(string, bool) (string, int)
+	pending string
+	limit   int64
+	buf     bytes.Buffer
+	path    string
+	file    *os.File
+	total   int64
+	seq     int64
+	emit    func(Event)
+	name    string
+	mu      sync.Mutex
 }
 
 func newCapture(limit int64, path string, emit func(Event), name string) (*capture, error) {
@@ -297,6 +319,26 @@ func newCapture(limit int64, path string, emit func(Event), name string) (*captu
 func (c *capture) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	n := len(p)
+	if c.mask != nil {
+		input := c.pending + string(p)
+		safe, used := c.mask(input, false)
+		c.pending = strings.Clone(input[used:])
+		p = []byte(safe)
+	}
+	return n, c.publish(p)
+}
+
+func (c *capture) flush() error {
+	if c.pending == "" {
+		return nil
+	}
+	safe, _ := c.mask(c.pending, true)
+	c.pending = ""
+	return c.publish([]byte(safe))
+}
+
+func (c *capture) publish(p []byte) error {
 	n := len(p)
 	_, err := c.file.Write(p)
 	c.total += int64(n)
@@ -319,7 +361,7 @@ func (c *capture) Write(p []byte) (int, error) {
 		c.seq++
 		c.emit(Event{Type: "chunk", Stream: c.name, Data: string(p), Seq: c.seq, Offset: c.total})
 	}
-	return n, err
+	return err
 }
 
 func (c *capture) Tail() string {

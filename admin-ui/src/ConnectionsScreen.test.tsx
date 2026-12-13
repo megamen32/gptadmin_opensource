@@ -68,6 +68,8 @@ function fixture(options: Options = {}) {
       return json({ ...saved, current_access: state(c), replayed: true });
     }
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+    if (path === "/admin/api/secrets" && method === "POST" && body?.action === "binding") return json({ binding_revision: 0, secret_set: "", instruction_set: "default" });
+    if (path === "/admin/api/instruction-sets" && method === "GET") return json({ instruction_sets: [] });
     writes.push({ path, method, body });
     if ((url.pathname.startsWith("/admin/api/client-access/") && method === "PUT") || (url.pathname.startsWith("/admin/api/clients/") && method === "DELETE")) {
       if (options.writeStatus) return json({ detail: "Access transaction rejected" }, options.writeStatus);

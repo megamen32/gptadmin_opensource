@@ -123,6 +123,28 @@ if [[ ! -x "$TMP_DIR/bin/shellmcp" ]]; then
   exit 1
 fi
 install -m 0755 "$TMP_DIR/bin/shellmcp" "$TARGET_BIN"
+if [[ -x "$TMP_DIR/bin/gptadmin-status" ]]; then
+  mkdir -p "$GPTADMIN_DIR/setup"
+  install -m 0755 "$TMP_DIR/bin/gptadmin-status" "$GPTADMIN_DIR/setup/gptadmin-status.new"
+  mv -f "$GPTADMIN_DIR/setup/gptadmin-status.new" "$GPTADMIN_DIR/setup/gptadmin-status"
+  # Never copy the executor token into the optional notification configuration.
+  if [[ "$HUB_URL" =~ ^https?://[^[:space:]\"\\@\?\#]+$ ]]; then
+    printf '{"install_id":"termux","role":"executor","hub_url":"%s"}\n' "$HUB_URL" > "$GPTADMIN_DIR/setup/install-result.json"
+    cat > "$BIN_DIR/gptadmin-status" <<'STATUS'
+#!/data/data/com.termux/files/usr/bin/bash
+set -eu
+helper=${GPTADMIN_DIR:-$HOME/.local/share/gptadmin}/setup/gptadmin-status
+case ${1:-status} in
+  show|run)
+    command -v termux-notification >/dev/null || { echo 'Install Termux:API and pkg install termux-api first.' >&2; exit 1; }
+    nohup "$helper" "$1" </dev/null >/dev/null 2>&1 & ;;
+  *) exec "$helper" "$@" ;;
+esac
+STATUS
+    chmod 0755 "$BIN_DIR/gptadmin-status"
+    echo 'Optional Termux:API notification: gptadmin-status show | hide | status'
+  fi
+fi
 
 cat > "$ENV_FILE" <<ENV
 SHELLMCP_TOKEN=$SHELLMCP_TOKEN
@@ -164,6 +186,9 @@ cat > "$RUN_FILE" <<'RUN'
 #!/usr/bin/env bash
 set -euo pipefail
 ENV_FILE=${ENV_FILE:-$HOME/.config/gptadmin/shellmcp.env}
+if command -v gptadmin-status >/dev/null && command -v termux-notification >/dev/null; then
+  gptadmin-status run || true
+fi
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"

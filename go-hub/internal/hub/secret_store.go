@@ -88,10 +88,12 @@ type persistedSecretRequest struct {
 }
 
 type persistedSecretState struct {
+	Sets     map[string]string                 `json:"sets,omitempty"`
 	Requests map[string]persistedSecretRequest `json:"requests"`
 }
 
 type quorumSecretIngressState struct {
+	Sets     map[string]string                 `json:"sets,omitempty"`
 	Requests map[string]persistedSecretRequest `json:"requests"`
 	Values   map[string]string                 `json:"values"`
 }
@@ -113,6 +115,7 @@ type SecretStore struct {
 	key             []byte
 	cipher          cipher.AEAD
 	requests        map[string]persistedSecretRequest
+	sets            map[string]string
 	commitAuthority func(any) error
 }
 
@@ -159,12 +162,12 @@ func newSecretStore(configDir, storeDir, keyFile, stateFile string, now func() t
 		zeroBytes(key)
 		return nil, fmt.Errorf("create secret AEAD: %w", err)
 	}
-	requests, err := loadSecretState(stateFile)
+	state, err := loadSecretState(stateFile)
 	if err != nil {
 		zeroBytes(key)
 		return nil, err
 	}
-	if err := validateSecretRecords(storeDir, requests); err != nil {
+	if err := validateSecretRecords(storeDir, state.Requests); err != nil {
 		zeroBytes(key)
 		return nil, err
 	}
@@ -176,7 +179,8 @@ func newSecretStore(configDir, storeDir, keyFile, stateFile string, now func() t
 		now:       now,
 		key:       key,
 		cipher:    aead,
-		requests:  requests,
+		requests:  state.Requests,
+		sets:      state.Sets,
 	}, nil
 }
 
@@ -241,6 +245,11 @@ func (s *SecretStore) createNamedRequest(ownerFingerprint, label, envName string
 
 // ConsumeRequest validates and atomically consumes rawToken, storing only encrypted content.
 func (s *SecretStore) ConsumeRequest(rawToken, value string) (SecretReference, error) {
+	return s.consumeRequest(rawToken, value, nil)
+}
+
+// Browser changes use compare-and-swap; ordinary ingress retains its replacement semantics.
+func (s *SecretStore) consumeRequest(rawToken, value string, expected *string) (SecretReference, error) {
 	if rawToken == "" {
 		return SecretReference{}, ErrSecretInvalidToken
 	}
@@ -261,6 +270,20 @@ func (s *SecretStore) ConsumeRequest(rawToken, value string) (SecretReference, e
 		return SecretReference{}, ErrSecretRequestExpired
 	}
 
+	if expected != nil {
+		matched := *expected == ""
+		for oldRef, old := range s.requests {
+			if replaces(request, old) {
+				if oldRef != *expected {
+					return SecretReference{}, ErrSecretRequestConsumed
+				}
+				matched = true
+			}
+		}
+		if !matched {
+			return SecretReference{}, ErrSecretRequestConsumed
+		}
+	}
 	if err := s.writeEncryptedRecord(ref, []byte(value)); err != nil {
 		return SecretReference{}, err
 	}
@@ -359,7 +382,7 @@ func (s *SecretStore) saveStateLocked() error {
 			return fmt.Errorf("commit quorum secret ingress state: %w", err)
 		}
 	}
-	data, err := json.MarshalIndent(persistedSecretState{Requests: s.requests}, "", "  ")
+	data, err := json.MarshalIndent(persistedSecretState{Requests: s.requests, Sets: s.sets}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal secret state: %w", err)
 	}
@@ -368,6 +391,7 @@ func (s *SecretStore) saveStateLocked() error {
 
 func (s *SecretStore) quorumStateLocked() (quorumSecretIngressState, error) {
 	state := quorumSecretIngressState{
+		Sets:     s.sets,
 		Requests: make(map[string]persistedSecretRequest, len(s.requests)),
 		Values:   map[string]string{},
 	}
@@ -424,7 +448,7 @@ func (s *SecretStore) restoreQuorumAuthorityState(state quorumSecretIngressState
 			return err
 		}
 	}
-	data, err := json.MarshalIndent(persistedSecretState{Requests: state.Requests}, "", "  ")
+	data, err := json.MarshalIndent(persistedSecretState{Requests: state.Requests, Sets: state.Sets}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -439,6 +463,7 @@ func (s *SecretStore) restoreQuorumAuthorityState(state quorumSecretIngressState
 		}
 	}
 	s.requests = make(map[string]persistedSecretRequest, len(state.Requests))
+	s.sets = state.Sets
 	for ref, request := range state.Requests {
 		s.requests[ref] = request
 	}
@@ -525,10 +550,10 @@ func secretReferenceFromPersisted(request persistedSecretRequest) SecretReferenc
 	}
 }
 
-func loadSecretState(path string) (map[string]persistedSecretRequest, error) {
+func loadSecretState(path string) (*persistedSecretState, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return make(map[string]persistedSecretRequest), nil
+		return &persistedSecretState{Requests: make(map[string]persistedSecretRequest)}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read secret state: %w", err)
@@ -552,7 +577,7 @@ func loadSecretState(path string) (map[string]persistedSecretRequest, error) {
 			return nil, fmt.Errorf("validate secret state: %w", ErrSecretStoreCorrupt)
 		}
 	}
-	return state.Requests, nil
+	return &state, nil
 }
 
 func validateSecretRecords(storeDir string, requests map[string]persistedSecretRequest) error {

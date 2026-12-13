@@ -20,6 +20,23 @@ env:
   NODE_OPTIONS: --max-old-space-size=1536
   GOTOOLCHAIN: local
 jobs:
+  new-source-size:
+    name: New program source size
+    needs: macos-release-packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        fetch-depth: 0
+    - name: Check added source files against base
+      env:
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PUSH_BASE: ${{ github.event.before }}
+      run: |
+        base="${PR_BASE:-$PUSH_BASE}"
+        if [ -z "$base" ]; then base="HEAD^"; fi
+        python3 tools/ci_test_shards.py file-size --base "$base"
   go-unit-tests:
     name: Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
@@ -737,6 +754,7 @@ jobs:
     name: Public product CI gate
     if: always()
     needs:
+    - new-source-size
     - go-unit-tests
     - go-unit-tests-linux
     - node-artifact

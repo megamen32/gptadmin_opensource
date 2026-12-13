@@ -38,6 +38,41 @@ def test_install_sh_references_download_url():
         f"install.sh should reference {EXPECTED_URL_FRAGMENT}"
 
 
+def test_explicit_executor_with_hub_is_noninteractive(tmp_path):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    curl = tools / 'curl'
+    curl.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nprintf "#!/bin/sh\\nprintf \\\"%%s\\\\n\\\" \\\"\\$@\\\" > \\\"\\$CAPTURE\\\"\\n" > "$2"\n')
+    curl.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
+               GPTADMIN_HOME=str(tmp_path / 'home'), GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
+               GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
+               GPTADMIN_INSTALL_ROLE='executor', GPTADMIN_SETUP_HUB_URL='https://fixture.example',
+               GPTADMIN_DOWNLOAD_QUIET='1', CAPTURE=str(tmp_path / 'args'))
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / 'args').read_text().splitlines()
+    assert '--silent' in args and '--user' in args and '--role' in args
+    assert 'executor' in args and 'https://fixture.example' in args
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config/gptadmin.env').touch()
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_role_install_cannot_bypass_release_verification(tmp_path, monkeypatch):
+    import pytest
+    cli = runpy.run_path(str(ROOT / 'cli.py'), run_name='installer_test')
+    monkeypatch.setenv('GPTADMIN_UPDATE_SKIP_MANIFEST', '1')
+    archive = tmp_path / 'client.tar.gz'
+    archive.write_bytes(b'not a verified release')
+    with pytest.raises((SystemExit, ValueError)):
+        cli['_verify_role_install_download'](
+            'https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/client.tar.gz', archive)
+
+
 def test_bootstrap_replaces_file_and_symlink_and_cleans_temp(tmp_path):
     tools = tmp_path / 'tools'
     tools.mkdir()
@@ -144,6 +179,7 @@ def test_cli_setup_completion_does_not_print_raw_bearer_credentials():
     content = (ROOT / "cli.py").read_text(encoding="utf-8")
     assert "API-Ключ (Bearer)" not in content
     assert "вставьте ключ" not in content
+    assert 'became.bezrabotnyi.com/api.json' not in content
 
 
 def test_install_completion_uses_product_auth_vocabulary():

@@ -42,6 +42,32 @@ call is automatically replayed. Recursive `exec` is denied. For an aggregated re
 
 The `mcp` facade has `search`, `discover`, `inspect`, `schema`, `job` and `expand` helpers.
 
+### Read Linux available memory on three hosts
+
+Run this JavaScript as the `code` argument of `exec`. Replace the host names
+with three enrolled Linux Shell target names you are authorized to use.
+`shell_exec`'s `timeout` is in seconds; `/proc/meminfo` reports this value in
+KiB (1024 bytes), despite its `kB` label.
+
+<!-- memavailable-example:start -->
+```javascript
+const hosts = ["office", "east", "west"];
+const cmd = "awk '/^MemAvailable:/ {print $2; found=1} END {if (!found) exit 1}' /proc/meminfo";
+const timeout = 15;
+return await Promise.all(hosts.map(async host => {
+  const result = await mcp.call("shell:" + host, "shell_exec", {cmd, timeout});
+  if (!result.ok || !/^\d+\s*$/.test(result.stdout)) throw new Error("MemAvailable failed on " + host);
+  return {host, memAvailableKiB: Number(result.stdout.trim())};
+}));
+```
+<!-- memavailable-example:end -->
+
+On completion, the `exec` structured response has `status: "completed"` and
+`result` is an array of `{host, memAvailableKiB}` objects. Each nested
+`shell_exec` result exposes `stdout`, `stderr`, `returncode`, `exit_code`, and
+`ok`; `stdout` is text, not an MCP content envelope. A failed or pending call
+stops the script rather than silently returning a measurement.
+
 Use `mcp.inspect(target, tool)` for one exact tool's description and full
 `inputSchema`. It requires a tool name and never returns the target's catalog.
 Repeated inspection of the same tool within one script reuses the schema;

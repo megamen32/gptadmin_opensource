@@ -123,6 +123,10 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 			shell[id] = s.shellJobs[id]
 		}
 	}
+	mask, maskErr := s.outputMask(nil, true)
+	if maskErr != nil {
+		return maskErr
+	}
 	for id, j := range relay {
 		if j == nil {
 			continue
@@ -134,6 +138,19 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		if err != nil {
 			return fmt.Errorf("seal queued relay input: %w", err)
 		}
+		safe := *j
+		if j.Result != nil {
+			v, e := mask.value(j.Result)
+			if e != nil {
+				return e
+			}
+			safe.Result = mapValue(v)
+		}
+		safe.Error, err = mask.value(j.Error)
+		if err != nil {
+			return err
+		}
+		j = &safe
 		relayResult, err := boundPersistedMapResult(j.Result)
 		if err != nil {
 			return fmt.Errorf("bound relay result: %w", err)
@@ -162,6 +179,16 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		if err != nil {
 			return fmt.Errorf("seal original receipt redaction: %w", err)
 		}
+		safe := *j
+		safe.Result, err = mask.value(j.Result)
+		if err != nil {
+			return err
+		}
+		safe.Error, err = mask.value(j.Error)
+		if err != nil {
+			return err
+		}
+		j = &safe
 		shellResult, err := s.persistedExecutorReceiptLocked(j)
 		if err != nil {
 			return fmt.Errorf("bound shell result: %w", err)
@@ -175,7 +202,11 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		}
 		select {
 		case <-entry.Done:
-			state.Idempotency[key] = persistedIdempotencyEntry{Fingerprint: entry.Fingerprint, CreatedAt: entry.CreatedAt, JobID: entry.JobID, Response: cloneMap(entry.Response), Status: entry.Status}
+			response, e := mask.value(entry.Response)
+			if e != nil {
+				return e
+			}
+			state.Idempotency[key] = persistedIdempotencyEntry{Fingerprint: entry.Fingerprint, CreatedAt: entry.CreatedAt, JobID: entry.JobID, Response: cloneMap(mapValue(response)), Status: entry.Status}
 		default:
 		}
 	}

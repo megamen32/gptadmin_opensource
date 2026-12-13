@@ -345,9 +345,19 @@ func (s *Server) adminInstructionSet(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
+		for _, token := range s.managedMCP {
+			if token.RevokedAt == 0 && token.InstructionOverride == id {
+				inUse = true
+			}
+		}
+		for _, client := range s.oauthClients {
+			if !client.Revoked && client.InstructionOverride == id {
+				inUse = true
+			}
+		}
 		s.mu.Unlock()
 		if inUse {
-			writeJSON(w, http.StatusConflict, map[string]any{"detail": "instruction set is referenced by an access profile"})
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "instruction set is referenced by an access profile or connection"})
 			return
 		}
 		err = s.updateInstructionSets(func(sets map[string]InstructionSet) error {

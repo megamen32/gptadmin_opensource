@@ -8,7 +8,7 @@
 
 ```bash
 # Linux / macOS — auto-detects user/system mode
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -s https://became.bezrabotnyi.com/install.sh | bash
 ```
 
 ```powershell
@@ -26,13 +26,13 @@ identity `https://mcp.bezrabotnyi.com` 和 endpoint
 
 ## 2. 在目标机器上安装代理
 
-在您要管理的每台服务器上：
+在新的 Linux 或 macOS 执行器上，将 `https://hub.example` 替换为管理 Hub 的 HTTPS 地址：
 
 ```bash
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-出现提示时选择“仅限代理”。代理会自动向您的集线器注册。
+不带参数的命令会安装完整节点。在 Hub 上核对安装程序显示的设备指纹，批准该设备，然后执行 `pwd` 并检查返回的目录。
 
 ## 3. 连接您的人工智能
 

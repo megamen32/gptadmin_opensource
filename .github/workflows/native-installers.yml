@@ -115,6 +115,11 @@ jobs:
     steps:
       - name: Checkout the exact source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Go for both menu bar architectures
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.27.2
+          cache: false
       - name: Prepare an isolated signing keychain for trusted release source
         id: signing
         if: github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main'

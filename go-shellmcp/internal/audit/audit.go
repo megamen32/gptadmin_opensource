@@ -39,6 +39,7 @@ const (
 // *Logger is a valid no-op so callers can call Event unconditionally
 // without checking for nil. All exported methods are goroutine-safe.
 type Logger struct {
+	Filter     func(any) (any, error)
 	mu         sync.Mutex
 	enc        *json.Encoder
 	file       *os.File
@@ -137,6 +138,14 @@ func (l *Logger) writeEvent(typ string, fields map[string]any, durable bool) err
 	}
 	record["ts"] = time.Now().UTC().Format(time.RFC3339Nano)
 	record["type"] = typ
+	var output any = record
+	if l.Filter != nil {
+		var err error
+		output, err = l.Filter(record)
+		if err != nil {
+			return err
+		}
+	}
 	l.mu.Lock()
 	if l.closed || l.enc == nil {
 		l.mu.Unlock()
@@ -159,7 +168,7 @@ func (l *Logger) writeEvent(typ string, fields map[string]any, durable bool) err
 			}
 		}
 	}
-	if err := l.enc.Encode(record); err != nil {
+	if err := l.enc.Encode(output); err != nil {
 		l.mu.Unlock()
 		return err
 	}

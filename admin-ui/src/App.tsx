@@ -17,6 +17,7 @@ import McpManageScreen from "./McpManageScreen";
 import ProxyRouteScreen from "./ProxyRouteScreen";
 import FailoverScreen from "./FailoverScreen";
 import SecurityScreen from "./SecurityScreen";
+import SecretsScreen from "./SecretsScreen";
 import ProfilesScreen from "./ProfilesScreen";
 import MachinesScreen from "./MachinesScreen";
 import { useEffect, useRef, useState } from "react";
@@ -69,7 +70,7 @@ import NavigationIcon from "./NavigationIcon";
 import "./styles.css";
 import "./AdminV2.css";
 
-type View = "system" | "agents-legacy" | "client-tools" | "consent" | "overview" | "activity" | "requests" | "console" | "audit" | "raw" | "tools" | "resources" | "agents" | "jobs" | "mcpmanage" | "failover" | "proxyroute" | "security" | "operations" | "instructions" | "profiles" | "clients" | "bootstrap" | "webhooks" | "auth" | "capabilities";
+type View = "secrets" | "system" | "agents-legacy" | "client-tools" | "consent" | "overview" | "activity" | "requests" | "console" | "audit" | "raw" | "tools" | "resources" | "agents" | "jobs" | "mcpmanage" | "failover" | "proxyroute" | "security" | "operations" | "instructions" | "profiles" | "clients" | "bootstrap" | "webhooks" | "auth" | "capabilities";
 type LoadState = "loading" | "ready" | "empty" | "error" | "stale";
 
 type NavigationSection = {
@@ -85,6 +86,7 @@ const primaryNavigation: NavigationSection[] = [
   { id: "overview", label: "Обзор", target: "overview", views: ["overview"] },
   { id: "connections", label: "Подключения", target: "clients", views: ["clients"] },
   { id: "profiles", label: "Профили", target: "profiles", views: ["profiles"] },
+  { id: "secrets", label: "Секреты", target: "secrets", views: ["secrets"] },
   { id: "infrastructure", label: "Машины и MCP", target: "agents", views: ["agents"] },
   { id: "activity", label: "Журнал", target: "activity", views: ["activity", "requests", "console", "jobs", "tools", "audit", "operations", "raw"] },
 ];
@@ -128,7 +130,7 @@ const settingsSection: NavigationSection = {
 const allViews: readonly View[] = [
   "overview", "system", "agents", "agents-legacy", "activity", "requests", "console", "jobs", "operations", "mcpmanage", "tools", "resources", "proxyroute",
   "instructions", "profiles", "clients", "client-tools", "consent", "bootstrap", "webhooks", "auth", "capabilities",
-  "failover", "security", "audit", "raw",
+  "failover", "security", "audit", "raw", "secrets",
 ];
 
 function viewFromHash(): View {
@@ -1444,7 +1446,7 @@ export default function App({ consent }: { consent?: ConsentScreenProps } = {}) 
       </aside>
       <main className="v2-main" id="v2-main" tabIndex={-1} inert={menuOpen}>
         {contextLinks.length > 1 && <nav ref={contextNavRef} className="v2-context-nav" aria-label={`${activeSection?.label ?? "Раздел"}: подразделы`}>{contextLinks.map((item) => <a key={item.id} href={`#${item.id}`} className={view === item.id ? "active" : ""} aria-current={view === item.id ? "page" : undefined} onClick={(event) => { event.preventDefault(); navigate(item.id); }}>{item.label}</a>)}</nav>}
-        {view === "overview" ? <OverviewV2Screen /> : view === "system" ? <OverviewScreen /> : view === "activity" ? <ActivityScreen key="timeline" mode="timeline" /> : view === "requests" ? <ActivityScreen key="requests" mode="requests" /> : view === "console" ? <ConsoleScreen /> : view === "audit" ? <AuditScreen /> : view === "raw" ? <RawScreen /> : view === "tools" ? <ToolsScreen /> : view === "resources" ? <ResourcesScreen /> : view === "agents" ? <MachinesScreen /> : view === "agents-legacy" ? <AgentsScreen /> : view === "jobs" ? <JobsScreen key={routeHash} /> : view === "mcpmanage" ? <McpManageScreen /> : view === "failover" ? <FailoverScreen /> : view === "proxyroute" ? <ProxyRouteScreen load={loadProxyRoute} save={saveProxyRoute} action={actOnProxyRoute} /> : view === "security" ? <SecurityScreen /> : view === "operations" ? <AccessOperations /> : view === "instructions" ? <InstructionsScreen /> : view === "profiles" ? <ProfilesScreen /> : view === "bootstrap" ? <BootstrapLinks /> : view === "clients" ? <ConnectionsScreen /> : view === "client-tools" ? <ClientsScreen token={issuedToken} setToken={setIssuedToken} /> : view === "webhooks" ? <WebhooksScreen /> : view === "capabilities" ? <CapabilitiesScreen /> : <AuthScreen token={issuedToken} />}
+        {view === "secrets" ? <SecretsScreen /> : view === "overview" ? <OverviewV2Screen /> : view === "system" ? <OverviewScreen /> : view === "activity" ? <ActivityScreen key="timeline" mode="timeline" /> : view === "requests" ? <ActivityScreen key="requests" mode="requests" /> : view === "console" ? <ConsoleScreen /> : view === "audit" ? <AuditScreen /> : view === "raw" ? <RawScreen /> : view === "tools" ? <ToolsScreen /> : view === "resources" ? <ResourcesScreen /> : view === "agents" ? <MachinesScreen /> : view === "agents-legacy" ? <AgentsScreen /> : view === "jobs" ? <JobsScreen key={routeHash} /> : view === "mcpmanage" ? <McpManageScreen /> : view === "failover" ? <FailoverScreen /> : view === "proxyroute" ? <ProxyRouteScreen load={loadProxyRoute} save={saveProxyRoute} action={actOnProxyRoute} /> : view === "security" ? <SecurityScreen /> : view === "operations" ? <AccessOperations /> : view === "instructions" ? <InstructionsScreen /> : view === "profiles" ? <ProfilesScreen /> : view === "bootstrap" ? <BootstrapLinks /> : view === "clients" ? <ConnectionsScreen /> : view === "client-tools" ? <ClientsScreen token={issuedToken} setToken={setIssuedToken} /> : view === "webhooks" ? <WebhooksScreen /> : view === "capabilities" ? <CapabilitiesScreen /> : <AuthScreen token={issuedToken} />}
       </main>
     </div>
   );

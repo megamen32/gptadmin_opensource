@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net"
 	"path/filepath"
 
@@ -71,14 +72,18 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	if executorConfig.OutboxDir == "" {
 		executorConfig.OutboxDir = filepath.Join(executorConfig.SpillDir, "outbox")
 	}
+	router := hub.New(cfg)
+	defer router.Close()
+	previousLog := log.Writer()
+	log.SetOutput(router.ProtectedLog(previousLog))
+	defer log.SetOutput(previousLog)
+	executorConfig.OutputFilter = router.LocalOutputFilter
 	executor := shell.New(executorConfig)
 	defer executor.Close()
 	name, identity, err := executor.LocalIdentity()
 	if err != nil {
 		return err
 	}
-	router := hub.New(cfg)
-	defer router.Close()
 	if activated {
 		listener = router.EnableNodeHandoff(listener)
 	}

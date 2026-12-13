@@ -22,7 +22,7 @@ Unicode true
 !error "LICENSE_FILE is required; use tools/build-windows-installer.py"
 !endif
 
-Name "GPT Admin"
+Name "BezHands"
 OutFile "${OUTPUT_FILE}"
 InstallDir ""
 RequestExecutionLevel admin
@@ -31,8 +31,8 @@ SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=1049 "ProductName" "GPT Admin"
-VIAddVersionKey /LANG=1049 "FileDescription" "Мастер установки GPT Admin"
+VIAddVersionKey /LANG=1049 "ProductName" "BezHands"
+VIAddVersionKey /LANG=1049 "FileDescription" "Мастер установки BezHands"
 VIAddVersionKey /LANG=1049 "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1049 "LegalCopyright" "GPT Admin contributors; AGPL-3.0"
@@ -64,15 +64,17 @@ Var NextButton
 Var SystemDir
 Var MenuFolder
 Var AutomationResult
+Var TrayChoice
+Var TrayAction
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "Установка GPT Admin"
-!define MUI_WELCOMEPAGE_TEXT "GPT Admin помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
+!define MUI_WELCOMEPAGE_TITLE "Установка BezHands"
+!define MUI_WELCOMEPAGE_TEXT "BezHands помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
 !insertmacro MUI_PAGE_WELCOME
 Page custom ChooseRole LeaveRole
 !insertmacro MUI_PAGE_INSTFILES
 Page custom FinishPage
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Удалить GPT Admin и отключить его автозапуск?$\r$\n$\r$\nНастройки подключения, данные и учётные данные останутся на компьютере. Повторная установка сможет их использовать."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Удалить BezHands и отключить его автозапуск?$\r$\n$\r$\nНастройки подключения, данные и учётные данные останутся на компьютере. Повторная установка сможет их использовать."
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Russian"
@@ -147,6 +149,7 @@ Function .onInit
   ReadINIStr $Fingerprint "$ResultFile" result fingerprint
   ReadINIStr $InstallId "$ResultFile" result install_id
   StrCpy $Role $ExistingRole
+  StrCpy $TrayAction run
   StrCpy $RegistryKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPTAdmin-$InstallId"
   ${If} $Scope == user
     SetShellVarContext current
@@ -182,17 +185,17 @@ Function .onInit
 FunctionEnd
 
 Function ChooseRole
-  !insertmacro MUI_HEADER_TEXT "Как вы хотите использовать GPT Admin?" "Выберите подходящий вариант."
+  !insertmacro MUI_HEADER_TEXT "Как вы хотите использовать BezHands?" "Выберите подходящий вариант."
   nsDialogs::Create 1018
   Pop $Dialog
   ${If} $Dialog == error
     Abort
   ${EndIf}
-  ${NSD_CreateRadioButton} 0 0 100% 14u "Начать пользоваться GPT Admin"
+  ${NSD_CreateRadioButton} 0 0 100% 14u "Server + Client (полная установка)"
   Pop $NodeChoice
   ${NSD_CreateLabel} 12u 17u 96% 22u "Создать свой центр управления. Вы сможете подключать к нему другие компьютеры и ИИ."
   Pop $0
-  ${NSD_CreateRadioButton} 0 45u 100% 14u "Подключить этот компьютер"
+  ${NSD_CreateRadioButton} 0 45u 100% 14u "Client (подключить этот компьютер)"
   Pop $ExecutorChoice
   ${NSD_CreateLabel} 12u 62u 96% 20u "У вас уже есть центр управления или его адрес прислал администратор."
   Pop $0
@@ -202,8 +205,27 @@ Function ChooseRole
   Pop $HubInput
   ${NSD_Edit_SetCueBannerText} $HubInput 1 "https://admin.example.com"
   ${NSD_Edit_SetTextLimit} $HubInput 800
-  ${NSD_CreateLabel} 0 120u 100% 20u ""
+  ${NSD_CreateLabel} 0 116u 100% 12u ""
   Pop $HelpLabel
+  ${NSD_CreateCheckBox} 0 129u 100% 11u "Показывать значок BezHands в области уведомлений"
+  Pop $TrayChoice
+  SetShellVarContext current
+  IfFileExists "$APPDATA\GPTAdmin\status\$InstallId\visible" read_pref 0
+  ${If} $ExistingRole == ""
+    ${NSD_Check} $TrayChoice
+  ${EndIf}
+  Goto pref_done
+  read_pref:
+    FileOpen $0 "$APPDATA\GPTAdmin\status\$InstallId\visible" r
+    FileRead $0 $1
+    FileClose $0
+    ${If} $1 == 1
+      ${NSD_Check} $TrayChoice
+    ${EndIf}
+  pref_done:
+  ${If} $Scope != user
+    SetShellVarContext all
+  ${EndIf}
   GetDlgItem $NextButton $HWNDPARENT 1
   ${If} $Role == node
     ${NSD_Check} $NodeChoice
@@ -255,6 +277,11 @@ Function RefreshChoice
 FunctionEnd
 
 Function LeaveRole
+  ${NSD_GetState} $TrayChoice $0
+  StrCpy $TrayAction hide
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $TrayAction show
+  ${EndIf}
   ${NSD_GetText} $HubInput $HubUrl
   !insertmacro MakeRequest
   nsExec::ExecToStack '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action validate -RequestFile "$RequestFile" -ResultFile "$ResultFile"'
@@ -267,9 +294,30 @@ Function LeaveRole
   ${EndIf}
 FunctionEnd
 
+; Only the optional UI watches this marker. Never stop the Node or executor.
+!macro RetireStatus
+  IfFileExists "$INSTDIR\setup\gptadmin-status.exe" 0 retired
+  FileOpen $0 "$INSTDIR\setup\status.pause" w
+  FileClose $0
+  StrCpy $1 60
+  retry_status:
+    Delete "$INSTDIR\setup\gptadmin-status.exe"
+    IfFileExists "$INSTDIR\setup\gptadmin-status.exe" 0 retired
+    Sleep 100
+    IntOp $1 $1 - 1
+    ${If} $1 > 0
+      Goto retry_status
+    ${EndIf}
+    Delete "$INSTDIR\setup\status.pause"
+    SetErrorLevel 2
+    Abort "Закройте индикатор BezHands и повторите попытку."
+  retired:
+  Delete "$INSTDIR\setup\status.pause"
+!macroend
+
 Section "GPT Admin"
   !insertmacro MakeRequest
-  DetailPrint "Загружаем и устанавливаем GPT Admin. Это может занять несколько минут."
+  DetailPrint "Загружаем и устанавливаем BezHands. Это может занять несколько минут."
   nsExec::ExecToLog '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action install -RequestFile "$RequestFile" -ResultFile "$ResultFile"'
   Pop $ResultCode
   ${If} $AutomationResult != ""
@@ -285,21 +333,35 @@ Section "GPT Admin"
   ReadINIStr $HubUrl "$ResultFile" result hub_url
   ReadINIStr $Message "$ResultFile" result message
   SetOutPath "$INSTDIR\setup"
+  !insertmacro RetireStatus
+  ${If} ${IsNativeARM64}
+    File /oname=gptadmin-status.exe "${STATUS_DIR}/status-arm64.exe"
+  ${Else}
+    File /oname=gptadmin-status.exe "${STATUS_DIR}/status-amd64.exe"
+  ${EndIf}
   File "${INSTALL_SCRIPT}"
   File "${BRIDGE_SCRIPT}"
   File "${LICENSE_FILE}"
   CopyFiles /SILENT "$ResultFile" "$INSTDIR\setup\installed.ini"
   WriteINIStr "$INSTDIR\setup\installed.ini" result menu_folder "$MenuFolder"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr SHCTX "$RegistryKey" "DisplayName" "GPT Admin"
+  WriteRegStr SHCTX "$RegistryKey" "DisplayName" "BezHands"
   WriteRegStr SHCTX "$RegistryKey" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr SHCTX "$RegistryKey" "Publisher" "GPT Admin"
+  WriteRegStr SHCTX "$RegistryKey" "Publisher" "BezHands"
   WriteRegStr SHCTX "$RegistryKey" "InstallLocation" "$INSTDIR"
   WriteRegStr SHCTX "$RegistryKey" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr SHCTX "$RegistryKey" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
   WriteRegDWORD SHCTX "$RegistryKey" "NoModify" 1
   WriteRegDWORD SHCTX "$RegistryKey" "NoRepair" 1
   CreateDirectory "$SMPROGRAMS\$MenuFolder"
+  CreateShortcut "$SMPROGRAMS\$MenuFolder\Показать значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "show"
+  CreateShortcut "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "hide"
+  CreateShortcut "$SMSTARTUP\GPTAdmin Status $InstallId.lnk" "$INSTDIR\setup\gptadmin-status.exe" "run"
+  ${IfNot} ${Silent}
+    Exec '"$INSTDIR\setup\gptadmin-status.exe" $TrayAction'
+  ${ElseIf} $ExistingRole != ""
+    Exec '"$INSTDIR\setup\gptadmin-status.exe" run'
+  ${EndIf}
   WriteINIStr "$SMPROGRAMS\$MenuFolder\Панель управления.url" "InternetShortcut" "URL" "$AdminUrl"
   ${If} $Role == node
     CreateShortcut "$SMPROGRAMS\$MenuFolder\Данные для входа.lnk" "$INSTDIR\ADMIN-CREDENTIALS.txt"
@@ -309,9 +371,9 @@ SectionEnd
 
 Function FinishPage
   ${If} $ExistingRole == ""
-    !insertmacro MUI_HEADER_TEXT "GPT Admin установлен" "Выберите следующий шаг."
+    !insertmacro MUI_HEADER_TEXT "BezHands установлен" "Выберите следующий шаг."
   ${Else}
-    !insertmacro MUI_HEADER_TEXT "GPT Admin обновлён" "Выберите следующий шаг."
+    !insertmacro MUI_HEADER_TEXT "BezHands обновлён" "Выберите следующий шаг."
   ${EndIf}
   nsDialogs::Create 1018
   Pop $Dialog
@@ -383,6 +445,10 @@ Section "Uninstall"
     Abort
   ${EndIf}
   DeleteRegKey SHCTX "$RegistryKey"
+  !insertmacro RetireStatus
+  Delete "$SMPROGRAMS\$MenuFolder\Показать значок.lnk"
+  Delete "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk"
+  Delete "$SMSTARTUP\GPTAdmin Status $InstallId.lnk"
   Delete "$SMPROGRAMS\$MenuFolder\Панель управления.url"
   Delete "$SMPROGRAMS\$MenuFolder\Данные для входа.lnk"
   RMDir "$SMPROGRAMS\$MenuFolder"

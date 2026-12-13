@@ -8,7 +8,7 @@
 
 ```bash
 # Linux / macOS — auto-detects user/system mode
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -s https://became.bezrabotnyi.com/install.sh | bash
 ```
 
 ```powershell
@@ -27,13 +27,13 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 
 ## 2. Установите агент на целевой компьютер
 
-На каждом сервере, которым вы хотите управлять:
+Для нового исполнителя Linux или macOS замените `https://hub.example` на HTTPS-адрес вашего хаба:
 
 ```bash
-curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-При появлении запроса выберите «Только агент». Агент автоматически регистрируется в вашем хабе.
+Команда без параметров устанавливает полный узел. Сверьте отпечаток нового устройства на хабе с выводом установщика, подтвердите устройство и проверьте ответ на `pwd`.
 
 ## 3. Подключите свой ИИ
 

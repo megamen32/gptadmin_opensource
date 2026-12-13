@@ -32,6 +32,14 @@ the operating system.
 
 A fresh full installation starts one unified Node. Choose the executor role to run only ShellMCP. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=executor`; its CLI accepts the same role and the URL of the managing Hub. The Windows installer accepts `-Role executor`.
 
+For a new user-mode executor, replace the example with your own HTTPS Hub URL:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+```
+
+The Hub owner must approve the device before it can run commands. The installer selects a published full release rather than GitHub's `latest` pointer, which may designate a Node-only release. The macOS binaries are not notarized; the device's security policy may block them.
+
 ```sh
 gptadmin setup --user --silent --role executor --hub-url https://hub.example
 ```
@@ -131,8 +139,8 @@ Node channel and does not supply these `vN` macOS client assets.
 
 ## Running manually
 
-For a manual agent-only setup, run `gptadmin setup --no-hub --shellmcp` and
-complete the Hub connection page when prompted. Do not copy a service
+For interactive executor setup, run `gptadmin setup --user --role executor` and
+enter the managing Hub URL. Do not copy a service
 credential into a terminal or chat.
 
 ## Environment variables

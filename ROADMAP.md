@@ -2,6 +2,16 @@
 
 Priority order: top first.
 
+## Optional status indicator — 2026-12-13
+
+- [x] Windows installer checkbox, Start Menu controls, upgrade and removal; verify Windows Shell registration and unchanged Node PID.
+- [x] Linux desktop: read the status item and menu over D-Bus and verify notification fallback with a real Node.
+- [x] Android: verify Termux:API notification on Android 15, with the executor and mandatory foreground notification intact.
+- [x] macOS: [native acceptance](https://github.com/megamen32/gptadmin_opensource/actions/runs/49146519549) verified the universal helper, singleton, hide and disabled login. Full service installation was outside this smoke test.
+- [ ] Android Quick Settings: requires a tile provider. The Termux and Termux:API apps tested do not declare a tile service.
+
+See [status controls](docs/DESKTOP_INSTALLERS.md#optional-status-indicator).
+
 ## Deployment roles and topology
 
 [Unified installation, managed executors, organizational hierarchy and acceptance criteria](docs/TOPOLOGY_ROADMAP.md)

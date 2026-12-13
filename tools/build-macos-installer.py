@@ -143,13 +143,20 @@ def main():
                 shutil.copy2(ROOT / license_name, resources / license_name)
         for arch, archive in runtimes:
             safe_unpack(archive, resources / "python" / arch)
-        # Only the GUI executable is universal; each slice selects its native runtime.
+        # Both GUI binaries are universal; each slice selects its native runtime.
         compiled = []
+        helpers = []
         for arch in ["arm64", "x86_64"]:
+            helper = staging / ('status-' + arch)
+            run(['go', 'build', '-mod=readonly', '-trimpath', '-o', helper, '.'], cwd=ROOT / 'desktop-status',
+                env=dict(os.environ, CGO_ENABLED='1', GOARCH='amd64' if arch == 'x86_64' else arch,
+                         CC='clang', CGO_CFLAGS='-arch ' + arch, CGO_LDFLAGS='-arch ' + arch))
+            helpers.append(helper)
             binary = staging / ("installer-" + arch)
             run(["xcrun", "swiftc", "-swift-version", "5", "-O", "-target", arch + "-apple-macos13.0", "-framework", "AppKit", SOURCE / "GPTAdminInstaller.swift", "-o", binary])
             compiled.append(binary)
         run(["xcrun", "lipo", "-create", *compiled, "-output", executable])
+        run(['xcrun', 'lipo', '-create', *helpers, '-output', executable.parent / 'gptadmin-status'])
         identity = args.signing_identity or "-"
         flags = ["--force", "--sign", identity]
         if args.keychain:
@@ -158,6 +165,8 @@ def main():
             flags += ["--timestamp", "--options", "runtime"]
         # Sign nested runtime code before the enclosing app. No --deep signing.
         for binary in macho_files(contents):
+            if binary == executable:
+                continue  # codesign treats the main executable as the enclosing app.
             run(["/usr/bin/codesign", *flags, binary], stdout=subprocess.DEVNULL)
         metadata = {
             "schema": "gptadmin.macos-installer/v1", "version": args.version,

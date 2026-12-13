@@ -578,6 +578,25 @@ def test_update_stages_release_before_stopping_services():
     assert update.index("with tempfile.TemporaryDirectory()") < update.index("svc_stop_multi(")
 
 
+def test_macos_install_schedules_without_starting_update(monkeypatch, tmp_path):
+    import plistlib
+    import runpy
+    import sys
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setenv('GPTADMIN_INSTALL_MODE', 'user')
+    monkeypatch.setenv('GPTADMIN_USER_HOME', str(tmp_path))
+    schedule = runpy.run_path(str(CLI))['svc_autoupdate_enable_start']
+    calls = []
+    schedule.__globals__.update(svc_daemon_reload=lambda: None,
+        svc_enable=lambda label, path: calls.append(('load', path)),
+        svc_enable_start=lambda label, path: calls.append(('start', path)))
+    schedule({'GPTADMIN_AUTO_UPDATE': 'true'})
+    assert all(action == 'load' for action, _ in calls)
+    assert plistlib.loads(calls[-1][1].read_bytes())['StartInterval'] == 21600
+    schedule({'GPTADMIN_AUTO_UPDATE': 'true'}, run_now=True)
+    assert calls[-1][0] == 'start'
+
+
 def test_macos_launchd_bootout_is_not_duplicated_before_bootstrap():
     # After the fix that splits svc_enable_start into svc_enable (load-only)
     # + svc_enable_start (load + kickstart), the bootstrap call lives in
@@ -606,13 +625,6 @@ def test_macos_launchd_bootout_is_not_duplicated_before_bootstrap():
     disable_block = text[timer_disable_start:timer_disable_end]
     assert "svc_enable(SVC_AUTO_UPDATE_LABEL" in disable_block
     assert "svc_enable_start(SVC_AUTO_UPDATE_LABEL" not in disable_block
-
-    # timer_enable may still kick once (the first run of a freshly enabled
-    # periodic update is intentional), so it keeps svc_enable_start.
-    timer_enable_start = text.index("    def timer_enable(timer_unit: str):")
-    timer_enable_end = text.index("\n    def timer_disable", timer_enable_start)
-    enable_block_timer = text[timer_enable_start:timer_enable_end]
-    assert "svc_enable_start(SVC_AUTO_UPDATE_LABEL" in enable_block_timer
 
 
 def test_install_component_accepts_user_facing_full_bundle_layout(monkeypatch, tmp_path: Path):

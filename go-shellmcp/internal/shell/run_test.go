@@ -47,6 +47,29 @@ func TestOutputLimitKeepsTailAndSpills(t *testing.T) {
 	}
 }
 
+func TestProtectedRunLiveWithholdsStream(t *testing.T) {
+	var events []Event
+	var mu sync.Mutex
+	dir := t.TempDir()
+	res := RunLive(context.Background(), Request{Cmd: "printf synthetic; printf secret >&2; exit 7", SpillDir: dir, WithholdOutput: true}, 2, func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	})
+	if res.ReturnCode != 7 || res.Stdout != "" || res.Stderr != "" {
+		t.Fatal("protected live output was captured")
+	}
+	for _, event := range events {
+		if event.Type == "chunk" || strings.Contains(event.Data, "synthetic") || strings.Contains(event.Data, "secret") {
+			t.Fatal("protected live stream was emitted")
+		}
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatal("protected live output remained on disk")
+	}
+}
+
 func TestRunLiveEvents(t *testing.T) {
 	var mu sync.Mutex
 	var events []Event

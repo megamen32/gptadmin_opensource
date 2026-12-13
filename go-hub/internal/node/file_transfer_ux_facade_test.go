@@ -31,7 +31,9 @@ func transferUXHarness(t *testing.T) (*httptest.Server, string, string) {
 	web := httptest.NewServer(router.Handler())
 	t.Cleanup(web.Close)
 	cfg := shell.Config{Name: "transfer-ux-facade", Token: "binary-test-local-token-12345678901234567890", HubURL: web.URL, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, HeartbeatEnabled: true, HeartbeatInterval: time.Second, PollInterval: time.Second, ExecTimeout: 20, LogLimit: 8192, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir, InspectRoots: []string{dir}}
+	cfg.OutputFilter = router.LocalOutputFilter
 	executor := shell.New(cfg)
+	executor.SetLocalReceiptHandler(router.Handler())
 	t.Cleanup(func() { _ = executor.Close() })
 	name, identity, err := executor.LocalIdentity()
 	if err != nil {

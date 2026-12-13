@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">BezHands connection diagram</title>
+  <desc id="desc">An AI client connects through BezHands Server (Hub) to BezHands Client (Shell MCP) on an approved machine.</desc>
+  <rect width="1200" height="480" rx="24" fill="#151622"/>
+  <g fill="#25283b" stroke="#9f91ec" stroke-width="4">
+    <rect x="55" y="150" width="260" height="180" rx="24"/>
+    <rect x="470" y="150" width="260" height="180" rx="24"/>
+    <rect x="885" y="150" width="260" height="180" rx="24"/>
+  </g>
+  <g fill="none" stroke="#e8e5ff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M340 240h90m-25-25 25 25-25 25M755 240h90m-25-25 25 25-25 25"/>
+    <rect x="132" y="192" width="106" height="72" rx="12"/><path d="M165 285h40m-20-20v20"/>
+    <circle cx="600" cy="240" r="37"/><circle cx="600" cy="240" r="10"/><path d="M600 203v-22m32 40 19-11m-19 49 19 11m-51 7v22m-32-40-19 11m19-49-19-11"/>
+    <rect x="960" y="190" width="110" height="100" rx="10"/><path d="M980 220h70m-70 25h70m-70 25h70"/>
+  </g>
+  <g fill="#f4f2ff" font-family="sans-serif" font-size="25" text-anchor="middle">
+    <text x="185" y="375">AI MCP client</text>
+    <text x="600" y="375">Server (Hub)</text>
+    <text x="1015" y="375">Client (Shell MCP)</text>
+  </g>
+</svg>

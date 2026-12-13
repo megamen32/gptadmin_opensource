@@ -11,6 +11,7 @@ import {
 import { AccessMutationError, accessResultConnection, changeAccessLevel, changeAccessScope, pendingAccessChange, recoverAccessChange, retryAccessChange, restoreAccess, revokeAccessConnection, undoSnapshot, type AccessChangeResult, type AccessSnapshot } from "./accessMutations";
 import { canManageConnection, connectionDenials, connectionInventory, connectionStatus, foldersSummary, machineAccessState } from "./connectionData";
 import AccessLevelPicker from "./AccessLevelPicker";
+import ConnectionProfiles from "./ConnectionProfiles";
 import NewConnectionSheet from "./NewConnectionSheet";
 import V2Dialog from "./V2Dialog";
 
@@ -337,6 +338,7 @@ export default function ConnectionsScreen() {
           </div>}
           {level === "worker" && <p className="v2-muted">Разрешённые цели закреплены в профиле. Новые машины добавляются через «Профили».</p>}
         </div>
+        {selected.registered && selected.profile_id && <ConnectionProfiles key={`${selected.id}:${selected.binding_revision}`} id={selected.id} disabled={busy || requiresRefresh || !!pending} onSaved={() => setRevision(value => value + 1)} />}
         <div className="v2-scope-grid"><div className="v2-card"><h3>Где</h3>
           {inventory?.machines.length && profile ? <div className="v2-chip-list">{inventory.machines.map((machine) => <button className="v2-machine-chip" key={machine.id} type="button" role="checkbox" aria-checked={machineAccessState(profile, machine)} aria-label={`${machine.name || machine.id}${machineAccessState(profile, machine) === "mixed" ? ": частичный доступ" : ""}`} disabled={busy || !canScope || !inventory.complete || machineAccessState(profile, machine) === false} onClick={() => void toggleMachine(machine.id)} title={machine.online === false ? "Машина не в сети" : undefined}>{machineAccessState(profile, machine) === "mixed" ? "− " : ""}{machine.name || machine.id}</button>)}</div> : <p className="v2-muted">нет данных</p>}
           {inventoryError && <p className="v2-muted">{inventoryError}</p>}

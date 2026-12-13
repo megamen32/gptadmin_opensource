@@ -99,7 +99,7 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden)
 		return
 	}
-	value, err := s.secretStore.Resolve(input.Ref, owner)
+	value, err := s.secretStore.resolveVisible(input.Ref, secretOwners(caller, owner))
 	if err != nil {
 		deny(http.StatusForbidden)
 		return

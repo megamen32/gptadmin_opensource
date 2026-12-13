@@ -1,0 +1,35 @@
+# BezHands（原 GPTAdmin）
+
+[English](README.md) · [Русский](README.ru.md) · [文档](docs/cn/GETTING_STARTED.md) · [组件](docs/ECOSYSTEM.md)
+
+![AI 客户端通过 BezHands Server 连接已批准设备上的 Client](docs/assets/client-hub-machine.svg)
+
+BezHands Server（Hub）检查权限，并将请求路由到获准设备上的 BezHands Client（Shell MCP）。Node 同时包含 Server 和 Client。这里的 Client 是执行器，不是 AI 的 MCP 客户端。
+
+- 连接 Claude 等 MCP 客户端；Custom GPT 使用独立的 Action。
+- 在批准的设备上运行命令并查看结果。
+- 管理权限并连接其他 MCP 服务。
+
+## 安装
+
+Linux 或 macOS：首次安装会打开完整节点的交互式设置。再次运行会更新已有安装。
+
+```bash
+curl -s https://became.bezrabotnyi.com/install.sh | bash
+```
+
+Windows PowerShell：
+
+```powershell
+iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
+```
+
+[Windows 安装程序](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe) · [安装独立 ShellMCP](docs/cn/SHELLMCP.md)
+
+## 开始使用
+
+1. 完成设置并保存 Hub 的公开 HTTPS 地址。
+2. 将 MCP 客户端连接到以 `/mcp` 结尾的地址，登录并检查可用工具。Custom GPT Action 导入 `/actions/openapi.yaml`。
+3. 核对设备指纹并批准，然后请求运行 Unix 命令 `pwd`。结果应显示当前工作目录。
+
+默认使用 [Ordered Mesh](docs/ORDERED_MESH.md)；网络分区时不保证只有一个写入者。[Raft 法定人数](docs/QUORUM_FAILOVER.md)是独立选项。另请参阅[适配器](docs/cn/ADAPTERS.md)和[安全](docs/cn/SECURITY_DOCS.md)。

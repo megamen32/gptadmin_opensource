@@ -22,20 +22,22 @@ const (
 // oauthClientMetadata contains only registration metadata. Client secrets and
 // issued bearer tokens deliberately have no field in this durable state.
 type oauthClientMetadata struct {
-	RegistrationID   string           `json:"registration_id,omitempty"`
-	Alias            string           `json:"alias,omitempty"`
-	ClientName       string           `json:"client_name,omitempty"`
-	Role             string           `json:"role,omitempty"`
-	RedirectURIs     []string         `json:"redirect_uris,omitempty"`
-	ProfileID        string           `json:"profile_id,omitempty"`
-	BindingRevision  uint64           `json:"binding_revision,omitempty"`
-	CreatedAt        int64            `json:"created_at"`
-	FirstGrant       bool             `json:"first_grant,omitempty"`
-	Onboarded        bool             `json:"onboarded,omitempty"`
-	Delegate         *oauthDelegation `json:"delegate,omitempty"`
-	Revoked          bool             `json:"revoked,omitempty"`
-	ConsentRevision  string           `json:"consent_revision,omitempty"`
-	ConsentProfileID string           `json:"consent_profile_id,omitempty"`
+	SecretSet           string           `json:"secret_set,omitempty"`
+	InstructionOverride string           `json:"instruction_override,omitempty"`
+	RegistrationID      string           `json:"registration_id,omitempty"`
+	Alias               string           `json:"alias,omitempty"`
+	ClientName          string           `json:"client_name,omitempty"`
+	Role                string           `json:"role,omitempty"`
+	RedirectURIs        []string         `json:"redirect_uris,omitempty"`
+	ProfileID           string           `json:"profile_id,omitempty"`
+	BindingRevision     uint64           `json:"binding_revision,omitempty"`
+	CreatedAt           int64            `json:"created_at"`
+	FirstGrant          bool             `json:"first_grant,omitempty"`
+	Onboarded           bool             `json:"onboarded,omitempty"`
+	Delegate            *oauthDelegation `json:"delegate,omitempty"`
+	Revoked             bool             `json:"revoked,omitempty"`
+	ConsentRevision     string           `json:"consent_revision,omitempty"`
+	ConsentProfileID    string           `json:"consent_profile_id,omitempty"`
 }
 
 type oauthClientsState struct {

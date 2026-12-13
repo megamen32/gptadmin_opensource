@@ -48,7 +48,7 @@ func (s *Server) secretToolForRequest(r *http.Request, name string, args map[str
 	case "secret_request":
 		return s.secretRequestForOwner(r, owner, args)
 	case "secret_status":
-		return s.secretStatusForOwner(owner, args)
+		return s.secretStatusForOwner(r, owner, args)
 	default:
 		return map[string]any{"status": "failed", "error": "unknown secret operation"}
 	}
@@ -80,12 +80,13 @@ func secretScopeArg(raw any) ([]string, bool) {
 
 // lookupBeforeRequest finds remembered secrets that already answer a request:
 // by name when one is given, else by any scope entry, narrowed by account.
-func (s *Server) lookupBeforeRequest(owner string, meta SecretRequestMeta) []SecretMeta {
+func (s *Server) lookupBeforeRequest(r *http.Request, owner string, meta SecretRequestMeta) []SecretMeta {
+	owners := secretOwners(r, owner)
 	if meta.Name != "" {
-		return s.secretStore.Find(owner, SecretQuery{Name: meta.Name, Account: meta.Account})
+		return s.secretStore.findVisible(owners, SecretQuery{Name: meta.Name, Account: meta.Account})
 	}
 	for _, scope := range meta.Scope {
-		if found := s.secretStore.Find(owner, SecretQuery{Scope: scope, Account: meta.Account}); len(found) > 0 {
+		if found := s.secretStore.findVisible(owners, SecretQuery{Scope: scope, Account: meta.Account}); len(found) > 0 {
 			return found
 		}
 	}
@@ -118,7 +119,7 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 		}
 		meta.Remember = value
 	}
-	if found := s.lookupBeforeRequest(owner, meta); len(found) == 1 {
+	if found := s.lookupBeforeRequest(r, owner, meta); len(found) == 1 {
 		return map[string]any{"status": "ready", "found": true, "secret_ref": found[0].Ref, "name": found[0].Name,
 			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref),
 			"next_step": "Pass use as the value (e.g. bezbrowser browser_login password) or secret_env for shell_exec. The hub substitutes it; you never see it."}
@@ -168,7 +169,7 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 
 // secretStatusForOwner reads one secret's status, forgets it (forget:true), or,
 // without secret_ref, lists saved secrets matching query/name/scope/account.
-func (s *Server) secretStatusForOwner(owner string, args map[string]any) map[string]any {
+func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
 	allowed := map[string]bool{"secret_ref": true, "forget": true, "query": true, "name": true, "scope": true, "account": true}
 	for key := range args {
 		if !allowed[key] {
@@ -188,11 +189,11 @@ func (s *Server) secretStatusForOwner(owner string, args map[string]any) map[str
 		return map[string]any{"status": "forgotten", "secret": meta}
 	}
 	if ref == "" {
-		found := s.secretStore.Find(owner, SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
+		found := s.secretStore.findVisible(secretOwners(r, owner), SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
 			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
 		return map[string]any{"status": "completed", "secrets": found, "count": len(found)}
 	}
-	secret, err := s.secretStore.Status(ref, owner)
+	secret, err := s.secretStore.Status(ref, s.secretStore.visibleOwner(ref, secretOwners(r, owner)))
 	if err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}
 	}
@@ -237,7 +238,7 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 			env[envName] = value
 			continue
 		}
-		value, err := s.secretStore.ResolveRefOrName(ref, owner)
+		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner))
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
 		}
@@ -364,7 +365,7 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 		return nil, nil, ErrSecretNotFound
 	}
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
-		return s.secretStore.ResolveRefOrName(ref, owner)
+		return s.secretStore.resolveVisible(ref, secretOwners(r, owner))
 	})
 	if err != nil {
 		return nil, nil, err

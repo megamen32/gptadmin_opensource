@@ -61,6 +61,7 @@ options:
   relax_auth_checks: "__GPTADMIN_RELAX_AUTH_CHECKS__"
   mcp_relay_default_timeout: "__MCP_RELAY_DEFAULT_TIMEOUT__"
   mcp_relay_poll_max_timeout: "__MCP_RELAY_POLL_MAX_TIMEOUT__"
+  migrate_inherited_poll_55: false
   failover_frp_token: "__FAILOVER_FRP_TOKEN__"
   failover_node_id: "shell:haos"
   failover_proxy_listen: "0.0.0.0:9101"
@@ -101,6 +102,7 @@ schema:
   relax_auth_checks: str
   mcp_relay_default_timeout: str
   mcp_relay_poll_max_timeout: str
+  migrate_inherited_poll_55: bool
   failover_frp_token: password
   failover_node_id: str
   failover_proxy_listen: str

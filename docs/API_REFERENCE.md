@@ -37,6 +37,43 @@ returns the plaintext. A later `shell_exec` may pass
 `secret_env: {"ENV_NAME": "secret_ref"}`. Hub job responses and logs redact
 the resolved value, and readonly profiles cannot access these operations.
 
+### Web-admin Secrets
+
+Open **Секреты** (`/admin/#secrets`) in an authenticated administrator
+session. `POST /admin/api/secrets` accepts same-origin JSON only. `list`
+returns managed metadata and a `sets` map of immutable IDs to names.
+`create_set` takes `name`; `delete_set` takes `secret_set` (ID). `add` needs
+`name`, `value` and explicit `visibility`: `sets` with one or more distinct IDs
+in `sets`, `shared`, or the legacy `profile` with an existing `profile_id`.
+Membership in several sets uses one encrypted value and one reference.
+`replace` takes `ref` and `value`; `delete` takes `ref`. Mutations require
+`confirm: true`. Replacement keeps the audience and name,
+retires the old reference and issues a new one. There is no reveal operation.
+
+In **Подключения** (`/admin/#clients`), select a managed or OAuth connection.
+Its action permissions, secret set and instructions are independent. `binding`
+takes `connection_id` and returns `binding_revision`, `secret_set`, effective
+`instruction_set` and the available sets. `bind` takes the same ID, revision,
+both selections and confirmation. A stale revision conflicts. An empty secret
+selection preserves existing profile and shared visibility only where already
+inherited. `none` excludes managed entries; `shared` allows only shared ones;
+a named set includes shared entries. Deleting the set disables both for that
+binding without removing values from other sets. Recreating the name does not
+restore access. Explicit `owner` includes all current and future managed
+entries, without changing permissions or granting other callers' private data.
+
+Consumers use their normal MCP connection, never an admin login. Managed
+secrets require a full-access effective profile permitted to use
+`hub/secret_status`, plus the usual target and action authorization. Only a
+visible ready reference returns `status: ready` and `secret_ref` together.
+Missing, deleted or read-only
+profiles do not inherit access. An unavailable profile's entries stay scoped
+and can be deleted by the administrator. Existing caller-owned records and
+one-time input links keep their original ownership; they are not exported or
+automatically migrated. When resolving a name, caller-owned records take
+precedence over scoped entries, followed by shared entries. Use a reference
+to select a particular result. MCP consumers cannot forget managed entries.
+
 ## Auth quick reference
 
 | Endpoint | Auth |

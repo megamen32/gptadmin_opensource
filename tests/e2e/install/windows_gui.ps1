@@ -126,6 +126,22 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Drawing;
 public static class NativeWizard {
+  [StructLayout(LayoutKind.Sequential)] struct Icon { public int size; public IntPtr window; public int id; public Guid guid; }
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback callback, IntPtr data);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
+  [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref Icon icon, out Rect rect);
+  public static bool HasIcon(int process) {
+    bool found=false;
+    EnumWindows(delegate(IntPtr window,IntPtr data) {
+      int pid; GetWindowThreadProcessId(window, out pid);
+      if(pid==process) {
+        Icon icon=new Icon { size=Marshal.SizeOf(typeof(Icon)), window=window, id=100 };
+        Rect rect; found=Shell_NotifyIconGetRect(ref icon,out rect)>=0;
+      }
+      return !found;
+    },IntPtr.Zero);
+    return found;
+  }
   public delegate bool EnumCallback(IntPtr window, IntPtr data);
   [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumCallback callback, IntPtr data);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr parent, int id);
@@ -191,6 +207,8 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if ($radios.Count -ne 2) { throw 'Wizard does not expose the two real role choices.' }
+    $boxes = @([NativeWizard]::Controls($window, 'Button', $false) | Where-Object { ([NativeWizard]::GetWindowLong($_,-16) -band 15) -eq 3 })
+    if ($boxes.Count -ne 1 -or [NativeWizard]::SendMessage($boxes[0],0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1) { throw 'Fresh interactive setup must offer a checked tray choice.' }
     foreach ($radio in $radios) {
         if ([NativeWizard]::SendMessage($radio, 0x00F0, [IntPtr]::Zero, [IntPtr]::Zero) -ne [IntPtr]::Zero) { throw 'Fresh GUI preselected an unknown role.' }
     }
@@ -213,6 +231,31 @@ try {
     $nodeReceipt = Get-Content "$node/setup/install-result.json" -Raw | ConvertFrom-Json
     $nodeMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("GPT Admin ($($nodeReceipt.install_id))")
     if (-not (Test-Path -LiteralPath $nodeMenu)) { throw 'Node Start Menu shortcut is missing.' }
+    $tray = Join-Path $node 'setup/gptadmin-status.exe'
+    $pref = Join-Path $env:APPDATA "GPTAdmin/status/$($nodeReceipt.install_id)/visible"
+    if (!(Test-Path $tray) -or (Test-Path $pref)) { throw 'Silent setup must install controls without enabling the icon.' }
+    function Tray-Processes { Get-Process -Name gptadmin-status -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $tray } }
+    function Check-Tray([int]$Count) {
+        for ($i=0; $i -lt 50; $i++) {
+            $running = @(Tray-Processes)
+            if ($running.Count -eq $Count -and (!$Count -or [NativeWizard]::HasIcon($running[0].Id))) { return }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "Expected $Count status processes."
+    }
+    $nodePid = (Get-Process -Name gptadmin-node | Where-Object { $_.Path -eq "$node\bin\gptadmin-node.exe" }).Id
+    if (!$nodePid) { throw 'Missing original Node PID.' }
+    foreach ($action in @('show','show','hide','show','hide')) {
+        $p = Start-Process $tray -ArgumentList $action -PassThru
+        if ($action -eq 'hide') { if (!$p.WaitForExit(10000) -or $p.ExitCode) { throw 'Hide failed.' }; Check-Tray 0 }
+        else { Start-Sleep -Seconds 2; Check-Tray 1 }
+        if (!(Get-Process -Id $nodePid -ErrorAction SilentlyContinue)) { throw 'Changing visibility interrupted Node.' }
+    }
+    Run-Setup @() $node
+    Check-Tray 0
+    if ((Get-Content -Raw $pref) -ne '0') { throw 'Upgrade lost disabled preference.' }
+    Start-Process $tray -ArgumentList show
+    Check-Tray 1
     $headers = @{Authorization="Bearer $($cfg.CTL_TOKEN)"}
     Wait-Server $url $nodeName 'online' $headers
     $body = @{target="shell:$nodeName"; cmd='echo windows-gui-ok > gui-receipt.txt'; cwd=$node; timeout=10} | ConvertTo-Json
@@ -241,12 +284,15 @@ try {
     if (Get-ScheduledTask -TaskName $before.SHELLMCP_SERVICE_NAME -ErrorAction SilentlyContinue) { throw 'Uninstall left its startup task.' }
     $leafMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("GPT Admin ($($receipt.install_id))")
     if ((Test-Path -LiteralPath $leafMenu) -or -not (Test-Path -LiteralPath $nodeMenu)) { throw 'Uninstall changed the shortcuts of another installation.' }
-    Write-Host 'PASS: native choice screen, no default role, real Node command, executor enrollment, preserved identity, uninstall retains settings.'
+    Stop-Installation $node
+    Check-Tray 0
+    if ((Test-Path $tray) -or (Test-Path $nodeMenu)) { throw 'Uninstall left the status executable or menu.' }
+    Write-Host 'PASS: checked tray choice, shell icon, singleton, unchanged Node PID, hidden upgrade, real command, enrollment and removal.'
 } finally {
     if ($ui) { try { Stop-OwnedProcess $ui } finally { $ui.Dispose() } }
     if ($script:AllowCleanup) {
-        Stop-Installation $leaf
-        Stop-Installation $node
+        if (Test-Path "$leaf/bin/shellmcp.exe") { Stop-Installation $leaf }
+        if (Test-Path "$node/bin/gptadmin-node.exe") { Stop-Installation $node }
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Continue
     }
 }

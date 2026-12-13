@@ -105,6 +105,14 @@ func executionAuditFields(ctx context.Context, fallbackTrace string) (map[string
 }
 
 func (s *Server) prepareExecutionAudit(ctx context.Context, req shell.Request) (shell.Request, error) {
+	if s.cfg.OutputFilter != nil {
+		task, _ := ctx.Value(executionAuditKey{}).(executionAuditContext)
+		filter, _, err := s.cfg.OutputFilter(task.JobID)
+		if err != nil {
+			return req, err
+		}
+		req.MaskChunk = filter
+	}
 	if s.cfg.AuditLog == "" && s.cfg.IdentityDir == "" {
 		return req, nil
 	}

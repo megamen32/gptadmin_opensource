@@ -195,7 +195,7 @@ func (s *Server) serveTaskSubscription(w http.ResponseWriter, r *http.Request, b
 		return err == nil && controller.Flush() == nil
 	}
 	writeEvent := func(value any) bool {
-		data, err := json.Marshal(value)
+		data, err := json.Marshal(s.maskOutput(r, value, false))
 		return err == nil && len(data) <= mcpSubscriptionMaxFrame && writeFrame("data: %s\n\n", data)
 	}
 	meta := map[string]any{mcpSubscriptionMeta: id}

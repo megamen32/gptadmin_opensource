@@ -67,6 +67,9 @@ func withIngressAudit(next http.Handler) http.Handler {
 }
 
 func ingressAuditPath(path string) string {
+	if strings.HasPrefix(path, "/secret-input/") {
+		return "/secret-input/[redacted]"
+	}
 	if strings.HasPrefix(path, "/connection/bound.") {
 		return "/connection/bound/[redacted]"
 	}

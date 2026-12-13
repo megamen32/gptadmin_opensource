@@ -26,6 +26,8 @@ go build -o bin/gptadmin-hub ./cmd/gptadmin-hub
 
 Runtime env keeps current names where possible: `CTL_TOKEN`, `MCP_RELAY_AGENT_TOKEN`, `MCP_RELAY_DEFAULT_TIMEOUT`, `MCP_RELAY_POLL_MAX_TIMEOUT`, `PUBLIC_ORIGIN`, plus optional `GPTADMIN_ROOT`, `GPTADMIN_CONFIG_DIR`, `GPTADMIN_PUBLIC_DIR`, `GPTADMIN_HUB_PORT`.
 
+For queue polling, `shell_queue_long_poll_seconds` is the validated Hub setting (5–120 seconds, default 55). An explicitly set legacy `MCP_RELAY_POLL_MAX_TIMEOUT` must also be an integer in that range: it seeds the setting when no persisted value exists and remains a ceiling when a persisted setting conflicts. The executor receives the effective, lower value. An unset or empty legacy variable adds no ceiling. Newly generated Home Assistant standby configuration leaves the legacy value empty unless supplied. For the owner's confirmed inherited 55, explicitly enable the standby option `migrate_inherited_poll_55`; it ignores only legacy 55, never another value. The option defaults off for unrelated installations because a stored 55 alone does not establish provenance. Existing persisted Hub settings may still need an explicit update. This option takes effect only after a separately authorized rollout.
+
 
 ## 2026-07-04 parity pass 2
 

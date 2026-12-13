@@ -44,6 +44,8 @@ def main() -> None:
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     sources = [root / "deploy/install_win.ps1", root / "deploy/windows-gui/bridge.ps1", root / "deploy/windows-gui/setup.nsi"]
+    status = root / 'desktop-status'
+    sources.extend(sorted(status.glob('*.go')) + [status / 'go.mod', status / 'go.sum'])
     if (root / "public/install_win.ps1").read_bytes() != sources[0].read_bytes():
         raise SystemExit("deploy/install_win.ps1 and public/install_win.ps1 differ; review the bootstrap before packaging.")
     license_path = next((root / name for name in ("LICENSE", "LICENSE.md", "LICENSE.txt") if (root / name).is_file()), None)
@@ -52,6 +54,10 @@ def main() -> None:
     prefix = "/" if os.name == "nt" else "-"
     with tempfile.TemporaryDirectory(prefix="gptadmin-nsis-") as temp:
         staging = Path(temp)
+        for arch in ('amd64', 'arm64'):
+            subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-ldflags=-s -w -H=windowsgui',
+                            '-o', str(staging / f'status-{arch}.exe'), '.'], cwd=status, check=True,
+                           env=dict(os.environ, GOOS='windows', GOARCH=arch, CGO_ENABLED='0'))
         for source in sources[:2]:
             # Windows PowerShell 5.1 needs a BOM for non-ASCII UI messages.
             (staging / source.name).write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
@@ -60,6 +66,7 @@ def main() -> None:
                    prefix + "INPUTCHARSET", "UTF8",
                    prefix + "DPRODUCT_VERSION=" + args.version,
                    prefix + "DOUTPUT_FILE=" + str(output),
+                   prefix + "DSTATUS_DIR=" + str(staging),
                    prefix + "DINSTALL_SCRIPT=" + str(staging / "install_win.ps1"),
                    prefix + "DBRIDGE_SCRIPT=" + str(staging / "bridge.ps1"),
                    prefix + "DLICENSE_FILE=" + str(staging / "LICENSE"), str(sources[2])]

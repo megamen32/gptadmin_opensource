@@ -64,8 +64,9 @@ type AccessProfile struct {
 	// DeniedTools are exact "target/tool" pairs a machine of a rights tree
 	// does not get although the profile allows the tool everywhere (the
 	// rule for new machines). A denial always wins over an allowance.
-	DeniedTools     []string       `json:"denied_tools,omitempty"`
-	InspectAllFiles bool           `json:"inspect_all_files,omitempty"`
+	DeniedTools     []string `json:"denied_tools,omitempty"`
+	InspectAllFiles bool     `json:"inspect_all_files,omitempty"`
+	secretSet       string
 	WorkspaceRefs   []WorkspaceRef `json:"workspace_refs"`
 	Version         int64          `json:"version"`
 	UpdatedAt       time.Time      `json:"updated_at"`
@@ -1128,6 +1129,7 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			record.ProfileID = ""
+			record.SecretSet = "none"
 			s.managedMCP[id] = record
 			saveErr = s.withBindingOwnerFenceLocked(owner, "managed", func() error {
 				return s.saveManagedMCPStateCheckedLocked(func(latest map[string]managedMCPToken) error {
@@ -1140,6 +1142,7 @@ func (s *Server) adminClientBinding(w http.ResponseWriter, r *http.Request) {
 			})
 		} else {
 			oauthClient.ProfileID = ""
+			oauthClient.SecretSet = "none"
 			s.oauthClients[id] = oauthClient
 			saveErr = s.withBindingOwnerFenceLocked(owner, "oauth", func() error {
 				return s.saveOAuthClientsStateCheckedLocked(func(latest map[string]oauthClientMetadata) error {
@@ -1365,6 +1368,17 @@ func (s *Server) accessProfileBinding(claims map[string]any) (AccessProfile, str
 		profileID = firstString(claims, "profile_id")
 	}
 	profile, bound := s.accessProfiles[profileID]
+	// Override only the request copy, never the shared permission profile.
+	if bound {
+		set, instructions := oauthClient.SecretSet, oauthClient.InstructionOverride
+		if managed {
+			set, instructions = record.SecretSet, record.InstructionOverride
+		}
+		profile.secretSet = set
+		if instructions != "" {
+			profile.InstructionSetID = instructions
+		}
+	}
 	if managed && record.ProfileVersion != 0 && !record.matchesDelegatedRevision(profile) {
 		return AccessProfile{}, "unavailable-delegated-profile", false
 	}
