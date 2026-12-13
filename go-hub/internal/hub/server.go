@@ -59,6 +59,7 @@ const configuredMCPBearerTokenKind = "configured_opaque_migration"
 var legacyCtlTokenDeadline = time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC)
 
 type Config struct {
+	ApprovalInbox          bool
 	Addr                   string
 	ConfigDir              string
 	MeshMode               string
@@ -205,6 +206,7 @@ func FromEnv() Config {
 		secretTTL = 15 * 60
 	}
 	cfg := Config{
+		ApprovalInbox:              env("GPTADMIN_APPROVAL_INBOX", "") == "1",
 		Addr:                       host + ":" + port,
 		ConfigDir:                  cfgDir,
 		MeshMode:                   env("GPTADMIN_MESH_MODE", "ordered"),
@@ -565,6 +567,7 @@ type auditEvent struct {
 }
 
 type approvalRequest struct {
+	inboxAction     string
 	ID              string    `json:"approval_id"`
 	ProfileID       string    `json:"profile_id"`
 	Actor           string    `json:"actor"`
@@ -781,6 +784,8 @@ type Server struct {
 	security                      securitySettings
 	securityPath                  string
 	webauthnState                 webAuthnState
+	credentialWrite               sync.Mutex
+	push                          inboxPush
 	webauthnPath                  string
 	webauthnSessions              map[string]webAuthnSession
 	telemetry                     telemetryState
@@ -2148,6 +2153,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/operations", s.requireCtl(s.adminOperations))
 	mux.HandleFunc("/admin/api/connection-debug", s.requireCtl(s.connectionDebug))
 	mux.HandleFunc("/admin/api/approvals", s.requireCtl(s.adminApprovals))
+	if s.cfg.ApprovalInbox {
+		mux.HandleFunc("GET /admin/inbox/{$}", func(w http.ResponseWriter, r *http.Request) {
+			if s.cfg.AdminPassword != "" && !s.adminSessionValid(r) {
+				http.Redirect(w, r, "/admin/login?next=%2Fadmin%2Finbox%2F", http.StatusFound)
+				return
+			}
+			s.requireCtl(s.adminInbox)(w, r)
+		})
+		mux.HandleFunc("/admin/inbox/", s.requireCtl(s.adminInbox))
+	}
 	mux.HandleFunc("/admin/api/approvals/", s.requireCtl(s.adminApproval))
 	mux.HandleFunc("/admin/api/client-roles/", s.requireCtl(s.trackAccessOperation(s.adminClientRole)))
 	mux.HandleFunc("/admin/api/clients", s.requireCtl(s.adminClients))
@@ -6216,9 +6231,7 @@ func (s *Server) approvalGate(r *http.Request, target, toolName string, args map
 	if approvalID != "" {
 		s.mu.Lock()
 		approval := s.approvals[approvalID]
-		if approval != nil && approval.Status == "approved" && now.Before(approval.ExpiresAt) &&
-			approval.ProfileID == profile.ID && approval.Actor == actor && approval.Target == target &&
-			approval.Tool == toolName && approval.ArgumentsDigest == digest {
+		if approval != nil && approvalMatches(*approval, profile.ID, actor, target, toolName, digest, s.now()) {
 			approval.Status = "consumed"
 			s.mu.Unlock()
 			return nil, false
@@ -6230,12 +6243,29 @@ func (s *Server) approvalGate(r *http.Request, target, toolName string, args map
 		ArgumentsDigest: digest, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), Status: "pending",
 	}
 	s.mu.Lock()
+	if s.cfg.ApprovalInbox && s.localShellIdentityLocked(target) != nil {
+		if len(digestBytes) > 16384 {
+			s.mu.Unlock()
+			return map[string]any{"status": "failed", "error": "action too large for approval inbox"}, true
+		}
+		approval.inboxAction = string(digestBytes)
+	}
+	if approval.inboxAction != "" {
+		for id, old := range s.approvals {
+			if old.inboxAction != "" && !now.Before(old.ExpiresAt) {
+				delete(s.approvals, id)
+			}
+		}
+	}
 	if len(s.approvals) >= 256 {
 		s.mu.Unlock()
 		return map[string]any{"status": "failed", "error": "approval queue is full"}, true
 	}
 	s.approvals[approval.ID] = approval
 	s.mu.Unlock()
+	if approval.inboxAction != "" {
+		s.notifyInbox()
+	}
 	return map[string]any{
 		"status": "approval_required", "approval_id": approval.ID,
 		"expires_at": approval.ExpiresAt, "target": target, "tool": toolName,
@@ -8248,7 +8278,7 @@ func (s *Server) adminApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	approval, ok := s.approvals[id]
-	if ok && approval.Status == "pending" && !s.now().Before(approval.ExpiresAt) {
+	if ok && (approval.Status == "pending" || approval.inboxAction != "" && approval.Status == "approved") && !s.now().Before(approval.ExpiresAt) {
 		approval.Status = "expired"
 	}
 	if !ok {
@@ -8266,6 +8296,11 @@ func (s *Server) adminApproval(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		w.Header().Set("Allow", "GET, POST")
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		return
+	}
+	if approval.inboxAction != "" {
+		s.mu.Unlock()
+		http.Error(w, "request-specific passkey required", http.StatusForbidden)
 		return
 	}
 	var req struct {
@@ -8302,7 +8337,7 @@ func (s *Server) approvalSnapshotLocked() []approvalRequest {
 	items := make([]approvalRequest, 0, len(s.approvals))
 	now := s.now()
 	for _, approval := range s.approvals {
-		if approval.Status == "pending" && !now.Before(approval.ExpiresAt) {
+		if (approval.Status == "pending" || approval.inboxAction != "" && approval.Status == "approved") && !now.Before(approval.ExpiresAt) {
 			approval.Status = "expired"
 		}
 		items = append(items, *approval)

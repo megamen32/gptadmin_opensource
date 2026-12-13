@@ -165,6 +165,23 @@ func (s *Server) setWebAuthnSession(w http.ResponseWriter, r *http.Request, sess
 		return err
 	}
 	s.mu.Lock()
+	if strings.HasPrefix(session.Kind, "inbox:") {
+		now := s.now()
+		count := 0
+		for id, old := range s.webauthnSessions {
+			if strings.HasPrefix(old.Kind, "inbox:") {
+				if !now.Before(old.Session.Expires) {
+					delete(s.webauthnSessions, id)
+				} else {
+					count++
+				}
+			}
+		}
+		if count >= 512 {
+			s.mu.Unlock()
+			return errors.New("too many pending inbox ceremonies")
+		}
+	}
 	s.webauthnSessions[token] = session
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: webAuthnSessionCookie, Value: token, Path: "/admin", MaxAge: int(webAuthnSessionTTL.Seconds()), HttpOnly: true, Secure: isSecureRequest(r) || strings.HasPrefix(s.origin(r), "https://"), SameSite: http.SameSiteStrictMode})
@@ -232,6 +249,8 @@ func (s *Server) adminWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "invalid WebAuthn registration"})
 		return
 	}
+	s.credentialWrite.Lock()
+	defer s.credentialWrite.Unlock()
 	s.mu.Lock()
 	state := s.webauthnState
 	state.Credentials = append(state.Credentials, *credential)
@@ -298,22 +317,19 @@ func (s *Server) adminWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusPreconditionFailed, map[string]any{"detail": err.Error()})
 		return
 	}
-	user := s.webAuthnUser()
-	credential, err := webauthn.FinishLogin(user, session, r)
+	parsed, err := protocol.ParseCredentialRequestResponse(r)
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "invalid WebAuthn assertion"})
 		return
 	}
-	s.mu.Lock()
-	state := s.webauthnState
-	for i := range state.Credentials {
-		if hmac.Equal(state.Credentials[i].ID, credential.ID) {
-			state.Credentials[i] = *credential
-		}
+	s.credentialWrite.Lock()
+	defer s.credentialWrite.Unlock()
+	credential, err := webauthn.ValidateLogin(s.webAuthnUser(), session, parsed)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "invalid WebAuthn assertion"})
+		return
 	}
-	s.webauthnState = state
-	s.mu.Unlock()
-	if err := s.saveWebAuthnState(state); err != nil {
+	if err := s.recordAssertion(*credential); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "failed to persist WebAuthn counter"})
 		return
 	}
@@ -321,6 +337,22 @@ func (s *Server) adminWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request
 	http.SetCookie(w, &http.Cookie{Name: webAuthnMFACookie, Value: s.signAdminProof("webauthn-mfa", expires), Path: "/", MaxAge: int(adminReauthTTL.Seconds()), HttpOnly: true, Secure: isSecureRequest(r) || strings.HasPrefix(s.origin(r), "https://"), SameSite: http.SameSiteStrictMode})
 	s.addSecurityAudit("mfa_webauthn_verified", map[string]any{"method": "webauthn"})
 	writeJSON(w, http.StatusOK, map[string]any{"mfa_verified": true, "method": "webauthn", "expires_at": expires})
+}
+
+func (s *Server) recordAssertion(credential webauthnlib.Credential) error {
+	s.mu.Lock()
+	state := s.webauthnState
+	state.Credentials = append([]webauthnlib.Credential(nil), state.Credentials...)
+	for i, c := range state.Credentials {
+		if hmac.Equal(c.ID, credential.ID) && hmac.Equal(c.PublicKey, credential.PublicKey) {
+			state.Credentials[i] = credential
+			s.webauthnState = state
+			s.mu.Unlock()
+			return s.saveWebAuthnState(state)
+		}
+	}
+	s.mu.Unlock()
+	return errors.New("credential no longer enrolled")
 }
 
 func (s *Server) signAdminProof(prefix string, expires time.Time) string {

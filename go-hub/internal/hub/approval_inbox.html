@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPTAdmin · Approvals</title>
+<style>
+body{font:1rem/1.5 system-ui;max-width:48rem;margin:auto;padding:1rem;color-scheme:light dark;background:Canvas;color:CanvasText}
+article{border-block-start:1px solid gray;padding-block:1rem;overflow-wrap:anywhere}pre{white-space:pre-wrap;unicode-bidi:isolate}button,select{font:inherit;margin:.3rem;padding:.5rem}#error{color:#c54}
+</style>
+<h1>Shell approvals</h1>
+<p>Review the exact arguments before using your passkey. Approval does not grant OS permissions.</p>
+<details><summary>Notifications</summary>
+<label>This device <select id="kind"><option value="phone">Phone</option><option value="mac">Mac</option></select></label>
+<button id="subscribe">Subscribe</button><button id="remove">Unsubscribe</button><br>
+<label>Send on this Node to <select id="mode"><option value="mute">Mute</option><option value="phone">Phones only</option><option value="mac">Macs only</option><option value="all">All subscribed</option></select></label>
+<button id="save">Save delivery</button><p role="status" id="delivery"></p></details>
+<p id="error" role="alert"></p><main>Loading…</main>
+<script>
+const main=document.querySelector('main'), message=document.querySelector('#error');
+let last='', busy=false;
+async function request(path,data){
+ const res=await fetch(path,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(!res.ok) throw Error(res.status===409?'Already decided or expired.':res.status===412?'Enroll a passkey in Security first.':'Request failed. Check your admin session and retry.');
+ return res.json();
+}
+async function decide(id,choice){
+ if(busy)return;
+ busy=true;message.textContent='';
+ try{
+  const path=encodeURIComponent(id)+'/'+choice+'/';
+  const options=await request(path+'begin',{});
+  const publicKey=PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey);
+  const credential=await navigator.credentials.get({publicKey});
+  await request(path+'finish',credential.toJSON());
+ }catch(e){message.textContent=e.message}
+ finally{busy=false;refresh()}
+}
+function card(a){
+ const el=document.createElement('article');el.dataset.id=a.approval_id;
+ function add(tag,text){const node=document.createElement(tag);node.textContent=text;el.append(node);return node}
+ add('strong',a.status+' · '+a.tool);
+ add('div',JSON.stringify([a.actor,a.profile_id])+' → '+JSON.stringify(a.target));
+ add('div','Expires '+new Date(a.expires_at).toLocaleString());
+ if(a.action)add('pre',a.action.replace(/[\u202a-\u202e\u2066-\u2069]/g,c=>'\\u'+c.charCodeAt(0).toString(16)));
+ const choices=a.status==='pending'?['Approve','Deny']:a.status==='approved'?['Revoke']:[];
+ for(const label of choices)add('button',label).onclick=()=>decide(a.approval_id,label.toLowerCase());
+ return el;
+}
+let generation=0;
+async function refresh(){
+ const seq=++generation;
+ try{
+  const items=await request('items');
+  if(seq!==generation || last===JSON.stringify(items))return;
+  last=JSON.stringify(items);main.replaceChildren(...items.map(card));
+  if(!items.length)main.textContent='No requests.';
+ }catch(e){last='';main.textContent=e.message}
+}
+refresh();setInterval(refresh,2000);
+const mode=document.querySelector('#mode'), delivery=document.querySelector('#delivery');
+async function settings(data){
+ const result=await request('notifications',data);
+ mode.value=result.mode;
+ delivery.textContent=`Subscribed devices: ${result.count}. Delivery: ${result.mode}.`;
+ return result;
+}
+function pushError(e){delivery.textContent='Notification settings unavailable: '+e.message}
+document.querySelector('details').ontoggle=e=>{if(e.target.open)settings({op:'settings'}).catch(pushError)};
+document.querySelector('#save').onclick=()=>settings({op:'mode',mode:mode.value}).catch(pushError);
+async function device(op){
+ if(!('PushManager' in window))throw Error('Web Push is unsupported here.');
+ if(op==='subscribe' && await Notification.requestPermission()!=='granted')throw Error('Permission required.');
+ const {public:key}=await settings({op:'settings'});
+ await navigator.serviceWorker.register('worker.js');
+ const reg=await navigator.serviceWorker.ready;
+ let subscription=await reg.pushManager.getSubscription();
+ if(op==='subscribe' && !subscription)subscription=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+ if(!subscription)throw Error('No subscription on this device.');
+ await settings({op,kind:document.querySelector('#kind').value,subscription:subscription.toJSON()});
+ if(op==='remove')await subscription.unsubscribe();
+}
+for(const op of ['subscribe','remove'])document.querySelector('#'+op).onclick=()=>device(op).catch(pushError);
+</script></html>
