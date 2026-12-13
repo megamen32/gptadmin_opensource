@@ -130,10 +130,11 @@ func TestArchitectureTwoHubProcessesHTTP(t *testing.T) {
 	if firstString(replay, "job_id", "task_id") != id {
 		t.Fatalf("cross-process duplicate: %v", replay)
 	}
-	dispatched := call(primaryClient, primaryURL, http.MethodGet, "/queue/fixture?timeout=1", nil, true)
+	dispatched := call(primaryClient, primaryURL, http.MethodGet, "/queue/fixture?timeout=1&durable_accept=1&protected_output=1", nil, true)
 	if dispatched["id"] != id {
 		t.Fatalf("unexpected dispatch: %v", dispatched)
 	}
+	call(primaryClient, primaryURL, http.MethodPost, "/queue/fixture/accept", map[string]any{"id": id}, true)
 	call(standbyClient, standbyURL, http.MethodPost, "/queue/fixture/result", map[string]any{"id": id, "result": map[string]any{"stdout": "cross-process-result"}}, true)
 	completed := call(primaryClient, primaryURL, http.MethodGet, "/mcp-relay/job/"+id, nil, false)
 	if completed["status"] != "completed" {
