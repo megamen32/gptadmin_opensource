@@ -15,6 +15,11 @@ import os
 from pathlib import Path
 import tempfile
 import sys
+import subprocess
+import socket
+import re
+import urllib.error
+import urllib.request
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -207,6 +212,40 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
             return api(200, hub.owner, path, "PUT", {
                 "profile_id": profile_id, "profile_version": chosen["version"],
                 "binding_revision": binding["binding_revision"], "confirm": True})
+
+        if '--execution-only' in sys.argv:
+            client = register()
+            verifier, _ = start(client)
+            page.locator('[name=first_choice][value=profile]').check()
+            page.locator('[name=existing_profile]').select_option('owner-full')
+            page.locator('[name=existing_fleet_ack]').check()
+            token = submit(client, verifier)
+            schema = api(200, token, '/mcp', 'POST', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
+                'params':{'name':'schema', 'arguments':{'target':selected.target, 'tool':'shell_exec', 'detail':'full'}}})
+            result = schema.get('result', {})
+            definitions = result.get('structuredContent', {}).get('response', {}).get('tools', [])
+            assert not result.get('isError') and any(t.get('name') == 'shell_exec' and isinstance(t.get('inputSchema'), dict) for t in definitions), schema
+            if '--execution-url' in sys.argv:
+                url = sys.argv[sys.argv.index('--execution-url') + 1]
+                parsed = urlsplit(url)
+                if parsed.scheme != 'http' or parsed.hostname not in ('127.0.0.1', 'localhost', '::1') or parsed.username:
+                    raise ValueError('fixture must use loopback HTTP')
+                request = urllib.request.Request(url, data=json.dumps({'probe':'hostname'}).encode(), headers={'Content-Type':'application/json'})
+                try:
+                    with urllib.request.urlopen(request, timeout=10):
+                        pass
+                except urllib.error.HTTPError as error:
+                    print(json.dumps({'schema':'passed', 'execution':'failed', 'detail':f'HTTP {error.code}'}))
+                    sys.exit(1)
+                print(json.dumps({'schema':'passed', 'execution':'failed', 'detail':'fixture cannot prove execution'}))
+                sys.exit(1)
+            called = facade(token, 'exec', f"return await mcp.call({json.dumps(selected.target)}, 'shell_exec', {{cmd:'hostname'}});")
+            outcome = called.get('structuredContent', {})
+            command = outcome.get('result', {})
+            assert not called.get('isError') and outcome.get('status') == 'completed' and command.get('ok') is True, outcome
+            assert command.get('returncode') == 0 and command.get('exit_code') == 0 and command.get('stdout', '').strip() == socket.gethostname(), outcome
+            print(json.dumps({'schema':'passed', 'hostname':'passed'}))
+            return
 
         if '--first-owner-bootstrap' in sys.argv:
             client = register()
@@ -673,5 +712,39 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
                           "rights_tree_runs_through_the_facade": True}))
 
 
+def acceptance_report(node, executor, execution_url=None):
+    rows = {name: 'not_run' for name in ('first_owner_login', 'reconnect', 'delegation', 'execution')}
+    for name, flag in (('first_owner_login', '--first-owner-bootstrap'), ('reconnect', '--owner-reconnect'),
+                       ('delegation', '--owner-boundary-red'), ('execution', '--execution-only')):
+        try:
+            args = [sys.executable, __file__, str(node), str(executor), flag]
+            if name == 'execution' and execution_url:
+                args += ['--execution-url', execution_url]
+            result = subprocess.run(args,
+                                    capture_output=True, text=True, timeout=180)
+            rows[name] = 'passed' if result.returncode == 0 else 'failed'
+            if name == 'execution' and result.returncode and not execution_url:
+                match = re.search(r"AssertionError: \('/mcp', (\d{3}), 200\)", result.stderr)
+                if match:
+                    rows['execution_detail'] = 'HTTP ' + match.group(1)
+            if name == 'execution' and execution_url and result.returncode:
+                try:
+                    detail = json.loads(result.stdout)
+                    if detail.get('schema') == 'passed' and detail.get('execution') == 'failed':
+                        rows['execution_detail'] = detail['detail']
+                        rows['execution_schema'] = 'passed'
+                except (ValueError, KeyError):
+                    pass
+        except (OSError, subprocess.TimeoutExpired):
+            rows[name] = 'failed'
+    return rows
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--issuance-only" in sys.argv[3:], "--permissions-only" in sys.argv[3:], "--full-delegation-only" in sys.argv[3:])
+    node, executor = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    if '--acceptance-report' in sys.argv[3:]:
+        fixture = sys.argv[sys.argv.index('--execution-url') + 1] if '--execution-url' in sys.argv else None
+        report = acceptance_report(node, executor, fixture)
+        print(json.dumps(report))
+        sys.exit(0 if all(report[key] == 'passed' for key in ('first_owner_login', 'reconnect', 'delegation', 'execution')) else 1)
+    main(node, executor, "--issuance-only" in sys.argv[3:], "--permissions-only" in sys.argv[3:], "--full-delegation-only" in sys.argv[3:])

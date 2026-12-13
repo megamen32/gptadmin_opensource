@@ -1,5 +1,39 @@
 # OAuth owner delegation: isolated acceptance status
 
+## Independent acceptance report (Retro, 2026-12-14)
+
+This report runs each scenario in a fresh loopback fixture; a failure in one
+does not convert another row to green. Build matching binaries from the
+candidate, then run:
+
+```sh
+go -C go-hub build -o "$OAUTH_ACCEPTANCE_BIN_DIR/retro-node" ./cmd/gptadmin-node
+go -C go-shellmcp build -o "$OAUTH_ACCEPTANCE_BIN_DIR/retro-shell" ./cmd/shellmcp-go
+CHROME_BIN=/usr/bin/google-chrome python tests/e2e/node/oauth_onboarding_run.py \
+  "$OAUTH_ACCEPTANCE_BIN_DIR/retro-node" "$OAUTH_ACCEPTANCE_BIN_DIR/retro-shell" --acceptance-report
+CHROME_BIN=/usr/bin/google-chrome python -m pytest tests/e2e/node/test_oauth_acceptance_report.py -q
+```
+
+The report names `first_owner_login`, `reconnect`, `delegation`, and
+`execution`; any failed row gives a nonzero exit. Execution separately checks
+the exact executor schema and the actual `hostname` result, including zero
+exit code, via the newly authorized OAuth connection. A successful schema
+alone is never execution evidence.
+
+RED before the report implementation: the same external test failed because
+the existing runner returned exit zero with no execution-failure row. The
+negative test now obtains the real isolated Hub's executor schema, then sends
+the hostname probe to a synthetic loopback HTTP endpoint returning 409. It
+requires `execution: failed`, `execution_schema: passed`, `HTTP 409`, and a
+nonzero exit while the three OAuth rows remain independently green. A second
+case returning 200 also remains failed: a fixture response cannot certify real
+execution. These simulated responses are not an operator incident or evidence
+about a deployed Hub.
+
+On source base `569808cdb111694d7a79d4011620bf105acd15aa`, freshly built
+matching binaries produced all four `passed` rows; the two negative cases
+passed in 30.91 seconds. No production service or grant was touched.
+
 ## Black-box RED
 
 Against a freshly built Hub and executor including upstream `31bc7f4e`, run:

@@ -1,5 +1,25 @@
 # Public CI
 
+## Read-only receipt report
+
+`tools/publication_report.py --receipt RECEIPT --private-repo PRIVATE_CHECKOUT
+--public-repo OBJECT_STORE` compares the existing pushed receipt with the
+locally fetched private and public remote-tracking refs, the sanitized commit's
+actual parent and its single final source trailer. Fetch those refs separately
+over HTTPS first; the report never fetches or publishes. A stale or unreadable
+input returns nonzero. Release and consumer are `unverified` without independent
+evidence. With `--consumer-cli PATH`, the report compares an explicitly
+authorized local fixture's bytes against `cli.py` in the sanitized commit; this
+proves only byte equality, never installation, release or deployed behavior.
+It ignores commands, URLs, release claims and consumer claims in receipts.
+Black-box regression: `python3 -m pytest -q --noconftest
+tests/test_publication_report_cli.py` exercises stale private/public refs,
+untrusted claims, missing consumer evidence, and matching/mismatching fixture
+bytes. The #272 pushed receipt was checked read-only after HTTPS ref refresh:
+it correctly reported stale publication, unverified release and unverified
+consumer. This is not a release or deployment acceptance.
+
+
 Product checks run in `megamen32/gptadmin_opensource`, using standard public
 GitHub-hosted runners. Private `megamen32/gptadmin` Actions are disabled.
 There is no private-source checkout, credential input or self-hosted fleet runner
