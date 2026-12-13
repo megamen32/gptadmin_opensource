@@ -9,11 +9,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel]
+        os: [macos-26-intel, ubuntu-24.04]
+        mode: [interactive, executor]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Install and execute against isolated HTTPS hub
         run: |
           if [ "$(uname -s)" = Darwin ]; then
@@ -23,8 +26,12 @@ jobs:
             asset=gptadmin-ubuntu-x64-full.tar.gz
             sha=390934d5d55643acaebe90ebcff30167df072e08570b54b3e1f0145eaf09b118
           fi
-          curl -fsSL "https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/$asset" -o "$RUNNER_TEMP/full.tar.gz"
+          if [ '${{ matrix.mode }}' = interactive ]; then
+            python3 -u tests/e2e/node/executor_install_qa.py interactive
+            exit 0
+          fi
+          curl --connect-timeout 10 --max-time 90 -fsSL "https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/$asset" -o "$RUNNER_TEMP/full.tar.gz"
           echo "$sha  $RUNNER_TEMP/full.tar.gz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/full"
           tar -xzf "$RUNNER_TEMP/full.tar.gz" -C "$RUNNER_TEMP/full"
-          python3 tests/e2e/node/executor_install_qa.py "$RUNNER_TEMP/full/bin/gptadmin-node"
+          python3 -u tests/e2e/node/executor_install_qa.py "$RUNNER_TEMP/full/bin/gptadmin-node"
