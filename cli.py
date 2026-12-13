@@ -1043,6 +1043,9 @@ def install_component_from_pkg(pkg_tgz: Path, component: str):
         tdp = Path(td)
         extract_tgz(pkg_tgz, tdp)
         _copy_pkg_runtime_payloads(tdp)
+        indicator = tdp / 'bin' / 'gptadmin-status'
+        if IS_USER_INSTALL and sys.platform == 'linux' and indicator.is_file() and _binary_looks_native(indicator):
+            _install_runtime_binary(indicator, INSTALL_DIR / 'setup' / 'gptadmin-status')
         if component == 'node':
             src = tdp / 'bin' / 'gptadmin-node'
             if not src.is_file() or not _binary_looks_native(src):
@@ -2703,6 +2706,7 @@ def setup_interactive(args):
     print('=== GPTAdmin setup ===')
     print(f'Install mode: {INSTALL_SCOPE}  install_dir={INSTALL_DIR}  config_dir={ETC_DIR}')
     env = env_read()
+    fresh_desktop = not env and not ENV_FILE.exists()
     role = selected_install_role(args, env)
     if role == 'legacy-split':
         print('Migration layout: legacy split Hub + ShellMCP is enabled explicitly.')
@@ -3048,6 +3052,18 @@ def setup_interactive(args):
          UNIT_PATH_CLOUDFLARED if env.get('TUNNEL_MODE') == 'cloudflare' or env.get('CLOUDFLARE_TUNNEL_ENABLE', 'false') == 'true' else None)
     ] if p and Path(p).exists()]
     print("Сервисы: " + ", ".join(installed))
+    indicator = INSTALL_DIR / 'setup' / 'gptadmin-status'
+    if IS_USER_INSTALL and sys.platform == 'linux' and indicator.is_file() and role in ('node', 'executor'):
+        url = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}" if role == 'node' else env.get('HUB_URL', '')
+        receipt = {'install_id': 'desktop', 'role': role, 'hub_url': url}
+        (indicator.parent / 'install-result.json').write_text(json.dumps(receipt), encoding='utf-8')
+        print(f'GPTAdmin indicator: {shlex.quote(str(indicator))} show | hide | status')
+        desktop = os.environ.get('DBUS_SESSION_BUS_ADDRESS') and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+        if fresh_desktop and not silent and desktop and sys.stdin.isatty():
+            choice = input('Show GPTAdmin in the notification area? [Y/n] ').strip().lower()
+            if choice in ('', 'y', 'yes'):
+                subprocess.Popen([indicator, 'show'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
     if IS_USER_INSTALL and str(CLI_PATH.parent) not in os.environ.get('PATH', '').split(os.pathsep):
         print(f'Добавьте CLI в PATH: export PATH="{CLI_PATH.parent}:$PATH"')
 
@@ -8741,6 +8757,11 @@ def cmd_uninstall(args):
     if local_cloudflared.exists():
         safe_rm(local_cloudflared)
 
+    if IS_USER_INSTALL and (INSTALL_DIR / 'setup' / 'gptadmin-status').is_file():
+        if IS_MACOS:
+            safe_rm(USER_HOME / 'Library/LaunchAgents/com.gptadmin.status.plist')
+        else:
+            safe_rm(Path(os.environ.get('XDG_CONFIG_HOME') or USER_HOME / '.config') / 'autostart/gptadmin-status.desktop')
     safe_rm(INSTALL_DIR)
     safe_rm(ETC_DIR)
 

@@ -8,6 +8,27 @@ output="${2:?Output directory required}"
 mkdir -p "$output"
 /usr/bin/codesign --verify --deep --strict "$app"
 /usr/bin/lipo "$app/Contents/MacOS/GPTAdminInstaller" -verify_arch arm64 x86_64
+/usr/bin/lipo "$app/Contents/MacOS/gptadmin-status" -verify_arch arm64 x86_64
+(
+  export HOME="$output/status home"
+  mkdir -p "$HOME/setup"
+  helper="$HOME/setup/gptadmin-status"
+  cp "$app/Contents/MacOS/gptadmin-status" "$helper"
+  echo '{"role":"node","install_id":"desktop","hub_url":"http://127.0.0.1:1"}' > "$HOME/setup/install-result.json"
+  [[ "$("$helper" status)" == 'Node disconnected' ]]
+  "$helper" show & pid=$!
+  trap 'kill "$pid" 2>/dev/null || true' EXIT
+  sleep 3
+  kill -0 "$pid"
+  /usr/bin/plutil -lint "$HOME/Library/LaunchAgents/com.gptadmin.status.plist"
+  "$helper" show
+  "$helper" hide
+  wait "$pid"
+  trap - EXIT
+  [[ ! -e "$HOME/Library/LaunchAgents/com.gptadmin.status.plist" ]]
+  "$helper" run
+  echo 'PASS: macOS indicator, single instance, hide, disabled login'
+)
 "$app/Contents/MacOS/GPTAdminInstaller" --self-test
 "$app/Contents/MacOS/GPTAdminInstaller" --command-smoke "$output/launcher home with ' and \$ characters"
 native_arch="$(/usr/bin/uname -m)"

@@ -737,6 +737,9 @@ emit_release_bundle() {
   tmp="$(mktemp -d)"
   mkdir -p "$tmp/bin"
   cp -f "$shell" "$tmp/bin/shellmcp$suffix"
+  if [[ "$goos" == linux ]]; then
+    CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go -C desktop-status build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/gptadmin-status" .
+  fi
   # Native Ubuntu x64 releases carry the GrepMesh companion next to ShellMCP.
   # The installer enables it by default unless --no-grepmesh is requested.
   if [[ "$platform" == ubuntu && "$arch" == x64 ]]; then

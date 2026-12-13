@@ -154,6 +154,27 @@ struct InstallerModel {
                              environment: env, createsLauncher: true)
     }
 
+    func installIndicator(role: InstallRole, enabled: Bool) throws {
+        let fm = FileManager.default
+        let folder = installDirectory.appendingPathComponent("setup")
+        let helper = folder.appendingPathComponent("gptadmin-status")
+        let bundled = resources.deletingLastPathComponent().appendingPathComponent("MacOS/gptadmin-status")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let staged = folder.appendingPathComponent(UUID().uuidString)
+        try fm.copyItem(at: bundled, to: staged)
+        if fm.fileExists(atPath: helper.path) { _ = try fm.replaceItemAt(helper, withItemAt: staged) }
+        else { try fm.moveItem(at: staged, to: helper) }
+        let env = Self.readEnvironment(configuration)
+        let port = Int(env["HUB_PORT"] ?? "9001") ?? 9001
+        let url: String
+        if role == .node { url = "http://127.0.0.1:\(port)" }
+        else { url = try Self.normalizedHub(env["HUB_URL"] ?? "") }
+        let data = try JSONSerialization.data(withJSONObject: ["install_id":"desktop", "role":role.rawValue, "hub_url":url])
+        try data.write(to: folder.appendingPathComponent("install-result.json"), options: .atomic)
+        let task = Process(); task.executableURL = helper; task.arguments = [enabled ? "show" : "hide"]
+        try task.run()
+    }
+
     func prepareRuntime() throws {
         let fm = FileManager.default
         let source = bundledRuntime
@@ -208,6 +229,7 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let node = NSButton(radioButtonWithTitle: InstallRole.node.title, target: nil, action: nil)
     private let executor = NSButton(radioButtonWithTitle: InstallRole.executor.title, target: nil, action: nil)
     private let hub = NSTextField(string: "")
+    private let indicator = NSButton(checkboxWithTitle: "Показывать GPT Admin в строке меню", target: nil, action: nil)
     private let hubLabel = NSTextField(labelWithString: "Адрес вашего GPT Admin")
     private let status = NSTextField(wrappingLabelWithString: "")
     private let progress = NSProgressIndicator()
@@ -245,7 +267,9 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hub.frame = NSRect(x: 54, y: 232, width: 630, height: 30)
         hub.placeholderString = "https://gptadmin.example.com"
         hub.isHidden = true; hubLabel.isHidden = true
-        status.frame = NSRect(x: 32, y: 140, width: 676, height: 74)
+        indicator.frame = NSRect(x: 32, y: 203, width: 676, height: 24)
+        content.addSubview(indicator)
+        status.frame = NSRect(x: 32, y: 140, width: 676, height: 60)
         status.font = .systemFont(ofSize: 13)
         status.stringValue = "Установка для вашего пользователя. GPT Admin будет запускаться при входе в macOS."
         progress.frame = NSRect(x: 32, y: 121, width: 676, height: 10)
@@ -271,6 +295,9 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Read-only UI diagnostics render a new-user flow even on a build Mac
         // that already has GPT Admin. Installation is disabled in this mode.
         existing = isUISmoke ? ExistingInstall(role: nil, hubURL: "", present: false, managed: false) : model.existingInstall()
+        let preference = model.home.appendingPathComponent("Library/Application Support/GPTAdmin/status/desktop/visible")
+        let prior = try? String(contentsOf: preference, encoding: .utf8)
+        indicator.state = (prior.map { $0 == "1" } ?? !existing.present) ? .on : .off
         if existing.present, let role = existing.role {
             selected = role; node.state = role == .node ? .on : .off; executor.state = role == .executor ? .on : .off
             node.isEnabled = false; executor.isEnabled = false
@@ -353,6 +380,8 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let current = model.existingInstall()
             let plan = try model.plan(role: selected, hub: hub.stringValue, existing: current)
             guard let role = selected else { return }
+            let showStatus = indicator.state == .on
+            indicator.isEnabled = false
             running = true; primary.isEnabled = false; node.isEnabled = false; executor.isEnabled = false; hub.isEnabled = false
             status.textColor = .labelColor
             progress.isHidden = false; progress.startAnimation(nil)
@@ -382,6 +411,7 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     let executable = self.model.installDirectory.appendingPathComponent(role == .node ? "bin/gptadmin-node" : "bin/shellmcp")
                     guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw InstallerError.message("Программа не найдена после установки. Установка не завершена.") }
                     if plan.createsLauncher { try self.model.installCommandWrapper() }
+                    try self.model.installIndicator(role: role, enabled: showStatus)
                     DispatchQueue.main.async { self.finish(role: role, updating: current.present) }
                 } catch { DispatchQueue.main.async { self.fail(error) } }
             }
@@ -414,6 +444,7 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func fail(_ error: Error) {
+        indicator.isEnabled = true
         running = false; process = nil; progress.stopAnimation(nil); progress.isHidden = true
         status.stringValue = error.localizedDescription; status.textColor = .systemRed
         primary.title = "Повторить"; primary.isEnabled = selected != nil && !existing.managed
