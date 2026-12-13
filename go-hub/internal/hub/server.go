@@ -81,6 +81,7 @@ type Config struct {
 	// FleetTransferAllowlistJSON contains exact file:<node> source/destination pairs.
 	FleetTransferAllowlistJSON string
 	FleetTransferDenylistJSON  string
+	HTTPServiceHost            string
 	MeshCoreSocket             string
 	MeshCoreHostID             string
 	// NodeIdentityFile pins this node's mesh identity; membership heartbeat
@@ -242,6 +243,7 @@ func FromEnv() Config {
 		SchemaContractValidation:   truthyString(env("GPTADMIN_SCHEMA_CONTRACT_VALIDATION", "0")),
 		OutputDir:                  env("GPTADMIN_OUTPUT_DIR", filepath.Join(cfgDir, "outputs")),
 		PublicOrigin:               normalizePublicURL(env("PUBLIC_ORIGIN", "")),
+		HTTPServiceHost:            strings.TrimSpace(env("GPTADMIN_HTTP_SERVICE_HOST", "")),
 		MCPResource:                normalizePublicURL(env("MCP_RESOURCE", env("PUBLIC_ORIGIN", ""))),
 		LegacyPublicOrigins:        parsePublicURLList(env("GPTADMIN_LEGACY_PUBLIC_ORIGINS", "")),
 		AdminPassword:              env("ADMIN_PASSWORD", ""),
@@ -5361,6 +5363,9 @@ func redactPublicMetadata(value any) any {
 
 func isSensitiveMetadataKey(key string) bool {
 	lower := strings.ToLower(key)
+	if lower == "launch_path" {
+		return true
+	}
 	for _, marker := range []string{"token", "secret", "password", "authorization", "credential", "bearer", "api_key"} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -6957,6 +6962,9 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 	if name == "search" {
 		return s.searchToolsForRequest(r, args), http.StatusOK
 	}
+	if name == publishPortTool {
+		return s.publishPort(r, args)
+	}
 	if name == fileShareToolName {
 		return s.fileShareForRequest(r, args)
 	}
@@ -7440,6 +7448,7 @@ func (s *Server) shellQueueAgentState(target string) *Agent {
 
 func hubTools() []map[string]any {
 	tools := []map[string]any{
+		publishPortDefinition(),
 		{"name": "discover", "description": "Find hosts and children by name/ref. Query password, secret or API key for secret_request. Setup help: control:hub control_catalog(section=deployment).", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}, "status": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema(), "client": connectorClientSchema()}}},
 		searchToolDefinition(),
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
@@ -12462,7 +12471,7 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		result, _ := s.callHubToolForRequest(r, name, args)
 		return result
 	}
-	if name == fleetTransferToolName || name == fileShareToolName || name == exposeToolName {
+	if name == fleetTransferToolName || name == fileShareToolName || name == exposeToolName || name == publishPortTool {
 		result, _ := s.callHubToolForRequest(r, name, args)
 		return result
 	}

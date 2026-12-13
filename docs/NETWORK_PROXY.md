@@ -6,6 +6,16 @@
 > the next integration stage; the static ticket flow below is for controlled
 > bring-up and blackbox testing only.
 
+## Registered local browser addresses
+
+`publish_port` resolves an existing `public-capability` HTTP endpoint to its
+`/_services/` HTTPS address. It creates no listener or exposure. The caller
+must be allowed the Hub tool and registered agent; the host must match the Hub
+hostname or `GPTADMIN_HTTP_SERVICE_HOST`, and the upstream must be a loopback
+HTTP endpoint. Ambiguous routes are refused. A read-only profile receives the service root, not its optional
+`launch_path`, which may contain a bearer capability. Revocation of the
+application's own credentials remains the application's responsibility.
+
 ## Runnable vertical slice
 
 The data plane is separate from ShellMCP queues and heartbeat traffic. Build the
