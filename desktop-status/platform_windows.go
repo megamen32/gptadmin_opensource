@@ -1,11 +1,12 @@
 package main
 
 import (
-	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"strings"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func fallback(string)                      {}

@@ -10,7 +10,14 @@ read_title() {
   gdbus call --session --dest "org.kde.StatusNotifierItem-$pid-1" --object-path /StatusNotifierItem \
     --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierItem ToolTip
 }
-read_title | grep -F 'Node running'
+for _ in {1..20}; do
+  title=$(read_title || true)
+  [[ "$title" == *'Node running'* ]] && break
+  sleep 0.2
+done
+grep -F 'Node running' <<< "$title"
+gdbus call --session --dest "org.kde.StatusNotifierItem-$pid-1" --object-path /StatusNotifierItem/menu \
+  --method com.canonical.dbusmenu.GetLayout 0 1 '[]' | grep -F 'Hide indicator'
 "$helper" show
 test -f "$HOME/.config/autostart/gptadmin-status.desktop"
 "$helper" hide

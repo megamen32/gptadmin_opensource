@@ -3057,13 +3057,12 @@ def setup_interactive(args):
         url = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}" if role == 'node' else env.get('HUB_URL', '')
         receipt = {'install_id': 'desktop', 'role': role, 'hub_url': url}
         (indicator.parent / 'install-result.json').write_text(json.dumps(receipt), encoding='utf-8')
-        print(f'GPTAdmin indicator: {shlex.quote(str(indicator))} show | hide | status')
+        print('GPTAdmin: gptadmin --user indicator show | hide | status')
         desktop = os.environ.get('DBUS_SESSION_BUS_ADDRESS') and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
         if fresh_desktop and not silent and desktop and sys.stdin.isatty():
             choice = input('Show GPTAdmin in the notification area? [Y/n] ').strip().lower()
             if choice in ('', 'y', 'yes'):
-                subprocess.Popen([indicator, 'show'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, start_new_session=True)
+                run_indicator('show')
     if IS_USER_INSTALL and str(CLI_PATH.parent) not in os.environ.get('PATH', '').split(os.pathsep):
         print(f'Добавьте CLI в PATH: export PATH="{CLI_PATH.parent}:$PATH"')
 
@@ -8727,6 +8726,19 @@ def safe_rm(p: Path):
     except Exception as e:
         print(f'WARN: не удалось удалить {p}: {e}', file=sys.stderr)
 
+def run_indicator(action):
+    helper = INSTALL_DIR / 'setup' / 'gptadmin-status'
+    if not IS_USER_INSTALL or not helper.is_file():
+        die('Install the desktop indicator using the per-user desktop installer first.')
+    if action == 'show':
+        if sys.platform == 'linux' and not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
+            die('Run this command inside your desktop session.')
+        subprocess.Popen([helper, action], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    else:
+        raise SystemExit(subprocess.call([helper, action]))
+
+
 def cmd_uninstall(args):
     need_root()
     failures = []
@@ -9226,8 +9238,12 @@ def main():
     tun_sub.add_parser('disable', help='Выключить туннель').set_defaults(func=cmd_tunnel_disable)
 
     sub.add_parser('uninstall', help='Полное удаление GPTAdmin и всех сервисов').set_defaults(func=cmd_uninstall)
+    indicator = sub.add_parser('indicator', help='Показать или скрыть значок GPTAdmin без перезапуска службы')
+    indicator.add_argument('action', choices=['show', 'hide', 'status'])
 
     args = ap.parse_args()
+    if args.cmd == 'indicator':
+        return run_indicator(args.action)
     if not getattr(args, 'cmd', None):
         ap.print_help(); return
     if args.cmd == 'mcp' and not getattr(args, 'mcp_cmd', None):

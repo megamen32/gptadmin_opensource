@@ -106,8 +106,10 @@ func run() error {
 		if on {
 			value = "1"
 		}
-		if err := os.WriteFile(pref, []byte(value), 0600); err != nil {
-			return err
+		if read() != value {
+			if err := os.WriteFile(pref, []byte(value), 0600); err != nil {
+				return err
+			}
 		}
 		return autostart(i.ID, exe, on)
 	}

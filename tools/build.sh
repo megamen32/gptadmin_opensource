@@ -739,6 +739,13 @@ emit_release_bundle() {
   cp -f "$shell" "$tmp/bin/shellmcp$suffix"
   if [[ "$goos" == linux ]]; then
     CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go -C desktop-status build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/gptadmin-status" .
+  elif [[ "$goos" == android ]]; then
+    local status_cc=${ANDROID_X86_64_CC:-x86_64-linux-android24-clang}
+    if [[ "$goarch" == arm64 ]]; then
+      status_cc=${ANDROID_ARM64_CC:-$(dirname "$status_cc")/aarch64-linux-android24-clang}
+      [[ "$status_cc" != ./* ]] || status_cc=${status_cc#./}
+    fi
+    CGO_ENABLED=1 CC="$status_cc" GOOS=android GOARCH="$goarch" go -C desktop-status build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/gptadmin-status" .
   fi
   # Native Ubuntu x64 releases carry the GrepMesh companion next to ShellMCP.
   # The installer enables it by default unless --no-grepmesh is requested.
