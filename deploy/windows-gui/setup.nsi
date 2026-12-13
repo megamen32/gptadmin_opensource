@@ -64,6 +64,8 @@ Var NextButton
 Var SystemDir
 Var MenuFolder
 Var AutomationResult
+Var TrayChoice
+Var TrayAction
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Установка GPT Admin"
@@ -147,6 +149,7 @@ Function .onInit
   ReadINIStr $Fingerprint "$ResultFile" result fingerprint
   ReadINIStr $InstallId "$ResultFile" result install_id
   StrCpy $Role $ExistingRole
+  StrCpy $TrayAction run
   StrCpy $RegistryKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPTAdmin-$InstallId"
   ${If} $Scope == user
     SetShellVarContext current
@@ -202,8 +205,27 @@ Function ChooseRole
   Pop $HubInput
   ${NSD_Edit_SetCueBannerText} $HubInput 1 "https://admin.example.com"
   ${NSD_Edit_SetTextLimit} $HubInput 800
-  ${NSD_CreateLabel} 0 120u 100% 20u ""
+  ${NSD_CreateLabel} 0 116u 100% 12u ""
   Pop $HelpLabel
+  ${NSD_CreateCheckBox} 0 129u 100% 11u "Показывать значок GPT Admin в области уведомлений"
+  Pop $TrayChoice
+  SetShellVarContext current
+  IfFileExists "$APPDATA\GPTAdmin\status\$InstallId\visible" read_pref 0
+  ${If} $ExistingRole == ""
+    ${NSD_Check} $TrayChoice
+  ${EndIf}
+  Goto pref_done
+  read_pref:
+    FileOpen $0 "$APPDATA\GPTAdmin\status\$InstallId\visible" r
+    FileRead $0 $1
+    FileClose $0
+    ${If} $1 == 1
+      ${NSD_Check} $TrayChoice
+    ${EndIf}
+  pref_done:
+  ${If} $Scope != user
+    SetShellVarContext all
+  ${EndIf}
   GetDlgItem $NextButton $HWNDPARENT 1
   ${If} $Role == node
     ${NSD_Check} $NodeChoice
@@ -255,6 +277,11 @@ Function RefreshChoice
 FunctionEnd
 
 Function LeaveRole
+  ${NSD_GetState} $TrayChoice $0
+  StrCpy $TrayAction hide
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $TrayAction show
+  ${EndIf}
   ${NSD_GetText} $HubInput $HubUrl
   !insertmacro MakeRequest
   nsExec::ExecToStack '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action validate -RequestFile "$RequestFile" -ResultFile "$ResultFile"'
@@ -266,6 +293,27 @@ Function LeaveRole
     Abort
   ${EndIf}
 FunctionEnd
+
+; Only the optional UI watches this marker. Never stop the Node or executor.
+!macro RetireStatus
+  IfFileExists "$INSTDIR\setup\gptadmin-status.exe" 0 retired
+  FileOpen $0 "$INSTDIR\setup\status.pause" w
+  FileClose $0
+  StrCpy $1 60
+  retry_status:
+    Delete "$INSTDIR\setup\gptadmin-status.exe"
+    IfFileExists "$INSTDIR\setup\gptadmin-status.exe" 0 retired
+    Sleep 100
+    IntOp $1 $1 - 1
+    ${If} $1 > 0
+      Goto retry_status
+    ${EndIf}
+    Delete "$INSTDIR\setup\status.pause"
+    SetErrorLevel 2
+    Abort "Закройте индикатор GPT Admin и повторите попытку."
+  retired:
+  Delete "$INSTDIR\setup\status.pause"
+!macroend
 
 Section "GPT Admin"
   !insertmacro MakeRequest
@@ -285,6 +333,12 @@ Section "GPT Admin"
   ReadINIStr $HubUrl "$ResultFile" result hub_url
   ReadINIStr $Message "$ResultFile" result message
   SetOutPath "$INSTDIR\setup"
+  !insertmacro RetireStatus
+  ${If} ${IsNativeARM64}
+    File /oname=gptadmin-status.exe "${STATUS_DIR}/status-arm64.exe"
+  ${Else}
+    File /oname=gptadmin-status.exe "${STATUS_DIR}/status-amd64.exe"
+  ${EndIf}
   File "${INSTALL_SCRIPT}"
   File "${BRIDGE_SCRIPT}"
   File "${LICENSE_FILE}"
@@ -300,6 +354,14 @@ Section "GPT Admin"
   WriteRegDWORD SHCTX "$RegistryKey" "NoModify" 1
   WriteRegDWORD SHCTX "$RegistryKey" "NoRepair" 1
   CreateDirectory "$SMPROGRAMS\$MenuFolder"
+  CreateShortcut "$SMPROGRAMS\$MenuFolder\Показать значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "show"
+  CreateShortcut "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "hide"
+  CreateShortcut "$SMSTARTUP\GPTAdmin Status $InstallId.lnk" "$INSTDIR\setup\gptadmin-status.exe" "run"
+  ${IfNot} ${Silent}
+    Exec '"$INSTDIR\setup\gptadmin-status.exe" $TrayAction'
+  ${ElseIf} $ExistingRole != ""
+    Exec '"$INSTDIR\setup\gptadmin-status.exe" run'
+  ${EndIf}
   WriteINIStr "$SMPROGRAMS\$MenuFolder\Панель управления.url" "InternetShortcut" "URL" "$AdminUrl"
   ${If} $Role == node
     CreateShortcut "$SMPROGRAMS\$MenuFolder\Данные для входа.lnk" "$INSTDIR\ADMIN-CREDENTIALS.txt"
@@ -383,6 +445,10 @@ Section "Uninstall"
     Abort
   ${EndIf}
   DeleteRegKey SHCTX "$RegistryKey"
+  !insertmacro RetireStatus
+  Delete "$SMPROGRAMS\$MenuFolder\Показать значок.lnk"
+  Delete "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk"
+  Delete "$SMSTARTUP\GPTAdmin Status $InstallId.lnk"
   Delete "$SMPROGRAMS\$MenuFolder\Панель управления.url"
   Delete "$SMPROGRAMS\$MenuFolder\Данные для входа.lnk"
   RMDir "$SMPROGRAMS\$MenuFolder"
