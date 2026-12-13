@@ -22,6 +22,7 @@ env:
 jobs:
   new-source-size:
     name: New program source size
+    needs: macos-release-packages
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -753,6 +754,7 @@ jobs:
     name: Public product CI gate
     if: always()
     needs:
+    - new-source-size
     - go-unit-tests
     - go-unit-tests-linux
     - node-artifact

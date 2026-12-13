@@ -356,7 +356,7 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    assert expanded_jobs == 40
+    assert expanded_jobs == 41
     native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())["jobs"]
     assert native["windows"]["needs"] == "windows-package"
 
