@@ -77,7 +77,14 @@ def main():
             pass
         worker = Worker()
         worker.target, worker.path = target, Path.home()
-        execute(hub, hub, worker)
+        try:
+            execute(hub, hub, worker)
+        except Exception:
+            log = Path.home() / '.local/share/gptadmin/logs/shellmcp.log'
+            if log.is_file():
+                print(log.read_text(errors='replace')[-10000:], flush=True)
+            print('server states:', hub.api('/servers'), flush=True)
+            raise
         print(f'first_command_seconds={time.monotonic() - started:.2f}', flush=True)
 
 
