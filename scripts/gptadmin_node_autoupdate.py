@@ -806,12 +806,12 @@ def main():
             if (sha != asset['digest'].removeprefix('sha256:')
                     or (asset.get('size') is not None and package.stat().st_size != asset['size'])):
                 raise ValueError('public Node artifact digest/size differs')
-            manifest = manager.verify_and_extract(package,arch,root/'verify')
+            helpers = {'scripts/gptadmin_node_' + name + '.py' for name in ('manage','probe','autoupdate')}
+            manifest = manager.verify_and_extract(package,arch,root/'verify',only=helpers)
             if (manifest.get('source_dirty') is not False or not re.fullmatch('[0-9a-f]{40}',manifest.get('git_commit',''))
                     or manifest['git_commit'] != source
                     or manifest.get('build_version') != version):
                 raise ValueError('public Node manifest does not bind accepted tag')
-            manager.verify_elf_binary(root/'verify/bin/gptadmin-node')
             if args.check:
                 print(json.dumps({'verified':True,'updated':False,'tag':release['tag_name'],
                                   'source':manifest['git_commit'],'used_rate_limit_fallback':used_fallback}));return

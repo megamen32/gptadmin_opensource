@@ -82,7 +82,7 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 	if err != nil || !ok || registration.Revoked || registration.RegistrationID != "" || !slices.Contains(registration.RedirectURIs, code.RedirectURI) {
 		return errors.New("registration changed; restart authorization")
 	}
-	if code.Onboarding != nil && !code.Onboarding.Existing {
+	if code.Onboarding != nil && !code.Onboarding.Existing && !code.Onboarding.FullOwner {
 		if err := storeOAuthGrantProfile(s, code.Onboarding); err != nil {
 			return errors.New("connection profile could not be saved")
 		}
@@ -121,10 +121,14 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 		record.Alias = "Подключение " + code.ConnectionID[len(code.ConnectionID)-6:]
 	}
 	if code.Onboarding != nil {
-		record.ProfileID = code.Onboarding.Profile.ID
-		record.Delegate = code.Onboarding.Delegate
-		record.Onboarded = true
-		record.ConsentProfileID = record.ProfileID
+		if code.Onboarding.FullOwner {
+			record.Role = "owner"
+		} else {
+			record.ProfileID = code.Onboarding.Profile.ID
+			record.Delegate = code.Onboarding.Delegate
+			record.Onboarded = true
+			record.ConsentProfileID = record.ProfileID
+		}
 	}
 	s.oauthClients[code.ConnectionID] = record
 	registration = s.oauthClients[code.ClientID]

@@ -47,7 +47,7 @@ def main(node, executor):
         inside, outside = private / "proof.txt", root / "outside.txt"
         inside.write_text("native-inside-proof\n")
         outside.write_text("native-outside-proof\n")
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME_BIN') or None)
         stack.callback(browser.close)
         owner, guest = browser.new_context(), browser.new_context()
         page = owner.new_page()
@@ -201,7 +201,7 @@ def main(node, executor):
                 location = response.headers["location"]
             else:
                 page.goto(hub.origin + "/oauth/authorize?" + urlencode(query))
-                page.get_by_role("button", name="Настроить права", exact=True).click()
+                page.locator('[name=first_choice][value=custom]').check()
                 page.get_by_role("button", name="Подтвердить и подключить", exact=True).click()
                 page.wait_for_url(callback + "?*")
                 location = page.url

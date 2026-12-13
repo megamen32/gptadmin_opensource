@@ -62,6 +62,14 @@ by an atomically written `auth-continuity/state.json`. At most two generation
 slots are created. Original legacy files are preserved but are no longer the
 active stores while this mode is enabled.
 
+Starting legacy mode with a retained generation fences that generation before
+serving requests, even if no legacy credentials are changed. A direct return
+to writer mode is refused. Keep the current authority available; start the
+target as a reader and apply a newer snapshot from its pinned source before
+promotion. Neither store is automatically adopted. If the source cannot
+produce a newer generation, keep serving legacy until an explicit authority
+transfer is arranged. This guard cannot detect legacy runs on older binaries.
+
 Apply writes a durable pending marker, writes the inactive slot through the
 existing file locks and atomic writers, then commits the manifest and switches
 the active stores. Authentication/admission and authority mutations are excluded

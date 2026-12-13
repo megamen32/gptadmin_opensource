@@ -9225,7 +9225,13 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable", "error_description": "OAuth client registry is full"})
 		return
 	}
-	s.oauthClients[clientID] = oauthClientMetadata{RedirectURIs: redirectURIs, CreatedAt: time.Now().Unix(), FirstGrant: true}
+	clientName := strings.TrimSpace(firstString(req, "client_name"))
+	if len(clientName) > 128 {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client_metadata"})
+		return
+	}
+	s.oauthClients[clientID] = oauthClientMetadata{ClientName: clientName, RedirectURIs: redirectURIs, CreatedAt: time.Now().Unix(), FirstGrant: true}
 	if err := s.saveOAuthClientsStateLocked(); err != nil {
 		delete(s.oauthClients, clientID)
 		s.mu.Unlock()
@@ -9334,15 +9340,16 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	signedIn := s.authenticatedAdminCookie(r)
 	if signedIn || s.cfg.AdminPassword == "" {
 		credentialField = reconnectHidden("consent", s.oauthConsentToken(consentForm))
-		if signedIn {
-			credentialField += `<p class="muted">Вы вошли как владелец GPTAdmin.</p>`
-		}
 	}
 	selectedConnection := connectionID
 	if connectionID == "" {
 		connectionID = q.Get("client_id")
 	}
 	snapshot := s.snapshotOAuthConsent(connectionID)
+	application := "Приложение"
+	if registration := s.snapshotOAuthConsent(q.Get("client_id")); registration != nil && registration.client.ClientName != "" {
+		application = registration.client.ClientName
+	}
 	if selectedConnection == "" && snapshot != nil && signedIn && oauthOnboardingPKCE(consentForm) {
 		// A new binding never inherits the legacy registration's authority.
 		snapshot.client = oauthClientMetadata{Role: "client", RedirectURIs: snapshot.client.RedirectURIs}
@@ -9359,6 +9366,11 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 		errorNote = `<p class="error" role="alert">` + html.EscapeString(errMsg) + `</p>`
 	}
 	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключение к GPTAdmin</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}.rights{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.rights td{padding:6px 0;border-bottom:1px solid #1e293b;vertical-align:top}.rights td:first-child{color:#94a3b8;width:180px}.rights tr:last-child td{border-bottom:0}.level{font-size:12px;color:#7dd3fc;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 6px}.box.common{border:1px solid #7c3aed;border-radius:14px;margin:8px 0;padding:10px 14px}.rule .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:14px}.seg{display:inline-flex;border:1px solid #334155;border-radius:999px;overflow:hidden;margin-left:8px}.seg label{display:inline-block!important;padding:5px 12px;margin:0!important;font-size:13px;font-weight:400;cursor:pointer}.seg label:has(input:checked){background:#7c3aed;color:#fff}.seg input{position:absolute;opacity:0;width:0;height:0;margin:0}.seg input:disabled+*{opacity:.4}.seg label:has(input:disabled){opacity:.4;cursor:not-allowed}.folders{width:100%;box-sizing:border-box;margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b111e;color:#fff;border:1px solid #334155;font:13px/1.4 ui-monospace,monospace;resize:vertical}.fold{border:1px solid #334155;border-radius:14px;margin:10px 0;padding:8px 12px}.fold>summary{cursor:pointer;font-weight:700}.fold .fold{margin:6px 0}.fold .muted{font-weight:400;font-size:13px}.os{font-weight:400;color:#94a3b8;font-size:13px}.inherited{padding:8px 0 4px 20px;color:#cbd5e1;font-size:14px;line-height:1.6}.fine{margin:8px 0!important}.own{padding:0 0 4px 20px}.save{display:block;margin:8px 0}.save input[type=text]{margin-left:8px;padding:6px 10px;border-radius:10px;background:#111827;color:#fff;border:1px solid #334155}.machine.excluded{opacity:.45}#rights-effect ul{margin:4px 0;padding-left:20px;line-height:1.55}#rights-effect li ul{list-style:none;padding-left:14px;color:#94a3b8}#rights-effect b{color:#fff}</style></head><body><main class="card"><h1>Подключение к GPTAdmin</h1><p class="muted">Приложение подключается к GPTAdmin с правами, которые вы подтвердите на этом экране.</p><p class="muted">Подключение: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Возврат: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Ресурс: ` + html.EscapeString(resource) + `</p>` + errorNote + `<form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + map[bool]string{true: `<h2>` + heading + `</h2><div class="hint" id="access-effect" aria-live="polite">` + summary + `</div>`}[heading != ""] + `<button type="submit">` + button + `</button></form></main></body></html>`
+	page = strings.Replace(page, `</style>`, `body{place-items:start center;padding:24px 12px}.card{max-width:720px;width:100%;box-sizing:border-box}h1{font-size:22px;margin:0 0 6px}h2{font-size:17px;margin:22px 0 8px}fieldset{padding:12px 14px;border:1px solid #334155;border-radius:14px}label.choice{padding:10px 12px;border-radius:12px;border:1px solid #1e293b;cursor:pointer}label.choice:has(input:checked){border-color:#7c3aed;background:rgba(124,58,237,.12)}input[type=radio],input[type=checkbox]{accent-color:#7c3aed;width:17px;height:17px;vertical-align:-3px;margin-right:6px}.sub{margin:8px 0 4px 26px;padding:10px 12px;border-left:2px solid #7c3aed}select{max-width:100%;padding:10px;border-radius:12px}[hidden]{display:none!important}</style>`, 1)
+	page = strings.Replace(page, `<p class="muted">Подключение: `+html.EscapeString(q.Get("client_id"))+`</p>`, `<p class="muted">Приложение: <b>`+html.EscapeString(application)+`</b></p>`, 1)
+	page = strings.Replace(page, `<p class="muted">Приложение подключается к GPTAdmin с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
+	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
+	page = strings.Replace(page, `</style>`, `.profile-select{display:block;width:100%;box-sizing:border-box;margin-top:6px}.choice small{display:block;margin-left:22px;color:#94a3b8;font-size:13px}p.muted{margin:6px 0;font-size:14px;overflow-wrap:anywhere}@media(max-width:480px){.card{padding:22px 20px}fieldset{padding:10px}.sub{margin-left:14px}h1{overflow-wrap:anywhere}}</style>`, 1)
 	setOAuthConsentHeaders(w)
 	_, _ = w.Write([]byte(page))
 }

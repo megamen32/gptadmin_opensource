@@ -2,6 +2,7 @@ package mcpclient
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,50 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
+
+func TestDelegatedTaskTLS(t *testing.T) {
+	var revoked atomic.Bool
+	var expected atomic.Value
+	var denied atomic.Int32
+	child := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		if r.TLS == nil || json.NewDecoder(r.Body).Decode(&req) != nil || req.Method != "tasks/get" || r.Header.Get("Mcp-Name") != "receipt" {
+			t.Error("missing TLS or task routing")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Authorization") != expected.Load() {
+			t.Error("wrong delegated credential")
+		}
+		if r.Header.Get("Authorization") != "Bearer alice-a" || revoked.Load() {
+			denied.Add(1)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"taskId": "receipt"}})
+	}))
+	defer child.Close()
+	c := New()
+	c.HTTP = child.Client()
+	defer c.CloseAll()
+	c.SetOAuthResolver(func(_ context.Context, a supervisor.Agent) (string, error) { return a.Ref, nil })
+	for _, tc := range []struct {
+		ref, scope string
+		allow      bool
+	}{
+		{"alice-a", "a", true}, {"bob-a", "b", false}, {"alice-b", "c", false}, {"alice-a", "a", true}, {"alice-a", "a", false},
+	} {
+		expected.Store("Bearer " + tc.ref)
+		revoked.Store(tc.ref == "alice-a" && !tc.allow)
+		a := supervisor.Agent{Ref: tc.ref, URL: child.URL, Transport: "streamable-http", Enabled: true, ProtocolVersion: modernProtocolVersion, OAuth: &oauth.Config{Enabled: true}}
+		before := denied.Load()
+		got, err := c.RequestScoped(context.Background(), a, strings.Repeat(tc.scope, 64), "tasks/get", map[string]any{"taskId": "receipt"})
+		if tc.allow && (err != nil || got["taskId"] != "receipt") || !tc.allow && (err == nil || denied.Load() == before) {
+			t.Fatalf("%s allow=%v: %v", tc.ref, tc.allow, err)
+		}
+	}
+}
 
 // This tests resolver delegation through the scoped client using real HTTP. It
 // is not an end-to-end assertion about provider consent or token issuance.

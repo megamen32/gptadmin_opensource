@@ -11,7 +11,7 @@ from tools import build_node
 
 @contextmanager
 def staged_update_package(extract):
-    def extract_with_helpers(package, arch, target):
+    def extract_with_helpers(package, arch, target, *, layout):
         manifest = extract(package, arch, target)
         for member in build_node.LINUX_PAYLOAD:
             if member.startswith("scripts/"):

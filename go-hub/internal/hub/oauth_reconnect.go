@@ -91,6 +91,13 @@ func oauthReconnectProfileAllowed(client oauthClientMetadata, p AccessProfile, s
 	return p.TargetGroup == nil
 }
 
+func oauthProfileHint(scope string) string {
+	if scopeCanExec(scope) {
+		return `<small>Полный доступ владельца доступен первым</small>`
+	}
+	return ""
+}
+
 func scopeCanExec(scope string) bool {
 	return requestAccessMode(requestWithAuthClaims(&http.Request{}, map[string]any{"scope": scope})) == accessModeFull
 }
@@ -171,33 +178,33 @@ func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope 
 	client, profiles, agents := snapshot.client, snapshot.profiles, snapshot.agents
 	choice := oauthReconnectChoice{ID: newID(), Action: oauthReconnectChange, Before: oauthReconnectBefore(client, profiles), Expires: s.now().Add(5 * time.Minute).Unix()}
 	var options, descriptions strings.Builder
-	fmt.Fprintf(&options, `<option value="%s" data-fleet="true">Полный доступ владельца</option>`, oauthReconnectOwner)
-	descriptions.WriteString(`<div class="profile-desc" data-profile="` + oauthReconnectOwner + `">` + oauthCurrentRights(oauthClientMetadata{Role: "owner"}, nil, agents) + `</div>`)
+	if scopeCanExec(scope) {
+		fmt.Fprintf(&options, `<option value="%s" data-fleet="true">Полный доступ владельца</option>`, oauthReconnectOwner)
+		descriptions.WriteString(`<div class="profile-desc" data-profile="` + oauthReconnectOwner + `" hidden>` + oauthCurrentRights(oauthClientMetadata{Role: "owner"}, nil, agents) + `</div>`)
+	}
 	for _, id := range sortedOAuthKeys(profiles) {
 		profile := profiles[id]
-		if profile.Version < 1 {
+		if profile.Version < 1 || (profile.AccessMode == accessModeFull && !scopeCanExec(scope)) {
 			continue
 		}
 		fmt.Fprintf(&options, `<option value="%s" data-fleet="%t">%s</option>`, html.EscapeString(id), profile.ApprovedFleet, html.EscapeString(profile.Name))
-		descriptions.WriteString(`<div class="profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + oauthProfileDescription(profile, agents) + `</div>`)
+		descriptions.WriteString(`<div class="profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + oauthCurrentRights(oauthClientMetadata{Role: "client", ProfileID: id, Onboarded: true}, profiles, agents) + `</div>`)
 	}
 	current := oauthCurrentRights(client, profiles, agents)
 	controls := reconnectHidden("reconnect_action", oauthReconnectChange) + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice)) +
-		`<h2>Сейчас у этого подключения</h2>` + current + `<p class="muted">Чтобы изменить папки, выберите «Настроить права вручную» → «Машины» и укажите пути для каждой машины. Для полного просмотра выберите «Взять готовый профиль» → «Полный доступ владельца». Он также разрешает команды и управление подключениями.</p><h2>Что сделать</h2>
-<fieldset><legend>Права подключения</legend>
-<label><input type="radio" name="reconnect_choice" value="keep" checked> Оставить текущие права</label>
-<label><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль</label>
-<div id="reconnect-profile" hidden><label>Профиль <select id="reconnect-profile-select" name="reconnect_profile" disabled>` + options.String() + `</select></label>
+		`<h2>Сейчас у этого подключения</h2>` + current + `<h2>Что сделать</h2>
+<fieldset>
+<label class="choice"><input type="radio" name="reconnect_choice" value="keep" checked> Оставить как есть</label>
+<label class="choice"><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль ` + oauthProfileHint(scope) + `</label>
+<div class="sub" id="reconnect-profile" hidden><label>Профиль <select id="reconnect-profile-select" class="profile-select" name="reconnect_profile" disabled><option value="">— выберите —</option>` + options.String() + `</select></label>
 <div id="reconnect-profile-about" hidden>` + descriptions.String() + `</div>
 <div id="reconnect-fleet" hidden><label><input type="checkbox" name="reconnect_fleet_ack" disabled> Профиль охватывает все машины флота: новые машины получат доступ сразу после одобрения, без нового подтверждения. Подтверждаю.</label></div></div>
-<label><input type="radio" name="reconnect_choice" value="custom"> Настроить права вручную</label><button type="button" id="configure-access">Настроить права</button>
-<div id="reconnect-custom" hidden>` + reconnectHidden("customize_access", "on") + s.renderOAuthRightsTree(r, form, scope, agents, profiles) + `</div>
+<label class="choice"><input type="radio" name="reconnect_choice" value="custom"> Настроить вручную</label>
+<div class="sub" id="reconnect-custom" hidden>` + reconnectHidden("customize_access", "on") + s.renderOAuthRightsTree(r, form, scope, agents, profiles) + `</div>
 </fieldset>
 <p class="error" id="reconnect-error" role="alert" hidden></p>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
- const button = document.getElementById('configure-access');
- button.addEventListener('click', () => { const radio = document.querySelector('input[name="reconnect_choice"][value="custom"]'); radio.checked = true; radio.dispatchEvent(new Event('change', {bubbles:true})); });
  const profile = document.getElementById('reconnect-profile');
  const select = document.getElementById('reconnect-profile-select');
  const custom = document.getElementById('reconnect-custom');
@@ -372,7 +379,7 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 			mode = oauthReconnectOwner
 		}
 		if mode == oauthReconnectOwner {
-			if !sessionConsent {
+			if !sessionConsent || !scopeCanExec(scope) {
 				return nil, errors.New("full owner access needs the signed-in owner")
 			}
 			if form.Get("reconnect_fleet_ack") != "on" {
@@ -382,8 +389,8 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 			return &choice, nil
 		}
 		if mode == oauthReconnectProfile {
-			p := profiles[id]
-			if !oauthReconnectProfileAllowed(client, p, scope) && !sessionConsent {
+			p, exists := profiles[id]
+			if !exists || p.Version < 1 || (p.AccessMode == accessModeFull && !scopeCanExec(scope)) {
 				return nil, errors.New("approved profile is not available for this connection")
 			}
 			choice.Grant = &oauthOnboardingGrant{Profile: p}

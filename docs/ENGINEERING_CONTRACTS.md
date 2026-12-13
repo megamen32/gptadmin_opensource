@@ -1,5 +1,31 @@
 # GPTAdmin: требования по областям
 
+## Node release retention
+
+At most five distinct complete managed Node releases may exist per node,
+including active, previous, candidate, and any release required for recovery.
+Aliases of the same verified release count once. Before materializing a sixth,
+the lifecycle owner must prove which complete managed releases are unreferenced
+by running processes, rollback, recovery and explicit pins; only those may be
+pruned. If no safe slot is provable, staging must fail closed. Interrupted
+cleanup must remain recoverable and must not damage protected releases.
+
+The shared `.lifecycle.lock` covers install, update, rollback, primary adoption
+and bootstrap. Writers of pins must use that lock too. Pin a release via a
+symlink under `pins/` beside `current`. A legacy switch interrupted with
+`pending-previous` requires reconciliation before staging again. Never clear
+that pin on age alone. A full package counts by canonical manifest digest
+after file verification; a binary-only adoption snapshot is protected and
+counts separately. Archive checks extract only the needed helper/component
+files. A `.pruning-<digest>-<slot>` rename records interrupted cleanup: the
+next reservation checks surviving files and references again, removing the
+manifest last. Unknown contents or inaccessible process evidence block pruning.
+Install and update check for 500 MiB free before reservation; the auto-updater
+also requires 512 MiB on its state filesystem before release selection. These
+are existing minimum-free checks, not a guarantee that extraction will fit;
+low space refuses the operation rather than triggering retention cleanup.
+Bootstrap has no separate disk-floor check in this path.
+
 Открывайте раздел перед изменением соответствующего компонента. Общие правила — в [AGENTS.md](../AGENTS.md).
 
 <!-- owner-working-product-first:begin -->

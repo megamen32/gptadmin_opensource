@@ -1,20 +1,15 @@
 name: Publish HAOS Hub Standby Image
 
-on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/publish-haos-image.yml'
-      - 'SOURCE.json'
-      - 'gptadmin_hub_standby/**'
+'on':
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
 
 concurrency:
   group: gptadmin-haos-standby-image
   cancel-in-progress: false
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 env:
   FRP_VERSION: '0.64.0'
@@ -24,6 +19,10 @@ env:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'megamen32/gptadmin-haos-addons'
+    permissions:
+      contents: write
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -31,8 +30,35 @@ jobs:
     steps:
       - name: Checkout synced HAOS app repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Fetch current public snapshot by HTTPS
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git init -q gptadmin-source
+          git -C gptadmin-source remote add origin https://github.com/megamen32/gptadmin_opensource.git
+          SOURCE_REF=$(git -C gptadmin-source ls-remote origin refs/heads/main | cut -f1)
+          [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]]
+          git -C gptadmin-source fetch --depth=1 origin "$SOURCE_REF"
+          git -C gptadmin-source checkout --detach FETCH_HEAD
+          test "$(git -C gptadmin-source rev-parse HEAD)" = "$SOURCE_REF"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Verify release and recover any committed digest
+        id: pull
+        run: python3 .github/haos_pull_provenance.py prepare
 
       - name: Read and validate source identity
+        if: steps.pull.outputs.result == 'publish'
         id: source
         run: |
           set -euo pipefail
@@ -59,15 +85,8 @@ jobs:
           print(f'source_ref={source_ref}')
           PY
 
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
       - name: Reject an existing immutable app image version
+        if: steps.pull.outputs.result == 'publish'
         env:
           APP_VERSION: ${{ steps.source.outputs.version }}
         run: |
@@ -76,32 +95,23 @@ jobs:
           if docker buildx imagetools inspect "$IMAGE_NAME:$APP_VERSION" >"$result" 2>&1; then
             echo "Image version $APP_VERSION already exists; refusing to overwrite it." >&2
             exit 1
-          elif ! grep -Eqi 'not found|manifest unknown|404' "$result"; then
+          elif ! grep -Fiq "$IMAGE_NAME:$APP_VERSION: not found" "$result" && ! grep -Fiq 'manifest unknown' "$result"; then
             cat "$result" >&2
             echo 'Could not prove that the immutable app image tag is absent.' >&2
             exit 1
           fi
 
-      - name: Fetch exact public GPTAdmin source
-        env:
-          SOURCE_REF: ${{ steps.source.outputs.source_ref }}
-        run: |
-          set -euo pipefail
-          mkdir gptadmin-source
-          git -C gptadmin-source init -q
-          git -C gptadmin-source remote add origin https://github.com/megamen32/gptadmin_opensource.git
-          git -C gptadmin-source fetch --depth=1 origin "$SOURCE_REF"
-          git -C gptadmin-source checkout --detach FETCH_HEAD
-          test "$(git -C gptadmin-source rev-parse HEAD)" = "$SOURCE_REF"
-
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.pull.outputs.result == 'publish'
         with:
           go-version-file: gptadmin-source/go-hub/go.mod
           cache: false
 
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        if: steps.pull.outputs.result == 'publish'
 
       - name: Assemble sanitized ARM64 image context
+        if: steps.pull.outputs.result == 'publish'
         env:
           APP_VERSION: ${{ steps.source.outputs.version }}
           NODE_VERSION: ${{ steps.source.outputs.node_version }}
@@ -136,33 +146,43 @@ jobs:
           echo "$context" > "$RUNNER_TEMP/haos_image_context"
 
       - name: Build and publish ARM64 image
+        if: steps.pull.outputs.result == 'publish'
         env:
           APP_VERSION: ${{ steps.source.outputs.version }}
         run: |
           set -euo pipefail
           context=$(cat "$RUNNER_TEMP/haos_image_context")
+          python3 .github/haos_pull_provenance.py guard
           docker buildx build \
             --platform linux/arm64 \
             --build-arg BUILD_VERSION="$APP_VERSION" \
-            --tag "$IMAGE_NAME:$APP_VERSION" \
-            --tag "$IMAGE_NAME:latest" \
+            --output "type=image,name=$IMAGE_NAME,push-by-digest=true,name-canonical=true,push=true" \
             --sbom=true \
             --provenance=mode=max \
             --metadata-file "$RUNNER_TEMP/haos-image-metadata.json" \
-            --push "$context"
+            "$context"
 
-      - name: Verify published image digest
-        env:
-          APP_VERSION: ${{ steps.source.outputs.version }}
+      - name: Retain sanitized app export
+        if: steps.pull.outputs.result == 'publish'
         run: |
-          set -euo pipefail
-          metadata="$RUNNER_TEMP/haos-image-metadata.json"
-          test -s "$metadata"
-          jq -e '."containerimage.digest" | strings | test("^sha256:[0-9a-f]{64}$")' "$metadata" >/dev/null
-          docker buildx imagetools inspect "$IMAGE_NAME:$APP_VERSION" \
-            --format '{{json .Manifest.Digest}}' | grep -Eq '^"sha256:[0-9a-f]{64}"$'
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/gptadmin-haos-addons.tar.gz" gptadmin-haos-addons
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.pull.outputs.result == 'publish'
+        with:
+          name: gptadmin-haos-addons-${{ steps.source.outputs.version }}-${{ steps.source.outputs.source_ref }}
+          path: ${{ runner.temp }}/gptadmin-haos-addons.tar.gz
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.pull.outputs.result == 'publish'
         with:
           name: gptadmin-haos-image-${{ steps.source.outputs.version }}-${{ steps.source.outputs.source_ref }}
           path: ${{ runner.temp }}/haos-image-metadata.json
+          if-no-files-found: error
+
+      - name: Commit verified digest and promote exact index
+        if: steps.pull.outputs.result == 'publish'
+        run: |
+          gh auth setup-git --hostname github.com
+          python3 .github/haos_pull_provenance.py promote

@@ -246,17 +246,10 @@ def test_node_release_publishes_only_the_exact_commit_after_all_public_gates():
 def test_haos_standby_release_runs_from_tested_public_source_and_uses_public_actions():
     workflow_path = ROOT / '.github/workflows/publish-haos-addon.yml'
     workflow = workflow_path.read_text()
-    assert "workflows: ['Public Product CI']" in workflow
-    assert "workflow_run.head_branch == 'main'" in workflow
-    assert "workflow_run.head_sha" in workflow
-    assert 'gptadmin-public, node-88' in workflow
-    assert 'gptadmin-haos-addons.git' in workflow
+    assert 'workflow_run:' not in workflow
+    assert 'git@' not in workflow and 'git push' not in workflow
+    assert 'contents: read' in workflow and 'ubuntu-latest' in workflow
     assert 'scripts/export_haos_app_repository.sh' in workflow
-    assert "['git', 'clone', '--quiet', '--branch', 'main'" in workflow
-    assert "['git', 'merge-base', '--is-ancestor'" in workflow
-    assert "['git', 'diff', '--name-only', installed_sha, source_sha]" in workflow
-    assert "'go-hub/'" in workflow
-    assert "'go-shellmcp/'" in workflow
     assert "'.github/workflows/publish-haos-addon.yml'" not in workflow
     assert 'secrets.' not in workflow
     source_root = ROOT if (ROOT / 'deploy/server01/gptadmin_hub_standby/public_publish_image_workflow.yml').is_file() else ROOT.parent.parent

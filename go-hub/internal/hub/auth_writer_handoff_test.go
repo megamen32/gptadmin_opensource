@@ -6,6 +6,51 @@ import (
 	"testing"
 )
 
+func TestLegacyUseRequiresNewerSnapshotBeforePromotion(t *testing.T) {
+	source := authContinuityNode(t, "writer", "")
+	dir := physicalTempDir(t)
+	open := func(mode string) *Server {
+		return authContinuityNodeAt(t, dir, mode, "writer-identity", "target")
+	}
+	export := func() []byte {
+		r := authContinuityHTTP(source, "POST", "/admin/api/auth-snapshot/export", "fixture-owner", nil)
+		if r.Code != 200 {
+			t.Fatal(r.Code)
+		}
+		return r.Body.Bytes()
+	}
+	old := export()
+	reader := open("reader")
+	defer reader.Close()
+	apply := func(snapshot []byte, want int) {
+		t.Helper()
+		if r := authContinuityHTTP(reader, "POST", "/admin/api/auth-snapshot/apply", "fixture-owner", snapshot); r.Code != want {
+			t.Fatalf("apply status %d, want %d", r.Code, want)
+		}
+	}
+	apply(old, 200)
+	reader.Close()
+	open("legacy").Close()
+	reader = open("reader")
+	defer reader.Close()
+	if r := authContinuityHTTP(reader, "GET", "/mcp", "fixture-owner", nil); r.Code != 503 {
+		t.Fatalf("retained slot served: %d", r.Code)
+	}
+	apply(old, 409)
+	token, _, err := source.issueManagedMCPToken("fresh", 7, source.cfg.PublicOrigin, source.cfg.MCPResource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(export(), 200)
+	reader.Close()
+	source.Close()
+	writer := open("writer")
+	defer writer.Close()
+	if r := authContinuityHTTP(writer, "GET", "/mcp", token, nil); r.Code != 200 {
+		t.Fatalf("fresh authority unavailable: %d", r.Code)
+	}
+}
+
 func TestSingleWriterHandoffPreservesReplicatedAuth(t *testing.T) {
 	primary := authContinuityNode(t, "writer", "")
 	reader := authContinuityNode(t, "reader", "writer-identity")

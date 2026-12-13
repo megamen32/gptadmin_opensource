@@ -261,6 +261,19 @@ connections, verify the permissions with harmless file and command probes,
 and verify delegation and revocation. Test pending/approved fleet transitions
 on a disposable isolated executor, never on a production pending host.
 
+The v5 consent acceptance contract is the real first-connect and reconnect
+screen at desktop and mobile widths: show the registered application name,
+current rights for an existing connection, and the choices to keep, select a
+ready profile, or configure independent rights. The signed-in owner sees
+full owner access first when the requested scope permits it. Preview the
+selected profile and require explicit confirmation for future fleet access.
+Common and per-machine rules, exclusions and folder limits must agree with the
+single effective summary. Distinguish viewing/revoking connections from
+granting a pinned read-only profile. Consent never edits a shared profile;
+node-side enforcement must reject forged choices. The mandatory public
+packaged Node browser gate exercises OAuth, allowed and denied operations,
+delegated issuance, revocation and isolation; a screenshot alone is not proof.
+
 ## Proof
 
 `access_management_test.go` checks owner MCP creation, connection binding,

@@ -315,6 +315,9 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 			if method == "resources/read" {
 				name, _ = params["uri"].(string)
 			}
+			if method == "tools/call" {
+				name, _ = params["name"].(string)
+			}
 			if params["_meta"] == nil {
 				params["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": map[string]any{"name": "fixture-client", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
 			}
@@ -475,6 +478,15 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 	}
 	if len(events) != 2 || !strings.Contains(events[0], "notifications/subscriptions/acknowledged") || !strings.Contains(events[1], "notifications/resources/updated") || !strings.Contains(events[1], "downstream-17") || strings.Contains(events[1], "foreign") {
 		t.Fatalf("ack/event mapping failed: %v (%v)", events, scan.Err())
+	}
+	concurrent, err := request(`{"jsonrpc":"2.0","id":"concurrent","method":"tools/call","params":{"name":"fixture_tool","arguments":{}}}`, sid, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrentBody, err := io.ReadAll(concurrent.Body)
+	concurrent.Body.Close()
+	if err != nil || concurrent.StatusCode != http.StatusOK || !bytes.Contains(concurrentBody, []byte("fixture task completed")) {
+		t.Fatalf("tool during subscription: status=%d body=%s err=%v", concurrent.StatusCode, concurrentBody, err)
 	}
 	if os.Getenv("GPTADMIN_DESCRIPTOR_ONLY") == "1" {
 		read, err := request(`{"jsonrpc":"2.0","id":"post-ack-read","method":"resources/read","params":{"uri":"fixture://inbox"}}`, "", true)

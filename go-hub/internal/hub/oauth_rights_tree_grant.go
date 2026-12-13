@@ -52,9 +52,14 @@ func oauthSpecNeedsWrite(spec oauthRightsSpec) bool {
 
 // oauthTreeGrant is the adapter between the rights screen and the pure tree
 // builder: it reads the fleet once, parses the posted tree, builds the
-// profile and applies the owner's save choice (a new profile, or a change of
-// the chosen one for every connection that uses it).
+// profile as a new independent profile, never replacing a shared profile.
 func (s *Server) oauthTreeGrant(form url.Values, scope string) (*oauthOnboardingGrant, error) {
+	if chosen := form.Get(oauthTreeSave); chosen != "" && chosen != oauthTreeSaveNew {
+		return nil, errors.New("consent cannot modify a shared profile")
+	}
+	if form.Has(oauthTreeNew) && form.Get("future_machines_ack") != "on" {
+		return nil, errors.New("confirm that the fleet grant includes newly approved machines")
+	}
 	s.mu.Lock()
 	agents := targetAgentMap(s.publicAgentsLocked(nil))
 	profiles := cloneAccessProfiles(s.accessProfiles)
@@ -82,15 +87,6 @@ func (s *Server) oauthTreeGrant(form url.Values, scope string) (*oauthOnboarding
 		}
 	} else if spec.DelegateProfile != "" {
 		return nil, errOAuthTreeDelegate
-	}
-	if chosen := form.Get(oauthTreeSave); chosen != "" && chosen != oauthTreeSaveNew {
-		current, found := profiles[chosen]
-		if !found || current.Version < 1 {
-			return nil, errOAuthReconnectChanged
-		}
-		profile.ID, profile.Version = current.ID, current.Version+1
-		grant.Profile = profile
-		grant.Replace = &oauthProfileReplacement{ID: current.ID, Fingerprint: oauthReconnectFingerprint(current)}
 	}
 	return grant, nil
 }

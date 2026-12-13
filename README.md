@@ -15,6 +15,7 @@ GigaChat.
 
 > 🌐 Website & live docs: **https://became.bezrabotnyi.com**
 > 📚 Full docs: **[docs/](./docs/Home.md)** — architecture, adapters, hub, install, config, API, security, FAQ
+> 🧭 [Ecosystem and component boundaries](./docs/ECOSYSTEM.md)
 > 📦 Install: `curl -s https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | bash`
 
 ---

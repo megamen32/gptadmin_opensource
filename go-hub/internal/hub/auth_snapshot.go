@@ -39,6 +39,7 @@ type authSnapshotState struct {
 	Slot                int    `json:"slot"`
 	Digest              string `json:"digest"`
 	Pending             bool   `json:"pending"`
+	LegacyUsed          bool   `json:"legacy_used,omitempty"`
 	ReadOnly            bool   `json:"read_only"`
 	ProfilesPresent     bool   `json:"profiles_present"`
 	ClientAccessPresent bool   `json:"client_access_present,omitempty"`
@@ -91,7 +92,9 @@ func ensureAuthDir(path string) error {
 // Changing reader to writer is an explicit operator handoff, not an election.
 func (s *Server) InitializeAuthContinuity() error {
 	if !s.authContinuityEnabled() {
-		return nil
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.fenceRetainedAuthLocked()
 	}
 	s.mu.Lock()
 	err := s.initializeAuthContinuityLocked()
@@ -100,6 +103,39 @@ func (s *Server) InitializeAuthContinuity() error {
 		err = s.reconcileExistingMCPBearers()
 	}
 	return err
+}
+
+// Legacy writes do not advance the snapshot generation. Never infer freshness
+// from that generation after serving the independent root stores.
+func fenceAfterLegacy(state authSnapshotState) authSnapshotState {
+	if state.Generation != 0 && !state.Pending {
+		state.Pending, state.LegacyUsed = true, true
+	}
+	return state
+}
+
+func (s *Server) fenceRetainedAuthLocked() error {
+	if s.cfg.ConfigDir == "" {
+		return nil
+	}
+	if _, err := os.Lstat(s.authBaseDir()); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if s.authRuntimeLock == nil {
+		if err := s.lockAuthRuntime(); err != nil {
+			return err
+		}
+	}
+	var state authSnapshotState
+	if err := readAccessStateJSON(s.authStatePath(), 4096, &state); err != nil {
+		return err
+	}
+	if next := fenceAfterLegacy(state); next != state {
+		return writeAccessStateJSON(s.authStatePath(), next, 4096)
+	}
+	return nil
 }
 
 func (s *Server) initializeAuthContinuityLocked() error {
@@ -136,23 +172,7 @@ func (s *Server) initializeAuthContinuityLocked() error {
 	if s.cfg.AuthMode == "reader" && s.cfg.AuthSourceID == "" && (s.nodeIdentity == nil || s.nodeIdentity.WriterURL == "") {
 		return errors.New("reader requires GPTADMIN_AUTH_SOURCE_ID of the enrolled writer")
 	}
-	if err := ensureAuthDir(s.authBaseDir()); err != nil {
-		return err
-	}
-	lockPath := filepath.Join(s.authBaseDir(), "runtime.lock")
-	if err := regularAuthPath(lockPath, true); err != nil {
-		return err
-	}
-	lock := flock.New(lockPath)
-	held, err := lock.TryLock()
-	if err != nil {
-		return err
-	}
-	if !held {
-		return errors.New("auth state already owned by another local process")
-	}
-	s.authRuntimeLock = lock
-	if err := regularAuthPath(s.authStatePath(), true); err != nil {
+	if err := s.lockAuthRuntime(); err != nil {
 		return err
 	}
 	if err := readAccessStateJSON(s.authStatePath(), 4096, &s.authState); err != nil {
@@ -160,6 +180,9 @@ func (s *Server) initializeAuthContinuityLocked() error {
 	}
 	if s.authState.Slot < 0 || s.authState.Slot > 1 {
 		return errors.New("invalid auth generation slot")
+	}
+	if s.cfg.AuthMode == "writer" && s.authState.LegacyUsed {
+		return errors.New("retained authority requires fresh snapshot after legacy use")
 	}
 	if s.authState.Generation > 0 && !s.authState.Pending {
 		bundle, err := s.readAuthSlot(s.authState)
@@ -213,6 +236,30 @@ func (s *Server) initializeAuthContinuityLocked() error {
 		s.authState.ReadOnly = false
 		return writeAccessStateJSON(s.authStatePath(), s.authState, 4096)
 	}
+	return nil
+}
+
+func (s *Server) lockAuthRuntime() error {
+	if err := ensureAuthDir(s.authBaseDir()); err != nil {
+		return err
+	}
+	lockPath := filepath.Join(s.authBaseDir(), "runtime.lock")
+	if err := regularAuthPath(lockPath, true); err != nil {
+		return err
+	}
+	lock := flock.New(lockPath)
+	held, err := lock.TryLock()
+	if err != nil {
+		return err
+	}
+	if !held {
+		return errors.New("auth state already owned by another local process")
+	}
+	if err := regularAuthPath(s.authStatePath(), true); err != nil {
+		_ = lock.Close()
+		return err
+	}
+	s.authRuntimeLock = lock
 	return nil
 }
 

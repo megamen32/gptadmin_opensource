@@ -27,6 +27,58 @@ func treeMachines() map[string]Agent {
 	return agents
 }
 
+func TestOAuthConsentRejectsReplacingSharedProfile(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir()})
+	defer s.Close()
+	for target, agent := range treeMachines() {
+		a := agent
+		s.agents[target] = &a
+	}
+	s.accessProfiles["shared"] = AccessProfile{ID: "shared", Name: "Shared", Version: 1}
+	id := oauthMachineIdentity("shell:node-44", treeMachines())
+	form := url.Values{"rights_save": {"shared"}, "rights_files": {oauthFilesRead}, "rights_commands": {"off"}, "rights_where": {"all"}, "machine_" + id: {"on"}}
+	valid := copyOAuthForm(form)
+	valid.Set("rights_save", "new")
+	if _, err := s.oauthTreeGrant(valid, "gptadmin.read gptadmin.exec"); err != nil {
+		t.Fatalf("valid separate grant rejected: %v", err)
+	}
+	if _, err := s.oauthTreeGrant(form, "gptadmin.read gptadmin.exec"); err == nil {
+		t.Fatal("consent must not replace a shared profile")
+	}
+}
+
+func TestOAuthConsentRequiresFutureMachineConfirmation(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir()})
+	defer s.Close()
+	form := url.Values{"rights_new_machines": {"on"}, "rights_files": {oauthFilesRead}}
+	if _, err := s.oauthTreeGrant(form, "gptadmin.read"); err == nil {
+		t.Fatal("future fleet must require explicit confirmation")
+	}
+	form.Set("future_machines_ack", "on")
+	if _, err := s.oauthTreeGrant(form, "gptadmin.read"); err != nil {
+		t.Fatalf("confirmed future fleet refused: %v", err)
+	}
+}
+
+func TestOAuthConsentSummaryDistinguishesDelegation(t *testing.T) {
+	root := []string{"/safe"}
+	profile := AccessProfile{ID: "caller", Name: "Caller", Version: 1, AllowedTargets: []string{"hub"}, AllowedTools: []string{"access_clients"}}
+	reader := AccessProfile{ID: "reader", Name: "Reader", Version: 1, AccessMode: accessModeReadonly, AllowedTargets: []string{"shell:one"}, TargetIdentities: map[string]string{"shell:one": "one"}, ReadRoots: &root}
+	profiles := map[string]AccessProfile{"caller": profile, "reader": reader}
+	client := oauthClientMetadata{ProfileID: "caller", Onboarded: true}
+	if got := oauthCurrentRights(client, profiles, nil); !strings.Contains(got, "не управляет") {
+		t.Fatal("profile alone must not imply delegation")
+	}
+	client.Delegate = &oauthDelegation{}
+	if got := oauthCurrentRights(client, profiles, nil); !strings.Contains(got, "выдача прав недоступна") {
+		t.Fatal("view/revoke-only delegation must not imply issuing")
+	}
+	client.Delegate = &oauthDelegation{ProfileID: "reader", ProfileVersion: 1}
+	if got := oauthCurrentRights(client, profiles, nil); !strings.Contains(got, "выдача только на чтение") || !strings.Contains(got, "Reader") {
+		t.Fatal("delegation ceiling is missing from summary")
+	}
+}
+
 // allow is the single question of every table line: does the gate let this
 // call through?
 func allow(r *http.Request, target, tool, action string) bool {

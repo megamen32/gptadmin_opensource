@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import sys
@@ -50,7 +51,7 @@ def main(node, executor, issuance_only=False):
         password = secret()
         hub.env.update(ADMIN_PASSWORD=password, SHELLMCP_INSPECT_ROOTS=str(root))
         hub.start()
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.environ.get('CHROME_BIN') or None)
         stack.callback(browser.close)
         owner = browser.new_context()
         guest = browser.new_context()
@@ -83,7 +84,7 @@ def main(node, executor, issuance_only=False):
         outside.write_text("outside-proof\n")
 
         def register():
-            result = expect(guest.request.post(hub.origin + "/register", data={"redirect_uris": [callback], "role": "owner", "manage_connections": True}), 201)
+            result = expect(guest.request.post(hub.origin + "/register", data={"client_name": "Claude QA", "redirect_uris": [callback], "role": "owner", "manage_connections": True}), 201)
             return result.json()["client_id"]
 
         def params(client):
@@ -102,13 +103,17 @@ def main(node, executor, issuance_only=False):
         def start(client):
             verifier, query = params(client)
             expect(page.goto(hub.origin + "/oauth/authorize?" + urlencode(dict(query, role="owner", manage_connections="on"))), 200)
+            for width in (1200, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.locator('.card').evaluate('(el) => el.getBoundingClientRect().width') <= min(720, width - 24)
+                assert page.get_by_text('Что сделать', exact=True).is_visible()
+                assert page.get_by_text('Claude QA', exact=True).is_visible()
+            page.set_viewport_size({"width": 1200, "height": 900})
             return verifier, query
 
         def configure_access():
-            button = page.get_by_role("button", name="Настроить права", exact=True)
-            assert button.count() == 1 and button.is_visible() and button.is_enabled(), (
-                "missing visible configure-access button", page.get_by_role("button").all_text_contents())
-            button.click()
+            choice = page.locator('[name=first_choice][value=custom], [name=reconnect_choice][value=custom]')
+            choice.check()
             assert page.locator('#rights-tree').is_visible()
 
         refresh_tokens = {}
@@ -211,7 +216,7 @@ def main(node, executor, issuance_only=False):
             assert page.locator("#rights_delegate").is_enabled()
             assert "не шире профиля" not in effect()
             page.locator("#rights_delegate").select_option(label="Exact folder read (версия 1)")
-            assert "управляет, новые подключения — не шире профиля «Exact folder read (версия 1)»" in effect()
+            assert "выдача только на чтение" in effect() and "Exact folder read (версия 1)»" in effect()
             manager = submit(delegate, verifier)
             valid = {"client_id": "delegated-reader", "profile_id": "reader", "ttl_days": 2}
             denied_ids = set()
@@ -278,7 +283,7 @@ def main(node, executor, issuance_only=False):
         verifier, query = start(default)
         configure_access()
         assert page.locator('#rights-tree').is_visible()
-        page.get_by_role('button', name='Настроить права', exact=True).click()
+        page.locator('[name=first_choice][value=default]').check()
         assert "Может запускать команды и изменять разрешённые файлы. Не может управлять доступом." in page.locator("body").inner_text()
         assert "Действуют правила сервера и машин." in page.locator("body").inner_text()
         assert page.locator("#rights-tree").is_hidden() and machine("Shell: selected").count() == 1
@@ -299,15 +304,32 @@ def main(node, executor, issuance_only=False):
             login_page.get_by_role("button", name="Продолжить", exact=True).click()
         assert signed_in.value.status == 303
         assert urlsplit(login_page.url).path == "/oauth/authorize"
-        assert login_page.get_by_role('button', name='Настроить права', exact=True).is_visible()
+        assert login_page.locator('[name=first_choice][value=custom]').is_visible()
         assert login_page.get_by_role("button", name="Подтвердить и подключить", exact=True).is_visible()
         login_page.context.close()
         normal.close()
         default_token = submit(default, verifier)
         api(403, default_token, "/admin/api/clients")
+        owner_app = register()
+        owner_verifier, owner_query = start(owner_app)
+        stale_forged = dict(hidden_form(owner_query), customize_access='on', existing_profile='no-such-profile', existing_fleet_ack='on')
+        expect(owner.request.post(hub.origin + '/oauth/authorize', form=stale_forged, headers={'Origin': hub.origin}), 403)
+        page.locator('[name=first_choice][value=profile]').check()
+        page.locator('[name=existing_profile]').select_option('owner-full')
+        assert page.locator('[name=existing_fleet_ack]').is_visible()
+        owner_forged = dict(hidden_form(owner_query), customize_access='on', existing_profile='owner-full')
+        expect(owner.request.post(hub.origin + '/oauth/authorize', form=owner_forged, headers={'Origin': hub.origin}), 403)
+        page.locator('[name=existing_fleet_ack]').check()
+        full_token = submit(owner_app, owner_verifier)
+        api(200, full_token, '/admin/api/clients')
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=forged, headers={"Origin": hub.origin}), 403)
         verifier, query = params(default)
         page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[default])))
+        for width in (1200, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.locator('.card').evaluate('(el) => el.getBoundingClientRect().width') <= min(720, width - 24)
+            assert page.get_by_text('Сейчас у этого подключения', exact=True).is_visible()
+        page.set_viewport_size({"width": 1200, "height": 900})
         assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
         assert page.locator("#reconnect-custom").is_hidden()
         configure_access()
@@ -351,7 +373,7 @@ def main(node, executor, issuance_only=False):
         customize()
         pick(top, commands="off", files="edit", where="folders", folders=str(private))
         assert top.locator("textarea").is_visible()
-        folder_rule = "команды: нет · файлы: читать и изменять (указанные папки)"
+        folder_rule = "команды: нет · файлы: читать и изменять (" + str(private) + ")"
         inherited = machine("Shell: selected").locator(".inherited").text_content()
         summary = effect()
         assert inherited == "Права сверху: " + folder_rule, (inherited, summary)
@@ -383,7 +405,7 @@ def main(node, executor, issuance_only=False):
         page.locator('input[name=rights_manage]').check()
         pick(top, commands="off", files="read")
         page.locator("#rights_delegate").select_option(label="Selected-machine folder read (версия 1)")
-        assert "управляет, новые подключения — не шире профиля «Selected-machine folder read (версия 1)»" in effect()
+        assert "выдача только на чтение" in effect() and "Selected-machine folder read (версия 1)»" in effect()
         posted = dict(hidden_form(query), customize_access="on", rights_manage="on", rights_commands="off", rights_files="none", **{"machine_" + identity: "on"})
         expect(owner.request.post(hub.origin + "/oauth/authorize", form=dict(posted, client_id=legacy), headers={"Origin": hub.origin}), 403)
         pending = expect(owner.request.post(hub.origin + "/oauth/authorize", form=posted, headers={"Origin": hub.origin}, max_redirects=0), 302)
@@ -409,12 +431,16 @@ def main(node, executor, issuance_only=False):
         customize()
         assert not page.locator('input[name=rights_new_machines]').is_checked()
         page.locator('input[name=rights_new_machines]').check()
+        assert page.locator('input[name=future_machines_ack]').is_visible()
+        no_future_ack = dict(hidden_form(query), customize_access='on', rights_new_machines='on', rights_files='read')
+        expect(owner.request.post(hub.origin + '/oauth/authorize', form=no_future_ack, headers={'Origin': hub.origin}), 403)
+        page.locator('input[name=future_machines_ack]').check()
         assert "Новые машины флота" in effect()
         fleet_token = submit(fleet, verifier)
         fleet_claims = json.loads(base64.urlsafe_b64decode(fleet_token.split('.')[1] + '=='))
         another = register()
         verifier, query = start(another)
-        customize()
+        page.locator('[name=first_choice][value=profile]').check()
         page.locator('[name=existing_profile]').select_option(fleet_claims['profile_id'])
         assert page.locator('[name=existing_fleet_ack]').is_visible()
         without_ack = dict(hidden_form(query), customize_access='on', existing_profile=fleet_claims['profile_id'])

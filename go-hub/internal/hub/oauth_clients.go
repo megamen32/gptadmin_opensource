@@ -24,6 +24,7 @@ const (
 type oauthClientMetadata struct {
 	RegistrationID   string           `json:"registration_id,omitempty"`
 	Alias            string           `json:"alias,omitempty"`
+	ClientName       string           `json:"client_name,omitempty"`
 	Role             string           `json:"role,omitempty"`
 	RedirectURIs     []string         `json:"redirect_uris,omitempty"`
 	ProfileID        string           `json:"profile_id,omitempty"`

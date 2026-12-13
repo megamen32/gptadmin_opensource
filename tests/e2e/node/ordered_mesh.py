@@ -47,7 +47,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     if previous_binary is not None:
         assert member_recovery and ws_recovery and previous_binary != binary
@@ -124,6 +124,9 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             daemon = dict(cfg, socket_path=str(d/"core.sock"), load_interval_secs=2)
             (d/"meshd.toml").write_text("\n".join(f"{key} = {json.dumps(value)}" for key, value in daemon.items())
                                          + f'\n[services]\ngptadmin-control = "{d}/control.sock"\n')
+            if update and i == 1:
+                with (d/'meshd.toml').open('a') as f:
+                    print(f'gptadmin-update = "{d}/update.sock"', file=f)
             meshd = launch([mesh/"meshd","--config",d/"meshd.toml"],d,env)
         else:
             meshd = launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
@@ -150,7 +153,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             env.update(ADMIN_PASSWORD=browser_password, GPTADMIN_PUBLIC_DIR=str(binary.parent.parent / 'public'))
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
-        processes.append((meshd, launch([initial_binary],d,env)))
+        processes.append((meshd, launch([routing_writer if routing_writer and i == 0 else initial_binary],d,env)))
         configs.append(env)
         if i == 0:
             identity = d / "shellmcp_identity.json"
@@ -249,6 +252,11 @@ http {{
         wait("enrolled ordered reader maintains its own snapshot", reader_ready)
         generation_before = auth_state(0)["generation"]
         assert auth_state(1)["generation"] == generation_before
+        if recover_reader:
+            stop(processes[1][1])
+            return recover_reader(root/'b', configs[1], namespaces[1][1], admins[0],
+                                  lambda: reader_ready() and not auth_state(0)['read_only'] and all(owner(j) == nodes[0]['node_id'] for j in (0, 1)),
+                                  lambda: ids(0))
         # Use the actual enrolled node credential against the reader's actual
         # TLS endpoint. A replicated membership must never accept this loop.
         identity = json.loads((root/"b"/"node-identity.json").read_text())
@@ -314,6 +322,46 @@ http {{
             result=json.load(response)
         assert "result" in result, "MCP initialize failed"
     wait("nginx ready",lambda: ingress(dict(action="list"))["exposures"] == [])
+    if update:
+        return update(root, stack, namespaces, nodes, processes, configs, admins[0], in_node, owner, reader_ready)
+    if routing_writer:
+        from ordered_ingress import start_ingress, routed
+        start_ingress(root, namespaces[1][0], nodes, stack, stop)
+        wait('ordered nginx', lambda: routed('/mcp', 'invalid', dict(jsonrpc='2.0', method='tools/list', id=1))[0] == 401)
+        peer = nodes[0]['node_id']
+        with in_node(1):
+            try:
+                with urlopen('http://127.0.0.1:4301/_gptadmin/ingress-readyz?role=coordinator&peer=' + peer, timeout=5) as reply:
+                    assert reply.status == 204 and reply.headers['X-GPTAdmin-Writer'] == peer
+                    admission = 204
+            except HTTPError as exc:
+                admission = exc.code
+        assert owner(0) == owner(1) == peer and reader_ready() and not auth_state(0)['read_only']
+        marker = secrets.token_hex(12)
+        probe = dict(target='shell:a', tool='shell_exec', arguments=dict(
+            argv=['/bin/sh', '-c', 'printf ' + marker + '; readlink /proc/self/ns/net'], timeout=5, run_as_user='root'))
+        status, result = routed('/mcp-relay/call', admins[0], probe)
+        line = (root/'writer.log').read_text().splitlines()[-1]
+        if routing_writer != binary:
+            assert admission == 403 and status == 503 and line == '127.0.0.1:4301 /mcp-relay/call 503', (admission, status, line)
+            assert routed('/admin/api/nodes/heartbeat', identity['node_key'], {'state':'ready'})[0] == 503
+            assert (root/'writer.log').read_text().splitlines()[-1].startswith('- ')
+            print('Mixed writer: admission 403, independent reader rejects shell 503, heartbeat not dispatched')
+            return
+        assert admission == 204 and status == 200 and line.startswith('192.0.2.2:4300 '), (admission, status, line)
+        expected = os.readlink(namespaces[0][1])
+        assert expected != os.readlink(namespaces[1][1])
+        assert exact_stdout(result) == marker + expected + '\n', result.get('status')
+        print('Admission 204, reader nginx -> writer, matching nonce and physical writer netns', expected)
+        heartbeat = '/admin/api/nodes/heartbeat'
+        body = dict(state='ready', snapshot_revision=auth_state(1)['generation'], storage_ok=True)
+        assert routed(heartbeat, identity['node_key'], body)[0] == 200
+        mismatch = dict(body, local_name='shell:a', local_id=source)
+        assert routed(heartbeat, identity['node_key'], mismatch)[0] == 403
+        assert routed('/admin/api/nodes/disable', token, dict(node_id=identity['node_id']))[0] == 200
+        assert routed(heartbeat, identity['node_key'], body)[0] == 403
+        print('Enrolled heartbeat 200; wrong executor and disabled member both denied 403')
+        return
     if client_access:
         from client_access_ordered import AtomicAccess
         from ordered_ingress import start_ingress, routed
@@ -351,10 +399,20 @@ http {{
         access.prepare()
         access.browser(browser_password)
         from oauth_ordered import consent_gate
-        consent_gate(root, browser_password)
+        final_digest = consent_gate(root, browser_password)
+
+        # Registration recovery and the access receipt both predate the last rotation.
+        # Equal generations alone can still describe that older snapshot.
+        def rotation_replicated():
+            slot = auth_state(1)['slot']
+            store = root/nodes[1]['name']/'auth-continuity'/f'slot-{slot}'/'mcp_tokens_state.json'
+            return any(t.get('token_digest') == final_digest for t in json.loads(store.read_text())['tokens'].values())
         wait("ordered access receipt replicated", access.verify)
+        wait("final OAuth refresh rotation replicated", rotation_replicated)
         generation_before = auth_state(0)["generation"]
         wait("ordered access generation replicated", lambda: auth_state(1)["generation"] == generation_before)
+        print('OAuth sync checkpoint', generation_before, 'reader', auth_state(1)['generation'], flush=True)
+        print('rotation present at checkpoint', rotation_replicated(), flush=True)
     route=ingress(dict(action="create",target="a",port=8100))["id"]
     initialize()
     assert "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1]
@@ -472,6 +530,7 @@ http {{
         if client_access:
             wait("access receipt after sticky ingress", access.verify)
     if client_access:
+        assert auth_state(0)['generation'] == auth_state(1)['generation'] == generation_before
         stop(processes[0][1])
         access.writer_down()
         assert routed(heartbeat, identity['node_key'], {'state':'ready'})[0] == 503
@@ -486,6 +545,8 @@ http {{
         execute_member("during-outage")
         wait("native coordinator authority promotion", lambda: not auth_state(1)["read_only"])
         if client_access:
+            print('promotion generation', auth_state(1)['generation'], 'expected', generation_before, flush=True)
+            assert rotation_replicated()
             independent('peer down')
             access.retry_on_promoted_writer()
             assert auth_state(1)["generation"] == generation_before
@@ -570,7 +631,10 @@ if __name__ == "__main__":
     parser.add_argument("--ws-recovery", action="store_true")
     parser.add_argument("--upgrade-from", type=Path)
     parser.add_argument("--client-access", action="store_true")
+    parser.add_argument("--routing-writer", type=Path, help='Run only shared ingress with this writer binary')
     args = parser.parse_args()
+    if args.routing_writer and (not args.member_recovery or args.ws_recovery or args.client_access):
+        parser.error('--routing-writer requires only --member-recovery')
     if args.ws_recovery and not args.member_recovery:
         parser.error("--ws-recovery requires --member-recovery")
     if args.upgrade_from and not args.ws_recovery:
@@ -581,4 +645,4 @@ if __name__ == "__main__":
         main(Path(tmp), resources, args.binary.resolve(strict=True), args.mesh.resolve(strict=True),
              member_recovery=args.member_recovery, ws_recovery=args.ws_recovery,
              previous_binary=args.upgrade_from.resolve(strict=True) if args.upgrade_from else None,
-             client_access=args.client_access)
+             client_access=args.client_access, routing_writer=args.routing_writer.resolve(strict=True) if args.routing_writer else None)

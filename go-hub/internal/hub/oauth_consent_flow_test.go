@@ -157,7 +157,7 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	const redirect = "https://app.example/callback"
 	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "pw", OAuthClientSecret: "secret", PublicOrigin: origin, MCPResource: origin})
 	b := newOAuthBrowser(t, s.Handler(), origin)
-	registrationRequest := httptest.NewRequest(http.MethodPost, origin+"/register", strings.NewReader(`{"redirect_uris":["`+redirect+`"],"role":"owner"}`))
+	registrationRequest := httptest.NewRequest(http.MethodPost, origin+"/register", strings.NewReader(`{"redirect_uris":["`+redirect+`"],"client_name":"Claude QA","role":"owner"}`))
 	registrationRequest.Header.Set("Content-Type", "application/json")
 	registration := b.send(registrationRequest)
 	var registered map[string]any
@@ -225,6 +225,9 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		!strings.Contains(rights, "Права нового подключения") || !strings.Contains(rights, `name="customize_access"`) {
 		t.Fatal("a new connection has no rights screen")
 	}
+	if !strings.Contains(rights, "Claude QA") || !strings.Contains(rights, "Что сделать") || !strings.Contains(rights, "Полный доступ владельца") {
+		t.Fatal("v5 first consent is missing its application or choices")
+	}
 	status, firstRefresh := exchange(b.code(b.submit(rights, nil)))
 	if status != http.StatusOK || firstRefresh == "" {
 		t.Fatalf("token exchange after the rights screen failed: HTTP %d", status)
@@ -277,6 +280,22 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	s.oauthClients[connection] = assigned
 	s.mu.Unlock()
 	ownerView := rightsScreen()
+	fullURL := authorize
+	for _, target := range []string{fullURL, strings.Split(fullURL, "&connection_id=")[0]} {
+		authorize = strings.Replace(target, "gptadmin.read+gptadmin.exec", "gptadmin.read", 1)
+		if strings.Contains(rightsScreen(), "Полный доступ владельца доступен первым") {
+			t.Error("read-only consent advertises unavailable owner access")
+		}
+	}
+	authorize = fullURL
+	for _, wanted := range []string{"После подтверждения вы вернётесь в приложение", "Полный доступ владельца доступен первым", `class="profile-select"`} {
+		if !strings.Contains(ownerView, wanted) {
+			t.Fatalf("missing v5 consent detail %q", wanted)
+		}
+	}
+	if strings.Contains(ownerView, `name="rights_name"`) {
+		t.Fatal("manual rights should not ask for a profile name")
+	}
 	for _, wanted := range []string{`value="fleet" data-fleet="true"`, `name="reconnect_choice" value="custom"`, `name="customize_access"`} {
 		if !strings.Contains(ownerView, wanted) {
 			t.Fatalf("the owner cannot choose %s on an assigned connection", wanted)
@@ -290,7 +309,7 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	}
 	// The ready-made "full owner access" entry is first and explains itself;
 	// it covers new machines too, so it asks for the same acknowledgement.
-	first := regexp.MustCompile(`<select id="reconnect-profile-select"[^>]*><option value="([^"]+)"`).FindStringSubmatch(ownerView)
+	first := regexp.MustCompile(`<select id="reconnect-profile-select"[^>]*><option value="">[^<]*</option><option value="([^"]+)"`).FindStringSubmatch(ownerView)
 	if len(first) != 2 || first[1] != oauthReconnectOwner || !strings.Contains(ownerView, "Полный доступ владельца") || !strings.Contains(ownerView, "все машины флота, включая новые") {
 		t.Fatal("full owner access is not the first ready-made entry")
 	}
@@ -543,14 +562,19 @@ func TestOAuthRightsTreeFromTheScreen(t *testing.T) {
 		t.Fatalf("the separate rule of the Mac was not applied: mac=%q server=%q", macLine, serverLine)
 	}
 
-	// 4. The owner changes that profile instead of adding another one: same
-	// profile, next version, reading only everywhere.
+	// 4. A changed connection gets a new profile; siblings keep the old one.
 	fourth := rightsScreen()
-	connected(fourth, map[string]string{"check:reconnect_choice": "custom", "rights_save": separate.ID,
+	connected(fourth, map[string]string{"check:reconnect_choice": "custom", "rights_name": "Отдельное чтение",
 		"check:rights_commands": "off", "check:rights_files": oauthFilesRead, "check:m_" + macIdentity + "_commands": "off", "check:m_" + macIdentity + "_files": oauthFilesRead})
 	changed, bound := boundProfile()
-	if !bound || changed.ID != separate.ID || changed.Version != separate.Version+1 || changed.AccessMode != accessModeReadonly {
-		t.Fatalf("the profile was not changed in place: %+v", changed)
+	if !bound || changed.ID == separate.ID || changed.AccessMode != accessModeReadonly {
+		t.Fatalf("a separate profile was not created: %+v", changed)
+	}
+	s.mu.Lock()
+	unchanged := s.accessProfiles[separate.ID]
+	s.mu.Unlock()
+	if unchanged.Version != separate.Version || !oauthProfileAllows(unchanged, "shell:node-44", "shell_exec") {
+		t.Fatal("the original shared profile changed")
 	}
 	if oauthProfileAllows(changed, "shell:node-44", "shell_exec") {
 		t.Fatal("commands survived a reading-only tree")

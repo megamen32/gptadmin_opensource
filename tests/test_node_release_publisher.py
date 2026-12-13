@@ -52,6 +52,16 @@ def checksum(path):
 
 
 class NodeReleaseTests(unittest.TestCase):
+    def test_oauth_browser_consent_remains_a_mandatory_node_gate(self):
+        root = Path(__file__).resolve().parents[1]
+        candidates = (root / '.gitpublic/public/.github/workflows/public-ci.yml', root / '.github/workflows/public-ci.yml')
+        text = next(path for path in candidates if path.is_file()).read_text()
+        gate = text.split('- name: Gate publication on browser OAuth, delegated issuance and atomic access recovery', 1)[1].split('\n    - name:', 1)[0]
+        self.assertIn('oauth_onboarding_run.py', gate)
+        self.assertIn('run_consent --issuance-only', gate)
+        self.assertNotIn('continue-on-error', gate)
+        self.assertIn('- node-artifact', text.split('  ci-gate:', 1)[1].split('  release-platform-critical:', 1)[0])
+
     def test_platform_file_closures_keep_macos_helpers_out_of_linux(self):
         self.assertNotIn('scripts/gptadmin_node_macos_manage.py', release.LINUX_FILES)
         self.assertNotIn('scripts/gptadmin_node_macos_autoupdate.py', release.LINUX_FILES)

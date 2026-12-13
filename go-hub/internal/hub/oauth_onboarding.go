@@ -143,36 +143,40 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	// Without the write scope the screen offers reading only; the summary
 	// keeps the wording of the scopes the application asked for.
 	_ = mode
-	var options strings.Builder
-	options.WriteString(`<option value="">Настроить вручную</option>`)
+	var options, descriptions strings.Builder
+	options.WriteString(`<option value="">— выберите —</option>`)
+	if scopeCanExec(scope) {
+		fmt.Fprintf(&options, `<option value="%s" data-fleet="true">Полный доступ владельца</option>`, oauthReconnectOwner)
+		descriptions.WriteString(`<div class="first-profile-desc" data-profile="` + oauthReconnectOwner + `" hidden>` + oauthCurrentRights(oauthClientMetadata{Role: "owner"}, nil, snapshot.agents) + `</div>`)
+	}
 	for _, id := range sortedOAuthKeys(snapshot.profiles) {
 		p := snapshot.profiles[id]
-		if p.Version > 0 {
+		if p.Version > 0 && (p.AccessMode != accessModeFull || scopeCanExec(scope)) {
 			fmt.Fprintf(&options, `<option value="%s" data-fleet="%t">%s</option>`, html.EscapeString(id), p.ApprovedFleet, html.EscapeString(p.Name))
+			descriptions.WriteString(`<div class="first-profile-desc" data-profile="` + html.EscapeString(id) + `" hidden>` + oauthCurrentRights(oauthClientMetadata{Role: "client", ProfileID: id, Onboarded: true}, snapshot.profiles, snapshot.agents) + `</div>`)
 		}
 	}
-	return summary, `<input type="checkbox" name="customize_access" id="customize" hidden><button type="button" id="configure-access" aria-expanded="false">Настроить права</button><div id="rights-wrap" hidden><label>Готовый профиль <select name="existing_profile">` + options.String() + `</select></label>` +
-		`<label id="existing-fleet" hidden><input type="checkbox" name="existing_fleet_ack" disabled> Разрешить доступ ко всему флоту, включая новые одобренные машины</label>` +
-		s.renderOAuthRightsTree(r, form, scope, snapshot.agents, snapshot.profiles) + `</div>
+	return summary, `<h2>Что сделать</h2><fieldset><label class="choice"><input type="radio" name="first_choice" value="default" checked> Оставить как есть</label><label class="choice"><input type="radio" name="first_choice" value="profile"> Взять готовый профиль ` + oauthProfileHint(scope) + `</label><div class="sub" id="first-profile" hidden><label>Профиль <select class="profile-select" name="existing_profile" disabled>` + options.String() + `</select></label>` + descriptions.String() +
+		`<label id="existing-fleet" hidden><input type="checkbox" name="existing_fleet_ack" disabled> Подтверждаю доступ к новым одобренным машинам флота</label></div><label class="choice"><input type="radio" name="first_choice" value="custom"> Настроить вручную</label><input type="checkbox" name="customize_access" id="customize" hidden><div class="sub" id="rights-wrap" hidden>` +
+		s.renderOAuthRightsTree(r, form, scope, snapshot.agents, snapshot.profiles) + `</div></fieldset>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
  const box = document.getElementById('customize'), wrap = document.getElementById('rights-wrap');
  if (!box || !wrap) return;
- const button = document.getElementById('configure-access');
- const profile = wrap.querySelector('[name=existing_profile]'), fleet = document.getElementById('existing-fleet');
+ const block = document.getElementById('first-profile'), profile = block.querySelector('[name=existing_profile]'), fleet = document.getElementById('existing-fleet');
  const ack = fleet.querySelector('input');
  const show = () => {
-   wrap.hidden = !box.checked;
-   button.setAttribute('aria-expanded', String(box.checked));
-   document.getElementById('rights-tree').hidden = !!profile.value;
-   fleet.hidden = !box.checked || profile.selectedOptions[0].dataset.fleet !== 'true';
-   ack.checked = false;
+   const mode = document.querySelector('[name=first_choice]:checked').value;
+   box.checked = mode !== 'default';
+   wrap.hidden = mode !== 'custom'; block.hidden = mode !== 'profile'; profile.disabled = block.hidden; profile.required = !block.hidden;
+   for (const item of block.querySelectorAll('.first-profile-desc')) item.hidden = item.dataset.profile !== profile.value;
+   fleet.hidden = block.hidden || profile.selectedOptions[0].dataset.fleet !== 'true';
+   if (fleet.hidden) ack.checked = false;
    ack.disabled = fleet.hidden;
    ack.required = !fleet.hidden;
+   const effect = document.getElementById('access-effect'); if (effect) effect.hidden = mode !== 'default';
  };
- profile.addEventListener('change', show);
- button.addEventListener('click', () => { box.checked = !box.checked; show(); });
- box.addEventListener('change', show);
+ document.querySelector('form').addEventListener('change', show);
  show();
 });
 </script>`
@@ -228,6 +232,12 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 	var grant *oauthOnboardingGrant
 	var err error
 	if id := r.PostForm.Get("existing_profile"); id != "" {
+		if id == oauthReconnectOwner {
+			if r.PostForm.Get("connection_id") != "" || !scopeCanExec(scope) || r.PostForm.Get("existing_fleet_ack") != "on" {
+				return false, nil, errors.New("confirm full owner access to the fleet")
+			}
+			return true, &oauthOnboardingGrant{FullOwner: true}, nil
+		}
 		s.mu.Lock()
 		p, ok := s.accessProfiles[id]
 		s.mu.Unlock()
@@ -238,6 +248,8 @@ func (s *Server) oauthOnboardingConsent(r *http.Request, sessionConsent bool, sc
 			return false, nil, errors.New("confirm that the fleet grant includes newly approved machines")
 		}
 		grant = &oauthOnboardingGrant{Profile: p, Existing: true}
+	} else if r.PostForm.Get("first_choice") == "profile" {
+		return false, nil, errors.New("choose an approved profile")
 	} else if r.PostForm.Has("rights_files") {
 		grant, err = s.oauthTreeGrant(r.PostForm, scope)
 	} else {

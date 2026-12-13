@@ -287,6 +287,21 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'deployment-active')
         self.assertTrue(staging.exists())
 
+    def test_manual_required_preserves_original_receipt_and_current(self):
+        previous_commit, previous = self.base()
+        target_commit = 'b' * 40
+        target = self.version(target_commit, 2)
+        node.write_release_receipt(self.layout, {
+            'phase': 'manual-required', 'previous_dir': previous.name,
+            'previous_commit': previous_commit, 'target_dir': target.name,
+            'target_commit': target_commit, 'error': 'candidate and rollback failed'})
+        receipt = self.layout.release_receipt('primary')
+        before = receipt.read_bytes()
+        with self.assertRaisesRegex(node.RuntimeFailure, 'manual recovery'):
+            node.reconcile_release(self.layout, FakeRunner(), {}, 'token')
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(node.current_target(self.layout), previous)
+
     def test_known_old_hold_is_archived_only_after_verified_newer_runtime(self):
         old_commit = 'a' * 40
         new_commit = 'b' * 40

@@ -1439,18 +1439,41 @@ func (s *Server) membershipWriterLoop() {
 	}
 }
 
+func offlineWriterIsLocal(self *nodeMember, id, name, fingerprint string) bool {
+	return self.State == nodeStateOffline && id != "" && self.NodeID == id && self.LocalID == id &&
+		name != "" && self.Name == name && fingerprint != "" && self.LocalFingerprint == fingerprint
+}
+
 func (s *Server) membershipWriterTick() {
 	if s.effectiveAuthMode() != "writer" {
 		return
 	}
+	s.mu.Lock()
+	var name, fingerprint string
+	if len(s.localExecutors) == 1 {
+		for target := range s.localExecutors {
+			if pin := s.localShellIdentityLocked(target); pin != nil && pin.ID == s.authLocalID {
+				name, fingerprint = target, pin.Fingerprint
+			}
+		}
+	}
+	s.mu.Unlock()
 	now := s.now()
 	dirty := false
+	var restored *nodeMember
 	s.membershipMu.Lock()
 	if s.membership == nil {
 		s.membershipMu.Unlock()
 		return
 	}
 	if self := s.membership.Nodes[s.membership.WriterID]; self != nil {
+		// A former member can still be offline when it resumes its own writer lease.
+		if offlineWriterIsLocal(self, s.authLocalID, name, fingerprint) {
+			restored = self
+			self.State = nodeStateReady
+			s.membership.Revision++
+			dirty = true
+		}
 		if self.LeaseExpires.Sub(now) < nodeLeaseTTL/2 {
 			self.LastSeen = now
 			self.LeaseExpires = now.Add(nodeLeaseTTL)
@@ -1469,6 +1492,10 @@ func (s *Server) membershipWriterTick() {
 	}
 	if dirty {
 		if err := s.persistMembershipStateLocked(s.membership); err != nil {
+			if restored != nil {
+				restored.State = nodeStateOffline
+				s.membership.Revision--
+			}
 			log.Printf("membership lease persist failed: %v", err)
 		}
 		s.membershipMu.Unlock()

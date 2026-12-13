@@ -70,6 +70,7 @@ PROXY_ROUTE_PACKAGE_VARIANTS = {
     'systemd/gptadmin-proxy-route-relay02.service': 'User=admin',
 }
 DISK_FLOOR_BYTES = 500 * 1024 * 1024
+MAX_NODE_RELEASES = 5
 HEALTH_TIMEOUT_SECS = 30.0
 DRAIN_POLL_INTERVAL_SECS = 2.0
 HTTP_CALL_TIMEOUT_SECS = 5.0
@@ -560,7 +561,8 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     return manifest
 
 
-def verify_and_extract(package: Path, expected_arch: str, dest: Path) -> dict:
+def verify_and_extract(package: Path, expected_arch: str, dest: Path, *,
+                       layout=None, only=None) -> dict:
     """Verify every manifest digest, then extract only the whitelisted tree into dest."""
     try:
         if package.is_symlink() or package.stat().st_size > 128 * 1024**2:
@@ -623,12 +625,22 @@ def verify_and_extract(package: Path, expected_arch: str, dest: Path) -> dict:
         if '[Unit]' not in unit_text or '[Service]' not in unit_text or not re.search(
                 r'(?m)^' + re.escape(required_user) + r'\s*$', unit_text):
             raise PreflightError('proxy route unit does not match the fixed distribution service contract')
-        # Everything verified; materialize exactly the manifest tree.
+        if only is not None:
+            if tar.extractfile(members['bin/gptadmin-node']).read(4) != ELF_MAGIC:
+                raise PreflightError('package binary is not an ELF executable')
+        if layout is not None:
+            if dest.parent != layout.versions_root() or os.path.lexists(dest):
+                raise PreflightError('unsafe or occupied release staging path')
+            reserve_release(layout, release_identity(manifest))
+            dest.mkdir(mode=0o755)
         if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
             raise PreflightError('package extraction destination is not a regular directory')
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
+        if only is None:
+            (dest / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
         for name in listed:
+            if only is not None and name not in only:
+                continue
             target = dest / name
             target.parent.mkdir(parents=True, exist_ok=True)
             with tar.extractfile(members[name]) as source, open(target, 'wb') as out:
@@ -712,6 +724,235 @@ def merge_identity(path: Path, extra: dict) -> dict:
     identity.update({key: value for key, value in extra.items() if value is not None})
     atomic_write(path, json.dumps(identity, indent=2) + '\n', 0o600)
     return identity
+
+
+def plan_release_retention(versions: dict[str, str], protected: set[str], candidate: str) -> tuple[str, ...]:
+    """Plan from verified observations only; caller must prove every protection."""
+    if not protected.issubset(versions) or not candidate or any(not key or not value for key, value in versions.items()):
+        raise PreflightError('incomplete release retention inventory')
+    groups = {}
+    for path, identity in versions.items():
+        groups.setdefault(identity, []).append(path)
+    target = set(groups) | {candidate}
+    removable = sorted(identity for identity, paths in groups.items()
+                       if identity != candidate and not any(path in protected for path in paths))
+    delete = []
+    while len(target) > MAX_NODE_RELEASES:
+        if not removable:
+            raise PreflightError('no safe release slot for candidate: all removable versions are protected or unavailable')
+        identity = removable.pop(0)
+        target.remove(identity)
+        delete.extend(sorted(groups[identity]))
+    return tuple(delete)
+
+
+def release_identity(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+def release_process_paths():
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            for link in (proc/'exe', proc/'cwd', proc/'root', *(proc/'fd').iterdir()):
+                try:
+                    yield os.readlink(link)
+                except FileNotFoundError:
+                    continue  # closed descriptor, exited process or kernel thread
+            with (proc/'maps').open(errors='surrogateescape') as maps:
+                for line in maps:
+                    fields = line.split(None, 5)
+                    if len(fields) == 6:
+                        yield fields[-1].rstrip('\n')
+            yield (proc/'cmdline').read_bytes().decode(errors='surrogateescape')
+        except (ProcessLookupError, FileNotFoundError):
+            if proc.exists():
+                raise PreflightError('process inventory changed during reservation') from None
+
+
+def release_protections(layout, versions):
+    root = layout.versions_root()
+    protected = set()
+    commits = {}
+    for name in versions:
+        if name.startswith(('.staging-', '.bootstrap-staging-', '.pruning-')):
+            manifest = root/name/'manifest.json'
+            if manifest.is_file() and not manifest.is_symlink():
+                commits[name] = json.loads(manifest.read_text())['git_commit']
+        else:
+            commits[name] = name[:40]
+
+    def observe(text):
+        for name in versions:
+            if name in text or (name in commits and commits[name] in text):
+                protected.add(name)
+
+    current = current_target(layout)
+    if current and (not layout.previous_link().is_symlink() or layout.previous_link().resolve() == current):
+        alternatives = [p for p in root.iterdir() if not p.name.startswith('.') and p.resolve() != current]
+        if alternatives:
+            observe(str(select_rollback_dir(root, current, None).resolve(strict=True)))
+    def read_record(ref):
+        try:
+            record = json.loads(ref.read_text())
+        except ValueError:
+            raise PreflightError('unreadable release reference') from None
+        if not isinstance(record, dict) or not record:
+            raise PreflightError('invalid release recovery record')
+        if ref.name == 'release-receipt.json':
+            if record.get('schema') != RELEASE_RECEIPT_SCHEMA:
+                raise PreflightError('unsupported release receipt')
+            if record.get('phase') in ('committed', 'rolled-back'):
+                return
+            if (record.get('phase') not in _RELEASE_TRANSITIONS or
+                    not record.get('previous_dir') or not record.get('target_dir')):
+                raise PreflightError('incomplete recovery references')
+        observe(json.dumps(record))
+
+    records = ('receipt.json', 'cutover.json', 'hold.json', 'partial-update.json', 'recovery.json', 'pins.json')
+    for folder in (layout.opt_root, root, layout.opt_root/'pins', layout.config_root, layout.state_root):
+        if not os.path.lexists(folder):
+            continue
+        if folder.is_symlink() or not folder.is_dir():
+            raise PreflightError('unsafe release reference directory')
+        for entry in folder.iterdir():
+            if entry.is_symlink():
+                observe(str(entry.resolve(strict=True)))
+            elif folder.name == 'pins' or entry in (layout.current_link(), layout.previous_link()):
+                raise PreflightError('release pins must be symlinks')
+            elif folder != root and entry.name.endswith(records):
+                read_record(entry)
+            elif folder in (layout.config_root, layout.state_root) and entry.is_dir():
+                for ref in entry.iterdir():
+                    if ref.is_symlink():
+                        observe(str(ref.resolve(strict=True)))
+                    elif ref.name.endswith(records):
+                        read_record(ref)
+                    elif ref.name.endswith('.env'):
+                        observe(ref.read_text())
+    for unit in layout.unit_path.parent.glob('gptadmin*'):
+        for ref in (unit.iterdir() if unit.is_dir() else [unit]):
+            if ref.is_file():
+                observe(ref.read_text())
+    for path in release_process_paths():
+        observe(path)
+    return protected
+
+
+def checked_release(path, partial=False, allow_adoption=False):
+    manifest_path = path/'manifest.json'
+    if path.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
+        raise PreflightError('unverified release directory')
+    if manifest_path.stat().st_size > 1024*1024:
+        raise PreflightError('oversized release manifest')
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        if (allow_adoption and isinstance(manifest, dict) and isinstance(manifest.get('files'), dict)
+                and set(manifest['files']) == {'bin/gptadmin-node'}):
+            return None  # Legacy binary-only snapshot; count separately and never prune.
+        verify_manifest_schema(manifest, host_arch())
+    except ValueError:
+        raise PreflightError('invalid release manifest') from None
+    files = manifest['files']
+    directories = {str(parent) for name in files for parent in Path(name).parents}
+    seen = set()
+    def visit(folder):
+        for item in folder.iterdir():
+            name = str(item.relative_to(path))
+            if item.is_symlink() or item.is_mount() or item.stat().st_uid != os.geteuid() or item.stat().st_mode & 0o022:
+                raise PreflightError('unsafe release tree')
+            if item.is_dir() and name in directories:
+                visit(item)
+            elif item.is_file() and item.stat().st_nlink == 1:
+                if item == manifest_path:
+                    continue
+                digest = hashlib.sha256()
+                with item.open('rb') as source:
+                    for block in iter(lambda: source.read(1024*1024), b''):
+                        digest.update(block)
+                if (name not in files or item.stat().st_size != files[name]['size'] or
+                        digest.hexdigest() != files[name]['sha256']):
+                    raise PreflightError('unrecognized release content')
+                seen.add(name)
+            else:
+                raise PreflightError('unexpected release entry')
+    visit(path)
+    if not partial and seen != set(files):
+        raise PreflightError('incomplete managed release')
+    return manifest
+
+
+def reserve_release(layout, candidate):
+    """Under the shared lifecycle lock, before writing any candidate files."""
+    if os.path.lexists(layout.opt_root/'pending-previous'):
+        raise PreflightError('previous switch requires recovery')
+    root = layout.versions_root()
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o022:
+        raise PreflightError('unsafe versions root')
+    entries = list(root.iterdir())
+    if len(entries) < MAX_NODE_RELEASES and not any(p.name.startswith('.pruning-') or p.is_symlink() for p in entries):
+        return  # Even counting every unknown entry separately, there is room.
+    versions, protected = {}, set()
+    for path in entries:
+        if path.is_symlink():
+            if path.resolve(strict=True).parent != root.resolve():
+                raise PreflightError('external release alias')
+            continue
+        if (not path.is_dir() or path.is_mount() or path.stat().st_uid != os.geteuid()
+                or path.stat().st_mode & 0o022):
+            raise PreflightError('unsafe release slot')
+        if path.name.startswith('.pruning-'):
+            finish_release_cleanup(layout, path)
+            continue
+        name = path.name
+        if not re.fullmatch(r'[0-9a-f]{40}-[1-9][0-9]*|\.staging-[0-9a-f]{24}|\.bootstrap-staging-[\w.-]+', name):
+            raise PreflightError('unknown release slot')
+        manifest = checked_release(path, allow_adoption=True)
+        if manifest is None:
+            versions[name] = 'adoption:' + name
+            protected.add(name)
+            continue
+        if name.startswith('.bootstrap-staging-'):
+            protected.add(name)
+        if not name.startswith('.') and not name.startswith(manifest['git_commit'] + '-'):
+            raise PreflightError('release name does not match manifest')
+        versions[name] = release_identity(manifest)
+    planned = plan_release_retention(versions, protected, candidate)
+    if planned:
+        protected.update(release_protections(layout, versions))
+        planned = plan_release_retention(versions, protected, candidate)
+    for name in planned:
+        path = root/name
+        identity = versions[name]
+        if release_identity(checked_release(path)) != identity or name in release_protections(layout, versions):
+            raise PreflightError('release changed or became protected')
+        trash = root/f'.pruning-{identity}-{name}'
+        if os.path.lexists(trash):
+            raise PreflightError('cleanup path already occupied')
+        path.rename(trash)
+        finish_release_cleanup(layout, trash)
+
+
+def finish_release_cleanup(layout, trash):
+    match = re.fullmatch(r'\.pruning-([a-f0-9]{64})-([a-f0-9]{40}-[1-9][0-9]*|\.staging-[0-9a-f]{24})', trash.name)
+    if not match:
+        raise PreflightError('invalid release cleanup record')
+    identity, original = match.groups()
+    if any(trash.iterdir()):
+        record = checked_release(trash, partial=True)
+        if release_identity(record) != identity or (not original.startswith('.') and not original.startswith(record['git_commit']+'-')):
+            raise PreflightError('cleanup manifest changed')
+    if release_protections(layout, {original, trash.name}):
+        raise PreflightError('cleanup target became protected')
+    if any(trash.iterdir()):
+        manifest = trash/'manifest.json'
+        for item in sorted(trash.rglob('*'), reverse=True):
+            if item != manifest:
+                item.rmdir() if item.is_dir() else item.unlink()
+        manifest.unlink()
+    trash.rmdir()
 
 
 def next_version_dir(versions_root: Path, git_commit: str) -> Path:
@@ -1049,10 +1290,7 @@ def reconcile_stale_artifacts(layout: Layout, runner=None, env: dict | None = No
         if not _runtime_matches(runtime, live_commit, current):
             return {'removed': [], 'reason': 'live-runtime-unverified'}
 
-    for entry in layout.versions_root().glob('.staging-*'):
-        if entry.is_dir() and now - entry.stat().st_mtime > max_age_seconds:
-            shutil.rmtree(entry)
-            removed.append(entry.name)
+    # Age is not proof that a staged release is unused. Reservation owns cleanup.
 
     hold = layout.state('autoupdate') / 'hold.json'
     if hold.is_file() and now - hold.stat().st_mtime > max_age_seconds:
@@ -2081,7 +2319,24 @@ def read_installed_env(layout: Layout, name: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def pin_pending_switch(layout, current):
+    """Keep the old writer recoverable even if killed before health readback."""
+    pin = layout.opt_root/'pending-previous'
+    if os.path.lexists(pin):
+        raise PreflightError('previous switch requires recovery')
+    if current is not None:
+        pin.symlink_to(current.resolve(strict=True))
+    return pin
+
+
 def cmd_install(args, layout: Layout, runner: Runner) -> None:
+    require_root()
+    layout.opt_root.mkdir(parents=True, exist_ok=True)
+    with lifecycle_lock(layout):
+        return install_locked(args, layout, runner)
+
+
+def install_locked(args, layout: Layout, runner: Runner) -> None:
     validate_name(args.name)
     if getattr(args, 'join_grant_stdin', False):
         if args.join_grant is not None:
@@ -2110,9 +2365,8 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
     check_disk_floor(layout.state_root, 'state root')
 
     versions_root = layout.versions_root()
-    staging = versions_root / f'.staging-{os.getpid()}'
-    shutil.rmtree(staging, ignore_errors=True)
-    manifest = verify_and_extract(Path(args.package), arch, staging)
+    staging = versions_root / f'.staging-{secrets.token_hex(12)}'
+    manifest = verify_and_extract(Path(args.package), arch, staging, layout=layout)
     verify_elf_binary(staging / 'bin' / 'gptadmin-node')
 
     refresh_installed_helpers(staging)
@@ -2126,6 +2380,7 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
     unit = layout.unit_instance(args.name)
     new_listener = args.name != 'primary' and existing_env is None
     listener_installed = False
+    pending = pin_pending_switch(layout, prior_target)
     try:
         # The unit's ExecStart resolves through the current symlink; switch it
         # before the first start or systemd spawns against a missing binary.
@@ -2203,6 +2458,9 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
         wait_healthy(origin, manifest['git_commit'])
         if new_listener:
             verify_inherited_socket_for(runner, args.name, values, origin, token, manifest['git_commit'], final)
+        if prior_target:
+            atomic_link(layout.previous_link(), prior_target)
+            pending.unlink()
     except (RuntimeFailure, PreflightError, OSError) as error:
         # Keep nothing half-installed, but never touch an existing state directory.
         systemctl(runner, 'stop', unit, check=False)
@@ -2212,13 +2470,15 @@ def cmd_install(args, layout: Layout, runner: Runner) -> None:
         if prior_target is not None and prior_target.is_dir():
             try:
                 switch_current(layout, prior_target)
+                pending.unlink(missing_ok=True)
                 systemctl(runner, 'restart', unit, check=False)
             except (OSError, RuntimeFailure):
                 pass
         elif current_target(layout) is not None and \
                 os.path.realpath(layout.current_link()) == str(Path(os.path.realpath(final))):
             layout.current_link().unlink(missing_ok=True)
-        shutil.rmtree(final, ignore_errors=True)
+        # A failed stop or restore can leave this release live. Reclaim only
+        # through the next serialized reservation after a fresh reference scan.
         raise RuntimeFailure(f'install failed: {error}') from None
 
     print(json.dumps({
@@ -2740,7 +3000,7 @@ def cmd_shellmcp_update(args, layout: Layout, runner: Runner) -> None:
     staging.mkdir(parents=True, mode=0o700)
     final = None
     try:
-        manifest = verify_and_extract(Path(args.package), host_arch(), staging)
+        manifest = verify_and_extract(Path(args.package), host_arch(), staging, only={SHELLMCP_PACKAGE_FILE})
         binary = staging / SHELLMCP_PACKAGE_FILE
         verify_elf_binary(binary)
         final = next_version_dir(versions_root, manifest['git_commit'])
@@ -2845,7 +3105,7 @@ def cmd_proxy_route_install(args, layout: Layout, runner: Runner) -> None:
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, mode=0o700)
     try:
-        manifest = verify_and_extract(Path(args.package), host_arch(), staging)
+        manifest = verify_and_extract(Path(args.package), host_arch(), staging, only={PROXY_ROUTE_PACKAGE_FILE})
     except (RuntimeFailure, PreflightError, OSError):
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -3063,9 +3323,8 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
 
     # Preflight: full digest + ELF verification into a staging dir (no install mutation yet).
     versions_root = layout.versions_root()
-    staging = versions_root / f'.staging-{os.getpid()}'
-    shutil.rmtree(staging, ignore_errors=True)
-    manifest = verify_and_extract(Path(args.package), arch, staging)
+    staging = versions_root / f'.staging-{secrets.token_hex(12)}'
+    manifest = verify_and_extract(Path(args.package), arch, staging, layout=layout)
     verify_elf_binary(staging / 'bin' / 'gptadmin-node')
     new_commit = manifest['git_commit']
     has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
@@ -3108,8 +3367,10 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     final = None
     env_updated = False
     ui_receipt = None
+    pending = None
     try:
         require_current_revision(layout, expected_revision)
+        pending = pin_pending_switch(layout, current)
         final = next_version_dir(versions_root, new_commit)
         os.rename(staging, final)
         if any(value is not None for value in (
@@ -3132,12 +3393,16 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
             ui_source, ui_manifest = verify_ui_payload(final)
             public_root = Path(env.get('GPTADMIN_PUBLIC_DIR') or (Path(env.get('GPTADMIN_ROOT') or '.') / 'public'))
             ui_receipt = publish_admin_ui(ui_source, public_root, ui_manifest['git_commit'])
+        atomic_link(layout.previous_link(), current)
+        pending.unlink()
     except (RuntimeFailure, PreflightError, OSError) as error:
         budget.cleanup()
         if current_target(layout) != final:
             # Never overwrite or restart a newer deployment after a failed CAS.
             # Cancel only our unchanged runtime's drain, not a peer's runtime.
             if current_target(layout) == current:
+                if pending is not None:
+                    pending.unlink(missing_ok=True)
                 if env_updated and previous_env_text is not None:
                     atomic_write(env_path, previous_env_text, 0o600)
                 if ordered_invitation is not None:
@@ -3162,6 +3427,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 else:
                     atomic_write(invitation_path, previous_invitation, 0o600)
             switch_current(layout, current, expected_revision=new_commit)
+            pending.unlink(missing_ok=True)
             sync_cpu_budget(layout, runner, unit, current)
             systemctl(runner, 'restart', unit)
             wait_managed_healthy(origin, previous_manifest.get('git_commit') or '', runner, unit, current)
@@ -3185,6 +3451,11 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
 
 def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
     require_root()
+    with lifecycle_lock(layout):
+        return rollback_locked(args, layout, runner)
+
+
+def rollback_locked(args, layout, runner):
     name = resolve_instance_name(args.name, layout)
     env = read_installed_env(layout, name)
     token = read_admin_token(layout, name, env)
@@ -3192,7 +3463,13 @@ def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
     current = current_target(layout)
     if current is None:
         raise PreflightError('no current version installed; nothing to roll back')
-    target = select_rollback_dir(layout.versions_root(), current, args.to)
+    previous = layout.previous_link()
+    if not args.to and previous.is_symlink() and previous.resolve() != current:
+        target = previous.resolve(strict=True)
+        if target.parent != layout.versions_root().resolve():
+            raise PreflightError('invalid previous release')
+    else:
+        target = select_rollback_dir(layout.versions_root(), current, args.to)
     if os.path.realpath(target) == os.path.realpath(current):
         raise UsageError(f'{target.name} is already the current version')
     target_manifest = manifest_summary(target) or {}
@@ -3203,14 +3480,18 @@ def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
             expected_revision=_manifest_for_dir(current)['git_commit'])
         print(json.dumps({**result, 'command': 'rollback', 'unit': unit}, sort_keys=True))
         return
+    pending = pin_pending_switch(layout, current)
     switch_current(layout, target)
     try:
         sync_cpu_budget(layout, runner, unit, target)
         systemctl(runner, 'restart', unit)
         wait_managed_healthy(origin, target_manifest.get('git_commit') or '', runner, unit, target)
+        atomic_link(layout.previous_link(), current)
+        pending.unlink()
     except (RuntimeFailure, PreflightError, OSError) as error:
         try:
             switch_current(layout, current)
+            pending.unlink(missing_ok=True)
             sync_cpu_budget(layout, runner, unit, current)
             systemctl(runner, 'restart', unit)
         except (RuntimeFailure, OSError):
@@ -3410,6 +3691,12 @@ def prepare_primary_node(layout: Layout, runner: Runner) -> None:
     """Adopt the existing unified primary Node into the same version-pointer updater."""
     if not primary_unified_node(runner):
         return
+    layout.opt_root.mkdir(parents=True, exist_ok=True)
+    with lifecycle_lock(layout):
+        return adopt_primary_locked(layout, runner)
+
+
+def adopt_primary_locked(layout, runner):
     st = PRIMARY_ENV_FILE.stat()
     if st.st_uid != 0 or st.st_mode & 0o077:
         raise PreflightError('primary Node environment is not root-owned and private')
@@ -3432,6 +3719,7 @@ def prepare_primary_node(layout: Layout, runner: Runner) -> None:
         versions = layout.versions_root()
         versions.mkdir(mode=0o755, parents=True, exist_ok=True)
         commit = version['git_commit']
+        reserve_release(layout, 'adopted:' + commit)
         version_dir = next_version_dir(versions, commit)
         binary_dir = version_dir / 'bin'
         binary_dir.mkdir(parents=True, mode=0o755)

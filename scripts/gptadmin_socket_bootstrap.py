@@ -1665,7 +1665,8 @@ class BootstrapController:
         require_snapshot(package, self.args.package_sha256,
                          (self.receipt or {}).get("package_snapshot_identity"))
         trusted = load_module(TRUSTED_MANAGER, "gptadmin_trusted_manager")
-        manifest = trusted.verify_and_extract(package, trusted.host_arch(), staging)
+        layout = trusted.Layout(opt_root=VERSIONS_ROOT.parent, state_root=BOOTSTRAP_STATE_ROOT.parent)
+        manifest = trusted.verify_and_extract(package, trusted.host_arch(), staging, layout=layout)
         if manifest.get("git_commit") != self.args.candidate_commit:
             raise BootstrapFailure("trusted extraction returned a different candidate commit")
         verify_extracted_tree(staging, self.args.candidate_commit)

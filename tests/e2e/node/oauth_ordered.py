@@ -46,16 +46,17 @@ def consent_gate(root, password):
                 assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
             else:
                 page.locator('[name=connection_alias]').fill(alias)
-            button = page.get_by_role('button', name='Настроить права', exact=True)
-            assert button.is_visible() and button.is_enabled()
             if restricted:
-                button.click()
+                stage = 'reconnect' if reconnect else 'first'
+                page.locator(f'[name={stage}_choice][value=custom]').check()
                 assert page.locator('#rights-tree').is_visible()
                 if reconnect:
                     page.locator('[name=reconnect_choice][value=profile]').check()
                     page.locator('[name=reconnect_profile]').select_option('ordered-native-access')
                 else:
+                    page.locator('[name=first_choice][value=profile]').check()
                     page.locator('select[name=existing_profile]').select_option('ordered-native-access')
+                assert page.locator('#rights-tree').is_hidden()
             page.get_by_role('button', name='Подтвердить и подключить', exact=True).click()
             page.wait_for_url(callback + '?*')
             result = parse_qs(urlsplit(page.url).query)
@@ -102,16 +103,18 @@ def consent_gate(root, password):
         assert recover(dict(body, redirect_uri=callback + '/wrong')) == 409
         assert recover(body) == 200
         assert begin(missing)[0] == 200
-        assert page.get_by_role('button', name='Настроить права', exact=True).is_visible()
+        assert page.locator('[name=first_choice][value=custom]').is_visible()
         effect(kept, False)
         effect(b, True)
         changed = authorize('Personal', reconnect=True, restricted=True)
         assert identity(changed) == identity(b)
         effect(changed, False)
         effect(b, False)
-        effect(exchange(grant_type='refresh_token', refresh_token=kept['refresh_token']), False)
+        final = exchange(grant_type='refresh_token', refresh_token=kept['refresh_token'])
+        effect(final, False)
         browser.close()
     log = (root / 'writer.log').read_text()
     for path in ('/oauth/authorize 302', '/oauth/token 200', '/mcp-relay/call 403', '/mcp-relay/call 200'):
         assert '192.0.2.2:4300 ' + path in log, path
     print('Reader nginx: first consent, sibling isolation, reconnect, rotation and registration recovery passed', flush=True)
+    return hashlib.sha256(final['refresh_token'].encode()).hexdigest()

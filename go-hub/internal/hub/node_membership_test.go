@@ -296,6 +296,48 @@ func TestMembershipHeartbeatAuthAndDisable(t *testing.T) {
 	}
 }
 
+func TestMembershipWriterLeaseRestoresOnlyPinnedOfflineRoute(t *testing.T) {
+	writer := membershipWriterNode(t, "writer-node")
+	reader, _, _ := membershipMemberNode(t, "reader-node", "https://writer.example", writer.authLocalID)
+	for _, tc := range []struct {
+		state, fingerprint string
+		want               bool
+	}{
+		{nodeStateDisabled, "writer-node-fingerprint", false},
+		{nodeStateDraining, "writer-node-fingerprint", false},
+		{nodeStateOffline, "other", false},
+		{nodeStateOffline, "writer-node-fingerprint", true},
+	} {
+		writer.membershipMu.Lock()
+		self := writer.membership.Nodes[writer.authLocalID]
+		self.State, self.LocalID, self.LocalFingerprint = tc.state, writer.authLocalID, tc.fingerprint
+		self.Endpoints = []string{"https://writer.example"}
+		self.LeaseExpires = time.Time{}
+		before := writer.membership.Revision
+		writer.membershipMu.Unlock()
+		writer.membershipWriterTick()
+		state, err := loadNodeMembershipState(writer.membershipStatePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := membershipSnapshotJSON(state)
+		var view nodeMembershipView
+		if err := json.Unmarshal(raw, &view); err != nil {
+			t.Fatal(err)
+		}
+		reader.membershipMu.Lock()
+		reader.membershipView = &view
+		reader.membershipMu.Unlock()
+		reader.rebuildMembershipRoutes()
+		reader.mu.Lock()
+		route, ok := reader.nodePeerRouteLocked("shell:writer-node")
+		reader.mu.Unlock()
+		if ok != tc.want || ok && (route.URL != "https://writer.example" || view.Revision <= before) {
+			t.Fatalf("%s pin %s: routed=%t revision=%d (was %d)", tc.state, tc.fingerprint, ok, view.Revision, before)
+		}
+	}
+}
+
 func TestMembershipLeaseExpiryRemovesRouteOnly(t *testing.T) {
 	writer := membershipWriterNode(t, "writer-node")
 	grant := membershipIssueGrant(t, writer, "shell:member-a")
