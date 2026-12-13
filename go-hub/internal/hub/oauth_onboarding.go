@@ -17,6 +17,7 @@ import (
 )
 
 type oauthDelegation struct {
+	OwnerConsent   string `json:"owner_consent,omitempty"`
 	ProfileID      string `json:"profile_id,omitempty"`
 	ProfileVersion int64  `json:"profile_version,omitempty"`
 }
@@ -126,8 +127,10 @@ func (s *Server) oauthConsentAccess(r *http.Request, form url.Values, scope stri
 	if client.Delegate != nil {
 		management = "Может видеть и отзывать другие обычные подключения."
 		p := snapshot.profiles[client.Delegate.ProfileID]
-		if p.Version == client.Delegate.ProfileVersion && oauthDelegableProfile(p) {
-			management += " Может применять одобренный владельцем профиль и выдавать новые подключения только для чтения в рамках этой редакции."
+		if client.Delegate.allowsOwner(p) {
+			management += " " + oauthOwnerDelegationSummary
+		} else if p.Version == client.Delegate.ProfileVersion && oauthOwnerDelegableProfile(p) {
+			management += " Может применять одобренный владельцем профиль и выдавать новые подключения в рамках этой редакции."
 		}
 	} else if mode == accessModeFull && (client.Role == "admin" || client.Role == "owner") && profileAllowsTool(policy, "access_clients") && profileAllowsTarget(policy, "hub") {
 		management = "Сохраняет управление доступом, включая доступ к сохранённым учётным данным там, где это разрешено."
@@ -175,6 +178,11 @@ document.addEventListener('DOMContentLoaded', () => {
    ack.disabled = fleet.hidden;
    ack.required = !fleet.hidden;
    const effect = document.getElementById('access-effect'); if (effect) effect.hidden = mode !== 'default';
+   const bottom = document.getElementById('rights-effect');
+   if (!bottom) return;
+   if (mode === 'default') bottom.textContent = 'Итог: ' + (effect ? effect.textContent.trim() : 'текущие права нового подключения');
+   if (mode === 'profile') { const desc = block.querySelector('.first-profile-desc:not([hidden])'); bottom.textContent = 'Итог: ' + (desc ? desc.textContent.trim() : 'выберите профиль'); }
+   document.getElementById('rights-tree').dispatchEvent(new Event('input'));
  };
  document.querySelector('form').addEventListener('change', show);
  show();
@@ -339,7 +347,7 @@ func (s *Server) oauthOnboardingProfile(r *http.Request, scope string) (*oauthOn
 			id, version := picked[:separator], picked[separator+1:]
 			profiles, err := s.accessProfilesSnapshot()
 			p := profiles[id]
-			if err != nil || strconv.FormatInt(p.Version, 10) != version || !oauthDelegableProfile(p) {
+			if err != nil || strconv.FormatInt(p.Version, 10) != version || !oauthOwnerDelegableProfile(p) {
 				return nil, errors.New("choose an existing bounded profile that can be delegated")
 			}
 			delegate.ProfileID, delegate.ProfileVersion = id, p.Version

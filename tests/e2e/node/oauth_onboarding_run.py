@@ -44,7 +44,7 @@ def relay(hub, token, target, tool, args, allowed, marker=None):
         assert status >= 400 or data.get("status") in ("failed", "error") or result.get("error"), (tool, status, data)
 
 
-def main(node, executor, issuance_only=False):
+def main(node, executor, issuance_only=False, permissions_only=False, full_delegation_only=False):
     with tempfile.TemporaryDirectory(prefix="oauth-qa-", dir=node.parent) as tmp, sync_playwright() as pw, ExitStack() as stack:
         root = Path(tmp)
         hub = Hub(stack, root, "primary", node)
@@ -74,8 +74,9 @@ def main(node, executor, issuance_only=False):
             hub.api("/mcp-relay/call", {"target": "hub", "tool": "approve_pending_server", "arguments": {"server_id": worker.target}})
             wait(worker.name, lambda: hub.registered(worker.name, "online"))
 
-        selected = worker("selected")
-        approve(selected)
+        if '--first-owner-bootstrap' not in sys.argv:
+            selected = worker("selected")
+            approve(selected)
         private = root / "selected-folder"
         private.mkdir()
         inside = private / "proof.txt"
@@ -108,6 +109,8 @@ def main(node, executor, issuance_only=False):
                 assert page.locator('.card').evaluate('(el) => el.getBoundingClientRect().width') <= min(720, width - 24)
                 assert page.get_by_text('Что сделать', exact=True).is_visible()
                 assert page.get_by_text('Claude QA', exact=True).is_visible()
+                assert page.locator('#rights-effect').count() == 1 and page.locator('#rights-effect').is_visible()
+                assert 'Итог' in page.locator('#rights-effect').inner_text()
             page.set_viewport_size({"width": 1200, "height": 900})
             return verifier, query
 
@@ -115,6 +118,11 @@ def main(node, executor, issuance_only=False):
             choice = page.locator('[name=first_choice][value=custom], [name=reconnect_choice][value=custom]')
             choice.check()
             assert page.locator('#rights-tree').is_visible()
+            assert page.locator('#rights-effect').is_visible() and 'Итог' in page.locator('#rights-effect').inner_text()
+            for width in (390, 1200):
+                page.set_viewport_size({'width': width, 'height': 900})
+                assert page.locator('#rights-effect').is_visible()
+                assert page.locator('.card').evaluate('(el) => el.getBoundingClientRect().width') <= min(720, width - 24)
 
         refresh_tokens = {}
         connections = {}
@@ -200,6 +208,145 @@ def main(node, executor, issuance_only=False):
                 "profile_id": profile_id, "profile_version": chosen["version"],
                 "binding_revision": binding["binding_revision"], "confirm": True})
 
+        if '--first-owner-bootstrap' in sys.argv:
+            client = register()
+            verifier, _ = start(client)
+            assert page.locator('[name=first_choice][value=default]').is_checked()
+            page.locator('[name=first_choice][value=profile]').check()
+            page.locator('[name=existing_profile]').select_option('owner-full')
+            assert 'Итог' in effect()
+            page.locator('[name=existing_fleet_ack]').check()
+            token = submit(client, verifier)
+            result = facade(token, 'exec', "return await mcp.call('hub','access_profiles',{action:'list'});")
+            assert not result.get('isError') and 'profiles' in json.dumps(result), result
+            print(json.dumps({'first_owner_oauth_mcp': True, 'explicit_selection': True, 'profile_list_authorized': True}))
+            return
+
+        if full_delegation_only:
+            profile('full-delegation', {'name': 'Full selected profile', 'access_mode': 'full',
+                    'allowed_targets': [selected.target], 'allowed_tools': ['shell_exec']})
+            profile('owner-superuser', {'name': 'Full owner profile', 'access_mode': 'full',
+                    'allowed_targets': ['*'], 'allowed_tools': ['*']})
+            delegate = register()
+            verifier, _ = start(delegate)
+            submit(delegate, verifier)
+            verifier, query = params(delegate)
+            page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[delegate])))
+            assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
+            page.locator('[name=reconnect_choice][value=profile]').check()
+            assert page.locator('#reconnect-profile-select option[value="owner-full"]').count() == 1
+            assert page.locator('#reconnect-profile-select option[value="owner-superuser"]').count() == 1
+            customize()
+            page.locator('[name=rights_manage]').check()
+            assert page.locator('#rights_delegate option[value="owner-superuser:1"]').count() == 1
+            assert page.locator('#rights_delegate option[value="full-delegation:1"]').count() == 1, 'full profile missing from delegation'
+            assert page.locator('#rights_delegate').input_value() == '', 'delegation selected automatically'
+            page.locator('#rights_delegate').select_option('full-delegation:1')
+            assert 'Full selected profile' in effect()
+            manager = submit(delegate, verifier)
+            issued = api(200, manager, '/admin/api/mcp/issue-token', 'POST',
+                         {'client_id': 'full-delegated-child', 'profile_id': 'full-delegation'})
+            assert issued['access_mode'] == 'full' and issued['role'] == 'client'
+            records = api(200, hub.owner, '/admin/api/clients')['clients']
+            child, = [r for r in records if r['id'] == issued['token_id']]
+            assert child['profile_id'] == 'full-delegation' and child['profile_version'] == 1
+            api(403, manager, '/admin/api/mcp/issue-token', 'POST', {'client_id': 'bad-role', 'profile_id': 'full-delegation', 'role': 'owner'})
+            api(403, manager, '/admin/api/mcp/issue-token', 'POST', {'client_id': 'bad-profile', 'profile_id': 'owner-superuser'})
+            old = api(200, hub.owner, '/admin/api/access-profiles/full-delegation')
+            profile('full-delegation', {'name': 'Changed full profile', 'access_mode': 'full',
+                    'allowed_targets': [selected.target], 'allowed_tools': ['shell_exec']}, etag='"'+str(old['version'])+'"')
+            api(403, manager, '/admin/api/mcp/issue-token', 'POST', {'client_id': 'stale-full', 'profile_id': 'full-delegation'})
+            api(200, hub.owner, '/admin/api/clients/' + connections[delegate], 'DELETE')
+            api(401, manager, '/admin/api/clients')
+            print(json.dumps({'full_delegation': True, 'explicit': True, 'readback': True, 'role_escalation_denied': True}))
+            return
+
+        if '--owner-boundary-red' in sys.argv:
+            profile('read-ceiling', {'name': 'Read ceiling', 'access_mode': 'full', 'approval_mode':'read_only',
+                    'allowed_targets': ['*'], 'allowed_tools': ['*']})
+            profile('owner-superuser', {'name': 'Full owner profile', 'access_mode': 'full',
+                    'allowed_targets': ['*'], 'allowed_tools': ['*']})
+            delegate = register()
+            verifier, _ = start(delegate)
+            customize()
+            page.locator('[name=rights_manage]').check()
+            page.locator('#rights_delegate').select_option('read-ceiling:1')
+            assert page.locator('#rights_delegate_owner').is_disabled(), 'read-only approval cannot delegate owner'
+            forged = page.locator('form:has(#rights_delegate)').evaluate('f => Object.fromEntries(new FormData(f))')
+            forged['rights_delegate_owner'] = 'on'
+            expect(owner.request.post(hub.origin + '/oauth/authorize', form=forged, headers={'Origin': hub.origin}), 403)
+            page.locator('#rights_delegate').select_option('owner-superuser:1')
+            assert not page.locator('#rights_delegate_owner').is_checked()
+            page.locator('#rights_delegate_owner').check()
+            for width in (390, 1200):
+                page.set_viewport_size({'width': width, 'height': 900})
+                assert page.locator('#rights-effect:visible').count() == 1
+                assert 'роль владельца' in effect() and 'привилегированными подключениями' in effect()
+            manager = submit(delegate, verifier)
+            issue = '/admin/api/mcp/issue-token'
+            api(403, manager, '/admin/api/access-profiles')
+            ordinary = api(200, manager, issue, 'POST', {'client_id':'ordinary-full', 'profile_id':'owner-superuser'})
+            assert ordinary['role'] == 'client'
+            api(403, ordinary['access_token'], '/admin/api/access-profiles')
+            api(403, manager, issue, 'POST', {'client_id':'wrong-profile', 'role':'owner'})
+            issued = api(200, manager, '/admin/api/mcp/issue-token', 'POST',
+                         {'client_id': 'owner-boundary-child', 'profile_id': 'owner-superuser', 'role': 'owner'})
+            status, _ = hub.request('/admin/api/access-profiles', token=issued['access_token'])
+            assert status == 200, f'owner-only profile administration denied: HTTP {status}'
+            status, _ = hub.request('/admin/api/access-profiles/owner-boundary-created',
+                {'name':'Owner proof','access_mode':'readonly','allowed_targets':['hub'],'allowed_tools':['schema']},
+                token=issued['access_token'], method='PUT', headers={'If-Match':'*'})
+            assert status == 200
+            child = issued['access_token']
+            assert api(200, hub.owner, '/admin/api/access-profiles/owner-boundary-created')['name'] == 'Owner proof'
+            plain = api(200, hub.owner, issue, 'POST', {'client_id':'binding-proof'})
+            inventory = api(200, child, '/admin/api/clients')['clients']
+            row, = [r for r in inventory if r['id'] == plain['token_id']]
+            api(200, child, '/admin/api/client-bindings/' + row['id'], 'PUT', {
+                'profile_id':'owner-boundary-created', 'profile_version':1,
+                'binding_revision':row['binding_revision'], 'confirm':True})
+            assert any(r['id'] == row['id'] and r['profile_id'] == 'owner-boundary-created'
+                       for r in api(200, hub.owner, '/admin/api/clients')['clients'])
+            target = api(200, hub.owner, issue, 'POST', {'client_id':'privileged-proof','role':'admin'})
+            api(200, child, '/admin/api/client-roles/' + target['token_id'], 'PUT', {'role':'owner'})
+            api(200, child, '/admin/api/clients/' + target['token_id'], 'DELETE')
+            api(401, target['access_token'], '/admin/api/clients')
+            profile('owner-superuser', {'name':'Revised', 'access_mode':'full', 'allowed_targets':['*'], 'allowed_tools':['*']}, '"1"')
+            api(401, child, '/admin/api/access-profiles')
+            api(403, manager, issue, 'POST', {'client_id':'stale-owner', 'profile_id':'owner-superuser', 'role':'owner'})
+            print('owner profile write, privileged role change, revoke, ordinary full denial and stale denial passed')
+            return
+
+        if '--owner-reconnect' in sys.argv:
+            app = register()
+            verifier, _ = start(app)
+            submit(app, verifier)
+            verifier, query = params(app)
+            page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[app])))
+            customize()
+            page.locator('[name=rights_manage]').check()
+            page.locator('#rights_delegate').select_option('owner-full')
+            ack = page.locator('#rights_delegate_owner')
+            assert not ack.is_checked() and ack.evaluate('e => e.required')
+            page.locator('[name=reconnect_choice][value=keep]').check()
+            assert ack.is_disabled() and 'роль владельца' not in effect()
+            customize()
+            form = page.locator('form:has(#rights_delegate)').evaluate('f => Object.fromEntries(new FormData(f))')
+            expect(owner.request.post(hub.origin + '/oauth/authorize', form=form, headers={'Origin': hub.origin}), 403)
+            ack.check()
+            assert 'роль владельца' in effect() and 'выдача прав недоступна' not in effect()
+            manager = submit(app, verifier)
+            issue = '/admin/api/mcp/issue-token'
+            api(403, manager, issue, 'POST', {'client_id':'no-role'})
+            issued = api(200, manager, issue, 'POST', {'client_id':'synthetic-owner', 'role':'owner'})
+            child = issued['access_token']
+            result = facade(child, 'exec', "return await mcp.call('hub','access_profiles',{action:'list'});")
+            assert not result.get('isError') and 'profiles' in json.dumps(result), result
+            api(200, hub.owner, '/admin/api/clients/' + connections[app], 'DELETE')
+            api(401, child, '/admin/api/access-profiles')
+            print('reconnect without stored profile, missing confirmation denial, MCP owner operation and parent revocation passed')
+            return
+
         if issuance_only:
             issue = "/admin/api/mcp/issue-token"
             read_profile = {"name": "Exact folder read", "access_mode": "readonly", "allowed_targets": [selected.target],
@@ -214,6 +361,7 @@ def main(node, executor, issuance_only=False):
             assert page.locator("#rights_delegate").is_disabled()
             page.locator('input[name=rights_manage]').check()
             assert page.locator("#rights_delegate").is_enabled()
+            assert page.locator('#rights_delegate option:checked').get_attribute('value') == ''
             assert "не шире профиля" not in effect()
             page.locator("#rights_delegate").select_option(label="Exact folder read (версия 1)")
             assert "выдача только на чтение" in effect() and "Exact folder read (версия 1)»" in effect()
@@ -298,7 +446,7 @@ def main(node, executor, issuance_only=False):
         assert normal.locator("#customize").count() == 0 and normal.locator("#rights-tree").count() == 0
         login_page = browser.new_context().new_page()
         expect(login_page.goto(page.url), 200)
-        assert login_page.get_by_role("heading", name="Вход в GPTAdmin", exact=True).is_visible()
+        assert login_page.get_by_role("heading", name="Вход в BezHands", exact=True).is_visible()
         login_page.locator('input[name=password]').fill(password)
         with login_page.expect_response(lambda response: response.url == hub.origin + "/oauth/authorize" and response.request.method == "POST") as signed_in:
             login_page.get_by_role("button", name="Продолжить", exact=True).click()
@@ -329,9 +477,13 @@ def main(node, executor, issuance_only=False):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.locator('.card').evaluate('(el) => el.getBoundingClientRect().width') <= min(720, width - 24)
             assert page.get_by_text('Сейчас у этого подключения', exact=True).is_visible()
+            assert page.locator('#rights-effect').is_visible() and 'Итог' in effect()
         page.set_viewport_size({"width": 1200, "height": 900})
         assert page.locator('[name=reconnect_choice][value=keep]').is_checked()
         assert page.locator("#reconnect-custom").is_hidden()
+        page.locator('[name=reconnect_choice][value=profile]').check()
+        assert page.locator('#reconnect-profile-select option[value="owner-full"]').count() == 1
+        assert 'выберите профиль' in effect()
         configure_access()
 
         # Reconnect only the selected binding, deny direct files and commands.
@@ -343,12 +495,28 @@ def main(node, executor, issuance_only=False):
         binding = connections[isolated]
         page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=binding)))
         configure_access()
+        page.locator('[name=rights_manage]').check()
+        assert page.locator('#rights_delegate option:checked').get_attribute('value') == ''
+        assert 'Нет подходящих профилей' in page.locator('#rights-delegate').inner_text()
+        assert 'выдача прав недоступна' in effect()
+        page.locator('[name=rights_manage]').uncheck()
         pick(top, commands='off', files='none')
+        for width in (390, 1200):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert page.locator('#rights-effect').is_visible() and 'команды: нет' in effect() and 'файлы: нет' in effect()
         restricted = submit(isolated, verifier)
         assert connections[isolated] == binding
+        claims = json.loads(base64.urlsafe_b64decode(restricted.split('.')[1] + '=='))
+        effective = api(200, hub.owner, '/admin/api/access-profiles/' + claims['profile_id'])
+        assert 'shell_exec' not in effective['allowed_tools'] and 'file_editor' not in effective['allowed_tools'], effective
+        assert 'access_clients' not in effective['allowed_tools'], effective
         for bearer in (original, restricted, refresh(isolated, 200)):
             relay(hub, bearer, selected.target, 'file_editor', {'action': 'view', 'path': str(inside)}, False)
             relay(hub, bearer, selected.target, 'shell_exec', {'cmd': 'printf not-allowed'}, False)
+        if permissions_only:
+            print(json.dumps({'restricted_reconnect_actual_readback': True, 'preview_390_1200': True,
+                              'empty_delegation': True, 'owner_profile_separate': True}))
+            return
 
         legacy = register()
         verifier, _ = start(legacy)
@@ -506,4 +674,4 @@ def main(node, executor, issuance_only=False):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--issuance-only" in sys.argv[3:])
+    main(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), "--issuance-only" in sys.argv[3:], "--permissions-only" in sys.argv[3:], "--full-delegation-only" in sys.argv[3:])

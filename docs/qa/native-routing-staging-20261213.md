@@ -142,3 +142,323 @@ present result does not prove zero downtime or a production-ready timer.
   different journal and reported `ingress=unproven` without restoring that
   bridge. Native recovery blocks replay; this check does not exercise a
   guest reboot or establish automatic recovery.
+
+## Listener duplication experiment — continuity not proven
+
+On a disposable network namespace, `pidfd_getfd` duplicated the actual 1238
+dual-stack listening socket before the old Node stopped. The same socket was
+passed to the candidate and then to 1238 during rollback. Both guards and the
+native serialization lock remained held; the independent mesh observers kept
+the same coordinator. The experiment used continuous authenticated direct
+IPv4/IPv6 clients with one submission per generated write, not a proxy or
+automatic replay. After a 14-second activation delay the candidate answered;
+the 1238 rollback subsequently answered and restored the checked helpers and
+auth state. These observations establish that the TCP bind gap can be avoided,
+not that requests are continuously available.
+
+During the phase labelled `drain`, the clients observed 2365 successful
+responses, 2350 application denials and 56 transport errors. Totals combine
+reads and writes and include shutdown and delayed startup; the fixture does
+not establish a per-write durable reconciliation ledger or prove that an
+unknown write was not applied. During rollback, clients were paused by the
+fixture; established HTTP connections were closed. Therefore neither
+continuous service nor exactly-once writes is proven.
+
+A separate local kernel probe showed the duplicated listener remains bound
+after its original owner exits, but closing the last duplicate causes new
+connections to fail with `ECONNREFUSED`. A durable independent socket owner
+must be established before the old process exits, survive its own restart,
+and preserve or safely fence in-flight connections. A simple duplicate held by
+one process does not satisfy intermediary failure. This experiment used root
+`pidfd_getfd` against its own child in isolation; production permissions,
+systemd ownership, listener identity race, cgroup lifetime and recovery were
+not established. Do not deploy this experimental approach from the fixture.
+
+## Independent ingress fence (isolated negative acceptance test)
+
+Build `tests/e2e/node/ingress.go` as `ingress` alongside the QA candidate.
+Run the same `native_update.py` isolated pair with `--ingress --fail`.
+The test deliberately exits nonzero on any failed normal request, even if
+the upgrade, rollback and ledger checks succeed. The one-second read probes
+are separate deadline controls. No production networking is configured.
+
+The supervisor keeps a distinct dual-stack listener open across HTTP worker
+death. In the writer namespace an atomic nftables prerouting rule redirects
+new flows to that listener on two disposable service addresses. Clients on
+the isolated LAN continue using the same address and port. The internal
+management address, native mesh and executor callbacks stay on their original
+paths. Established flows from before the rule are deliberately retained.
+An exclusive fence waits for forwarded HTTP handlers to return before drain;
+the next worker starts fenced. The gate opens only after authenticated Node
+verification, observer checks and guard checks. No request is reissued. A
+separate stream submits new calls without waiting for earlier responses.
+
+Each create uses a unique port across all clients. The oracle compares the
+multiset of `(port, response id)` against every `expose_route` record in the
+writer's isolated `ordered-control.json` after rollback. A write with no
+receipt but a stored grant fails the comparison, as does a missing grant or
+an additional grant for the same port. This checks persistent grant effects,
+not arbitrary executor side effects or recovery from a machine crash.
+
+The initial redirection without prior connection tracking reset all four
+legacy flows **before** drain. Reusing the broken Python clients then produced
+local `CannotSendRequest` exceptions; these are not server responses. The
+next run stopped the persistent streams on transport failure and included
+open-loop arrivals. Its 97 acknowledged creates matched 97 durable grants;
+49 failed creates had zero effects. Killing the fenced worker disconnected
+95 requests already accepted by that process. Connections initiated during
+its absence completed on the candidate. Both one-second deadline controls
+timed out, while 28 independent requests initiated during delayed activation
+completed on the candidate. The longest response took 56.63 seconds. These
+are separate failure classes; the old aggregate of 56 transport errors does
+not have enough information for retrospective attribution.
+
+### Final result: initial SYN only, tracking active before legacy connections
+
+The four original connections completed authenticated requests after the
+route changed. On those same connections 1238 served 294 reads during drain
+but rejected 147 IPv4 and 147 IPv6 writes with HTTP 503 `node is draining;
+retry after drain completes`. All four subsequently reported broken pipes
+after 1238 exited. Changing the route for new flows cannot change which HTTP
+server owns an established TCP stream. This build's non-activated listener
+has no supported handoff endpoint (412), and listener activation alone would
+still not transfer the accepted streams or their HTTP parser state.
+
+SIGKILL of the fenced intermediary disconnected 95 accepted requests (87
+independent arrivals and eight sequential clients). Six new requests begun
+during its absence completed on the candidate. Both one-second read controls
+expired; 14 reads and 14 writes arriving during delay completed on candidate.
+During rollback drain, 45 independent reads and 45 writes completed after
+restoration, as did all four candidate keep-alive streams and four fresh
+client streams. Maximum observed latency was 56.89 seconds. This is queuing,
+not continuous application service. The supervisor survived; losing it or
+killing the worker mid-commit was not tested.
+
+Of 449 unique write attempts, 106 succeeded with exactly one matching grant
+each, 294 were denied and 49 failed at transport with no grant. No retries.
+The isolated pair passed guard, serialization, reader, signed coordinator,
+package, helper and auth checks through rollback. The continuity assertion
+**failed**. Keep this branch out of live recovery. Supporting the first
+transition would require cooperation from the already-serving 1238 or its
+clients to retire existing streams before drain. Surviving the tested crash
+also requires accepted connection ownership outside the failing worker;
+preserving only its listening socket is insufficient. Neither change alone
+can deliver a successful one-second write while the only admitted writer is
+offline for fourteen seconds.
+
+## Closure: cooperative cutover is not admissible before drain
+
+Decision on the evidence at `8e5980bd` (1238 `e478872c`, candidate
+`26d72296`): **refuse before drain; retain the existing writer and hold**.
+No additional runtime experiment. Two independent prerequisites are missing:
+
+1. **Every direct client must participate.** A configurable client can use a
+   stable origin for future connections. There is no common supported 1238
+   operation to enumerate all direct callers, acknowledge endpoint migration,
+   retire their HTTP/stream connections and prevent reconnection to the old
+   endpoint. The embedded executor even derives its own loopback URL from the
+   listener (`go-hub/internal/node/node.go`, `run`). `NodeDrainStatus` counts
+   submissions, callbacks, unfinished executions and outbox work, not open
+   streams; `ReadyToStop` requires drain already active. A quiet socket sample
+   cannot exclude a reconnecting client after a crash. Client owners would
+   need an enforced stable endpoint and a complete retirement barrier for
+   legacy routes, including restart behavior, before any zero-stream claim.
+2. **The authority must support an exclusive online transfer.** The same auth
+   directory is exclusively locked by `auth_snapshot.go` on both revisions.
+   `canary_environment` uses unrelated state and identity and the canary exits.
+   A separate enrolled reader can warm up, but `reconcileOrderedAuthority`
+   requires local coordinator ownership; `gptadmin-update-peer.admit` pins
+   both the existing writer and the nonwritable reader. The legacy
+   `scripts/gptadmin_handover_local.sh` switches standalone Hub upstreams and
+   sleeps; it supplies neither Node admission nor a fencing receipt.
+   [Offline handoff](../AUTHORITY_HANDOFF.md) requires stopped/fenced services.
+   [Ordered mesh](../ORDERED_MESH.md) explicitly distinguishes ingress checks
+   from durable exclusion. A planned transfer would require a durable epoch or
+   exclusive lease enforced by **both** writers at commit, a confirmed state
+   boundary and restart fencing. An unchanged 1238 cannot acquire those
+   guarantees from a candidate-only change.
+
+On missing acknowledgements, ambiguous ownership, or a crash during transfer,
+do not promote on timeout or replay an uncertain write. The prior worker crash
+lost accepted requests; the one-second read controls expired. Neither proves
+a writer crash was tested. Failure detection (default three missed two-second
+probes) is not a one-second availability contract. No listener retry, role
+change, held update or live switch is part of this closure.
+
+## Writer connection inventory — 2026-12-13, 15:12 UTC
+
+Live `/version` and `/healthz`: the dedicated HTTPS origin reports 1238,
+ordered writer, writable. Server-100 loopback port 19001 reports 1243,
+ordered reader, not writable, naming exactly that writer. Both report
+fresh roster membership and `meshd`. This is not a transfer receipt.
+
+The earlier authenticated fixed-target execution is historical. This session
+has no enrolled GPTAdmin MCP binding. An unauthenticated `tools/list` at
+`https://quorum44-node.bezrabotnyi.com/server/shell-node-44/mcp` returned
+HTTP 401 (Bearer challenge). The previous 16 IPv4 and two IPv6 connections
+are an old snapshot, **not** a current count or 18 distinct clients. A local
+node-100 established-socket sample to the writer's LAN port returned zero;
+it misses short calls, alternate routes and all other hosts.
+
+| Class | Verified route or reconnect behavior | Retirement requirement |
+|---|---|---|
+| Server-100 nginx, fixed origin | Enabled `gptadmin-quorum-peers` proxies HTTP/1.1 directly to 44:9001, read timeout 3600s. | Account for upgraded and in-flight requests on every worker, including old generations. Preserve physical administration. |
+| Server-100 nginx, shared origin | `mcp.bezrabotnyi.com.conf` uses `gptadmin_hub_active`: local 19001 first, 44:9001 backup. `max_fails=1`, failure windows 1s/10s. | Verify writer admission on both versions first; upstream availability is not authority. Never replay an uncertain write. |
+| HAOS recovery ingress | Recovery-plane source `haproxy.cfg` and `add_gptadmin_ingress.py` specify the independent fixed-origin backend `be_quorum44` to 44:9001 with checks. Deployed HAOS session counts unknown. | Obtain independent backend retirement and restart acknowledgement; nginx alone cannot cover HAOS. |
+| Enrolled Node | 1238 `node_membership.go` and `node_conn.go`: writer URL/seed and optional physical pin, membership refresh and WebSocket redial with 5–60s backoff. Heartbeat defaults to 30s. Actual overrides unknown. | Validate advertised destination, pin, peer identity, fresh heartbeat and new connection after restart. Redial does not attest that old streams have ended. |
+| Embedded executor | 1238 `internal/node/node.go` sets the local Hub URL from the listener port and loopback. | Track callbacks and outbox separately; no external endpoint switch via client DNS. |
+| Other direct callers | Family counts do not identify MCP, browser, monitoring, automation or peer clients. Their presence, routes and retry policies cannot be inferred. | Require client-owner configuration and restart acknowledgements or enforce old-route exclusion; a quiet interval does not establish completeness. |
+
+**Least missing observation:** attach the already-authorized fixed-target
+client to this session or supply its operator-produced, redacted readback:
+timestamp, Node build, counts by family/state and local/proxy/peer/unknown
+class for the Node port, plus non-secret route mode, pin-present flag and
+reconnect settings. No owner inventory rights or raw credentials needed for
+these aggregates. In 1238 `system_inspect` only lists directories or reads
+permitted files, and `system_resource_summary` has no socket counters. Use
+an approved aggregate report or an already-permitted read-only diagnostic
+through the fixed target. Even that cannot name every unmanaged client.
+
+**Positive acceptance:** while the old writer serves, require coverage of all
+ingresses and direct reconnects, durable exclusion of new legacy flows and
+zero old streams after in-flight completion. Then require an up-to-date
+successor and a durable exclusive transfer enforced by both generations at
+commit, including old-process restart and rollback. Prove worker loss,
+writer crash, application deadlines and reconciliation of ambiguous writes.
+No observed class supplies the whole protocol. Server-100 can independently
+validate route classification, client restart acknowledgements and bounded
+non-replay tests in isolation. Do not enable mixed-version writer routing,
+drain 44, or retry the held update on this evidence.
+
+## Client redial acceptance and prior invocation metadata
+
+The earlier successful fixed-target run from node-100 used the Python
+`scripts/live_canary_native.py` **`native_rpc`** interface, native MCP
+`2026-07-28`, with `io.modelcontextprotocol/clientInfo.name` explicitly
+set to **`gptadmin-native-read`**. The call used `tools/call` (`shell_exec`)
+and `tasks/get` on the fixed node-44 route above. The client label is not
+an OAuth identity, a grant, or an installed executable. No configured client
+with this name is exposed in the session. Attach the existing authenticated
+GPTAdmin MCP connection for `shell:node-44` to this session's tool catalog
+via the original operator's integration, or have that client return only the
+aggregate report above. Do not create a new binding by copying the label.
+No live request was made for this metadata check.
+
+Run `tests/e2e/node/ordered_mesh.py READER MESH_BIN_DIR --member-recovery
+--ws-recovery --reconnect-only --routing-writer WRITER` with absolute paths
+inside a fresh network namespace and private TMPDIR. Both runs used the
+1238 writer and mesh tools (`e478872c`), first with a 1238 reader and then
+the verified 1243 reader (`85c7d95d`). Fixture heartbeat is one second.
+Both passed a cut during an accepted command and a sticky TLS route returning
+503 from the reader. The enrolled client redialed automatically; each run
+verified six distinct shell executions and three fixture child invocations
+exactly once by nonce markers, including original task readback after both
+faults. The same processes stayed up and the original coordinator and
+read-only reader were confirmed at the end. No Node replacement or promotion.
+This verifies reconnect through an unchanged origin, not endpoint migration,
+retirement of unrelated direct streams, short deadlines or writer transfer.
+
+## Writer crash with an outstanding native task — 2026-12-13
+
+`ordered_mesh.py --member-recovery --ws-recovery --upgrade-from OLD
+--writer-crash` runs the real 1238 writer (`e478872c`) and packaged 1243
+candidate (`85c7d95d`) with independent mesh daemons in a private network
+namespace. A real accepted task was held inside the enrolled reader while the
+writer was killed; the task was not resubmitted. A 1243 contender on another
+port but the same writer state exited nonzero while 1238 was still running;
+1238 continued to execute a fresh writer-targeted request. This is a local
+same-state exclusion observation, not a distributed epoch proof.
+
+After the writer crash, new authenticated native MCP writes experienced:
+
+| Isolated route | Outcome |
+| --- | --- |
+| Shared TLS ingress, routed to reader | Application denial: writer executor stale |
+| Fixed writer TLS ingress | HTTP 502 |
+| Direct reader TLS ingress | Application denial: writer executor stale |
+| Reader-side staged nginx ingress | HTTP 502 |
+
+The signed coordinator remained the original writer and the reader's auth
+state remained read-only. Starting the 1243 process on the original writer's
+state and reattaching the reader succeeded, but the first new writer-targeted
+operation was denied as stale. The in-flight reader-side command finished once;
+its original native task receipt and an older task receipt were read after
+reattachment. Following a stop and rollback to 1238, a fresh writer-targeted
+write completed. The nine unique write attempts matched exactly four ordered
+nonce effects: three before the crash and one after rollback; each denied or
+HTTP-failed attempt had zero effects. The ledger was checked after every call.
+No operation was retried.
+
+This is **negative continuity evidence**, not a safe handoff implementation:
+the 1238 process crashed before 1243 took ownership; there was no overlapping
+serving writer and no uninterrupted write availability. It does not prove a
+distributed exclusive authority epoch, arbitrary accepted writer-side command
+recovery, coordinator crash, all routes, IPv6, or timing guarantees. In an
+earlier run the first post-rollback write was also denied as stale, showing
+that immediate recovery cannot be assumed. The installed updater, production
+services and held release were not touched. The earlier ingress/crash evidence
+and no-live-cutover decision remain in force.
+
+### Writer-owned operation and authority-store limit
+
+In a further isolated run, an additional native task ran on the 1238 writer
+itself. It wrote one nonce and waited for release before the writer was killed.
+After the 1243 candidate reattached the enrolled reader, `tasks/get` for that
+original writer-owned task returned RPC error `-32002`; the observed nonce count
+was one and its completion marker was absent at that observation. No replay
+was attempted. The separate reader-owned task did complete once and its
+original receipt was recovered. Of nine additional writer-targeted write calls,
+three succeeded before the crash and six were denied or failed, with exactly
+three matching ledger entries. In this run the first post-rollback write was
+also denied. The writer-owned receipt was not checked after the rollback, so
+the observation does not establish its eventual outcome.
+
+The supported online transfer prerequisite is absent on both the unmodified
+1238 writer and this staged code: the local auth runtime `flock` prevents two
+same-state processes, but it transfers neither accepted operations nor a
+distributed, durable writer epoch. `commitOrderedChanges` checks an observed
+coordinator and then invokes `OrderedLwwStore.ApplyBatch`; that store serializes
+its own local mutex and writes LWW records, without a compare-and-swap against
+an independently enforced authority epoch in the same commit. A candidate-only
+fence cannot constrain a running unmodified 1238 process. Implementing a safe
+staged transfer therefore first requires an authority resource that both
+generations must consult atomically at commit, durable transfer and crash
+reconciliation, plus a controlled migration of old clients/connections. Until
+1238 is cooperatively upgraded or isolated by an independently enforced fence,
+the old version cannot participate in a zero-interruption exclusive transfer.
+No such mechanism was implemented or enabled by this test.
+
+## Reader-first staged replacement: initial isolated observation
+
+On 2026-12-13 an isolated, signed two-node ordered mesh used a writer built
+from 1238 (`e478872c`) and the packaged 1243 reader (`85c7d95d`), with the
+packaged `meshd` and TLS ingress. Native authenticated MCP `ro` and writer
+`shell_exec` calls continued while the reader process was replaced and then
+rolled back. Both windows contained successful reads and writes; the same
+writer PID and coordinator were observed after each. Every one of 34
+acknowledged writes matched the writer's nonce ledger exactly once. A new
+enrolled-reader task also completed after rollback. A request failure would
+fail the test rather than be retried.
+
+Adjacent reader builds compiled from 1239 (`158a1259`) and 1242 (`809f4636`)
+also passed the same writer-1238 reader upgrade and rollback path: their ledgers
+matched 33 and 37 acknowledged writes respectively, and each original accepted
+reader task remained readable after rollback. These use 1243 mesh binaries;
+they do not exercise alternate mesh-daemon versions.
+The strengthened 1238-to-1243 run repeated the path with exact `/proc` image
+checks, explicit writer/reader state checks and retained-task readback: 28
+acknowledged writes matched its ledger. Writer continuity during its own
+replacement is still not established.
+In a subsequent isolated run the 1243 reader was killed before rolling back
+to 1238. The original task receipt and a new reader task were available after
+reconnect, and 31 writer-side writes matched their ledger without retries.
+The writer and coordinator were not failed in this scenario.
+
+This is the reader-only portion of a staged rollout: it deliberately keeps the
+1238 writer, its state and its listener unchanged. It does not show uninterrupted
+traffic during a writer replacement, prove failure timing bounds, or certify any
+live cutover. The older writer's admission incompatibility and the writer
+transfer/retirement gaps above remain. The test drives one TLS client ingress,
+not every public, fixed-target, IPv4/IPv6 or direct-reader route. The reader was
+intentionally stopped, so this is not uninterrupted availability of operations
+targeted to that reader.

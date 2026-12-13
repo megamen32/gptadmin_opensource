@@ -107,6 +107,13 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 			return errors.New("selected profile changed")
 		}
 	}
+	if code.Onboarding != nil && code.Onboarding.Delegate != nil && code.Onboarding.Delegate.ProfileID != "" {
+		grant := code.Onboarding.Delegate
+		profile := s.accessProfiles[grant.ProfileID]
+		if profile.Version != grant.ProfileVersion || !oauthOwnerDelegableProfile(profile) {
+			return errors.New("delegated profile changed")
+		}
+	}
 	if current, ok := s.oauthClients[code.ClientID]; !ok || oauthReconnectFingerprint(current) != oauthReconnectFingerprint(registration) {
 		return errors.New("registration changed; restart authorization")
 	}

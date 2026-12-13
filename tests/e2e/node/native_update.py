@@ -1,5 +1,6 @@
 """sudo unshare -n python3 -B native_update.py CANDIDATE PEER HERDER_BRIDGE [--fail]"""
 import fcntl
+import ctypes
 import hashlib
 import http.client
 import json
@@ -171,8 +172,12 @@ def exercise(root, stack, namespaces, nodes, processes, configs, bearer, in_node
                 client.close()
             time.sleep(.04)
     workers=[]
+    traffic_gate = None
+    if ingress:
+        from ingress_traffic import Traffic
+        traffic_gate = Traffic(stack,namespaces[0][0],in_node,ingress,bearer)
     with in_node(0):
-        for host in ('127.0.0.1','::1'):
+        for host in (() if ingress else ('127.0.0.1','::1')):
             for kind in ('read','write'):
                 thread=threading.Thread(target=traffic,args=(host,kind),daemon=True)
                 thread.start()
@@ -182,7 +187,8 @@ def exercise(root, stack, namespaces, nodes, processes, configs, bearer, in_node
         for thread in workers:
             thread.join(timeout=3)
     stack.callback(stop_traffic)
-    mesh.wait('authenticated baseline traffic',lambda: all(any(s[1]==h and s[2]==k and s[4]=='ok' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write')))
+    if not ingress:
+        mesh.wait('authenticated baseline traffic',lambda: all(any(s[1]==h and s[2]==k and s[4]=='ok' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write')))
     def locked():
         for path in [lock, *(root/'authority/store/resources'/ref/'execution.lock' for ref in ('qa-project','qa-node'))]:
             with path.open() as f:
@@ -195,8 +201,13 @@ def exercise(root, stack, namespaces, nodes, processes, configs, bearer, in_node
         locked()
         origin = 'http://192.0.2.2:4300'
         stage[0]='drain'
-        intervals.append(['controlled-pause',time.monotonic(),None])
-        controlled.set()
+        if ingress:
+            traffic_gate.control('close')
+            traffic_gate.phase='drain'
+        if not ingress:
+            intervals.append(['controlled-pause',time.monotonic(),None])
+        if not handoff and not ingress:
+            controlled.set()
         assert manager.drain_begin(origin, configs[0]['CTL_TOKEN'])
         for client in clients:
             version(client, OLD)
@@ -208,14 +219,51 @@ def exercise(root, stack, namespaces, nodes, processes, configs, bearer, in_node
     def stop():
         nonlocal listener
         locked()
+        if handoff and listener is None:
+            inode = None
+            with in_node(0):
+                for path in ('/proc/net/tcp','/proc/net/tcp6'):
+                    for line in Path(path).read_text().splitlines()[1:]:
+                        fields=line.split()
+                        if fields[1].endswith(':10CC') and fields[3]=='0A':
+                            assert inode is None
+                            inode=fields[9]
+            assert inode
+            descriptors=[int(p.name) for p in Path(f'/proc/{current.pid}/fd').iterdir() if os.readlink(p)==f'socket:[{inode}]']
+            assert len(descriptors)==1
+            pidfd=os.pidfd_open(current.pid)
+            libc=ctypes.CDLL(None,use_errno=True)
+            fd=libc.syscall(438,pidfd,descriptors[0],0)
+            os.close(pidfd)
+            if fd<0:
+                raise OSError(ctypes.get_errno(),'pidfd_getfd')
+            listener=socket.socket(fileno=fd)
+            stack.callback(listener.close)
+            print('PASS duplicated actual 1238 dual-stack listener before shutdown',flush=True)
         if current.poll() is None:
             if listener is not None:
                 origin = 'http://192.0.2.2:4300'
+                if ingress:
+                    traffic_gate.control('close')
+                    traffic_gate.phase='rollback-drain'
                 assert manager.drain_begin(origin, configs[0]['CTL_TOKEN'])
                 assert manager.drain_wait_ready(origin, configs[0]['CTL_TOKEN'], 55)['ready_to_stop']
                 send('check')
+            if ingress:
+                traffic_gate.phase='stop' if listener is None else 'rollback-stop'
             current.terminate()
             current.wait(timeout=20)
+        if ingress and listener is None:
+            with in_node(0):
+                listener = stack.enter_context(socket.create_server(('::',4300),family=socket.AF_INET6,dualstack_ipv6=True))
+            traffic_gate.phase='intermediary-loss'
+            traffic_gate.proc.kill()
+            assert traffic_gate.proc.wait()==-9
+            time.sleep(1)
+            traffic_gate.spawn()
+            traffic_gate.phase='delay'
+            for host in traffic_gate.hosts:
+                traffic_gate.worker(host,'read','deadline')
         if listener is None:
             with in_node(0):
                 stage[0]='bind-gap'
@@ -260,6 +308,8 @@ os.dup2(int(sys.argv[1]),3,inheritable=True)
 os.environ.update(LISTEN_PID=str(os.getpid()),LISTEN_FDS='1')
 os.execv(sys.argv[2],[sys.argv[2]])'''
         log=stack.enter_context((a/'dev.log').open('ab'))
+        if ingress:
+            traffic_gate.phase='activation' if release==new else 'restore'
         activated = time.time()
         current=sp.Popen(namespaces[0][0]+[sys.executable,'-IB','-c',wrapper,str(listener.fileno()),str(layout.current_link()/'bin/gptadmin-node')],
                          pass_fds=[listener.fileno()],env=configs[0],cwd=a,stdout=log,stderr=log)
@@ -288,13 +338,24 @@ os.execv(sys.argv[2],[sys.argv[2]])'''
         assert durable()==baseline and reader_ready()
         stage[0]='candidate' if release==new else 'rollback'
         controlled.clear()
-        if intervals[-1][0] == 'unbound-observed':
+        if intervals and intervals[-1][0] == 'unbound-observed':
             intervals[0][2]=time.monotonic()
-        mesh.wait('authenticated reads and writes after '+stage[0],lambda: all(any(s[1]==h and s[2]==k and s[3]==stage[0] and s[4]=='ok' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write')))
+        if ingress:
+            send('check')
+            traffic_gate.phase=stage[0]
+            traffic_gate.control('open')
+            traffic_gate.wait('new')
+            if release==new:
+                traffic_gate.launch('candidate-persistent')
+            else:
+                traffic_gate.wait('candidate-persistent')
+        else:
+            mesh.wait('authenticated reads and writes after '+stage[0],lambda: all(any(s[1]==h and s[2]==k and s[3]==stage[0] and s[4]=='ok' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write')))
         if release==new and delayed:
             print('PASS candidate served both families; injecting failed post-activation acceptance',flush=True)
-            intervals.append(['rollback-pause',time.monotonic(),None])
-            controlled.set()
+            if not ingress:
+                intervals.append(['rollback-pause',time.monotonic(),None])
+                controlled.set()
             raise RuntimeError('injected failed acceptance')
         if release==old:
             assert (files(helpers),files(old))==original
@@ -307,22 +368,31 @@ os.execv(sys.argv[2],[sys.argv[2]])'''
         raise
     assert os.waitpid(pid,0)[1]==0 and terminal==('rollback' if delayed else 'commit')
     stop_traffic()
-    if intervals[-1][0] == 'rollback-pause':
+    if ingress:
+        traffic_gate.reconcile(a/'ordered-control.json')
+    if intervals and intervals[-1][0] == 'rollback-pause':
         intervals[-1][2]=time.monotonic()
-    assert all(any(s[1]==h and s[2]==k and s[3]=='bind-gap' and s[4]=='transport' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write'))
-    print('TRAFFIC', {phase:{result:sum(1 for s in samples if s[3]==phase and s[4]==result) for result in ('ok','denied','transport','paused')} for phase in ('before','drain','bind-gap','listener','candidate','rollback')},flush=True)
-    print('INTERVALS_MS', {label:round((end-start)*1000,1) for label,start,end in intervals if end is not None},flush=True)
+    if not handoff and not ingress:
+        assert all(any(s[1]==h and s[2]==k and s[3]=='bind-gap' and s[4]=='transport' for s in samples) for h in ('127.0.0.1','::1') for k in ('read','write'))
+    if not ingress:
+        print('TRAFFIC', {phase:{result:sum(1 for s in samples if s[3]==phase and s[4]==result) for result in ('ok','denied','transport','paused')} for phase in ('before','drain','bind-gap','listener','candidate','rollback')},flush=True)
+        print('INTERVALS_MS', {label:round((end-start)*1000,1) for label,start,end in intervals if end is not None},flush=True)
     assert not (layout.opt_root/'.native-update.pending').exists()
     for scope in ({},dict(deploymentTarget=target)):
         assert probe(ledger,action='status',project=project,**scope)['occupancyState']=='free'
     print('PASS',terminal,'dual-stack authenticated MCP, process image, auth generation and pinned identity; guards released')
+    if ingress:
+        assert all(r[5]=='ok' for r in traffic_gate.rows if r[0]!='deadline'), 'continuity failed'
 
 
 if __name__=='__main__':
     assert __debug__ and os.stat('/proc/self/ns/net').st_ino != os.stat('/proc/1/ns/net').st_ino
     os.umask(0o077)
     binary,peer,bridge = [Path(p).resolve(strict=True) for p in sys.argv[1:4]]
-    delayed = sys.argv[4:]==['--fail']
+    delayed = '--fail' in sys.argv[4:]
+    handoff = '--handoff' in sys.argv[4:]
+    ingress = binary.parent/'ingress' if '--ingress' in sys.argv[4:] else None
+    assert not ingress or (delayed and not handoff)
     meshbin=source/'bin'
     with TemporaryDirectory(prefix='nu-') as tmp, ExitStack() as stack:
         root=Path(tmp)

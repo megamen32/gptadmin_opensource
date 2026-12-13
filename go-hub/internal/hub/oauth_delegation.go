@@ -7,8 +7,7 @@ import (
 	"strings"
 )
 
-// Delegate only existing, identity-pinned, read-only folder profiles. Their
-// executor ceiling stays in force after binding, regardless of token scopes.
+// Browser enrollment retains its existing read-only, identity-pinned ceiling.
 func oauthDelegableProfile(p AccessProfile) bool {
 	if p.Version < 1 || p.AccessMode != accessModeReadonly || p.ApprovedFleet || p.ReadRoots == nil || len(*p.ReadRoots) == 0 || p.WriteRoots != nil || len(p.TargetIdentities) == 0 {
 		return false
@@ -19,6 +18,11 @@ func oauthDelegableProfile(p AccessProfile) bool {
 		}
 	}
 	return true
+}
+
+// Owner consent may name any existing revision; other enrollment retains its narrower policy.
+func oauthOwnerDelegableProfile(p AccessProfile) bool {
+	return p.ID != "" && p.Version > 0 && (p.AccessMode == accessModeReadonly || p.AccessMode == accessModeFull)
 }
 
 func oauthDelegationPathAllowed(r *http.Request) bool {
@@ -61,11 +65,38 @@ func ordinaryConnectionRole(role string) bool { return role == "" || role == "cl
 
 func (s *Server) approvedOAuthDelegationProfileLocked(grant *oauthDelegation, id string) (AccessProfile, bool) {
 	p := s.accessProfiles[id]
-	return p, grant != nil && grant.ProfileID == id && grant.ProfileVersion == p.Version && oauthDelegableProfile(p)
+	return p, grant != nil && grant.ProfileID == id && grant.ProfileVersion == p.Version && oauthOwnerDelegableProfile(p)
+}
+
+func oauthUnrestrictedOwnerProfile(p AccessProfile) bool {
+	return oauthOwnerDelegableProfile(p) && p.AccessMode == accessModeFull && p.ApprovalMode != approvalModeReadOnly && containsString(p.AllowedTargets, "*") && containsString(p.AllowedTools, "*") &&
+		p.TargetGroup == nil && p.RootTools == nil && len(p.ToolRules) == 0 && len(p.DeniedTools) == 0 && p.ReadRoots == nil && p.WriteRoots == nil && len(p.TargetFolders) == 0
+}
+
+func (g *oauthDelegation) allowsOwner(p AccessProfile) bool {
+	return g != nil && g.OwnerConsent != "" && ((g.ProfileID == "" && g.ProfileVersion == 0) ||
+		(g.ProfileID == p.ID && g.ProfileVersion == p.Version && oauthUnrestrictedOwnerProfile(p)))
+}
+
+// Reconnect creates a fresh management profile. Never revive children of a
+// superseded consent, even when the owner picks the same ceiling again.
+func (record managedMCPToken) currentOwnerConsent(parent oauthClientMetadata, profiles map[string]AccessProfile, now int64) bool {
+	manager := profiles[parent.ProfileID]
+	return record.ExpiresAt > now && record.Role == "owner" && record.AccessMode == accessModeFull &&
+		!parent.Revoked && parent.Onboarded && parent.ProfileID == record.OwnerConsent &&
+		parent.Delegate.allowsOwner(profiles[record.ProfileID]) && parent.Delegate.OwnerConsent == record.OwnerConsent &&
+		parent.Delegate.ProfileID == record.ProfileID && parent.Delegate.ProfileVersion == record.ProfileVersion &&
+		manager.AccessMode == accessModeFull && manager.ApprovalMode != approvalModeReadOnly && containsString(manager.AllowedTargets, "hub") && oauthProfileAllows(manager, "hub", "access_clients")
 }
 
 func (record managedMCPToken) matchesDelegatedRevision(profile AccessProfile) bool {
-	return record.Role == "client" && record.AccessMode == accessModeReadonly && record.ProfileID == profile.ID && record.ProfileVersion == profile.Version && oauthDelegableProfile(profile)
+	if record.TokenKind == browserGrepMeshTokenKind {
+		return record.Role == "client" && record.AccessMode == accessModeReadonly && record.ProfileID == profile.ID && record.ProfileVersion == profile.Version && oauthDelegableProfile(profile)
+	}
+	if record.Role == "owner" {
+		return record.OwnerDelegate != "" && record.AccessMode == accessModeFull && record.ProfileID == profile.ID && record.ProfileVersion == profile.Version && oauthUnrestrictedOwnerProfile(profile)
+	}
+	return record.Role == "client" && (record.AccessMode == profile.AccessMode || (record.AccessMode == accessModeReadonly && profile.AccessMode == accessModeFull)) && record.ProfileID == profile.ID && record.ProfileVersion == profile.Version && oauthOwnerDelegableProfile(profile)
 }
 
 var errOAuthDelegatedIssue = errors.New("issuance requires a new connection ID and the current owner-approved profile revision")
@@ -82,8 +113,9 @@ func (s *Server) adminOAuthDelegateIssue(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
 		return
 	}
-	if req.Role != nil || (req.AccessMode != "" && req.AccessMode != accessModeReadonly) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "delegated issuance is read-only and cannot specify a role"})
+	owner := string(req.Role) == `"owner"`
+	if (req.Role != nil && !owner) || (req.AccessMode != "" && req.AccessMode != accessModeReadonly && req.AccessMode != accessModeFull) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "invalid delegated role or mode"})
 		return
 	}
 	if req.TTLDays == 0 {
@@ -98,7 +130,7 @@ func (s *Server) adminOAuthDelegateIssue(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": errOAuthDelegatedIssue.Error()})
 		return
 	}
-	token, record, err := s.issueOAuthDelegatedToken(r, id, req.ProfileID, req.TTLDays)
+	token, record, err := s.issueOAuthDelegatedToken(r, id, req.ProfileID, req.AccessMode, req.TTLDays, owner)
 	if errors.Is(err, errOAuthDelegatedIssue) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": errOAuthDelegatedIssue.Error()})
 	} else if err != nil {
@@ -108,7 +140,7 @@ func (s *Server) adminOAuthDelegateIssue(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (s *Server) issueOAuthDelegatedToken(r *http.Request, clientID, profileID string, ttlDays int) (string, managedMCPToken, error) {
+func (s *Server) issueOAuthDelegatedToken(r *http.Request, clientID, profileID, requestedMode string, ttlDays int, owner bool) (string, managedMCPToken, error) {
 	// Retain the same lock order as profile writes. Hold the profile and OAuth
 	// store locks through token persistence so another Hub cannot advance the
 	// approved revision or revoke the caller between the check and commit.
@@ -137,7 +169,15 @@ func (s *Server) issueOAuthDelegatedToken(r *http.Request, clientID, profileID s
 		}
 		actor, grant := s.oauthDelegateLocked(r)
 		profile, allowed := s.approvedOAuthDelegationProfileLocked(grant, profileID)
-		if !allowed || clientID == actor {
+		role := "client"
+		if owner {
+			allowed = grant.allowsOwner(profile) && grant.ProfileID == profileID && grant.OwnerConsent == s.oauthClients[actor].ProfileID && requestAccessMode(r) == accessModeFull
+			role = "owner"
+			if profileID == "" {
+				profile = AccessProfile{AccessMode: accessModeFull}
+			}
+		}
+		if !allowed || clientID == actor || (requestedMode != "" && requestedMode != profile.AccessMode) {
 			return errOAuthDelegatedIssue
 		}
 		if _, registered := s.oauthClients[clientID]; registered {
@@ -155,11 +195,14 @@ func (s *Server) issueOAuthDelegatedToken(r *http.Request, clientID, profileID s
 			return err
 		}
 		var err error
-		token, record, err = newManagedMCPToken(clientID, ttlDays, s.origin(r), s.resource(r), accessModeReadonly, profile.ID, "client", s.now().Unix())
+		token, record, err = newManagedMCPToken(clientID, ttlDays, s.origin(r), s.resource(r), profile.AccessMode, profile.ID, role, s.now().Unix())
 		if err != nil {
 			return err
 		}
 		record.ProfileVersion = profile.Version
+		if owner {
+			record.OwnerDelegate, record.OwnerConsent = actor, grant.OwnerConsent
+		}
 		s.managedMCP[record.ID] = record
 		return s.saveManagedMCPStateCheckedLocked(unused)
 	}

@@ -150,10 +150,10 @@ class Recovery:
         self.serial += 1
         return self.rpc(url, self.bearer, method, {**params, "_meta": self.metadata()}, self.serial)
 
-    def start(self, phase, gated=False):
+    def start(self, phase, gated=False, executor='b'):
         import secrets
         nonce = phase + "-" + secrets.token_hex(8)
-        directory = self.root / "b"
+        directory = self.root / executor
         marker = directory / (nonce + ".invocations")
         release = directory / (nonce + ".release")
         finished = directory / (nonce + ".finished")
@@ -163,8 +163,9 @@ class Recovery:
             cmd += "; while [ ! -f " + q(release) + " ]; do sleep 0.1; done"
         cmd += "; printf '%s ' " + shlex.quote(nonce) + "; cat " + q(directory / "executor-name")
         cmd += "; : > " + q(finished)
-        call = {"target": "shell:b", "tool": "shell_exec", "args": {"cmd": cmd, "timeout": 90}}
-        code = "return await mcp.tasks.start(" + json.dumps(call["target"]) + ", 'shell_exec', " + json.dumps(call["args"]) + ");"
+        call = {"target": "shell:" + executor, "tool": "shell_exec", "args": {"cmd": cmd, "timeout": 90}}
+        opts = ', ' + json.dumps({'idempotency_key': nonce}) if executor == 'a' else ''
+        code = "return await mcp.tasks.start(" + json.dumps(call["target"]) + ", 'shell_exec', " + json.dumps(call["args"]) + opts + ");"
         outcome = self.request(self.shell_url, "tools/call", {"name": "exec", "arguments": {"code": code}})
         detail = outcome.get("structuredContent") or {}
         assert not outcome.get("isError") and detail.get("status") == "completed", (phase, detail.get("status"), detail.get("error"))
@@ -172,7 +173,7 @@ class Recovery:
         assert isinstance(task_id, str) and task_id, (phase, "no native task identity")
         return task_id, nonce, marker, release, finished
 
-    def receipt(self, task, phase):
+    def receipt(self, task, phase, executor='b'):
         task_id, nonce, marker, _, finished = task
         def completed():
             # Read the accepted ID only; never resubmit a command.
@@ -181,11 +182,11 @@ class Recovery:
             if value.get("status") == "working":
                 return False
             assert value.get("status") == "completed", (phase, value.get("status"))
-            assert self.exact_stdout(value) == nonce + " b", (phase, "wrong stdout or return code")
+            assert self.exact_stdout(value) == nonce + " " + executor, (phase, "wrong stdout or return code")
             return True
         wait_event(phase + " accepted task receipt", completed, 45)
         assert finished.exists() and marker.read_text().splitlines() == [nonce], (phase, "execution count")
-        print(f"WS {phase}: exact stdout, executor=b, rc=0, taskId={task_id}, executions=1", flush=True)
+        print(f"WS {phase}: exact stdout, executor={executor}, rc=0, taskId={task_id}, executions=1", flush=True)
 
     def shell(self, phase):
         self.receipt(self.start(phase), phase)

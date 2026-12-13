@@ -72,6 +72,7 @@ type orderedImage struct {
 // converge after any later anti-entropy exchange.
 type OrderedLwwStore struct {
 	mu      sync.Mutex
+	commit  func([]byte) error
 	path    string
 	nodeID  string
 	clock   HLC
@@ -85,6 +86,7 @@ func OpenOrderedLwwStore(path, nodeID string) (*OrderedLwwStore, error) {
 	}
 	s := &OrderedLwwStore{path: path, nodeID: nodeID, records: map[string]ControlRecord{}, now: time.Now}
 	data, err := os.ReadFile(path)
+	s.commit = orderedCommitter(path, data)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
@@ -134,7 +136,11 @@ func (s *OrderedLwwStore) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".ordered-store-")
+	return s.commit(data)
+}
+
+func writeOrderedImage(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".ordered-store-")
 	if err != nil {
 		return err
 	}
@@ -152,7 +158,7 @@ func (s *OrderedLwwStore) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmpName, s.path)
+	return os.Rename(tmpName, path)
 }
 
 func (s *OrderedLwwStore) Get(_ context.Context, namespace, key string) (ControlRecord, bool, error) {

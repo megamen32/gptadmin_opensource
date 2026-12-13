@@ -47,7 +47,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     if previous_binary is not None:
         assert member_recovery and ws_recovery and previous_binary != binary
@@ -107,9 +107,17 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         run("openssl","x509","-req","-in",d/"req","-CA",ca,"-CAkey",str(ca)+".key","-CAcreateserial","-days","1","-extfile",d/"ext","-out",d/"tls.crt")
     (root/"draft").write_text(json.dumps(dict(domain_id="t11",version=1,issued_at_hlc=dict(physical_ms=1,logical=0),nodes=nodes,relays=[])))
     (root/"signed").write_bytes(run(signer,"sign",root/"draft","--key",root/"domain.key"))
-    def launch(args,d,env):
+    if node_replacement or legacy_transition or legacy_lifecycle:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3]/'scripts'))
+        from ordered_node_replacement import Settings, activated_command, start_listeners
+        settings = Settings()
+        listener, gate = start_listeners(stack, in_node, mesh/'ingress', stop, settings)
+    def launch(args,d,env,index=None):
         log=stack.enter_context((d/"dev.log").open("ab"))
-        p=sp.Popen(namespaces[i][0]+args,cwd=d,env=env,stdout=log,stderr=log)
+        fds = ()
+        if (node_replacement or legacy_transition or legacy_lifecycle) and d == root/'a' and len(args) == 1 and env.get('GPTADMIN_HUB_PORT') == '4300':
+            args, fds = activated_command(args[0], listener.fileno())
+        p=sp.Popen(namespaces[i if index is None else index][0]+args,cwd=d,env=env,stdout=log,stderr=log,pass_fds=fds)
         stack.callback(stop,p)
         return p
     processes = []
@@ -153,6 +161,9 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             env.update(ADMIN_PASSWORD=browser_password, GPTADMIN_PUBLIC_DIR=str(binary.parent.parent / 'public'))
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
+        elif commit_handoff or node_replacement:
+            (d/'ordered-control.json.epoch').write_text('1')
+            env['GPTADMIN_QA_COMMIT_BIN'] = str(mesh)
         processes.append((meshd, launch([routing_writer if routing_writer and i == 0 else initial_binary],d,env)))
         configs.append(env)
         if i == 0:
@@ -190,6 +201,9 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         stack.callback(link.close)
         ws_location = "location = /admin/api/nodes/connect { proxy_pass http://127.0.0.1:4446; }"
     member_ingress_listen = "" if ws_recovery else "listen 192.0.2.1:4443 ssl;"
+    writer_port = 4302 if node_replacement or legacy_transition or legacy_lifecycle else 4300
+    staged_address = '127.0.0.1:4449' if node_replacement or legacy_transition or legacy_lifecycle else '192.0.2.3:4447'
+    fixed_mcp = 'location = /mcp { proxy_pass http://192.0.2.2:4302; }' if node_replacement or legacy_transition or legacy_lifecycle else ''
     config = root/"nginx.conf"
     config.write_text(f'''pid {root}/nginx.pid;
 events {{ worker_connections 64; }}
@@ -201,9 +215,9 @@ http {{
   log_format qa '$upstream_addr $upstream_status $uri $status $request_time $msec';
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
-  upstream nodes {{ server 192.0.2.2:4300; server 192.0.2.3:4301 backup; }}
+  upstream nodes {{ server 192.0.2.2:{writer_port}; server 192.0.2.3:4301 backup; }}
   server {{ listen 127.0.0.1:4448 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
-    location / {{ proxy_next_upstream off; proxy_pass http://192.0.2.3:4447; }}
+    location / {{ proxy_next_upstream off; proxy_pass http://{staged_address}; }}
   }}
   server {{ listen 127.0.0.1:4443 ssl; {member_ingress_listen} ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     {ws_location}
@@ -211,6 +225,7 @@ http {{
   }}
   server {{ listen 127.0.0.1:4444 ssl; listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     {ws_location}
+    {fixed_mcp}
     location / {{ proxy_pass http://192.0.2.2:4300; }}
   }}
   server {{ listen 127.0.0.1:4445 ssl; listen 192.0.2.1:4445 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
@@ -245,7 +260,7 @@ http {{
                               ["https://localhost:4445"], "192.0.2.1", None)
         assert joined["writer_id"] == source
         i = 1
-        processes[1] = (processes[1][0], launch([initial_binary], root/"b", configs[1]))
+        processes[1] = (processes[1][0], launch([binary if legacy_transition or legacy_lifecycle else initial_binary], root/"b", configs[1]))
         def reader_ready():
             state = auth_state(1)
             return state["writer_id"] == source and state["read_only"] and not state["pending"] and state["generation"] > 0
@@ -324,7 +339,7 @@ http {{
     wait("nginx ready",lambda: ingress(dict(action="list"))["exposures"] == [])
     if update:
         return update(root, stack, namespaces, nodes, processes, configs, admins[0], in_node, owner, reader_ready)
-    if routing_writer:
+    if routing_writer and not reconnect_only:
         from ordered_ingress import start_ingress, routed
         start_ingress(root, namespaces[1][0], nodes, stack, stop)
         wait('ordered nginx', lambda: routed('/mcp', 'invalid', dict(jsonrpc='2.0', method='tools/list', id=1))[0] == 401)
@@ -415,7 +430,7 @@ http {{
         print('rotation present at checkpoint', rotation_replicated(), flush=True)
     route=ingress(dict(action="create",target="a",port=8100))["id"]
     initialize()
-    assert "192.0.2.2:4300" in (root/"access.log").read_text().splitlines()[-1]
+    assert f"192.0.2.2:{writer_port}" in (root/"access.log").read_text().splitlines()[-1]
     wait("route replicated",lambda:route in ids(1))
     print("nginx primary: created one route",flush=True)
     def execute_member(phase):
@@ -504,8 +519,41 @@ http {{
         # shell Task on it and preserve the accepted ID across both upgrades.
         retained = recovery.start("pre-restart-retained")
         recovery.receipt(retained, "pre-restart")
+        if legacy_lifecycle:
+            from planned_legacy_handoff import exercise
+            exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
+                     launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
+            return
+        if legacy_transition:
+            from legacy_transition import exercise
+            exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
+                     launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
+            return
+        if node_replacement:
+            from ordered_node_replacement import exercise
+            exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
+                     launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
+            return
+        if writer_crash or commit_handoff:
+            from ordered_writer_crash import exercise
+            exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
+                     launch, stop, owner, reader_ready, reader_rejects_member_connection, namespaces, retained,
+                     mesh if commit_handoff else None)
+            return
+        if reader_staged:
+            from ordered_reader_stage import exercise
+            exercise(root, recovery, processes, configs, nodes, binary, previous_binary,
+                     launch, stop, owner, reader_ready, reader_rejects_member_connection, retained)
+            return
         if previous_binary is None:
             recovery.cycle("initial")
+        if reconnect_only:
+            recovery.sticky_ingress_cycle(ingress_link)
+            recovery.receipt(retained, 'retained-after-reconnect')
+            assert reader_ready() and all(owner(j)==nodes[0]['node_id'] for j in (0,1))
+            assert all(p.poll() is None for pair in processes for p in pair)
+            print('PASS stable writer, link cut and sticky reader refusal, original task receipts and fresh shell/child calls exactly once', flush=True)
+            return
         # A Node-only restart preserves the signed roster and task ledger.
         # With --upgrade-from the two replacements use the exact candidate
         # binary rather than restarting the same image.
@@ -629,20 +677,45 @@ if __name__ == "__main__":
     parser.add_argument("mesh", type=Path)
     parser.add_argument("--member-recovery", action="store_true")
     parser.add_argument("--ws-recovery", action="store_true")
+    parser.add_argument('--reconnect-only', action='store_true', help='Exercise enrolled client redial without Node replacement or role changes')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--writer-crash', action='store_true', help='Rehearse writer crash, candidate and rollback without request replay')
+    scenario.add_argument('--commit-handoff', action='store_true', help='Isolated stagedcommit build only')
+    scenario.add_argument('--node-replacement', action='store_true', help='Replace and restore the whole staged writer Node')
+    scenario.add_argument('--legacy-transition', action='store_true', help='Find the first unsupported 1238 writer transition step')
+    scenario.add_argument('--legacy-lifecycle', action='store_true', help='Test full-drain same-host legacy handoff')
+    scenario.add_argument('--reader-staged', action='store_true', help='Upgrade and roll back only the reader under native MCP traffic')
     parser.add_argument("--upgrade-from", type=Path)
     parser.add_argument("--client-access", action="store_true")
     parser.add_argument("--routing-writer", type=Path, help='Run only shared ingress with this writer binary')
     args = parser.parse_args()
-    if args.routing_writer and (not args.member_recovery or args.ws_recovery or args.client_access):
+    if args.legacy_lifecycle and (not args.member_recovery or not args.ws_recovery or not args.upgrade_from or args.legacy_transition or args.writer_crash or args.node_replacement or args.commit_handoff or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--legacy-lifecycle requires --upgrade-from --member-recovery --ws-recovery')
+    if args.legacy_transition and (not args.member_recovery or not args.ws_recovery or not args.upgrade_from or args.writer_crash or args.node_replacement or args.commit_handoff or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--legacy-transition requires --upgrade-from --member-recovery --ws-recovery')
+    if args.node_replacement and (not args.member_recovery or not args.ws_recovery or not args.upgrade_from or args.writer_crash or args.commit_handoff or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--node-replacement requires --upgrade-from --member-recovery --ws-recovery')
+    if args.commit_handoff and (not args.member_recovery or not args.ws_recovery or args.upgrade_from or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--commit-handoff requires only --member-recovery --ws-recovery')
+    if args.reconnect_only and (not args.ws_recovery or args.upgrade_from or args.client_access):
+        parser.error('--reconnect-only requires --ws-recovery without upgrade or client-access')
+    if args.routing_writer and (not args.member_recovery or (args.ws_recovery and not args.reconnect_only) or args.client_access):
         parser.error('--routing-writer requires only --member-recovery')
     if args.ws_recovery and not args.member_recovery:
         parser.error("--ws-recovery requires --member-recovery")
     if args.upgrade_from and not args.ws_recovery:
         parser.error("--upgrade-from requires --ws-recovery")
+    if args.writer_crash and (not args.upgrade_from or not args.member_recovery or not args.ws_recovery or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--writer-crash requires --upgrade-from --member-recovery --ws-recovery')
+    if args.reader_staged and (not args.upgrade_from or not args.member_recovery or not args.ws_recovery or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error('--reader-staged requires --upgrade-from --member-recovery --ws-recovery')
     if args.client_access and (not args.member_recovery or args.upgrade_from):
         parser.error("--client-access requires --member-recovery and both upgraded nodes")
     with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
         main(Path(tmp), resources, args.binary.resolve(strict=True), args.mesh.resolve(strict=True),
              member_recovery=args.member_recovery, ws_recovery=args.ws_recovery,
              previous_binary=args.upgrade_from.resolve(strict=True) if args.upgrade_from else None,
-             client_access=args.client_access, routing_writer=args.routing_writer.resolve(strict=True) if args.routing_writer else None)
+             client_access=args.client_access, routing_writer=args.routing_writer.resolve(strict=True) if args.routing_writer else None,
+             reconnect_only=args.reconnect_only, writer_crash=args.writer_crash, commit_handoff=args.commit_handoff,
+             node_replacement=args.node_replacement, legacy_transition=args.legacy_transition, legacy_lifecycle=args.legacy_lifecycle,
+             reader_staged=args.reader_staged)

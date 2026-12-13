@@ -2314,6 +2314,73 @@ def read_installed_env(layout: Layout, name: str) -> dict:
     return env
 
 
+def instruction_set_rpc(origin, token, arguments):
+    code = 'return await mcp.call("hub","instruction_sets",' + json.dumps(arguments, ensure_ascii=True) + ');'
+    payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+               'params': {'name': 'exec', 'arguments': {'code': code}}}
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *unused):
+            return None
+    for attempt in range(2):
+        req = urllib.request.Request(origin + '/mcp', data=json.dumps(payload).encode(),
+            headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json',
+                     'Accept': 'application/json', 'MCP-Protocol-Version': '2026-07-28',
+                     'Mcp-Method': 'tools/call', 'Mcp-Name': 'exec'})
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=HTTP_CALL_TIMEOUT_SECS) as response:
+                raw = response.read(4 * 1024 * 1024 + 1)
+        except urllib.error.HTTPError as error:
+            raise PreflightError(f'Hub MCP rejected request (HTTP {error.code}); no fallback attempted') from None
+        if len(raw) > 4 * 1024 * 1024:
+            raise PreflightError('Hub MCP response too large')
+        try:
+            rpc = json.loads(raw)
+            result = rpc['result']['structuredContent']
+            if rpc.get('id') != 1 or rpc.get('error'):
+                raise ValueError()
+            if (attempt == 0 and result.get('executed') is False and
+                    isinstance(result.get('error'), dict) and result['error'].get('code') == 'instructions_required' and
+                    isinstance(result.get('instructions'), str) and result['instructions'].strip() and
+                    isinstance(result.get('context'), str) and result['context']):
+                payload['params']['arguments']['context'] = result['context']
+                continue
+            if result['status'] != 'completed' or not isinstance(result['result'], dict):
+                raise ValueError()
+            return result['result']
+        except (ValueError, KeyError, TypeError):
+            raise PreflightError('Hub MCP returned an invalid or unsuccessful response') from None
+    raise PreflightError('Hub MCP instruction context was rejected')
+
+
+def cmd_instruction_set(args, layout: Layout, runner: Runner) -> None:
+    require_root()
+    if not args.set_id or args.set_id == 'default' or any(c in args.set_id for c in '/\\%\x00\r\n'):
+        raise UsageError('an explicit named, non-default instruction set is required')
+    if args.action == 'append' and (not args.yes or not args.text or not args.text.strip()):
+        raise UsageError('append requires --yes and nonempty --text')
+    name = resolve_instance_name(args.name, layout)
+    env = read_installed_env(layout, name)
+    origin = origin_from_env(env)
+    if urllib.parse.urlsplit(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
+        raise PreflightError('local owner access requires a loopback Node listener')
+    token = read_admin_token(layout, name, env)
+    before = instruction_set_rpc(origin, token, {'action': 'get', 'id': args.set_id})
+    if before.get('id') != args.set_id or not isinstance(before.get('content'), str) or not isinstance(before.get('etag'), str) or not before['etag'] or before['etag'] == '*':
+        raise PreflightError('named instruction set identity or revision unavailable')
+    if args.action == 'show':
+        print(json.dumps(before, ensure_ascii=False)); return
+    text = args.text.strip()
+    content = before['content']
+    if text in content:
+        print(json.dumps({'unchanged': True, 'id': args.set_id}, ensure_ascii=False)); return
+    updated = content + ('\n\n' if content else '') + text
+    instruction_set_rpc(origin, token, {'action': 'update', 'id': args.set_id, 'etag': before['etag'], 'content': updated})
+    after = instruction_set_rpc(origin, token, {'action': 'get', 'id': args.set_id})
+    if after.get('id') != args.set_id or after.get('content') != updated:
+        raise RuntimeFailure('instruction readback differs; inspect before retrying')
+    print(json.dumps({'id': args.set_id, 'updated': True, 'etag': after.get('etag')}, ensure_ascii=False))
+
+
 def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
     """Use the installed owner credential and the Node's normal access API."""
     require_root()
@@ -4084,6 +4151,14 @@ def build_parser() -> argparse.ArgumentParser:
     access.add_argument('--operation', help='prior operation ID for undo')
     access.add_argument('--yes', action='store_true', help='confirm this single access change')
     access.set_defaults(func=cmd_client_access)
+
+    instructions = sub.add_parser('instruction-set', help='inspect or append to an existing named instruction set')
+    instructions.add_argument('action', choices=['show', 'append'])
+    instructions.add_argument('--name', required=True, help='local Node instance')
+    instructions.add_argument('--set-id', required=True, help='existing non-default instruction set')
+    instructions.add_argument('--text', help='text to append')
+    instructions.add_argument('--yes', action='store_true', help='confirm append')
+    instructions.set_defaults(func=cmd_instruction_set)
 
     ui_publish = sub.add_parser('ui-publish', help='publish the current package UI atomically; no Hub restart')
     ui_publish.add_argument('--name', default='primary', metavar='NAME')

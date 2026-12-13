@@ -9,12 +9,11 @@ import (
 	"time"
 )
 
-var errOAuthTreeDelegate = errors.New("choose an existing read-only profile of separate machines that this connection may apply, and the right to manage other connections")
+var errOAuthTreeDelegate = errors.New("choose an existing profile revision and the right to manage other connections")
 
 // oauthTreeDelegation is pure: the management right of the tree with the
-// profile the owner named, pinned to the revision the owner saw. Only an
-// existing read-only profile of pinned machines can be delegated; it is
-// checked again when the connection uses it.
+// profile the owner named, pinned to the revision the owner saw and checked
+// again when the connection uses it.
 func oauthTreeDelegation(profiles map[string]AccessProfile, picked string) *oauthDelegation {
 	grant := &oauthDelegation{}
 	if picked == "" {
@@ -26,7 +25,7 @@ func oauthTreeDelegation(profiles map[string]AccessProfile, picked string) *oaut
 		id, version = picked[:separator], picked[separator+1:]
 	}
 	current, found := profiles[id]
-	if !found || strconv.FormatInt(current.Version, 10) != version || !oauthDelegableProfile(current) {
+	if !found || strconv.FormatInt(current.Version, 10) != version || !oauthOwnerDelegableProfile(current) {
 		return nil
 	}
 	grant.ProfileID, grant.ProfileVersion = id, current.Version
@@ -81,9 +80,28 @@ func (s *Server) oauthTreeGrant(form url.Values, scope string) (*oauthOnboarding
 		return nil, err
 	}
 	grant := &oauthOnboardingGrant{Profile: profile}
+	if form.Has("rights_delegate_owner") {
+		if !spec.Manage || !scopeCanExec(scope) || len(form[oauthTreeDelegate]) != 1 || len(form["rights_delegate_owner"]) != 1 || form.Get("rights_delegate_owner") != "on" {
+			return nil, errOAuthTreeDelegate
+		}
+		if spec.DelegateProfile == oauthReconnectOwner {
+			grant.Delegate = &oauthDelegation{OwnerConsent: profile.ID}
+			return grant, nil
+		}
+	}
 	if spec.Manage {
 		if grant.Delegate = oauthTreeDelegation(profiles, spec.DelegateProfile); grant.Delegate == nil {
 			return nil, errOAuthTreeDelegate
+		}
+		p := profiles[grant.Delegate.ProfileID]
+		if p.AccessMode == accessModeFull && !scopeCanExec(scope) {
+			return nil, errOAuthTreeDelegate
+		}
+		if form.Has("rights_delegate_owner") {
+			if !oauthUnrestrictedOwnerProfile(p) {
+				return nil, errOAuthTreeDelegate
+			}
+			grant.Delegate.OwnerConsent = profile.ID
 		}
 	} else if spec.DelegateProfile != "" {
 		return nil, errOAuthTreeDelegate

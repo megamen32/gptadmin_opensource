@@ -3,6 +3,7 @@ package hub
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -74,7 +75,7 @@ func TestOAuthConsentSummaryDistinguishesDelegation(t *testing.T) {
 		t.Fatal("view/revoke-only delegation must not imply issuing")
 	}
 	client.Delegate = &oauthDelegation{ProfileID: "reader", ProfileVersion: 1}
-	if got := oauthCurrentRights(client, profiles, nil); !strings.Contains(got, "выдача только на чтение") || !strings.Contains(got, "Reader") {
+	if got := oauthCurrentRights(client, profiles, nil); !strings.Contains(got, "выдача в рамках профиля") || !strings.Contains(got, "Reader") {
 		t.Fatal("delegation ceiling is missing from summary")
 	}
 }
@@ -381,7 +382,7 @@ func TestOAuthRightsTreeDelegateProfile(t *testing.T) {
 	}
 	// The screen offers exactly the profiles that can be delegated.
 	choices := oauthTreeDelegateChoices(map[string]AccessProfile{"reader": reader, "wide": wide})
-	if !strings.Contains(choices, `value="reader:1"`) || !strings.Contains(choices, "Только чтение (версия 1)") || strings.Contains(choices, `value="wide:`) {
+	if !strings.Contains(choices, `value="reader:1"`) || !strings.Contains(choices, "Только чтение (версия 1)") || !strings.Contains(choices, `value="wide:2"`) {
 		t.Fatalf("delegable profiles on the screen: %s", choices)
 	}
 	tree := url.Values{oauthTreeManage: {"on"}, "rights_commands": {"on"}, "rights_files": {oauthFilesEdit}, "rights_where": {"all"},
@@ -395,7 +396,7 @@ func TestOAuthRightsTreeDelegateProfile(t *testing.T) {
 		{"the named profile", "", false, "reader", 1},
 		{"nothing named: see and revoke only", "clear", false, "", 0},
 		{"a stale revision", "reader:2", true, "", 0},
-		{"a profile that is not pinned to separate machines", "wide:2", true, "", 0},
+		{"fleet profile after explicit owner consent", "wide:2", false, "wide", 2},
 		{"an unknown profile", "ghost:1", true, "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -427,6 +428,33 @@ func TestOAuthRightsTreeDelegateProfile(t *testing.T) {
 	form.Del(oauthTreeManage)
 	if _, err := s.oauthTreeGrant(form, "gptadmin.read gptadmin.exec"); !errors.Is(err, errOAuthTreeDelegate) {
 		t.Fatalf("a delegated profile without management: %v", err)
+	}
+}
+
+func TestOAuthConsentExplainsMissingDelegationAndHasBottomSummary(t *testing.T) {
+	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "pw", OAuthClientSecret: "secret"})
+	defer s.Close()
+	page := s.renderOAuthRightsTree(httptest.NewRequest(http.MethodGet, "/", nil), url.Values{}, "gptadmin.read", nil, nil)
+	if !strings.Contains(page, "Нет подходящих профилей") {
+		t.Fatal("missing explanation for empty delegation options")
+	}
+	if strings.Contains(page, `id="rights-effect"`) {
+		t.Fatal("summary remains inside the hidden manual section")
+	}
+}
+
+func TestOAuthOwnerCanExplicitlyDelegateFullProfile(t *testing.T) {
+	profiles := map[string]AccessProfile{"owner-superuser": {ID: "owner-superuser", Name: "Полный доступ владельца", Version: 1, AccessMode: accessModeFull, ApprovedFleet: true}}
+	choices := oauthTreeDelegateChoices(profiles)
+	if !strings.Contains(choices, `value="owner-superuser:1"`) {
+		t.Fatal("owner profile absent from delegation choices")
+	}
+	grant := oauthTreeDelegation(profiles, "owner-superuser:1")
+	if grant == nil || grant.ProfileID != "owner-superuser" || grant.ProfileVersion != 1 {
+		t.Fatal("explicit owner delegation refused")
+	}
+	if oauthTreeDelegation(profiles, "owner-superuser:2") != nil {
+		t.Fatal("stale delegation accepted")
 	}
 }
 

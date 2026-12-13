@@ -607,6 +607,8 @@ type oauthCode struct {
 // managedMCPToken is safe to marshal as inventory. TokenValue is serialized
 // only by the private on-disk state envelope and the explicit owner read API.
 type managedMCPToken struct {
+	OwnerDelegate       string   `json:"owner_delegate,omitempty"`
+	OwnerConsent        string   `json:"owner_consent,omitempty"`
 	SecretSet           string   `json:"secret_set,omitempty"`
 	InstructionOverride string   `json:"instruction_override,omitempty"`
 	OAuthBindingID      string   `json:"oauth_binding_id,omitempty"`
@@ -8098,6 +8100,7 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		replacement.ExpiresAt = record.ExpiresAt
 		replacement.ProfileVersion = record.ProfileVersion
+		replacement.OwnerDelegate, replacement.OwnerConsent = record.OwnerDelegate, record.OwnerConsent
 		replacement.SecretSet, replacement.InstructionOverride = record.SecretSet, record.InstructionOverride
 		record.RevokedAt = s.now().Unix()
 		s.managedMCP[id] = record
@@ -9484,7 +9487,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	}
 	summary, controls := s.oauthConsentAccess(r, consentForm, scope, snapshot)
 	heading, button := "Права нового подключения", "Подтвердить и подключить"
-	if selectedConnection != "" && snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
+	if signedIn && selectedConnection != "" && snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
 		controls, heading = s.oauthReconnectControls(r, consentForm, scope, snapshot), ""
 	} else if selectedConnection == "" {
 		controls = `<label>Название подключения <input type="text" name="connection_alias" maxlength="80" placeholder="Например, рабочий чат"></label>` + controls + s.oauthConnectionOptions(q.Get("client_id"), consentForm)
@@ -9495,6 +9498,10 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	}
 	page := `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Подключение к BezHands</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}.hint{margin:16px 0;padding:12px 14px;border-radius:16px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.18);color:#cbd5e1;line-height:1.45}input[type=password],button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input[type=password],select,textarea{background:#111827;color:#fff;border:1px solid #334155}a{color:#7dd3fc}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}fieldset{margin:12px 0}fieldset label{display:block;margin:6px 0}textarea{width:100%;box-sizing:border-box}.rights{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.rights td{padding:6px 0;border-bottom:1px solid #1e293b;vertical-align:top}.rights td:first-child{color:#94a3b8;width:180px}.rights tr:last-child td{border-bottom:0}.level{font-size:12px;color:#7dd3fc;text-transform:uppercase;letter-spacing:.06em;margin:16px 0 6px}.box.common{border:1px solid #7c3aed;border-radius:14px;margin:8px 0;padding:10px 14px}.rule .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:8px 0;font-size:14px}.seg{display:inline-flex;border:1px solid #334155;border-radius:999px;overflow:hidden;margin-left:8px}.seg label{display:inline-block!important;padding:5px 12px;margin:0!important;font-size:13px;font-weight:400;cursor:pointer}.seg label:has(input:checked){background:#7c3aed;color:#fff}.seg input{position:absolute;opacity:0;width:0;height:0;margin:0}.seg input:disabled+*{opacity:.4}.seg label:has(input:disabled){opacity:.4;cursor:not-allowed}.folders{width:100%;box-sizing:border-box;margin-top:6px;padding:8px 10px;border-radius:10px;background:#0b111e;color:#fff;border:1px solid #334155;font:13px/1.4 ui-monospace,monospace;resize:vertical}.fold{border:1px solid #334155;border-radius:14px;margin:10px 0;padding:8px 12px}.fold>summary{cursor:pointer;font-weight:700}.fold .fold{margin:6px 0}.fold .muted{font-weight:400;font-size:13px}.os{font-weight:400;color:#94a3b8;font-size:13px}.inherited{padding:8px 0 4px 20px;color:#cbd5e1;font-size:14px;line-height:1.6}.fine{margin:8px 0!important}.own{padding:0 0 4px 20px}.save{display:block;margin:8px 0}.save input[type=text]{margin-left:8px;padding:6px 10px;border-radius:10px;background:#111827;color:#fff;border:1px solid #334155}.machine.excluded{opacity:.45}#rights-effect ul{margin:4px 0;padding-left:20px;line-height:1.55}#rights-effect li ul{list-style:none;padding-left:14px;color:#94a3b8}#rights-effect b{color:#fff}</style></head><body><main class="card"><h1>Подключение к BezHands</h1><p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p><p class="muted">Подключение: ` + html.EscapeString(q.Get("client_id")) + `</p><p class="muted">Возврат: ` + html.EscapeString(redirectURI) + `</p><p class="muted">Ресурс: ` + html.EscapeString(resource) + `</p>` + errorNote + `<form method="POST" action="/oauth/authorize">` + hidden + credentialField + controls + map[bool]string{true: `<h2>` + heading + `</h2><div class="hint" id="access-effect" aria-live="polite">` + summary + `</div>`}[heading != ""] + `<button type="submit">` + button + `</button></form></main></body></html>`
 	page = strings.Replace(page, `</style>`, `body{place-items:start center;padding:24px 12px}.card{max-width:720px;width:100%;box-sizing:border-box}h1{font-size:22px;margin:0 0 6px}h2{font-size:17px;margin:22px 0 8px}fieldset{padding:12px 14px;border:1px solid #334155;border-radius:14px}label.choice{padding:10px 12px;border-radius:12px;border:1px solid #1e293b;cursor:pointer}label.choice:has(input:checked){border-color:#7c3aed;background:rgba(124,58,237,.12)}input[type=radio],input[type=checkbox]{accent-color:#7c3aed;width:17px;height:17px;vertical-align:-3px;margin-right:6px}.sub{margin:8px 0 4px 26px;padding:10px 12px;border-left:2px solid #7c3aed}select{max-width:100%;padding:10px;border-radius:12px}[hidden]{display:none!important}</style>`, 1)
+	if strings.Contains(controls, `id="rights-tree"`) {
+		page = strings.Replace(page, `<button type="submit">`, `<div class="hint" id="rights-effect" aria-live="polite"></div><button type="submit">`, 1)
+	}
+	page = strings.Replace(page, `</style>`, `.card{min-width:0;overflow-wrap:anywhere}fieldset{min-width:0}</style>`, 1)
 	page = strings.Replace(page, `<p class="muted">Подключение: `+html.EscapeString(q.Get("client_id"))+`</p>`, `<p class="muted">Приложение: <b>`+html.EscapeString(application)+`</b></p>`, 1)
 	page = strings.Replace(page, `<p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
 	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
@@ -13017,6 +13024,15 @@ func (s *Server) verifyManagedMCPTokenForBrowserChecked(token, browserTokenID st
 	if record.RevokedAt != 0 || (record.TokenKind != "durable" &&
 		(record.TokenKind != browserGrepMeshTokenKind || record.ID != browserTokenID || record.ProfileVersion <= 0)) {
 		return nil, false, nil
+	}
+	if record.OwnerDelegate != "" {
+		s.mu.Lock()
+		err := s.refreshAccessStateLocked()
+		valid := record.currentOwnerConsent(s.oauthClients[record.OwnerDelegate], s.accessProfiles, s.now().Unix())
+		s.mu.Unlock()
+		if err != nil || !valid {
+			return nil, false, err
+		}
 	}
 	// Bootstrap grants always expire and remain profile-bound, including when
 	// ordinary bearer lifecycle checks are relaxed for compatibility.

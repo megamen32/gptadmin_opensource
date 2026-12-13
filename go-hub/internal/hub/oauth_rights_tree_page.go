@@ -105,19 +105,29 @@ func oauthTreeSaveChoices(profiles map[string]AccessProfile) string {
 	return `<input type="hidden" name="` + oauthTreeSave + `" value="` + oauthTreeSaveNew + `">`
 }
 
+const oauthOwnerDelegationSummary = "Может выдавать новым подключениям роль владельца: управление профилями, ролями и привилегированными подключениями, доступ ко всему флоту."
+
 // oauthTreeDelegateChoices is pure: the profiles a connection that manages
-// other connections may be given as its ceiling. Only a read-only profile of
-// pinned machines can be delegated, pinned to the revision the owner sees.
+// other connections may be given as its ceiling, pinned to the revision the owner sees.
 func oauthTreeDelegateChoices(profiles map[string]AccessProfile) string {
 	var out strings.Builder
 	out.WriteString(`<option value="">Нет — только просмотр и отзыв</option>`)
 	for _, id := range sortedOAuthKeys(profiles) {
 		profile := profiles[id]
-		if oauthDelegableProfile(profile) {
-			fmt.Fprintf(&out, `<option value="%s:%d">%s (версия %d)</option>`, html.EscapeString(id), profile.Version, html.EscapeString(profile.Name), profile.Version)
+		if oauthOwnerDelegableProfile(profile) {
+			fmt.Fprintf(&out, `<option value="%s:%d" data-mode="%s" data-owner="%t">%s (версия %d)</option>`, html.EscapeString(id), profile.Version, html.EscapeString(profile.AccessMode), oauthUnrestrictedOwnerProfile(profile), html.EscapeString(profile.Name), profile.Version)
 		}
 	}
 	return out.String()
+}
+
+func oauthTreeDelegateEmpty(profiles map[string]AccessProfile) bool {
+	for _, profile := range profiles {
+		if oauthOwnerDelegableProfile(profile) {
+			return false
+		}
+	}
+	return true
 }
 
 // renderOAuthRightsTree is the rights tree with its behaviour.
@@ -144,17 +154,24 @@ func (s *Server) renderOAuthRightsTree(r *http.Request, form url.Values, scope s
 	if oauthTreeMachines(agents) == nil {
 		none = `<p class="muted">Подтверждённых машин нет.</p>`
 	}
+	empty, ownerOption := "", ""
+	if writable {
+		ownerOption = `<option value="owner-full" data-owner="true">Полный доступ владельца</option>`
+	}
+	if oauthTreeDelegateEmpty(profiles) {
+		empty = `<span class="muted">Нет подходящих профилей для обычных подключений.</span>`
+	}
 	return reconnectHidden("onboarding_token", s.oauthOnboardingToken(r, form)) + `<div id="rights-tree">
 <div class="level">1 · Другие подключения</div>
-	<label class="fine"><input type="checkbox" name="` + oauthTreeManage + `"> Видеть и отзывать другие подключения; выдача прав — только в рамках выбранного профиля</label>
+	<label class="fine"><input type="checkbox" name="` + oauthTreeManage + `"> Видеть и отзывать обычные подключения; отдельно выбрать права для выдачи</label>
 <label class="fine delegate" id="rights-delegate" hidden>Профиль, который это подключение может применять или выдавать <select name="` + oauthTreeDelegate + `" id="rights_delegate" disabled>` +
-		oauthTreeDelegateChoices(profiles) + `</select></label>
+		oauthTreeDelegateChoices(profiles) + ownerOption + `</select>` + empty + `</label>
+<label class="fine" hidden><input type="checkbox" id="rights_delegate_owner" name="rights_delegate_owner" disabled> Подтверждаю передачу роли владельца. ` + oauthOwnerDelegationSummary + `</label>
 <div class="level">2 · Права</div>
 <div class="box common">` + oauthTreeRuleHTML(oauthTreePrefix, writable, top) + `<p class="muted">Команды видят все файлы машины — папки их не ограничивают. Для просмотра файлов без команд выберите «Папки» и укажите пути. Без явных путей просмотр ограничен папками, разрешёнными на машине.</p>
 <label class="fine"><input type="checkbox" name="` + oauthTreeNew + `"> Применять и к новым машинам флота — доступ появится сразу после их одобрения</label><label class="fine" id="future-confirm" hidden><input type="checkbox" name="future_machines_ack" disabled> Подтверждаю доступ к будущим одобренным машинам</label></div>
 <details class="fold" id="rights-machines"><summary>Машины — <span id="rights-machine-count"></span> <span class="muted">по умолчанию действуют права сверху</span></summary>` + none + machines.String() + `</details>
 ` + oauthTreeSaveChoices(profiles) + `
-<div class="hint" id="rights-effect"></div>
 <p class="error" id="rights-error" role="alert" hidden></p>
 </div>
 <script>
@@ -194,6 +211,11 @@ document.addEventListener('DOMContentLoaded', () => {
   if (!future) confirm.querySelector('input').checked = false;
   const delegate = root.querySelector('#rights_delegate');
   delegate.disabled = !manage;
+  const owner = root.querySelector('#rights_delegate_owner');
+  owner.disabled = !writable || !!root.closest('[hidden]') || !manage || delegate.selectedOptions[0]?.dataset.owner !== 'true';
+  owner.parentElement.hidden = owner.disabled;
+  owner.required = !owner.disabled && delegate.value === 'owner-full';
+  if (owner.disabled) owner.checked = false;
   root.querySelector('#rights-delegate').hidden = !manage;
   const included = [], own = [];
   for (const machine of root.querySelectorAll('.machine')) {
@@ -217,17 +239,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const list = items => '<ul>' + items.map(i => '<li>' + escape(i) + '</li>').join('') + '</ul>';
   let tree = '';
   if (included.length) tree += '<li><b>Все машины</b> (' + included.length + '): ' + escape(ruleText(top)) + list(included) + '</li>';
-  else if (!own.length) tree += '<li><b>Все машины</b>: ' + escape(ruleText(top)) + '</li>';
+  else if (!own.length) tree += '<li><b>Машины</b>: нет выбранных машин</li>';
   for (const machine of root.querySelectorAll('.machine')) {
    if (machine.querySelector('input[name^="machine_"]').checked && machine.querySelector('input[name^="own_"]').checked) tree += '<li><b>' + escape(machine.dataset.name) + '</b> — отдельно' + list([ruleText(machine.querySelector('.rule'))]) + '</li>';
   }
   if (root.querySelector('input[name="` + oauthTreeNew + `"]').checked) tree += '<li><b>Новые машины флота</b>' + list([ruleText(top)]) + '</li>';
-  const ceiling = manage && delegate.value ? ', новые подключения — не шире профиля «' + delegate.selectedOptions[0].textContent + '»' : '';
-  tree += '<li><b>Другие подключения</b>' + list([manage ? 'просмотр и отзыв' + (ceiling ? '; выдача только на чтение' + ceiling : '; выдача прав недоступна') : 'не управляет']) + '</li>';
-  root.querySelector('#rights-effect').innerHTML = 'Итог<ul>' + tree + '</ul>';
+  const ceiling = manage && delegate.value && !owner.required ? ', новые подключения — не шире профиля «' + delegate.selectedOptions[0].textContent + '»' : '';
+  const issuance = owner.checked ? '; ` + oauthOwnerDelegationSummary + `' : ceiling ? (delegate.selectedOptions[0].dataset.mode === 'readonly' ? '; выдача только на чтение' : '; выдача в рамках выбранного профиля') + ceiling : '; выдача прав недоступна';
+  tree += '<li><b>Другие подключения</b>' + list([manage ? 'просмотр и отзыв' + issuance : 'не управляет']) + '</li>';
+  const effect = document.getElementById('rights-effect');
+  if (effect && !root.closest('[hidden]')) effect.innerHTML = 'Итог<ul>' + tree + '</ul>';
  };
  root.addEventListener('change', event => {
   const input = event.target;
+  if (input.id === 'rights_delegate') root.querySelector('#rights_delegate_owner').checked = false;
   if (input.name && input.name.startsWith('own_')) {
    const rule = input.closest('.machine').querySelector('.rule');
    if (input.checked) for (const field of ['commands', 'files', 'where']) pick(seg(rule, field), value(seg(top, field)));
@@ -413,8 +438,10 @@ func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessPr
 	}
 	if client.Delegate != nil && oauthProfileAllows(profile, "hub", "access_clients") {
 		management := "просмотр и отзыв; выдача прав недоступна"
-		if p, ok := profiles[client.Delegate.ProfileID]; ok && p.Version == client.Delegate.ProfileVersion && oauthDelegableProfile(p) {
-			management = "просмотр и отзыв; выдача только на чтение в рамках профиля «" + p.Name + "»"
+		if client.Delegate.allowsOwner(profiles[client.Delegate.ProfileID]) {
+			management = "просмотр и отзыв; " + oauthOwnerDelegationSummary
+		} else if p, ok := profiles[client.Delegate.ProfileID]; ok && p.Version == client.Delegate.ProfileVersion && oauthOwnerDelegableProfile(p) {
+			management = "просмотр и отзыв; выдача в рамках профиля «" + p.Name + "»"
 		}
 		rows = strings.Replace(rows, row("Другие подключения", oauthProfileSummary(profile, agents).Manage), row("Другие подключения", management), 1)
 	}

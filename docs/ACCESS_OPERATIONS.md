@@ -1,5 +1,10 @@
 # AI-first access administration and operation history
 
+## OAuth first connection, reconnect and delegation
+The first OAuth connection on a fresh installation can be explicitly given full owner access after administrator-password verification; it must not depend on an existing MCP connection or stored owner profile. The resulting connection must be able to perform its authorized owner operations through MCP. Selection is never automatic.
+
+After node-side administrator authentication, the owner can explicitly select any existing profile, including full owner, independently for the application and for delegation. No selection is an automatic grant. Server-side authorization, restricted/non-admin boundaries and revocation remain mandatory, and the final preview must match effective permissions. An empty-list explanation is not a substitute for these choices.
+
 Run the complete isolated topology matrix with `python3 tests/e2e/node/topology_matrix.py .tmp/e2e-bin/gptadmin-node .tmp/e2e-bin/shellmcp-go`.
 It starts the peer, nested, central, and mixed real-process canaries on random loopback ports.
 The final line is one JSON object with `peer`, `nested`, `central`, and `mixed` results.
@@ -29,6 +34,16 @@ The `instruction_sets` tool supports list, get and update for the shared
 ETag; update requires that ETag and the full replacement content, reuses the
 quorum-backed admin handlers, and returns an operation receipt. Existing
 admin/owner authority and profile target/tool/action rules remain required.
+
+On a Node host, root can use the installed local owner credential with
+`sudo gptadmin node instruction-set show --name NODE --set-id SET` and
+`sudo gptadmin node instruction-set append --name NODE --set-id SET --text TEXT --yes`.
+Only existing named sets are accepted; the default is refused. First verify
+the owner's profile binding and every profile using that set: this command
+does not identify the owner or isolate a shared set. The Node must be the
+authorized writer; unavailable or denied requests are not rerouted. The
+append uses the current ETag and reads the result again; inspect before retrying
+after a failed or uncertain response.
 
 ```js
 const set = await mcp.call("hub", "instruction_sets", {action: "get", id: "default"});
@@ -257,17 +272,26 @@ S256 verifier. Re-consent retains the saved connection permissions.
   машины** requires **Все доступные файлы** and explicit acknowledgement that
   future approved machines enter scope without a new consent prompt.
   A request to a pending machine is refused before a job is queued.
-- **Manage other connections and their permissions** lists and revokes
-  other ordinary connections. The owner can also select an existing,
-  identity-pinned, read-only folder profile to apply to them, or to issue a
-  token for a new ordinary read-only connection. Issue requests must omit the
-  role and name an unused connection ID. The issued credential is pinned to
-  the exact approved revision; if the profile changes, the credential stops
-  authenticating. The delegate can see a newly issued token in the issuance
-  response but cannot retrieve saved credentials, edit profiles or roles,
-  manage the caller or privileged connections, or open other administration
-  endpoints. The legacy Administrator and Owner roles keep their existing,
-  identical management powers; scoped OAuth connections use their saved permissions.
+- **Другие подключения** lets the application list and revoke ordinary
+  connections. Select a saved profile to allow binding it or issuing a new
+  ordinary client within its exact revision. Omit `role` for that client.
+  A full execution profile alone confers no administrative role. The manager
+  cannot edit roles or profiles, retrieve stored credentials or change itself
+  or a privileged connection through ordinary delegated management.
+- To delegate owner authority on first consent or reconnect, sign in with the
+  administrator password, choose **Настроить вручную → Другие подключения**,
+  select **Полный доступ владельца**, check **Подтверждаю передачу роли
+  владельца**, review **Итог**, then confirm the connection. No saved profile
+  is needed. An unrestricted full wildcard profile also supports this separate
+  confirmation, pinned to its revision. This authorizes issuing an owner; it
+  does not automatically change any role. For `access_clients` action `issue`,
+  supply an unused `client_id`, `role: "owner"` and only for a saved profile
+  its exact `profile_id`. The new owner can manage profiles, roles, bindings
+  and privileged connections. The manager receives this credential in the
+  issuance response, so grant this capability only to a trusted application.
+  Revocation of the manager, replacement of its consent, expiry or a changed
+  pinned revision invalidates the delegated owner credential. Browser GrepMesh
+  retains its separate read-only folder and machine identity requirements.
 
 Isolated canary: run `tests/e2e/node/oauth_onboarding_run.py` against the
 candidate `gptadmin-node` and `shellmcp-go` binaries with Chromium Playwright.

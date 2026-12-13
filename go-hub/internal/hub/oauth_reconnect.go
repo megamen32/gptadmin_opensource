@@ -192,7 +192,7 @@ func (s *Server) oauthReconnectControls(r *http.Request, form url.Values, scope 
 	}
 	current := oauthCurrentRights(client, profiles, agents)
 	controls := reconnectHidden("reconnect_action", oauthReconnectChange) + reconnectHidden("reconnect_token", s.signOAuthReconnect(r, form, choice)) +
-		`<h2>Сейчас у этого подключения</h2>` + current + `<h2>Что сделать</h2>
+		`<h2>Сейчас у этого подключения</h2><div id="reconnect-current-summary">` + current + `</div><h2>Что сделать</h2>
 <fieldset>
 <label class="choice"><input type="radio" name="reconnect_choice" value="keep" checked> Оставить как есть</label>
 <label class="choice"><input type="radio" name="reconnect_choice" value="profile"> Взять готовый профиль ` + oauthProfileHint(scope) + `</label>
@@ -225,6 +225,11 @@ document.addEventListener('DOMContentLoaded', () => {
   ack.disabled = !wide; ack.required = !!wide;
   if (!wide) ack.checked = false;
   if (custom) custom.hidden = mode !== 'custom';
+  const bottom = document.getElementById('rights-effect');
+  if (!bottom) return;
+  if (mode === 'keep') bottom.textContent = 'Итог: ' + document.querySelector('#reconnect-current-summary').textContent.trim();
+  if (mode === 'profile') { const desc = document.querySelector('.profile-desc:not([hidden])'); bottom.textContent = 'Итог: ' + (desc ? desc.textContent.trim() : 'выберите профиль'); }
+  document.getElementById('rights-tree')?.dispatchEvent(new Event('input'));
  };
  document.querySelector('form').addEventListener('change', show);
  document.querySelector('form').addEventListener('submit', event => {
@@ -616,7 +621,7 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 	}
 	if grant.Delegate != nil && grant.Delegate.ProfileID != "" {
 		delegated := profiles[grant.Delegate.ProfileID]
-		if delegated.Version != grant.Delegate.ProfileVersion || !oauthDelegableProfile(delegated) {
+		if delegated.Version != grant.Delegate.ProfileVersion || !oauthOwnerDelegableProfile(delegated) {
 			return errOAuthReconnectChanged
 		}
 	}
