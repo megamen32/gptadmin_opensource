@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 )
 
-func fallback(string) {}
+func fallback(string, string) bool { return false }
 func autostart(_ string, exe string, on bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {

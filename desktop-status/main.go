@@ -40,6 +40,14 @@ func label(role string, running, reachable bool) string {
 }
 func visible(prior, action string) bool { return action == "show" || (action == "run" && prior == "1") }
 
+func refreshDue(elapsed, interval time.Duration, linux bool) bool {
+	return interval > 0 && (elapsed%interval == 0 || (linux && elapsed == time.Second))
+}
+
+func notifyChange(prior, current string, available bool) bool {
+	return available && prior != current
+}
+
 func (i installation) status() string {
 	running := i.Role == "node" || executorRunning()
 	if !running {

@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func fallback(string)                      {}
+func fallback(string, string) bool         { return false }
 func autostart(string, string, bool) error { return nil } // NSIS owns the Startup shortcut.
 func executorRunning() bool {
 	exe, err := os.Executable()

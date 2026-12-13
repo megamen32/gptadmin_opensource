@@ -24,10 +24,10 @@ func autostart(_ string, _ string, on bool) error {
 func display(status func() string, active func() bool, _ func() error) error {
 	defer termux("termux-notification-remove", notificationID)
 	previous := ""
-	for n := 0; active(); n++ {
-		if n%30 == 0 {
+	for elapsed := time.Duration(0); active(); elapsed += time.Second {
+		if refreshDue(elapsed, 30*time.Second, false) {
 			text := status()
-			if text != previous && active() {
+			if notifyChange(previous, text, active()) {
 				if err := termux("termux-notification", "--id", notificationID, "--title", "GPTAdmin", "--content", text, "--alert-once", "--priority", "low"); err != nil {
 					return err
 				}

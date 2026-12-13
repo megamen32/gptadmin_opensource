@@ -45,17 +45,20 @@ func display(status func() string, active func() bool, hide func() error) error 
 		go func() {
 			tick := time.NewTicker(time.Second)
 			defer tick.Stop()
-			for n := 0; active(); n++ {
-				if n%15 == 0 || (runtime.GOOS == "linux" && n == 1) {
+			var lastNotification string
+			for elapsed := time.Duration(0); active(); elapsed += time.Second {
+				if refreshDue(elapsed, 15*time.Second, runtime.GOOS == "linux") {
 					// Linux exports the item concurrently with onReady. Refresh after export.
-					if n == 1 {
+					if elapsed == time.Second {
 						systray.SetIcon(icon())
 					}
 					s := "GPTAdmin · " + status()
 					state.SetTitle(s)
 					systray.SetTooltip(s)
 					systray.SetTitle("GPTAdmin")
-					fallback(s)
+					if fallback(lastNotification, s) {
+						lastNotification = s
+					}
 				}
 				select {
 				case <-off.ClickedCh:

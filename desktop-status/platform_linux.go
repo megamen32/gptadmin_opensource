@@ -37,20 +37,14 @@ func autostart(_ string, exe string, on bool) error {
 	return os.WriteFile(file, []byte("[Desktop Entry]\nType=Application\nName=GPTAdmin Status\nExec=\""+quoted+"\" run\nTerminal=false\n"), 0600)
 }
 
-var previous string
-
-func fallback(s string) {
+func fallback(previous, s string) bool {
 	bus, err := dbus.SessionBus()
 	if err != nil {
-		return
+		return false
 	}
 	var watcher bool
-	if bus.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, "org.kde.StatusNotifierWatcher").Store(&watcher) != nil || watcher || previous == s {
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if exec.CommandContext(ctx, "notify-send", "--app-name=GPTAdmin", "GPTAdmin status", s).Run() == nil {
-		previous = s
-	}
+	err = bus.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, "org.kde.StatusNotifierWatcher").Store(&watcher)
+	return notifyChange(previous, s, err == nil && !watcher) && exec.CommandContext(ctx, "notify-send", "--app-name=GPTAdmin", "GPTAdmin status", s).Run() == nil
 }
