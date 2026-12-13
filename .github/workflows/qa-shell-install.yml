@@ -1,0 +1,27 @@
+name: QA executor install
+on:
+  push:
+    branches: ['qa/article-shellmcp-onboarding']
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install public executor in disposable runner
+        env:
+          GPTADMIN_INSTALL_MODE: user
+          GPTADMIN_INSTALL_ROLE: executor
+          GPTADMIN_SETUP_HUB_URL: https://fixture.invalid
+          GPTADMIN_SETUP_GREPMESH: '0'
+        run: |
+          start=$(date +%s)
+          bash deploy/install.sh </dev/null
+          test -x "$HOME/.local/share/gptadmin/bin/shellmcp"
+          echo "install_seconds=$(($(date +%s) - start))"

@@ -125,7 +125,7 @@ export GPTADMIN_HOME="$INSTALL_DIR"
 ACTION="${GPTADMIN_INSTALL_ACTION:-}"
 if [ -z "$ACTION" ] && [ "$EXISTING_INSTALL" = "1" ]; then
   ACTION="update"
-  if [ -r /dev/tty ]; then
+  if [ -r /dev/tty ] && [ -z "${GPTADMIN_INSTALL_SILENT:-}" ] && { [ "${GPTADMIN_INSTALL_ROLE:-}" != executor ] || [ -z "${GPTADMIN_SETUP_HUB_URL:-}" ]; }; then
     echo
     echo "Найдена существующая установка GPTAdmin: $ENV_FILE"
     echo "  1) Обновить существующую установку in-place (по умолчанию)"
@@ -145,7 +145,7 @@ fi
 if [ "$ACTION" = "update" ]; then
   "$CLI_PATH" update --$INSTALL_MODE --pkg-all "$PKG_ALL_URL" --pkg-hub "$PKG_HUB_URL" --pkg-shellmcp "$PKG_SHELLMCP_URL" || err "update failed"
 elif [ "$ACTION" = "setup" ]; then
-  if [ "${GPTADMIN_INSTALL_SILENT:-0}" = "1" ] || [ "${GPTADMIN_INSTALL_SILENT:-}" = "true" ]; then
+  if [ "${GPTADMIN_INSTALL_SILENT:-0}" = "1" ] || [ "${GPTADMIN_INSTALL_SILENT:-}" = "true" ] || { [ "${GPTADMIN_INSTALL_ROLE:-}" = executor ] && [ -n "${GPTADMIN_SETUP_HUB_URL:-}" ]; }; then
     _setup_tunnel="${GPTADMIN_SETUP_TUNNEL:-frp}"
     _setup_args=(setup --$INSTALL_MODE --silent --tunnel "$_setup_tunnel" --pkg-all "$PKG_ALL_URL" --pkg-hub "$PKG_HUB_URL" --pkg-shellmcp "$PKG_SHELLMCP_URL")
     if [ -n "${GPTADMIN_INSTALL_ROLE:-}" ]; then
