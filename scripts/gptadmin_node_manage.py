@@ -2314,6 +2314,87 @@ def read_installed_env(layout: Layout, name: str) -> dict:
     return env
 
 
+def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
+    """Use the installed owner credential and the Node's normal access API."""
+    require_root()
+    name = resolve_instance_name(args.name, layout)
+    env = read_installed_env(layout, name)
+    origin = origin_from_env(env)
+    if urllib.parse.urlsplit(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
+        raise PreflightError('local owner access requires a loopback Node listener')
+    ident = args.connection
+    if not ident or ident in ('.', '..') or len(ident.encode()) > 256 or any(c in ident for c in '/\\%\x00\r\n'):
+        raise UsageError('invalid connection identifier')
+    token = read_admin_token(layout, name, env)
+    path = '/admin/api/client-access/' + urllib.parse.quote(ident, safe='')
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *unused):
+            return None
+
+    def request(method, body=None, query=''):
+        headers = {'Accept': 'application/json', 'Authorization': 'Bearer ' + token}
+        data = json.dumps(body).encode() if body is not None else None
+        if data is not None:
+            headers['Content-Type'] = 'application/json'
+        req = urllib.request.Request(origin + path + query, data=data, headers=headers, method=method)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        try:
+            with opener.open(req, timeout=HTTP_CALL_TIMEOUT_SECS) as response:
+                status, raw = response.status, response.read(4 * 1024 * 1024 + 1)
+        except urllib.error.HTTPError as error:
+            status, raw = error.code, error.read(4 * 1024 * 1024 + 1)
+            error.close()
+        try:
+            result = json.loads(raw) if len(raw) <= 4 * 1024 * 1024 else None
+        except (ValueError, UnicodeDecodeError):
+            result = None
+        if status != 200 or not isinstance(result, dict) or result.get('ok') is not True:
+            code = result.get('error', '') if isinstance(result, dict) else ''
+            raise PreflightError(f'Node access API rejected request (HTTP {status}, {code}); no fallback attempted')
+        return result
+
+    if args.action == 'show' and args.request_key:
+        receipt = request('GET', query='?' + urllib.parse.urlencode({'request_key': args.request_key}))
+        if receipt.get('client_id') != ident or receipt.get('request_key') != args.request_key:
+            raise PreflightError('receipt does not match the requested connection and key')
+        print(json.dumps(receipt, ensure_ascii=False, sort_keys=True)); return
+    before = request('GET')
+    access, capabilities = before.get('access'), before.get('capabilities')
+    if not isinstance(access, dict) or access.get('client_id') != ident or not isinstance(capabilities, dict):
+        raise PreflightError('Node returned an invalid connection identity')
+    if args.action == 'show':
+        print(json.dumps(before, ensure_ascii=False, sort_keys=True)); return
+    if not args.yes or not args.request_key:
+        raise UsageError('changes require --yes and a unique --request-key')
+    if args.action == 'assign' and (not args.profile or not args.level):
+        raise UsageError('assign requires --profile and --level')
+    if args.action == 'undo' and not args.operation:
+        raise UsageError('undo requires --operation')
+    revision = access.get('binding_revision')
+    if type(revision) is not int or revision < 0 or capabilities.get('atomic_access') is not True:
+        raise PreflightError('authoritative access revision is unavailable')
+    body = {'binding_revision': revision, 'request_key': args.request_key, 'confirm': True}
+    if args.action == 'assign':
+        profiles = capabilities.get('available_profiles', [])
+        if not isinstance(profiles, list) or not isinstance(capabilities.get('allowed_levels'), list):
+            raise PreflightError('Node returned invalid access capabilities')
+        matches = [p for p in profiles if isinstance(p, dict) and p.get('id') == args.profile]
+        if args.level not in capabilities.get('allowed_levels', []) or len(matches) != 1 or type(matches[0].get('version')) is not int:
+            raise PreflightError('requested profile or level is unavailable; owner reconnect may be required')
+        body.update(level=args.level, profile_id=args.profile, profile_version=matches[0]['version'])
+    else:
+        body['undo_of'] = args.operation
+    result = request('PUT', body)
+    if (result.get('outcome') != 'applied' or result.get('client_id') != ident or
+            result.get('request_key') != args.request_key or not result.get('operation_id')):
+        raise RuntimeFailure('access result was not verified; inspect the request key before retrying')
+    after = request('GET')
+    if after.get('access') != result.get('current_access'):
+        raise RuntimeFailure('access readback differs; inspect the operation before retrying')
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+
+
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
@@ -3992,6 +4073,17 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser('status', help='report versions, service, health and membership as JSON')
     status.add_argument('--name', default=None, metavar='NAME')
     status.set_defaults(func=cmd_status)
+
+    access = sub.add_parser('client-access', help='owner-only connection access and conditional undo')
+    access.add_argument('action', choices=['show', 'assign', 'undo'])
+    access.add_argument('--name', required=True, help='local Node instance')
+    access.add_argument('--connection', required=True, help='exact connection identifier, not display name')
+    access.add_argument('--profile', help='existing access profile ID')
+    access.add_argument('--level', choices=['owner', 'worker', 'readonly', 'custom'])
+    access.add_argument('--request-key', help='unique stable operation key, retained for recovery')
+    access.add_argument('--operation', help='prior operation ID for undo')
+    access.add_argument('--yes', action='store_true', help='confirm this single access change')
+    access.set_defaults(func=cmd_client_access)
 
     ui_publish = sub.add_parser('ui-publish', help='publish the current package UI atomically; no Hub restart')
     ui_publish.add_argument('--name', default='primary', metavar='NAME')

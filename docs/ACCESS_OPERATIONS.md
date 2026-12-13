@@ -148,6 +148,25 @@ a real unified Node and a separate ShellMCP.
 
 ## Durable access operations
 
+For a local system Node, the owner can inspect or change one exact connection
+through the authenticated application API (the Node forwards ordered writes to
+the elected writer). Run on the Node host with sudo, not over SSH:
+
+```sh
+sudo gptadmin node client-access show --name NODE --connection CONNECTION_ID
+sudo gptadmin node client-access assign --name NODE --connection CONNECTION_ID --level owner --profile owner-superuser --request-key UNIQUE_KEY --yes
+sudo gptadmin node client-access undo --name NODE --connection CONNECTION_ID --operation OPERATION_ID --request-key OTHER_UNIQUE_KEY --yes
+```
+
+Identify the connection from nonsecret audit metadata, not its display name.
+Inspect the returned previous access and operation ID before any rollback. If a
+response is lost, recover the original receipt with `show --request-key
+UNIQUE_KEY` for the same connection before taking another action. This command
+does not create credentials or change profiles; current profile and binding
+versions fence the transaction. It fails on HTTP authorization errors and does
+not bypass an owner-confirmed reconnect requirement. A successful readback does
+not replace checking effective permissions with the existing client credential.
+
 `GET /admin/api/operations` and the `operations` tool list access changes newest
 first, with pagination. The "Операции доступа" screen uses that same API.
 Operation records are appended to the existing `audit.jsonl`; this is not a
