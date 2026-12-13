@@ -1398,7 +1398,7 @@ if IS_MACOS:
     def svc_frpc_name():  return SVC_FRPC_LABEL
     def svc_cloudflared_name(): return SVC_CLOUDFLARED_LABEL
 
-    def timer_enable(timer_unit: str):
+    def timer_enable(timer_unit: str, *, run_now: bool = True):
         env = env_read()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         BIN_DIR.mkdir(parents=True, exist_ok=True)
@@ -1414,7 +1414,11 @@ if IS_MACOS:
         UNIT_PATH_AUTO_UPDATE.write_text(
             _plist_oneshot(SVC_AUTO_UPDATE_LABEL, wrapper, LOG_DIR / 'auto-update.log',
                            interval=auto_update_interval_seconds(env)))
-        svc_enable_start(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
+        # A concurrent updater can restart ShellMCP after it leases its first job.
+        if run_now:
+            svc_enable_start(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
+        else:
+            svc_enable(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)
 
     def timer_disable(timer_unit: str):
         # Rewrite the plist WITHOUT StartInterval so launchd stops scheduling
@@ -4711,7 +4715,7 @@ def autoupdate_unit_pairs():
     return [(SYSTEMD_AUTO_UPDATE, UNIT_PATH_AUTO_UPDATE), (SYSTEMD_AUTO_UPDATE_TIMER, UNIT_PATH_AUTO_UPDATE_TIMER)]
 
 
-def svc_autoupdate_enable_start(env: dict):
+def svc_autoupdate_enable_start(env: dict, *, run_now: bool = False):
     # Always write the service unit (needed for manual update button).
     write_autoupdate_unit(env)
 
@@ -4721,7 +4725,7 @@ def svc_autoupdate_enable_start(env: dict):
 
     svc_daemon_reload()
     if IS_MACOS:
-        timer_enable(SVC_AUTO_UPDATE_LABEL)
+        timer_enable(SVC_AUTO_UPDATE_LABEL, run_now=run_now)
     else:
         timer_enable(SYSTEMD_AUTO_UPDATE_TIMER)
 
@@ -4755,7 +4759,7 @@ def cmd_autoupdate(args):
         env['GPTADMIN_AUTO_UPDATE'] = 'true'
         env.setdefault('GPTADMIN_AUTO_UPDATE_INTERVAL_SEC', '21600')
         env_set_many(env)
-        svc_autoupdate_enable_start(env)
+        svc_autoupdate_enable_start(env, run_now=True)
         print('GPTAdmin auto-update enabled.')
         return
     if action == 'disable':
@@ -5428,7 +5432,7 @@ def cmd_enable(_):
     env = env_read()
     env.setdefault('GPTADMIN_AUTO_UPDATE', 'true')
     env_set_many(env)
-    svc_autoupdate_enable_start(env)
+    svc_autoupdate_enable_start(env, run_now=True)
 
 def cmd_disable(_):
     need_root()

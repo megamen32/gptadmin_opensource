@@ -116,7 +116,8 @@ def main():
             print(f'first_command_seconds={time.monotonic() - started:.2f}')
             return
         env = os.environ.copy()
-        env.update(GPTADMIN_INSTALL_MODE='user', GPTADMIN_INSTALL_ROLE='executor',
+        env.update(CLI_URL=(repo / 'cli.py').as_uri(), GPTADMIN_INSTALL_SILENT='1',
+                   GPTADMIN_INSTALL_MODE='user', GPTADMIN_INSTALL_ROLE='executor',
                    GPTADMIN_SETUP_HUB_URL=f'https://localhost:{proxy.server_address[1]}',
                    GPTADMIN_SETUP_GREPMESH='0', SSL_CERT_FILE=str(ca_bundle), NO_PROXY='localhost,127.0.0.1')
         if sys.platform == 'darwin':
@@ -161,6 +162,10 @@ def main():
             result = hub.api('/mcp-relay/job/' + job)
         assert marker in json.dumps(result.get('response', result))
         assert (Path.home() / marker).read_text() == marker
+        if sys.platform == 'darwin':
+            update_log = Path.home() / 'Library/Logs/gptadmin/auto-update.log'
+            assert not update_log.exists() or not update_log.stat().st_size
+            print('no auto-update during setup; received first result and checked marker file')
         print(f'first_command_seconds={time.monotonic() - started:.2f}', flush=True)
 
 
