@@ -108,11 +108,8 @@ func testClusterMode(t *testing.T, promote bool) ([]*Node, []testVoter) {
 	if promote {
 		leader := waitForLeader(t, nodes)
 		for _, voter := range voters {
-			if voter.id == leader.Status().NodeID {
-				continue
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := leader.PromoteVoter(ctx, voter.id)
+			err := promoteFixtureVoter(ctx, nodes, leader, voter.id)
 			cancel()
 			if err != nil {
 				t.Fatalf("promote %s: %v", voter.id, err)
@@ -121,6 +118,26 @@ func testClusterMode(t *testing.T, promote bool) ([]*Node, []testVoter) {
 		waitForVoterCount(t, nodes, 3)
 	}
 	return nodes, voters
+}
+
+func promoteFixtureVoter(ctx context.Context, nodes []*Node, leader *Node, id string) error {
+	for {
+		err := leader.PromoteVoter(ctx, id)
+		if !errors.Is(err, ErrNotLeader) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		for _, node := range nodes {
+			if node != nil && node.Status().Leader {
+				leader = node
+				break
+			}
+		}
+	}
 }
 
 func testCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
@@ -329,6 +346,43 @@ func TestQuorumApplyRecordRetryIsIdempotent(t *testing.T) {
 	cancel()
 	if err == nil {
 		t.Fatal("same revision with different content must be rejected")
+	}
+}
+
+func TestVoterPromotionAfterLeadershipChange(t *testing.T) {
+	nodes, voters := testClusterUnpromoted(t)
+	leader := waitForLeader(t, nodes)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := leader.PromoteVoter(ctx, voters[1].id); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.TransferLeadershipTo(voters[1].id); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.PromoteVoter(ctx, voters[2].id); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("old leader must reject promotion: %v", err)
+	}
+	if err := promoteFixtureVoter(ctx, nodes, leader, voters[2].id); err != nil {
+		t.Fatal(err)
+	}
+	waitForVoterCount(t, nodes, 3)
+	for _, node := range nodes {
+		for _, voter := range voters {
+			if !node.IsVoter(voter.id) {
+				t.Fatalf("%s has not applied voter %s", node.Status().NodeID, voter.id)
+			}
+		}
+	}
+	current := waitForLeader(t, nodes)
+	record := Record{Revision: 1, Value: []byte(`{"status":"queued"}`)}
+	for i := 0; i < 2; i++ {
+		if err := current.ApplyRecord(ctx, "task", "promotion-retry", record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := current.ApplyRecord(ctx, "task", "promotion-retry", Record{Revision: 1, Value: []byte(`{"status":"different"}`)}); err == nil {
+		t.Fatal("conflicting retry accepted")
 	}
 }
 
