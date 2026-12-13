@@ -9,7 +9,8 @@ from pathlib import Path
 import json
 import http.client
 import urllib.error
-from io import BytesIO
+from io import BytesIO, StringIO
+from contextlib import redirect_stdout
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,6 +22,18 @@ import gptadmin_node_macos_manage as manager
 
 
 class MacNodeUpdaterTests(unittest.TestCase):
+    def test_bootstrap_race_never_boots_out_a_now_running_service(self):
+        with patch.object(manager.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='already loaded')) as run, \
+             patch.object(manager, 'loaded', return_value=True):
+            self.assertFalse(manager.bootstrap_if_unloaded(Path('/fixture/node.plist')))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][1], 'bootstrap')
+
+    def test_bootstrap_failure_when_still_unloaded_is_not_success(self):
+        with patch.object(manager.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='denied')), \
+             patch.object(manager, 'loaded', return_value=False):
+            with self.assertRaises(manager.NodeError):
+                manager.bootstrap_if_unloaded(Path('/fixture/node.plist'))
     def test_managed_install_enables_updates_when_no_preference_exists(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -402,7 +415,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
                  patch.object(manager, 'drain_begin') as begin, \
                  patch.object(manager, 'drain_wait_ready', side_effect=manager.NodeError('busy')), \
                  patch.object(manager, 'drain_cancel', return_value=True) as cancel, \
-                 patch.object(manager, 'load_service') as load:
+                 patch.object(manager, 'bootstrap_if_unloaded', return_value=True) as load:
                 with self.assertRaisesRegex(manager.NodeError, 'busy'):
                     manager.cmd_install(args)
             self.assertEqual(current.resolve(), previous)
@@ -424,6 +437,46 @@ class MacNodeUpdaterTests(unittest.TestCase):
             env = json.loads((root / 'node.env.json').read_text())
             self.assertTrue(env['CTL_TOKEN'])
             self.assertEqual(env['GPTADMIN_ROOT'], str(root))
+
+    def test_updater_restores_a_service_left_unloaded_by_a_failed_lifecycle_job(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            plist = root / 'node.plist'
+            plist.write_text('service plist')
+            with patch.object(manager, 'roots', return_value=(root, plist)), \
+                 patch.object(manager, 'loaded', return_value=False), \
+                 patch.object(manager, 'bootstrap_if_unloaded') as load:
+                self.assertTrue(updater.ensure_service())
+            load.assert_called_once_with(plist)
+
+    def test_updater_leaves_a_loaded_service_untouched(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            plist = root / 'node.plist'
+            plist.write_text('service plist')
+            with patch.object(manager, 'roots', return_value=(root, plist)), \
+                 patch.object(manager, 'loaded', return_value=True), \
+                 patch.object(manager, 'load_service') as load:
+                self.assertFalse(updater.ensure_service())
+            load.assert_not_called()
+
+    def test_current_release_cycle_reports_a_restored_service(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            plist = root / 'node.plist'
+            plist.write_text('service plist')
+            (root / 'state.json').write_text(json.dumps({'build_version':1083,'git_commit':'a'*40}))
+            (root / 'autoupdate.json').write_text('{"enabled":true}')
+            report = StringIO()
+            with patch.object(updater, 'ROOT', root), \
+                 patch.object(updater, 'select_public_release',
+                              return_value=(1083, {'tag_name':'node-v1083-aaaaaaaaaaaa'}, 'aaaaaaaaaaaa', False)), \
+                 patch.object(manager, 'roots', return_value=(root, plist)), \
+                 patch.object(manager, 'loaded', return_value=False), \
+                 patch.object(manager, 'bootstrap_if_unloaded', return_value=True), \
+                 redirect_stdout(report):
+                updater.update()
+            self.assertTrue(json.loads(report.getvalue())['service_restored'])
 
     def test_only_exact_https_release_hosts_are_allowed(self):
         for url in (

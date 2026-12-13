@@ -138,10 +138,30 @@ def release_source(prefix):
         raise ValueError('public Node source does not match release tag')
     return first[1]
 
+def ensure_service():
+    """Restore the Node service when a lifecycle operation left it unloaded.
+
+    A failed install, drain or one-shot reload can boot the service out and
+    never bring it back; the public origin then answers 502 while the package
+    and the identity stay intact. The updater owns that service, so it puts it
+    back before it looks at releases.
+    """
+    from gptadmin_node_macos_manage import bootstrap_if_unloaded, loaded, roots
+    _, plist = roots()
+    if not plist.is_file():
+        return False
+    try:
+        if loaded(plist):
+            return False
+    except OSError:
+        return False
+    return bootstrap_if_unloaded(plist)
+
 def update():
     state = json.loads((ROOT / 'state.json').read_text())
     config = json.loads((ROOT / 'autoupdate.json').read_text())
     if config.get('enabled') is not True: raise ValueError('automatic updates are disabled')
+    restored = ensure_service()
     version, release, prefix, fallback = select_public_release()
     installed_version = int(state['build_version'])
     if version < installed_version: raise ValueError('public release is older than installed Node')
@@ -149,7 +169,8 @@ def update():
     if version == installed_version and not (isinstance(installed_commit, str) and installed_commit.startswith(prefix)):
         raise ValueError('same Node build version has a different source')
     if version == installed_version:
-        print(json.dumps({'updated':False,'reason':'already_current','build_version':version})); return
+        print(json.dumps({'updated':False,'reason':'already_current','build_version':version,
+                          'service_restored':restored})); return
     source = release_source(prefix) if fallback else ''
     identity_path = ROOT / 'config/node-identity.json'
     identity_before = hashlib.sha256(identity_path.read_bytes()).digest() if identity_path.is_file() else None

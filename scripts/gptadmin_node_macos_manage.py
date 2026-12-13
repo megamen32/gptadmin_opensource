@@ -267,6 +267,15 @@ def write_plist(root, plist):
     os.replace(temp, plist)
 
 
+def bootstrap_if_unloaded(plist):
+    result = subprocess.run(['/bin/launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True)
+    if result.returncode == 0:
+        return True
+    if loaded(plist):
+        return False
+    raise NodeError('launchd bootstrap failed: ' + result.stderr.strip()[:300])
+
+
 def load_service(plist):
     subprocess.run(['/bin/launchctl', 'bootout', f'gui/{os.getuid()}/{service_label()}'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(30):
