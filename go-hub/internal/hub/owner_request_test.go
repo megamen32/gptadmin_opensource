@@ -133,7 +133,7 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 		}
 		localJobID := firstString(localResult, "job_id")
 		poll := func(credential, fingerprint string) *httptest.ResponseRecorder {
-			req := httptest.NewRequest(http.MethodGet, "/queue/review?timeout=0&server_id=n0&public_key=review-public&fingerprint="+fingerprint, nil)
+			req := httptest.NewRequest(http.MethodGet, "/queue/review?timeout=0&protected_output=1&local_filter=1&durable_accept=1&server_id=n0&public_key=review-public&fingerprint="+fingerprint, nil)
 			req.Header.Set("Authorization", "Bearer "+credential)
 			reply := httptest.NewRecorder()
 			s.Handler().ServeHTTP(reply, req)
@@ -149,6 +149,15 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 			var envelope map[string]any
 			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &envelope) != nil || firstString(envelope, "id") != id {
 				t.Fatalf("wrong delivery for %s: HTTP %d %s", id, reply.Code, reply.Body)
+			}
+			if id == keyed {
+				req := httptest.NewRequest(http.MethodPost, "/queue/review/accept?job_id="+id, strings.NewReader(`{"id":"`+id+`"}`))
+				req.Header.Set("Authorization", "Bearer "+token)
+				ack := httptest.NewRecorder()
+				s.Handler().ServeHTTP(ack, req)
+				if ack.Code != http.StatusOK || envelope["durable_offer"] != true {
+					t.Fatalf("keyed acceptance failed: %d %s", ack.Code, ack.Body)
+				}
 			}
 		}
 		if reply := poll(token, "review-fingerprint"); reply.Code != http.StatusServiceUnavailable {

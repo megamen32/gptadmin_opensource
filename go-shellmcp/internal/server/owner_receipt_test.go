@@ -94,6 +94,10 @@ func TestOwnerOutboxDoesNotBlockPollOrOtherOwner(t *testing.T) {
 	var onceStuck, onceLive sync.Once
 	jobs := make(chan hub.QueueJob)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/queue/android-poll/durable-capability" {
+			_, _ = w.Write([]byte(`{"durable_accept":1}`))
+			return
+		}
 		switch r.Method {
 		case http.MethodGet:
 			select {

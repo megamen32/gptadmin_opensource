@@ -64,6 +64,7 @@ type Config struct {
 	QueueTimeout             int
 	Mode                     string
 	OutboxDir                string
+	ReplayWindow             time.Duration
 	DefaultUser              string
 	DefaultHome              string
 	DefaultCwd               string
@@ -312,6 +313,7 @@ type Server struct {
 	queueDrainPending     bool
 	queuePollsInFlight    int
 	callbackCancels       map[string]context.CancelFunc
+	operationCallbacks    int
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
 	queuePollCount        atomic.Int64
@@ -332,6 +334,9 @@ type Server struct {
 }
 
 func New(cfg Config) *Server {
+	if cfg.ReplayWindow <= 0 {
+		cfg.ReplayWindow = parseSecondsEnvWithDefault("SHELLMCP_REPLAY_WINDOW_SECS", 900)
+	}
 	if cfg.OutboxDir == "" && cfg.SpillDir != "" {
 		cfg.OutboxDir = filepath.Join(cfg.SpillDir, "outbox")
 	}
@@ -599,11 +604,20 @@ func (s *Server) ListenAndServeContext(ctx context.Context) error {
 	// Direct callback receivers also need to resume receipts after a restart.
 	outboxCtx, cancelOutbox := context.WithCancel(ctx)
 	outboxDone := make(chan struct{})
+	handoffDone := make(chan struct{})
 	go func() { defer close(outboxDone); s.outboxLoop(outboxCtx) }()
-	defer func() { cancelOutbox(); <-outboxDone }()
+	go func() { defer close(handoffDone); s.queueHandoffLoop(outboxCtx) }()
+	defer func() { cancelOutbox(); <-outboxDone; <-handoffDone }()
 	if !s.needsLocalListener() {
 		s.queueLoopBeat.Store(time.Now().Unix())
-		go s.queueLoop(ctx)
+		if s.hub != nil && s.hub.LocalQueue != nil {
+			// Join the final lease and callback registration before StopCallbacks.
+			pollDone := make(chan struct{})
+			go func() { defer close(pollDone); s.queueLoop(ctx) }()
+			defer func() { <-pollDone }()
+		} else {
+			go s.queueLoop(ctx)
+		}
 		go s.queueWatchdog(ctx, func() {
 			log.Printf("queue watchdog: no queue poll progress for %s; exiting so the service manager restarts ShellMCP", queueStallLimit)
 			os.Exit(75)
@@ -718,7 +732,7 @@ func (s *Server) storageStats() shellStorageStats {
 		// inside a walked root: its receipts are stored bytes all the same.
 		roots = append(roots, outboxDeadDir(s.cfg.OutboxDir))
 	}
-	seen := map[string]bool{}
+	var bases []string
 	for _, root := range roots {
 		if strings.TrimSpace(root) == "" {
 			continue
@@ -727,18 +741,27 @@ func (s *Server) storageStats() shellStorageStats {
 		if info, err := os.Stat(root); err == nil && !info.IsDir() {
 			base = filepath.Dir(root)
 		}
-		_ = filepath.WalkDir(base, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
+		abs, e := filepath.Abs(base)
+		if e != nil {
+			continue
+		}
+		bases = append(bases, filepath.Clean(abs))
+	}
+	for i, base := range bases {
+		skip := false
+		for j, other := range bases {
+			if i != j && (base == other && j < i || base != other && strings.HasPrefix(base, other+string(os.PathSeparator))) {
+				skip = true
+				break
 			}
-			abs, e := filepath.Abs(path)
-			if e != nil || seen[abs] {
-				return nil
-			}
-			seen[abs] = true
+		}
+		if skip {
+			continue
+		}
+		walkStorageBatched(base, func(abs string, d os.DirEntry) {
 			info, e := d.Info()
 			if e != nil {
-				return nil
+				return
 			}
 			stats.StorageBytes += info.Size()
 			if spillAbs != "" && (abs == spillAbs || strings.HasPrefix(abs, spillAbs+string(os.PathSeparator))) {
@@ -759,21 +782,49 @@ func (s *Server) storageStats() shellStorageStats {
 					}
 				}
 			}
-			return nil
 		})
 	}
 	if s.cfg.OutboxDir != "" {
 		// The depth of the dead-letter directory is counted here; the walk above
 		// reaches it only when it lies inside one of the roots.
-		if entries, err := os.ReadDir(outboxDeadDir(s.cfg.OutboxDir)); err == nil {
-			for _, entry := range entries {
-				if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
-					stats.OutboxDeadDepth++
+		if f, err := os.Open(outboxDeadDir(s.cfg.OutboxDir)); err == nil {
+			defer f.Close()
+			for {
+				entries, readErr := f.ReadDir(256)
+				for _, entry := range entries {
+					if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
+						stats.OutboxDeadDepth++
+					}
+				}
+				if readErr != nil {
+					break
 				}
 			}
 		}
 	}
 	return stats
+}
+
+func walkStorageBatched(root string, visit func(string, os.DirEntry)) {
+	f, err := os.Open(root)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	for {
+		entries, e := f.ReadDir(128)
+		for _, entry := range entries {
+			path := filepath.Join(root, entry.Name())
+			if entry.IsDir() {
+				walkStorageBatched(path, visit)
+			} else {
+				visit(path, entry)
+			}
+		}
+		if e != nil {
+			return
+		}
+	}
 }
 
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
@@ -1062,7 +1113,8 @@ func (s *Server) execCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		shell.Request
-		JobID string `json:"job_id"`
+		JobID       string `json:"job_id"`
+		OperationID string `json:"operation_id,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
@@ -1089,7 +1141,7 @@ func (s *Server) execCallback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]any{"ok": true, "status": "running", "job_id": j.ID, "delivery": "local_job"})
 		return
 	}
-	duplicate, err := s.startCallbackJob(jobID, req, false)
+	duplicate, err := s.startOperationDispatch(r.Context(), body.OperationID, jobID, false, s.operationShellCallback(body.OperationID, jobID, req))
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, errStaleDispatch) || errors.Is(err, errInvalidDispatch) {
@@ -1464,7 +1516,7 @@ func (s *Server) queueLoop(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
-	for {
+	for ctx.Err() == nil {
 		if !s.beginQueuePoll() {
 			select {
 			case <-ctx.Done():
@@ -1475,7 +1527,7 @@ func (s *Server) queueLoop(ctx context.Context) {
 		}
 		pollStarted := time.Now()
 		s.queueLoopBeat.Store(pollStarted.Unix())
-		q, ok, err := s.hub.PollQueue(ctx, s.newBeat(), s.queueTimeout())
+		q, ok, err := s.hub.PollQueueDurable(ctx, s.newBeat(), s.queueTimeout())
 		if err == nil && q.IdentityChallenge != "" && q.ID == "" && len(q.IdentityChallenge) <= 64 {
 			replyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			err = s.hub.ReplyQueueIdentity(replyCtx, s.newBeat(), q.IdentityChallenge)
@@ -1511,6 +1563,35 @@ func (s *Server) queueLoop(ctx context.Context) {
 				s.cancelCallbackJob(taskID)
 				s.endQueuePoll()
 				continue
+			}
+			if q.OperationID != "" {
+				if !q.DurableOffer {
+					log.Printf("keyed job refused: Hub lacks durable acceptance")
+					s.endQueuePoll()
+					continue
+				}
+				if err = s.stageQueueOffer(q); err != nil {
+					if errors.Is(err, errOfferTooLarge) {
+						_ = s.hub.RefuseOversizedQueueJob(ctx, s.cfg.Name, q.ID)
+					}
+					s.endQueuePoll()
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(time.Second):
+					}
+					continue
+				}
+				terminal, acceptErr := s.hub.AcceptQueueJob(ctx, s.cfg.Name, q.ID)
+				if acceptErr != nil {
+					s.endQueuePoll()
+					continue
+				}
+				if terminal {
+					s.finishQueueOffer(q.ID)
+					s.endQueuePoll()
+					continue
+				}
 			}
 			err = s.startPolledJob(ctx, q)
 			if err != nil {
@@ -1559,23 +1640,29 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 	if q.ToolName != "" && q.ToolName != "shell_exec" {
 		run = func(ctx context.Context) {
 			ctx = withExecutionTask(ctx, q.ID, q.TraceID, q.ExecutionOrigin)
-			s.runCallbackTool(ctx, q.ID, q.TraceID, q.TraceParent, q.ToolName, q.Arguments, q.FilesystemACL)
+			s.runCallbackTool(ctx, q.ID, q.TraceID, q.TraceParent, q.ToolName, q.Arguments, q.FilesystemACL, q.OperationID)
 		}
 	} else {
 		req := shellRequestFromQueueJob(q, s.cfg.SpillDir)
 		s.applyDefaults(&req)
-		run = s.shellCallback(q.ID, req, q.ExecutionOrigin)
+		run = s.operationShellCallback(q.OperationID, q.ID, req, q.ExecutionOrigin)
 	}
-	_, err := s.startBoundCallback(q.ID, true, run)
-	if errors.Is(err, errDispatchBusy) {
-		return s.finishPolledAdmission(ctx, q.ID, run)
+	for {
+		_, err := s.startOperationDispatch(ctx, q.OperationID, q.ID, true, run)
+		if !errors.Is(err, errDispatchBusy) || q.OperationID == "" {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+			s.queueLoopBeat.Store(time.Now().Unix())
+		}
 	}
-	return err
 }
 
-func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, traceParent, name string, args map[string]any, queueACL *hub.FilesystemACL) {
+func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, traceParent, name string, args map[string]any, queueACL *hub.FilesystemACL, op string) {
 	traceID = normalizeTraceID(traceID)
-	var result map[string]any
 	var err error
 	if queueACL != nil {
 		if !validFilesystemACLVersion(queueACL) || queueACL.JobID != jobID || queueACL.Tool != name || !filesystemACLTargetsExecutor(queueACL.Target, s.cfg.Name) || queueACL.ProfileID == "" || queueACL.ProfileVersion < 1 {
@@ -1604,19 +1691,42 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 			}
 		}
 	}
+	payload := hub.TaskResult{ID: jobID, TraceID: traceID, TraceParent: traceParent}
+	record := func(out hub.TaskResult) {
+		status := "completed"
+		result, _ := out.Result.(map[string]any)
+		if err != nil || out.Error != nil || result["error"] != nil {
+			status = "failed"
+		}
+		s.auditLog.Event(audit.PollJob, map[string]any{"job_id": jobID, "tool": name, "trace_id": traceID, "traceparent": traceParent, "status": status})
+	}
 	if err == nil {
-		result, err = s.callMCPTool(runCtx, name, args)
-	}
-	payload := hub.TaskResult{ID: jobID, TraceID: traceID, TraceParent: traceParent, Result: result}
-	if err != nil {
+		var policy any
+		if queueACL != nil {
+			a := *queueACL
+			a.JobID = ""
+			policy = a
+		}
+		s.performObservedOperation(runCtx, op, payload, []any{name, args, policy}, func() hub.TaskResult {
+			if op != "" {
+				if err := s.claimOperationDispatch(jobID); err != nil {
+					return operationFailure(payload, "task_outcome_unknown")
+				}
+			}
+			if runCtx.Err() != nil {
+				return operationFailure(payload, "cancelled")
+			}
+			payload.Result, err = s.callMCPTool(runCtx, name, args)
+			if err != nil {
+				payload.Result = map[string]any{"error": err.Error()}
+			}
+			return payload
+		}, record)
+	} else {
 		payload.Result = map[string]any{"error": err.Error()}
+		record(payload)
+		s.deliverCallbackResult(payload)
 	}
-	status := "completed"
-	if err != nil {
-		status = "failed"
-	}
-	s.auditLog.Event(audit.PollJob, map[string]any{"job_id": jobID, "tool": name, "trace_id": traceID, "traceparent": traceParent, "status": status})
-	s.deliverCallbackResult(payload)
 }
 
 func (s *Server) cancelCallbackJob(jobID string) {
@@ -1641,12 +1751,28 @@ func (s *Server) startCallbackJob(jobID string, req shell.Request, acceptedPoll 
 }
 
 func (s *Server) shellCallback(jobID string, req shell.Request, origin ...map[string]any) func(context.Context) {
+	return s.operationShellCallback("", jobID, req, origin...)
+}
+
+func (s *Server) operationShellCallback(op, jobID string, req shell.Request, origin ...map[string]any) func(context.Context) {
 	return func(ctx context.Context) {
-		s.runCallbackJob(withExecutionTask(ctx, jobID, req.TraceID, origin...), jobID, req)
+		input := req
+		input.TraceID, input.TraceParent, input.SpillDir = "", "", ""
+		s.performOperationContext(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
+			if op != "" {
+				if err := s.claimOperationDispatch(jobID); err != nil {
+					return operationFailure(hub.TaskResult{ID: jobID}, "task_outcome_unknown")
+				}
+			}
+			if ctx.Err() != nil {
+				return operationFailure(hub.TaskResult{ID: jobID}, "cancelled")
+			}
+			return s.runCallbackJob(withExecutionTask(ctx, jobID, req.TraceID, origin...), jobID, req)
+		})
 	}
 }
 
-func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.Request) {
+func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.Request) hub.TaskResult {
 	var process *hub.LaunchProcess
 	previous := req.OnStarted
 	req.OnStarted = func(pid int) error {
@@ -1704,7 +1830,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 			out.SealedOutput = sealed
 		}
 	}
-	s.deliverCallbackResult(out)
+	return out
 }
 
 // Outbox retry tuning. Mirrors the Python shellmcp exponential-backoff

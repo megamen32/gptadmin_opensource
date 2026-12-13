@@ -1,0 +1,226 @@
+package server
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+)
+
+var errOfferTooLarge = errors.New("offer exceeds existing retry slot budget")
+
+func (s *Server) handoffCipher() (cipher.AEAD, error) {
+	if s.identity == nil || len(s.identity.PrivateKey) == 0 {
+		return nil, errors.New("executor identity unavailable")
+	}
+	key := sha256.Sum256(append([]byte("gptadmin-handoff-v1\x00"), s.identity.PrivateKey...))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (s *Server) sealOffer(q hub.QueueJob) ([]byte, error) {
+	aead, err := s.handoffCipher()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	return append(nonce, aead.Seal(nil, nonce, raw, []byte(q.ID))...), nil
+}
+
+func (s *Server) readOffer(path, id string) (hub.QueueJob, error) {
+	var q hub.QueueJob
+	f, err := os.Open(path)
+	if err != nil {
+		return q, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (64<<20)+1))
+	if err != nil || len(raw) > 64<<20 {
+		return q, errors.New("invalid offer size")
+	}
+	aead, err := s.handoffCipher()
+	if err != nil {
+		return q, err
+	}
+	if len(raw) < aead.NonceSize() {
+		return q, errors.New("invalid offer")
+	}
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(id))
+	if err != nil {
+		return q, err
+	}
+	err = json.Unmarshal(plain, &q)
+	return q, err
+}
+
+// A queue offer is durable before its owner can mark it running.
+func (s *Server) stageQueueOffer(q hub.QueueJob) error {
+	if !safeReceiptID(q.ID) || q.OperationID == "" || s.cfg.OutboxDir == "" {
+		return errors.New("invalid durable offer")
+	}
+	dir := filepath.Join(s.cfg.OutboxDir, ".handoff")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	lock := flock.New(filepath.Join(s.cfg.OutboxDir, ".retry-capacity.lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	path := filepath.Join(dir, q.ID+".json")
+	if _, err := os.Stat(path); err == nil {
+		old, err := s.readOffer(path, q.ID)
+		if err != nil {
+			return err
+		}
+		if old.OperationID != q.OperationID {
+			return errors.New("offer identity conflict")
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.OutboxDir, ".replay", q.ID+".json")); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	count, err := s.retryCapacityCount()
+	if err != nil {
+		return err
+	}
+	if count >= duplicateOutboxLimit {
+		return errDispatchBusy
+	}
+	raw, err := s.sealOffer(q)
+	if err != nil {
+		return err
+	}
+	if len(raw) > replayBytes {
+		return errOfferTooLarge
+	}
+	return writeOutboxFile(path, raw)
+}
+
+func (s *Server) retryCapacityCount() (int, error) {
+	ids := make(map[string]struct{}, duplicateOutboxLimit)
+	for _, name := range []string{".handoff", ".replay"} {
+		f, err := os.Open(filepath.Join(s.cfg.OutboxDir, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		for {
+			entries, e := f.ReadDir(64)
+			for _, entry := range entries {
+				if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok {
+					ids[id] = struct{}{}
+				}
+			}
+			if e == io.EOF || len(ids) >= duplicateOutboxLimit {
+				break
+			}
+			if e != nil {
+				f.Close()
+				return 0, e
+			}
+		}
+		f.Close()
+	}
+	return len(ids), nil
+}
+
+func (s *Server) recoverQueueOffers(ctx context.Context) {
+	if s.hub == nil || s.cfg.OutboxDir == "" {
+		return
+	}
+	dir := filepath.Join(s.cfg.OutboxDir, ".handoff")
+	f, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(duplicateOutboxLimit + 1)
+	if err != nil && err != io.EOF {
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !safeReceiptID(id) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if _, err := os.Stat(filepath.Join(s.cfg.OutboxDir, id+".json")); err == nil {
+			s.finishQueueOffer(id)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.cfg.OutboxDir, ".replay", id+".json")); err == nil {
+			s.finishQueueOffer(id)
+			continue
+		}
+		q, err := s.readOffer(path, id)
+		if err != nil || q.ID != id || !q.DurableOffer {
+			continue
+		}
+		terminal, err := s.hub.AcceptQueueJob(ctx, s.cfg.Name, q.ID)
+		if err != nil {
+			continue
+		}
+		if terminal {
+			s.finishQueueOffer(q.ID)
+			continue
+		}
+		if err := s.startPolledJob(ctx, q); err != nil {
+			continue
+		}
+	}
+}
+
+func (s *Server) finishQueueOffer(id string) {
+	if !safeReceiptID(id) || s.cfg.OutboxDir == "" {
+		return
+	}
+	dir := filepath.Join(s.cfg.OutboxDir, ".handoff")
+	if os.Remove(filepath.Join(dir, id+".json")) == nil {
+		_ = syncReceiptDirectory(dir)
+	}
+}
+
+func (s *Server) queueHandoffLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		s.recoverQueueOffers(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

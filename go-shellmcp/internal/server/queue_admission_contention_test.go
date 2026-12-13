@@ -41,6 +41,10 @@ func TestIssuedQueueJobSurvivesBusyClaimJournal(t *testing.T) {
 	result := make(chan hub.TaskResult, 2)
 	var polls atomic.Int32
 	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/queue/local/durable-capability" {
+			_, _ = w.Write([]byte(`{"durable_accept":1}`))
+			return
+		}
 		if r.Method == http.MethodGet {
 			polls.Add(1)
 			select {

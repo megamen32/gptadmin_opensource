@@ -1,0 +1,175 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+)
+
+func TestQueueOfferRecoverAfterLostAccept(t *testing.T) {
+	dir := t.TempDir()
+	var accepted, results atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/accept") {
+			if accepted.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/result") {
+			var out hub.TaskResult
+			_ = json.NewDecoder(r.Body).Decode(&out)
+			if out.Error != nil {
+				t.Errorf("result failed: %v", out.Error)
+			}
+			results.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	cfg := Config{Name: "host", IdentityDir: dir, OutboxDir: filepath.Join(dir, "out"), HubURL: srv.URL, DefaultCwd: dir, ExecTimeout: 3}
+	s := New(cfg)
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: "printf x >> effect", Cwd: dir}
+	if err := s.stageQueueOffer(q); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverQueueOffers(context.Background())
+	s.Close()
+	next := New(cfg)
+	defer next.Close()
+	next.recoverQueueOffers(context.Background())
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(dir, "effect")); err == nil && results.Load() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "effect"))
+	if err != nil || string(data) != "x" || results.Load() != 1 {
+		t.Fatalf("effect=%q results=%d err=%v", data, results.Load(), err)
+	}
+}
+
+func TestQueueOfferDoesNotPersistSecretsAsPlaintext(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: "echo confidential-sentinel", Env: map[string]string{"KEY": "secret-sentinel"}}
+	if err := s.stageQueueOffer(q); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.cfg.OutboxDir, ".handoff", "job.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "confidential-sentinel") || strings.Contains(string(data), "secret-sentinel") {
+		t.Fatal("handoff stores executable secrets as plaintext")
+	}
+}
+
+func TestHandoffUsesExistingAggregateReplayCapacity(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	if err := os.MkdirAll(filepath.Join(s.cfg.OutboxDir, ".replay"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < duplicateOutboxLimit; i++ {
+		if err := os.WriteFile(filepath.Join(s.cfg.OutboxDir, ".replay", fmt.Sprintf("%d.json", i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := s.stageQueueOffer(hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true})
+	if !errors.Is(err, errDispatchBusy) {
+		t.Fatalf("accepted beyond shared capacity: %v", err)
+	}
+}
+
+func TestHandoffRejectsOfferBeyondExistingReceiptBudget(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: strings.Repeat("x", replayBytes*2)}
+	if err := s.stageQueueOffer(q); err == nil {
+		t.Fatal("oversized offer consumed an unbounded retry slot")
+	}
+}
+
+func TestHandoffOfferByteBoundary(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true}
+	raw, err := s.sealOffer(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Cmd = strings.Repeat("x", replayBytes-len(raw))
+	raw, err = s.sealOffer(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(raw) > replayBytes {
+		q.Cmd = q.Cmd[:len(q.Cmd)-1]
+		raw, err = s.sealOffer(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for len(raw) < replayBytes {
+		q.Cmd += "x"
+		raw, err = s.sealOffer(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.stageQueueOffer(q); err != nil {
+		t.Fatal("exact limit rejected", err)
+	}
+	q.ID = "next"
+	q.Cmd += "x"
+	if err := s.stageQueueOffer(q); !errors.Is(err, errOfferTooLarge) {
+		t.Fatal("over limit accepted", err)
+	}
+}
+
+func TestUnknownReceiptDoesNotDestroyDurableHandoff(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: "echo once"}
+	if err := s.stageQueueOffer(q); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.cfg.OutboxDir, ".handoff", "job.json")
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	// Make receipt persistence fail deterministically, even after the command exits.
+	if err := os.Mkdir(filepath.Join(s.cfg.OutboxDir, q.ID+".json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.startPolledJob(context.Background(), q); err != nil {
+		t.Fatal(err)
+	}
+	s.callbackWG.Wait()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("accepted offer lost before receipt", err)
+	}
+}

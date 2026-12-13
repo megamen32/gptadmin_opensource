@@ -29,6 +29,11 @@ func (s *Server) SetLocalReceiptHandler(handler http.Handler) {
 	}
 }
 
+// SetLocalQueueHandler is installed before polling on a socket-activated Node.
+func (s *Server) SetLocalQueueHandler(handler http.Handler) {
+	s.hub.LocalQueue = handler
+}
+
 // SetLocalCatalogSink connects the embedded executor before its heartbeat loop starts.
 func (s *Server) SetLocalCatalogSink(sink func([]map[string]any)) {
 	s.localCatalogSink = sink

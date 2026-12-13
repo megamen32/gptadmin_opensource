@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"path/filepath"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub"
@@ -94,21 +95,46 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	if err := router.RegisterLocalExecutor(name, identity, executorConfig.Token); err != nil {
 		return err
 	}
-	executor.SetLocalReceiptHandler(router.Handler())
 	// Drain readiness reads the executor's callbacks and outbox depth.
 	router.SetNodeRuntimeCounters(executor)
 	executor.SetLocalCatalogSink(func(children []map[string]any) {
 		router.UpdateLocalChildCatalog(name, children)
 	})
-	hubCtx, cancelHub := context.WithCancel(context.WithoutCancel(ctx))
+	hubParent := context.WithoutCancel(ctx)
+	if activated {
+		hubParent = ctx
+	}
+	hubCtx, cancelHub := context.WithCancel(hubParent)
 	defer cancelHub()
 	shellCtx, cancelShell := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelShell()
+	stopNativeReconcile := startNativeLifecycleReconcile(ctx)
+	defer stopNativeReconcile()
+	if activated {
+		var shellErr error
+		err := router.ServeWithExecutor(hubCtx, listener, func(handler http.Handler) func() {
+			executor.SetLocalReceiptHandler(handler)
+			executor.SetLocalQueueHandler(handler)
+			done := make(chan error, 1)
+			go func() {
+				done <- executor.ListenAndServeContext(shellCtx)
+				cancelHub()
+			}()
+			return func() {
+				cancelShell()
+				shellErr = <-done
+				executor.StopCallbacks()
+			}
+		})
+		if err != nil {
+			return err
+		}
+		return shellErr
+	}
+	executor.SetLocalReceiptHandler(router.Handler())
 	errors := make(chan error, 2)
 	go func() { errors <- router.ServeContext(hubCtx, listener) }()
 	go func() { errors <- executor.ListenAndServeContext(shellCtx) }()
-	stopNativeReconcile := startNativeLifecycleReconcile(ctx)
-	defer stopNativeReconcile()
 	var first error
 	remaining := 2
 	select {

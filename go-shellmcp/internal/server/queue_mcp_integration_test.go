@@ -20,6 +20,8 @@ func TestQueueExecutesGenericMCPToolAndPostsResult(t *testing.T) {
 	var polls atomic.Int32
 	hubServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/queue/queue-agent/durable-capability":
+			_, _ = w.Write([]byte(`{"durable_accept":1}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/queue/queue-agent"):
 			w.Header().Set("Content-Type", "application/json")
 			if polls.Add(1) == 1 {

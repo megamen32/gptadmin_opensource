@@ -3,6 +3,7 @@ package hub
 import "errors"
 
 var errReceiptRedactionCapability = errors.New("worker lacks receipt redaction capability")
+var errDurableAcceptanceCapability = errors.New("worker lacks recoverable acceptance capability")
 
 // A pinned transfer remains ineligible on a changed physical route. This is
 // the only identity rejection that is deferred rather than blocking the poll.
@@ -11,12 +12,13 @@ var errShellQueueMachineChanged = errors.New("queued file transfer belongs to a 
 // shellQueueChoice changes no job, native lease, permission or argument.
 // Queue keeps incompatible jobs in their original relative order.
 type shellQueueChoice struct {
-	ID                    string
-	Payload               []byte
-	Queue                 []string
-	Oversized             bool
-	WindowExhausted       bool
-	NeedsReceiptRedaction bool
+	ID                     string
+	Payload                []byte
+	Queue                  []string
+	Oversized              bool
+	WindowExhausted        bool
+	NeedsReceiptRedaction  bool
+	NeedsDurableAcceptance bool
 }
 
 func chooseShellQueueEnvelope(queue []string, maxBytes int, inspect func(string) ([]byte, bool, error)) (shellQueueChoice, error) {
@@ -30,8 +32,9 @@ func chooseShellQueueEnvelope(queue []string, maxBytes int, inspect func(string)
 			return choice, nil
 		}
 		payload, pending, err := inspect(id)
-		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) {
+		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) || errors.Is(err, errDurableAcceptanceCapability) {
 			choice.NeedsReceiptRedaction = choice.NeedsReceiptRedaction || errors.Is(err, errReceiptRedactionCapability)
+			choice.NeedsDurableAcceptance = choice.NeedsDurableAcceptance || errors.Is(err, errDurableAcceptanceCapability)
 			deferred = append(deferred, id)
 			continue
 		}

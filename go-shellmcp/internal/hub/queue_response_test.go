@@ -8,8 +8,55 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func TestDurablePollNeverLeasesFromOldHub(t *testing.T) {
+	var polls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/durable-capability") {
+			http.NotFound(w, r)
+			return
+		}
+		polls++
+		_, _ = w.Write([]byte(`{"id":"job","cmd":"echo unsafe"}`))
+	}))
+	defer srv.Close()
+	_, found, err := New(srv.URL, nil, "", "", "").PollQueueDurable(context.Background(), Beat{Name: "host"}, 1)
+	if err == nil || found || polls != 0 {
+		t.Fatalf("old Hub leased work: %v %v %d", err, found, polls)
+	}
+}
+
+func TestDurablePollProbeAndOfferUseSameIngress(t *testing.T) {
+	var oldPolls atomic.Int64
+	old := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oldPolls.Add(1)
+		_, _ = w.Write([]byte(`{"id":"legacy","cmd":"run"}`))
+	}))
+	defer old.Close()
+	var client *Client
+	modern := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/durable-capability") {
+			client.routes.Failed(modernURL(r))
+			_, _ = w.Write([]byte(`{"durable_accept":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer modern.Close()
+	client = New(modern.URL, nil, "", "", "")
+	client.HTTP = modern.Client()
+	client.unpinned = old.Client()
+	client.routes.Set([]string{modern.URL, old.URL})
+	_, _, _ = client.PollQueueDurable(context.Background(), Beat{Name: "host"}, 1)
+	if oldPolls.Load() != 0 {
+		t.Fatal("probe succeeded on one Hub but poll leased from old Hub")
+	}
+}
+
+func modernURL(r *http.Request) string { return "https://" + r.Host }
 
 // Fast units for the reader that silently cut real 44 queue JSON at 1 MiB.
 // Expected <1s, maximum 10s; only local reader logic is claimed.

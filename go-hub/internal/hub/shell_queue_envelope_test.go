@@ -8,6 +8,66 @@ import (
 	"testing"
 )
 
+func TestKeyedQueueRequiresRecoverableAcceptance(t *testing.T) {
+	s := New(Config{})
+	defer s.Close()
+	job := &shellJob{ID: "keyed", Server: "host", Status: "queued", CreatedAt: nowFloat(), ToolName: "shell_exec", RequestKey: "request", Cmd: "echo once"}
+	s.shellJobs[job.ID] = job
+	s.shellQueues["host"] = []string{job.ID}
+	w := httptest.NewRecorder()
+	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1", nil), "host")
+	if w.Code != http.StatusServiceUnavailable || job.Status != "queued" {
+		t.Fatalf("legacy executor leased keyed job: %s", job.Status)
+	}
+	w = httptest.NewRecorder()
+	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1&durable_accept=1", nil), "host")
+	var envelope map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &envelope)
+	if envelope["id"] != job.ID || job.Status != "queued" {
+		t.Fatalf("offer changed durable status: %d %s", w.Code, job.Status)
+	}
+	w = httptest.NewRecorder()
+	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1&durable_accept=1", nil), "host")
+	if job.Status != "queued" || !strings.Contains(w.Body.String(), `"id":"keyed"`) {
+		t.Fatal("lost offer was not repeated")
+	}
+	for i := 0; i < 2; i++ {
+		w = httptest.NewRecorder()
+		s.shellQueueResult(w, httptest.NewRequest(http.MethodPost, "/queue/host/accept", strings.NewReader(`{"id":"keyed"}`)), "host")
+		if w.Code != 200 || job.Status != "running" {
+			t.Fatalf("accept or retry failed: %d %s", w.Code, job.Status)
+		}
+	}
+}
+
+func TestOversizedOfferIsTerminalAndCannotRejectRunningJob(t *testing.T) {
+	s := New(Config{})
+	defer s.Close()
+	j := &shellJob{ID: "too-large", Server: "host", Status: "queued", CreatedAt: nowFloat(), RequestKey: "request", Cmd: "unsafe"}
+	s.shellJobs[j.ID] = j
+	s.shellQueues["host"] = []string{j.ID}
+	post := func() int {
+		w := httptest.NewRecorder()
+		s.shellQueueResult(w, httptest.NewRequest(http.MethodPost, "/queue/host/reject", strings.NewReader(`{"id":"too-large"}`)), "host")
+		return w.Code
+	}
+	if post() != 200 || j.Status != "failed" || firstString(mapValue(j.Error), "code") != "durable_offer_too_large" {
+		t.Fatalf("refusal lost: %+v", j)
+	}
+	response, found := s.taskReceiptForRequest(nil, j.ID, "full")
+	if !found || firstString(response, "status") != "failed" || firstString(mapValue(response["error"]), "code") != "durable_offer_too_large" {
+		t.Fatalf("refusal not visible to caller: %v", response)
+	}
+	if post() != 200 {
+		t.Fatal("lost refusal acknowledgement not repeatable")
+	}
+	j.Status = "running"
+	j.Error = nil
+	if post() != http.StatusConflict || j.Status != "running" {
+		t.Fatal("accepted job was refused")
+	}
+}
+
 // Fast units: prevent a durable running lease preceding a truncated envelope.
 // Expected <1s, maximum 10s; no runtime acceptance claim.
 func TestShellQueueEnvelopeLegacyRefusesBeforeLease(t *testing.T) {
@@ -76,7 +136,7 @@ func TestShellQueueLegacyOversizedHeadDoesNotBlockCompatibleJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1", nil), "host")
+	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1&protected_output=1", nil), "host")
 	var envelope map[string]any
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &envelope) != nil || envelope["id"] != small.ID {
 		t.Fatalf("compatible job blocked: code=%d", w.Code)

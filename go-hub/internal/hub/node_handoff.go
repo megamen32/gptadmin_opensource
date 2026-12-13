@@ -359,8 +359,8 @@ func (s *Server) handoffResponse() nodeHandoffResponse {
 		SocketInherited: true,
 		// Ready means the writer is fenced (listener paused, keep-alives
 		// closed) and the successor may take the socket. It deliberately does
-		// not require drain readiness: the executor shares this listener, so
-		// drain counters can never reach zero during a handoff.
+		// not require drain readiness: accepted requests can still need the
+		// embedded queue while new connections wait for the successor.
 		Ready:       snapshot.state == handoffReady,
 		State:       snapshot.state.String(),
 		OperationID: snapshot.operationID,
@@ -467,10 +467,8 @@ func (s *Server) beginNodeHandoff(r *http.Request, req nodeHandoffRequest) (node
 		// executor receipts remain in its outbox for the successor.
 		// The pause alone fences this writer: PID 1 still owns the listening
 		// socket, so new connections queue in its backlog and the successor
-		// serves them. Deliberately NO drain here: the unified node's executor
-		// dials this same listener for polls and results, so a paused listener
-		// wedges the executor and ready_to_stop can never be observed (live
-		// canary 2026-11-10). In-flight work finishes under the graceful stop;
+		// serves them. Do not fence embedded polls here: they finish admitted
+		// requests through the in-process queue during graceful shutdown;
 		// durable queued work and queued result deliveries are completed by
 		// the successor from the shared task store.
 		pauseCtx, cancelPause := context.WithTimeout(context.Background(), time.Duration(waitSeconds)*time.Second)

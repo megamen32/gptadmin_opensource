@@ -51,6 +51,12 @@ func resultQueue(path string) (name string, member bool) {
 	if !ok {
 		name, ok = strings.CutSuffix(rest, "/progress")
 	}
+	if !ok {
+		name, ok = strings.CutSuffix(rest, "/accept")
+	}
+	if !ok {
+		name, ok = strings.CutSuffix(rest, "/reject")
+	}
 	if !ok || name == "" || name != canonicalShellQueueName(name) || strings.ContainsAny(name, "/\\") {
 		return "", false
 	}

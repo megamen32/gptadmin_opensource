@@ -110,13 +110,18 @@ func TestOwnerTaskIDSurvivesDelayedPollAndKeyedRetry(t *testing.T) {
 		t.Fatal("retry reminted timestamp")
 	}
 	poll := httptest.NewRecorder()
-	s.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/phone?timeout=1", nil), "phone")
+	s.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/phone?timeout=1&protected_output=1&durable_accept=1", nil), "phone")
 	var wire map[string]any
 	if err := json.Unmarshal(poll.Body.Bytes(), &wire); err != nil {
 		t.Fatal(err)
 	}
 	if poll.Code != http.StatusOK || firstString(wire, "id") != id {
 		t.Fatal("dequeue reminted the task")
+	}
+	ack := httptest.NewRecorder()
+	s.shellQueueResult(ack, httptest.NewRequest(http.MethodPost, "/queue/phone/accept", strings.NewReader(`{"id":"`+id+`"}`)), "phone")
+	if wire["durable_offer"] != true || ack.Code != http.StatusOK {
+		t.Fatalf("keyed acceptance failed: %d %s", ack.Code, ack.Body)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

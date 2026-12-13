@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +36,7 @@ type Client struct {
 	Identity     *security.Identity
 	Token        string
 	LocalReceipt http.Handler
+	LocalQueue   http.Handler
 	routes       hubroute.Origins
 	unpinned     *http.Client
 	routeMu      sync.Mutex
@@ -219,6 +221,8 @@ type Beat struct {
 type QueueJob struct {
 	OutputKey         []byte                   `json:"output_key,omitempty"`
 	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
+	DurableOffer      bool                     `json:"durable_offer,omitempty"`
+	OperationID       string                   `json:"operation_id,omitempty"`
 	IdentityChallenge string                   `json:"identity_challenge,omitempty"`
 	ReceiptRedaction  *receiptredaction.Policy `json:"receipt_redaction,omitempty"`
 	ExecutionOrigin   map[string]any           `json:"execution_origin,omitempty"`
@@ -261,6 +265,7 @@ type FilesystemACLCheck struct {
 
 type TaskResult struct {
 	SealedOutput     []byte         `json:"sealed_output,omitempty"`
+	OperationID      string         `json:"operation_id,omitempty"`
 	Process          *LaunchProcess `json:"process,omitempty"`
 	RedactionVersion int            `json:"receipt_redaction_version,omitempty"`
 	ID               string         `json:"id"`
@@ -279,15 +284,44 @@ func (c *Client) Heartbeat(ctx context.Context, beat Beat) (*http.Response, []by
 	return c.doJSON(ctx, http.MethodPost, "/heartbeat", beat)
 }
 func (c *Client) PollQueue(ctx context.Context, beat Beat, timeout int) (QueueJob, bool, error) {
-	return c.pollQueue(ctx, beat, timeout, "")
+	return c.pollQueue(ctx, beat, timeout, "", false, "")
+}
+
+func (c *Client) PollQueueDurable(ctx context.Context, beat Beat, timeout int) (QueueJob, bool, error) {
+	origin := c.routes.Current()
+	if origin == "" {
+		origin = c.BaseURL
+	}
+	if err := c.probeDurableQueue(ctx, beat, origin); err != nil {
+		return QueueJob{}, false, err
+	}
+	return c.pollQueue(ctx, beat, timeout, "", true, origin)
+}
+
+// The dedicated path cannot lease a job on an older Hub.
+func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string) error {
+	q := url.Values{"server_id": {beat.ServerID}, "fingerprint": {beat.Fingerprint}, "public_key": {beat.PublicKey}}
+	p := "/queue/" + url.PathEscape(beat.Name) + "/durable-capability?" + q.Encode()
+	resp, body, err := c.doRequest(ctx, http.MethodGet, p, nil, 1<<20, 0, origin)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var status struct {
+		Durable int `json:"durable_accept"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &status) != nil || status.Durable != 1 {
+		return errors.New("Hub does not support durable queue acceptance")
+	}
+	return nil
 }
 
 func (c *Client) ReplyQueueIdentity(ctx context.Context, beat Beat, challenge string) error {
-	_, _, err := c.pollQueue(ctx, beat, 0, challenge)
+	_, _, err := c.pollQueue(ctx, beat, 0, challenge, false, "")
 	return err
 }
 
-func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challenge string) (QueueJob, bool, error) {
+func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challenge string, durable bool, origin string) (QueueJob, bool, error) {
 	name := beat.Name
 	p := "/queue/" + url.PathEscape(name)
 	q := url.Values{}
@@ -302,6 +336,9 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	q.Set("sealed_output", "1")
 	if c.LocalFilter && c.LocalReceipt != nil {
 		q.Set("local_filter", "1")
+	}
+	if durable {
+		q.Set("durable_accept", "1")
 	}
 	if timeout > 0 {
 		q.Set("timeout", fmt.Sprintf("%d", timeout))
@@ -402,7 +439,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	if enc := q.Encode(); enc != "" {
 		p += "?" + enc
 	}
-	resp, body, err := c.doWithPollTimeout(ctx, p, queueResponseMaxBytes, timeout)
+	resp, body, err := c.doRequest(ctx, http.MethodGet, p, nil, queueResponseMaxBytes, time.Duration(timeout)*time.Second, origin)
 	if err != nil {
 		return QueueJob{}, false, err
 	}
@@ -472,7 +509,28 @@ func (c *Client) PostStarted(ctx context.Context, name, id string, process Launc
 	return c.postQueueEvent(ctx, name, id, "/progress", body)
 }
 
+func (c *Client) AcceptQueueJob(ctx context.Context, name, id string) (bool, error) {
+	body, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return false, err
+	}
+	return c.postQueueEventAck(ctx, name, id, "/accept", body)
+}
+
+func (c *Client) RefuseOversizedQueueJob(ctx context.Context, name, id string) error {
+	body, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return err
+	}
+	return c.postQueueEvent(ctx, name, id, "/reject", body)
+}
+
 func (c *Client) postQueueEvent(ctx context.Context, name, id, suffix string, body []byte) error {
+	_, err := c.postQueueEventAck(ctx, name, id, suffix, body)
+	return err
+}
+
+func (c *Client) postQueueEventAck(ctx context.Context, name, id, suffix string, body []byte) (bool, error) {
 	p := "/queue/" + url.PathEscape(name) + suffix
 	scoped := strings.HasPrefix(id, "ot1.")
 	if scoped {
@@ -487,7 +545,7 @@ func (c *Client) postQueueEvent(ctx context.Context, name, id, suffix string, bo
 	if c.LocalReceipt != nil {
 		req, requestErr := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+p, bytes.NewReader(body))
 		if requestErr != nil {
-			return requestErr
+			return false, requestErr
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		req.Header.Set("Content-Type", "application/json")
@@ -504,27 +562,28 @@ func (c *Client) postQueueEvent(ctx context.Context, name, id, suffix string, bo
 		resp, ackBody, err = c.do(ctx, http.MethodPost, p, body)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &HTTPError{StatusCode: resp.StatusCode, Body: string(ackBody)}
+		return false, &HTTPError{StatusCode: resp.StatusCode, Body: string(ackBody)}
 	}
 	var ack struct {
-		OK      bool   `json:"ok"`
-		ID      string `json:"id"`
-		OwnerID string `json:"owner_id"`
+		OK       bool   `json:"ok"`
+		ID       string `json:"id"`
+		OwnerID  string `json:"owner_id"`
+		Terminal bool   `json:"terminal"`
 	}
 	if json.Unmarshal(ackBody, &ack) != nil || !ack.OK {
-		return fmt.Errorf("Hub did not acknowledge result %s", id)
+		return false, fmt.Errorf("Hub did not acknowledge result %s", id)
 	}
 	if scoped {
 		owner, _, _ := strings.Cut(strings.TrimPrefix(id, "ot1."), ".")
 		if ack.ID != id || ack.OwnerID == "" || base64.RawURLEncoding.EncodeToString([]byte(ack.OwnerID)) != owner {
-			return fmt.Errorf("owner did not acknowledge result %s", id)
+			return false, fmt.Errorf("owner did not acknowledge result %s", id)
 		}
 	}
-	return nil
+	return ack.Terminal, nil
 }
 
 func NewBeat(id *security.Identity, baseURL, mode string, build int) Beat {
@@ -557,13 +616,13 @@ func (c *Client) do(ctx context.Context, method, p string, body []byte) (*http.R
 }
 
 func (c *Client) doWithResponseLimit(ctx context.Context, method, p string, body []byte, maxBytes int64) (*http.Response, []byte, error) {
-	return c.doRequest(ctx, method, p, body, maxBytes, 0)
+	return c.doRequest(ctx, method, p, body, maxBytes, 0, "")
 }
-func (c *Client) doWithPollTimeout(ctx context.Context, p string, maxBytes int64, timeout int) (*http.Response, []byte, error) {
-	return c.doRequest(ctx, http.MethodGet, p, nil, maxBytes, time.Duration(timeout)*time.Second)
-}
-func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, maxBytes int64, pollTimeout time.Duration) (*http.Response, []byte, error) {
-	origin := c.routes.Current()
+
+func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, maxBytes int64, pollTimeout time.Duration, origin string) (*http.Response, []byte, error) {
+	if origin == "" {
+		origin = c.routes.Current()
+	}
 	client := c.HTTP
 	if origin == "" {
 		origin = c.BaseURL
@@ -601,7 +660,19 @@ func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, m
 		}
 	}
 	req.GetBody = nil
-	resp, err := client.Do(req)
+	var resp *http.Response
+	if c.LocalQueue != nil && origin == c.BaseURL && strings.HasPrefix(u.Path, "/queue/") {
+		// Use the same signed request and Hub middleware even when the public
+		// socket is paused for replacement.
+		if client.Timeout > 0 {
+			localCtx, cancel := context.WithTimeout(req.Context(), client.Timeout)
+			defer cancel()
+			req = req.WithContext(localCtx)
+		}
+		resp, err = serveLocalQueue(c.LocalQueue, req)
+	} else {
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			c.routes.Failed(origin)
@@ -622,4 +693,20 @@ func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, m
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(b))
 	return resp, b, nil
+}
+
+func serveLocalQueue(handler http.Handler, req *http.Request) (resp *http.Response, err error) {
+	// A proxied member poll can abort mid-response. Match net/http's behavior:
+	// discard the partial response rather than crashing the embedded executor.
+	defer func() {
+		if failure := recover(); failure != nil {
+			if failure != http.ErrAbortHandler {
+				panic(failure)
+			}
+			err = http.ErrAbortHandler
+		}
+	}()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, req)
+	return recorder.Result(), nil
 }

@@ -1,0 +1,530 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+)
+
+// Each shard has fixed slot locks. The shard lock is never held during execution or POST.
+const operationSlots = 32
+const replayBytes = 16 << 10
+const duplicateOutboxLimit = 128
+const maxOperationCallbacks = 32
+
+var errOperationOversized = errors.New("oversized operation record")
+
+type operationRecord struct {
+	Key, Digest, Job string
+	Expires          int64
+	Receipt          json.RawMessage `json:",omitempty"`
+	Delivered        bool            `json:",omitempty"`
+}
+type operationShard struct {
+	Slots   [operationSlots]operationRecord
+	Unknown dispatchFilter
+}
+
+func readOperationJSON(path string, limit int64, v any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(b)) > limit {
+		return errOperationOversized
+	}
+	return json.Unmarshal(b, v)
+}
+
+func (s *Server) operationShard(index byte, create bool, change func(string, *operationShard) (bool, error)) error {
+	root := s.cfg.IdentityDir
+	if root == "" {
+		root = s.cfg.OutboxDir
+	}
+	if root == "" {
+		return errors.New("no executor storage")
+	}
+	dir := filepath.Join(root, "shellmcp-operations")
+	path := filepath.Join(dir, fmt.Sprintf("%02x", index))
+	if !create {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return nil
+		}
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	lock := flock.New(path+".lock", flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	var b operationShard
+	if err := readOperationJSON(path, 1<<20, &b); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if len(b.Unknown) != 0 && len(b.Unknown) != legacyFilterBytes {
+		return errors.New("invalid operation filter")
+	}
+	for _, r := range b.Slots {
+		if len(r.Key) > 64 || len(r.Digest) > 64 || !safeOperationJob(r.Job) || len(r.Receipt) > replayBytes {
+			return errors.New("invalid operation record")
+		}
+	}
+	dirty, err := change(path, &b)
+	if err != nil || !dirty {
+		return err
+	}
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return writeOutboxFile(path, data)
+}
+
+func safeOperationJob(id string) bool { return id == "" || safeReceiptID(id) }
+
+// Unstaged duplicates can share an offline slot, within its existing byte budget.
+// Staged jobs always retain their own individually recoverable reservation.
+func (s *Server) appendOfflineReplay(dir, group, job string, data []byte) (bool, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(2 * duplicateOutboxLimit)
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	for _, e := range entries {
+		id, ok := outboxEntryID(e.Name(), e.Type())
+		if !ok {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if _, err := os.Stat(retryPath(path)); err != nil {
+			continue
+		}
+		key := filepath.Join(dir, id)
+		if _, busy := s.outboxSending.LoadOrStore(key, true); busy {
+			continue
+		}
+		var entry outboxReceipt
+		if readOperationJSON(path, replayBytes, &entry) == nil && entry.JobID == id && entry.ReplayGroup == group {
+			for _, body := range entry.Replays {
+				var saved struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(body, &saved) == nil && saved.ID == job {
+					s.outboxSending.Delete(key)
+					return true, nil
+				}
+			}
+			entry.Replays = append(entry.Replays, data)
+			if raw, err := json.Marshal(entry); err == nil && len(raw) <= replayBytes {
+				err = writeOutboxFile(path, raw)
+				s.outboxSending.Delete(key)
+				return true, err
+			}
+		}
+		s.outboxSending.Delete(key)
+	}
+	return false, nil
+}
+
+func (s *Server) deliverOperationReplay(out hub.TaskResult, group string) {
+	if s.hub == nil || s.cfg.OutboxDir == "" || !safeReceiptID(out.ID) {
+		return
+	}
+	out = s.protectReceipt(out)
+	dir := filepath.Join(s.cfg.OutboxDir, ".replay")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return
+	}
+	lock := flock.New(filepath.Join(s.cfg.OutboxDir, ".retry-capacity.lock"), flock.SetPermissions(0600))
+	if err := lock.Lock(); err != nil {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, out.ID+".json")); !os.IsNotExist(err) {
+		lock.Unlock()
+		return
+	}
+	data, err := json.Marshal(out)
+	if len(data) > replayBytes {
+		out = operationFailure(hub.TaskResult{ID: out.ID}, "operation_completed_result_unavailable")
+		data, err = json.Marshal(out)
+	}
+	_, offerErr := os.Stat(filepath.Join(s.cfg.OutboxDir, ".handoff", out.ID+".json"))
+	if !os.IsNotExist(offerErr) {
+		group = ""
+	}
+	if err == nil && group != "" {
+		if packed, packErr := s.appendOfflineReplay(dir, group, out.ID, data); packed || packErr != nil {
+			lock.Unlock()
+			return
+		}
+	}
+	count, countErr := s.retryCapacityCount()
+	if countErr != nil || count >= duplicateOutboxLimit && offerErr != nil {
+		lock.Unlock()
+		return
+	}
+	if err == nil {
+		entry := outboxReceipt{JobID: out.ID, CreatedAt: time.Now().Unix(), Payload: data, ReplayGroup: group}
+		err = entry.save(filepath.Join(dir, out.ID+".json"))
+	}
+	if err != nil {
+		lock.Unlock()
+		return
+	}
+	s.finishQueueOffer(out.ID)
+	lock.Unlock()
+	ctx, cancel := s.callbackResultContext()
+	defer cancel()
+	s.sendOutboxAt(ctx, dir, out.ID)
+}
+
+func operationLease(path string, i int) *flock.Flock {
+	return flock.New(fmt.Sprintf("%s.%d.lock", path, i), flock.SetPermissions(0600))
+}
+func operationFailure(to hub.TaskResult, code string) hub.TaskResult {
+	to.Error = map[string]string{"code": code, "message": code}
+	return to
+}
+func completedOperation(r operationRecord, out hub.TaskResult, until time.Time) operationRecord {
+	r.Expires = until.UnixNano()
+	if data, err := json.Marshal(out); err == nil && len(data) <= replayBytes {
+		r.Receipt = data
+	}
+	return r
+}
+
+func operationReclaimable(r operationRecord, now int64) bool {
+	return r.Expires != 0 && r.Expires <= now && r.Delivered
+}
+
+func (s *Server) ackOperation(out hub.TaskResult) error {
+	if out.OperationID == "" {
+		return nil
+	}
+	key := sha256.Sum256([]byte(out.OperationID))
+	return s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+		for i, r := range b.Slots {
+			if r.Key == out.OperationID && r.Job == out.ID && !r.Delivered {
+				b.Slots[i].Delivered = true
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+func (s *Server) recoverAcknowledgedOperation(r operationRecord) bool {
+	if !safeReceiptID(r.Job) || s.cfg.OutboxDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(s.cfg.OutboxDir, r.Job+".json"))
+	if !os.IsNotExist(err) {
+		return false
+	}
+	expiry, err := dispatchExpiry(r.Job)
+	if err != nil {
+		return false
+	}
+	key := sha256.Sum256([]byte(r.Job))
+	ack := false
+	err = s.withDispatchBucket(key[0], false, func(b *dispatchBucket) (bool, error) {
+		if value, ok := b.Claims[fmt.Sprintf("%x", key)]; ok && value != 0 {
+			ack = true
+			return false, nil
+		}
+		if expiry == 0 {
+			ack = b.Legacy.match(key, false)
+		} else if expiry <= max(time.Now().Unix(), b.Clock) {
+			ack = true
+		} else if len(b.ACKs) > 0 {
+			w := b.ACKs[ackWindowIndex(expiry)]
+			ack = expiry <= w.Until && w.Bits.match(key, false)
+		}
+		return false, nil
+	})
+	return err == nil && ack
+}
+
+// A released slot lock proves the callback owner is gone, not that its command had no effect.
+// Preserve ambiguous effects in a fixed-size fail-closed filter, never a TTL retry.
+func (s *Server) pruneOperations(index byte, now time.Time) error {
+	return s.operationShard(index, false, func(path string, b *operationShard) (bool, error) {
+		dirty := false
+		for i, r := range b.Slots {
+			if r.Expires != 0 && !r.Delivered && s.recoverAcknowledgedOperation(r) {
+				b.Slots[i].Delivered = true
+				r.Delivered = true
+				dirty = true
+			}
+			if r.Key == "" || r.Expires > now.UnixNano() || r.Expires != 0 && !r.Delivered {
+				continue
+			}
+			if r.Expires == 0 {
+				l := operationLease(path, i)
+				ok, err := l.TryLock()
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					continue
+				}
+				defer l.Unlock()
+				if !safeReceiptID(r.Job) {
+					return false, errors.New("bad orphan job")
+				}
+				var receipt outboxReceipt
+				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
+				var out hub.TaskResult
+				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job {
+					b.Slots[i] = completedOperation(r, out, now.Add(s.cfg.ReplayWindow))
+					dirty = true
+					continue
+				}
+				if errors.Is(err, errOperationOversized) {
+					b.Slots[i].Expires = now.Add(s.cfg.ReplayWindow).UnixNano()
+					dirty = true
+					continue
+				}
+				if os.IsNotExist(err) {
+					unknown := operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown")
+					if err := s.storeOutbox(unknown); err != nil {
+						return false, err
+					}
+					b.Slots[i] = completedOperation(r, unknown, now.Add(s.cfg.ReplayWindow))
+					b.Unknown.match(sha256.Sum256([]byte(r.Key)), true)
+					dirty = true
+					continue
+				} else if err != nil {
+					return false, err
+				}
+				b.Unknown.match(sha256.Sum256([]byte(r.Key)), true)
+				b.Slots[i] = completedOperation(r, operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown"), now.Add(s.cfg.ReplayWindow))
+				dirty = true
+				continue
+			}
+			b.Slots[i] = operationRecord{}
+			dirty = true
+		}
+		return dirty, nil
+	})
+}
+
+func (s *Server) performOperation(op string, to hub.TaskResult, input any, run func() hub.TaskResult) {
+	s.performOperationContext(context.Background(), op, to, input, run)
+}
+
+func (s *Server) performOperationContext(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult) {
+	s.performObservedOperation(ctx, op, to, input, run, nil)
+}
+
+func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult)) {
+	report := func(out hub.TaskResult) hub.TaskResult {
+		if observe != nil {
+			observe(out)
+		}
+		return out
+	}
+	if op == "" {
+		s.deliverCallbackResult(report(run()))
+		return
+	}
+	raw, err := hex.DecodeString(op)
+	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != op {
+		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_id")), "")
+		return
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_payload")), "")
+		return
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	key := sha256.Sum256([]byte(op))
+	var lease, waiting *flock.Flock
+	var replay hub.TaskResult
+	var original bool
+	slot := -1
+	capacity := false
+	err = s.operationShard(key[0], true, func(path string, b *operationShard) (bool, error) {
+		now := time.Now().UnixNano()
+		if b.Unknown.match(key, false) {
+			replay = operationFailure(to, "task_outcome_unknown")
+			return false, nil
+		}
+		for i, r := range b.Slots {
+			if r.Key == "" || r.Expires != 0 && r.Expires <= now && r.Job != to.ID {
+				if slot < 0 {
+					if r.Key == "" || operationReclaimable(r, now) {
+						slot = i
+					}
+				}
+				continue
+			}
+			if r.Key != op {
+				continue
+			}
+			switch {
+			case r.Digest != digest:
+				replay = operationFailure(to, "idempotency_conflict")
+			case r.Expires == 0:
+				waiting = operationLease(path, i)
+				original = r.Job == to.ID
+			case len(r.Receipt) == 0:
+				replay = operationFailure(to, "operation_completed_result_unavailable")
+			default:
+				original = r.Job == to.ID
+				if err := json.Unmarshal(r.Receipt, &replay); err != nil {
+					return false, err
+				}
+				replay.ID, replay.TraceID, replay.TraceParent = to.ID, to.TraceID, to.TraceParent
+			}
+			return false, nil
+		}
+		if slot < 0 {
+			capacity = true
+			return false, errors.New("operation journal full")
+		}
+		l := operationLease(path, slot)
+		ok, err := l.TryLock()
+		if err != nil || !ok {
+			return false, errors.New("operation slot unavailable")
+		}
+		lease = l
+		b.Slots[slot] = operationRecord{Key: op, Digest: digest, Job: to.ID}
+		return true, nil
+	})
+	if lease != nil {
+		defer lease.Unlock()
+	}
+	if err != nil {
+		if !capacity {
+			s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
+		}
+		return
+	}
+	if waiting != nil {
+		ok, err := waiting.TryLockContext(ctx, 100*time.Millisecond)
+		if err != nil || !ok {
+			if !original {
+				s.deliverOperationReplay(report(operationFailure(to, "task_outcome_unknown")), op)
+			}
+			return
+		}
+		waiting.Unlock()
+		if err := s.pruneOperations(key[0], time.Now()); err != nil {
+			s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
+			return
+		}
+		if original {
+			return
+		}
+		s.performObservedOperation(ctx, op, to, input, run, observe)
+		return
+	}
+	if lease == nil {
+		if original {
+			return
+		}
+		if replay.ID != to.ID {
+			replay.ID = to.ID
+		}
+		replay.OperationID = ""
+		s.deliverOperationReplay(report(replay), op)
+		return
+	}
+	out := s.protectReceipt(report(run()))
+	out.OperationID = op
+	if err := s.storeProtectedOutbox(out); err != nil {
+		return
+	}
+	err = s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+		r := b.Slots[slot]
+		if r.Job != to.ID || r.Key != op {
+			return false, errors.New("operation claim lost")
+		}
+		b.Slots[slot] = completedOperation(r, out, time.Now().Add(s.cfg.ReplayWindow))
+		return true, nil
+	})
+	if err == nil {
+		s.finishQueueOffer(out.ID)
+	}
+	if err == nil && s.hub != nil {
+		ctx, cancel := s.callbackResultContext()
+		defer cancel()
+		s.sendOutbox(ctx, to.ID)
+	}
+}
+
+// Gate the legacy dispatch claim inside the durable operation lease. A crash
+// between claims is then reconciled as unknown, never admitted as a new job.
+func (s *Server) startOperationDispatch(ctx context.Context, op, id string, accepted bool, run func(context.Context)) (bool, error) {
+	if op == "" {
+		seen, err := s.startBoundCallback(id, accepted, run)
+		if errors.Is(err, errDispatchBusy) && accepted {
+			return false, s.finishPolledAdmission(ctx, id, run)
+		}
+		return seen, err
+	}
+	if raw, err := hex.DecodeString(op); err != nil || len(raw) != 32 || hex.EncodeToString(raw) != op {
+		return false, errInvalidDispatch
+	}
+	if !safeReceiptID(id) {
+		return false, errInvalidDispatch
+	}
+	if !accepted {
+		return false, errDispatchBusy
+	}
+	s.callbackMu.Lock()
+	if s.callbackClosed || (s.queueDraining && !accepted) {
+		s.callbackMu.Unlock()
+		return false, errors.New("executor is stopping")
+	}
+	if s.callbackCancels[id] != nil {
+		s.callbackMu.Unlock()
+		return true, nil
+	}
+	if s.operationCallbacks >= maxOperationCallbacks {
+		s.callbackMu.Unlock()
+		return false, errDispatchBusy
+	}
+	s.operationCallbacks++
+	runCtx, finish, _ := s.beginCallbackLocked(id, accepted)
+	s.callbackMu.Unlock()
+	go func() {
+		defer func() { s.callbackMu.Lock(); s.operationCallbacks--; s.callbackMu.Unlock(); finish() }()
+		run(runCtx)
+	}()
+	return false, nil
+}
+
+func (s *Server) claimOperationDispatch(id string) error {
+	seen, err := s.updateDispatchWithRefusal(nil, id, time.Time{}, false, nil)
+	if err != nil {
+		return err
+	}
+	if seen {
+		return errors.New("dispatch already claimed")
+	}
+	return nil
+}

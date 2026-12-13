@@ -18,6 +18,8 @@ func TestDrainTracksPollUntilDeliveredCallbackFinishes(t *testing.T) {
 	var polls atomic.Int32
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/queue/queue-agent/durable-capability":
+			_, _ = w.Write([]byte(`{"durable_accept":1}`))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/queue/"):
 			polls.Add(1)
 			started <- struct{}{}

@@ -73,7 +73,7 @@ func waitForDrainCondition(t *testing.T, s *Server, what string, cond func(NodeD
 // that reports an executor result must first take the job from the queue.
 func dispatchLocalJob(t *testing.T, s *Server, jobID string) {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet, "/queue/local?timeout=1&server_id=local-id&public_key=local-key&fingerprint=local-fingerprint", nil)
+	r := httptest.NewRequest(http.MethodGet, "/queue/local?timeout=1&protected_output=1&local_filter=1&server_id=local-id&public_key=local-key&fingerprint=local-fingerprint", nil)
 	r.Header.Set("Authorization", "Bearer "+strings.Repeat("l", 32))
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)

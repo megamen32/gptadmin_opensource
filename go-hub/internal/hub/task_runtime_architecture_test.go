@@ -27,7 +27,7 @@ func TestStandbyStartupDoesNotFailLiveOwnersQueuedTask(t *testing.T) {
 		t.Fatalf("standby corrupted live primary queue: %s", state.Shell[id].Status)
 	}
 	w := httptest.NewRecorder()
-	primary.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1", nil), "host")
+	primary.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1&protected_output=1", nil), "host")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), id) {
 		t.Fatalf("owner lost dispatch: %d %s", w.Code, w.Body.String())
 	}
@@ -73,7 +73,7 @@ func TestCancellationOnStandbyCannotBeOverwrittenByLatePrimaryResult(t *testing.
 	out := primary.callShellTool("shell:host", "shell_exec", map[string]any{"cmd": "echo result"}, true, time.Second)
 	id := firstString(out, "job_id")
 	poll := httptest.NewRecorder()
-	primary.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1", nil), "host")
+	primary.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1&protected_output=1", nil), "host")
 	standby := New(Config{ConfigDir: dir})
 	defer standby.Close()
 	if _, err := standby.mcpTaskCancel(id, "hub"); err != nil {
@@ -144,7 +144,7 @@ func TestArchitectureCancellationIsDeliveredByAnotherHubAndRetried(t *testing.T)
 	response := a.callShellTool("shell:host", "shell_exec", map[string]any{"cmd": "fixture-not-executed"}, true, time.Second)
 	id := firstString(response, "job_id")
 	poll := httptest.NewRecorder()
-	a.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1", nil), "host")
+	a.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1&protected_output=1", nil), "host")
 	b := New(Config{ConfigDir: dir})
 	defer b.Close()
 	if _, err := b.mcpTaskCancel(id, "hub"); err != nil {

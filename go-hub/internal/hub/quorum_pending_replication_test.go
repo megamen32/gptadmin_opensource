@@ -423,7 +423,7 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 		t.Fatalf("recover pending task: %v", err)
 	}
 	first := httptest.NewRecorder()
-	leader.pollShellQueue(first, httptest.NewRequest("GET", "/queue/haos?timeout=1", nil), "haos")
+	leader.pollShellQueue(first, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
 	var delivered map[string]any
 	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &delivered) != nil || firstString(delivered, "id") != job.ID || mapValue(delivered["arguments"])["cmd"] != "replicated-secret-sentinel" {
 		t.Fatalf("recovered input was not delivered once: status=%d", first.Code)
@@ -500,13 +500,13 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	last.agents["shell:haos"] = &Agent{AgentID: "shell:haos", Status: "online", Meta: map[string]any{"approved": true}}
 	last.mu.Unlock()
 	lastPoll := httptest.NewRecorder()
-	last.pollShellQueue(lastPoll, httptest.NewRequest("GET", "/queue/haos?timeout=1", nil), "haos")
+	last.pollShellQueue(lastPoll, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
 	var afterLoss map[string]any
 	if lastPoll.Code != 200 || json.Unmarshal(lastPoll.Body.Bytes(), &afterLoss) != nil || firstString(afterLoss, "id") != secondID || mapValue(afterLoss["arguments"])["cmd"] != "claimed-not-sent-sentinel" {
 		t.Fatalf("claimed but undispatched task was not recovered after leader loss: status=%d", lastPoll.Code)
 	}
 	lastAgain := httptest.NewRecorder()
-	last.pollShellQueue(lastAgain, httptest.NewRequest("GET", "/queue/haos?timeout=1", nil), "haos")
+	last.pollShellQueue(lastAgain, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
 	var again map[string]any
 	if lastAgain.Code != 200 || json.Unmarshal(lastAgain.Body.Bytes(), &again) != nil || firstString(again, "id") != "" {
 		t.Fatal("a started task was replayed after leader loss")

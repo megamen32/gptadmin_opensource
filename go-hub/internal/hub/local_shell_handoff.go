@@ -149,6 +149,7 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 	inspected := 0
 	var blocked []string
 	needsRedaction := false
+	needsDurable := false
 	for _, id := range queue {
 		job := s.shellJobs[id]
 		if job == nil || job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
@@ -166,6 +167,11 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			return true
 		}
 		if job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
+			continue
+		}
+		if job.RequestKey != "" && r.URL.Query().Get("durable_accept") != "1" {
+			needsDurable = true
+			blocked = append(blocked, id)
 			continue
 		}
 		if expired, err := s.expireQueuedRequestLocked(id, job.CreatedAt); err != nil {
@@ -188,6 +194,10 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			oversized = true
 			continue
 		}
+		if job.RequestKey != "" && r.URL.Query().Get("durable_accept") == "1" {
+			writeShellQueueEnvelope(w, encoded)
+			return true
+		}
 		if s.commitShellQueueDispatchLocked(w, job) {
 			s.shellQueues[name] = slices.DeleteFunc(s.shellQueues[name], func(queued string) bool { return queued == id })
 			writeShellQueueEnvelope(w, encoded)
@@ -198,6 +208,10 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 		// A bounded scan must still allow an ordinary task beyond this window
 		// to run while the executor is waiting for its compatible update.
 		s.shellQueues[name] = append(slices.DeleteFunc(s.shellQueues[name], func(id string) bool { return slices.Contains(blocked, id) }), blocked...)
+		if needsDurable {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "executor requires recoverable acceptance support", "retryable": true, "executed": false})
+			return true
+		}
 		body := map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()}
 		if needsRedaction {
 			body["required_receipt_redaction"] = 1
@@ -239,6 +253,12 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		payload["receipt_redaction"] = policy
 	}
 	payload["execution_origin"] = executionOriginForCaller(job.Caller)
+	if job.RequestKey != "" {
+		payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
+		if r.URL.Query().Get("durable_accept") == "1" {
+			payload["durable_offer"] = true
+		}
+	}
 	if job.FilesystemACL != nil {
 		payload["filesystem_acl"] = job.FilesystemACL
 	}

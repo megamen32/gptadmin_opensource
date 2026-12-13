@@ -204,7 +204,7 @@ func TestExecutionOriginPersistsAndQueueIgnoresForgedToolMetadata(t *testing.T) 
 		t.Fatal("restored task lost diagnostic origin or changed authorization")
 	}
 	w := httptest.NewRecorder()
-	restored.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/origin-worker?timeout=1", nil), "origin-worker")
+	restored.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/origin-worker?timeout=1&protected_output=1", nil), "origin-worker")
 	var payload map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)

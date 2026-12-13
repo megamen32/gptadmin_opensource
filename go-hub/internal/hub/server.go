@@ -1891,6 +1891,12 @@ func (s *Server) ListenAndServe() error {
 
 // ServeContext lets the combined node own one listener and one shutdown signal.
 func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error {
+	return s.ServeWithExecutor(ctx, listener, nil)
+}
+
+// ServeWithExecutor keeps the embedded queue available until admitted HTTP
+// calls finish, then stops the executor before closing the task store.
+func (s *Server) ServeWithExecutor(ctx context.Context, listener net.Listener, start func(http.Handler) func()) error {
 	defer s.Close()
 	defer listener.Close()
 	if s.cfg.PollMaxTimeout < 0 {
@@ -1960,6 +1966,12 @@ func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error 
 		go func() { done <- privateSrv.Serve(privateListener) }()
 	}
 	go func() { done <- srv.Serve(listener) }()
+	if start != nil {
+		stop := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), embeddedQueueKey{}, true)))
+		}))
+		defer stop()
+	}
 	select {
 	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -4169,15 +4181,31 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		origin = s.memberPollOriginFallback()
 	}
+	if len(parts) == 2 && parts[1] == "durable-capability" && r.Method == http.MethodGet {
+		s.mu.Lock()
+		local := s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])
+		allowed := s.executorOwnsQueueCredentialLocked(r, name)
+		s.mu.Unlock()
+		if !allowed {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
+			return
+		}
+		if origin != "" && local {
+			s.proxyMemberRequest(w, r, origin, true)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"durable_accept": 1})
+		return
+	}
 	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
-		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
+		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
 		s.pollShellQueue(w, r, name)
 		return
 	}
-	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress") && r.Method == http.MethodPost {
+	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject") && r.Method == http.MethodPost {
 		s.shellQueueResult(w, r, name)
 		return
 	}
@@ -4282,6 +4310,8 @@ func shellQueueResponseLimit(r *http.Request) int {
 	return n
 }
 
+type embeddedQueueKey struct{}
+
 func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name string) {
 	// Executor authentication precedes dispatch; idle polls must not pin auth.
 	releaseAuthAdmission(r)
@@ -4290,6 +4320,15 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 	// pinned writer origin, so remotely submitted work still reaches the
 	// embedded executor.
 	fallbackOrigin := s.memberPollOriginFallback()
+	embedded, _ := r.Context().Value(embeddedQueueKey{}).(bool)
+	if embedded {
+		stop := context.AfterFunc(r.Context(), func() {
+			s.mu.Lock()
+			s.cond.Broadcast()
+			s.mu.Unlock()
+		})
+		defer stop()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	timeout := boundedQueryDuration(r, "timeout", s.shellQueuePollMaxLocked())
@@ -4328,7 +4367,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 			return
 		}
-		if s.stoppingPolls {
+		if s.stoppingPolls && !embedded {
 			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
 			return
 		}
@@ -4386,6 +4425,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 					}
 					return nil, false, errExecutorUnavailable
 				}
+				if job.RequestKey != "" && r.URL.Query().Get("durable_accept") != "1" {
+					return nil, false, errDurableAcceptanceCapability
+				}
 				if expired, err := s.expireQueuedRequestLocked(id, job.CreatedAt); err != nil {
 					readError = err
 					return nil, false, err
@@ -4410,7 +4452,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			}
 			if choice.ID == "" {
 				s.shellQueues[name] = choice.Queue
-				if choice.NeedsReceiptRedaction {
+				if choice.NeedsDurableAcceptance {
+					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "executor requires recoverable acceptance support", "retryable": true, "executed": false})
+				} else if choice.NeedsReceiptRedaction {
 					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked(), "required_receipt_redaction": 1})
 				} else if choice.Oversized {
 					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "queue payload exceeds agent response limit; job remains queued; update agent"})
@@ -4427,6 +4471,10 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 					writeJSON(w, http.StatusServiceUnavailable, unavailableExecutorQueue(err.Error()))
 					return
 				}
+			}
+			if job.RequestKey != "" && r.URL.Query().Get("durable_accept") == "1" {
+				writeShellQueueEnvelope(w, choice.Payload)
+				return
 			}
 			if s.commitShellQueueDispatchLocked(w, job) {
 				s.shellQueues[name] = choice.Queue
@@ -4697,6 +4745,63 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	if !s.executorOwnsReceiptLocked(r, job.Server) || !s.localShellReceiptMatchesLocked(r, job) {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "executor credential does not own job"})
+		return
+	}
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/reject") {
+		defer s.mu.Unlock()
+		if job.RequestKey == "" || res.Result != nil || res.Error != nil || res.Process != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid refusal"})
+			return
+		}
+		if job.Status == "queued" {
+			if !s.localShellDeliveryFencedLocked(job) {
+				if err := s.verifyOwnerDispatch(r.Context()); err != nil {
+					writeJSON(w, http.StatusServiceUnavailable, unavailableExecutorQueue(err.Error()))
+					return
+				}
+			}
+			change := s.beginTaskMutationLocked(job.ID)
+			job.Status = "failed"
+			job.DoneAt = nowFloat()
+			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "operation exceeds durable handoff limit", "executed": false}
+			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
+			if err := change.commit(); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "refusal persistence failed"})
+				return
+			}
+			s.shellQueues[name] = slices.DeleteFunc(s.shellQueues[name], func(id string) bool { return id == job.ID })
+			s.cond.Broadcast()
+		} else if job.Status != "failed" || firstString(mapValue(job.Error), "code") != "durable_offer_too_large" {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "task already accepted"})
+			return
+		}
+		writeJSON(w, http.StatusOK, ack)
+		return
+	}
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/accept") {
+		defer s.mu.Unlock()
+		if job.RequestKey == "" || res.Result != nil || res.Error != nil || res.Process != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid acceptance"})
+			return
+		}
+		if job.Status == "queued" {
+			if !s.localShellDeliveryFencedLocked(job) {
+				if err := s.verifyOwnerDispatch(r.Context()); err != nil {
+					writeJSON(w, http.StatusServiceUnavailable, unavailableExecutorQueue(err.Error()))
+					return
+				}
+			}
+			if !s.commitShellQueueDispatchLocked(w, job) {
+				return
+			}
+			s.shellQueues[name] = slices.DeleteFunc(s.shellQueues[name], func(id string) bool { return id == job.ID })
+			s.protectIssuedShellLocked(r, job)
+		} else if job.Status != "running" && job.Status != "completed" && job.Status != "failed" && job.Status != "cancelled" {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "task unavailable"})
+			return
+		}
+		ack["terminal"] = job.Status == "completed" || job.Status == "failed" || job.Status == "cancelled"
+		writeJSON(w, http.StatusOK, ack)
 		return
 	}
 	if scoped && job.StartedAt == 0 && job.Status == "queued" {
