@@ -737,6 +737,9 @@ emit_release_bundle() {
   tmp="$(mktemp -d)"
   mkdir -p "$tmp/bin"
   cp -f "$shell" "$tmp/bin/shellmcp$suffix"
+  if [[ "$goos" != android ]]; then
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go -C computer-use-adapter build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/computer-use-adapter$suffix" .
+  fi
   if [[ "$goos" == linux ]]; then
     CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go -C desktop-status build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/gptadmin-status" .
   elif [[ "$goos" == android ]]; then

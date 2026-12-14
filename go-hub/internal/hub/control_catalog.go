@@ -253,7 +253,8 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 		}
 		deployment["values"] = map[string]any{"membership_mode": membershipMode}
 	}
-	sections := []map[string]any{hubSection, nodeSection, webhooks, failoverSection, proxy, deployment}
+	operations := map[string]any{"id": "operations", "title": "Registered business operations", "operations": s.visibleOperations(r, target)}
+	sections := []map[string]any{hubSection, nodeSection, webhooks, failoverSection, proxy, deployment, operations}
 	if section != "" {
 		available := make([]string, 0, len(sections))
 		for _, item := range sections {

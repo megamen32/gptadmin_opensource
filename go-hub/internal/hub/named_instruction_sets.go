@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -263,14 +262,12 @@ func (s *Server) adminInstructionSets(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 		return
 	}
-	items := []InstructionSet{s.instructionSetSnapshot()}
-	s.instructionSetsMu.RLock()
-	for _, set := range s.instructionSets {
-		items = append(items, cloneInstructionSet(set))
+	result := s.executeRegisteredOperation(r, "instruction_sets.list", "")
+	if result.Status != http.StatusOK {
+		writeJSON(w, result.Status, map[string]any{"detail": "instruction set list unavailable"})
+		return
 	}
-	s.instructionSetsMu.RUnlock()
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	writeJSON(w, http.StatusOK, map[string]any{"instruction_sets": items})
+	writeJSON(w, result.Status, map[string]any{"instruction_sets": result.Sets})
 }
 
 func (s *Server) adminInstructionSet(w http.ResponseWriter, r *http.Request) {
@@ -282,11 +279,16 @@ func (s *Server) adminInstructionSet(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		set, ok := s.namedInstructionSetSnapshot(id)
-		if !ok {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "instruction set not found"})
+		result := s.executeRegisteredOperation(r, "instruction_sets.get", id)
+		if result.Status != http.StatusOK {
+			detail := "instruction set unavailable"
+			if result.Status == http.StatusNotFound {
+				detail = "instruction set not found"
+			}
+			writeJSON(w, result.Status, map[string]any{"detail": detail})
 			return
 		}
+		set := result.Set
 		w.Header().Set("ETag", instructionSetETag(set.Version))
 		writeJSON(w, http.StatusOK, set)
 	case http.MethodPut:

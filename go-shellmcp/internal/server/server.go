@@ -1407,6 +1407,11 @@ func (s *Server) refreshMCPHealth(ctx context.Context) {
 			}
 		} else {
 			protocol["tools_count"] = len(tools)
+			for _, tool := range tools {
+				if (agent.Ref == "bezbrowser" && tool["name"] == "browser_status") || (agent.Ref == "agent-desktop" && tool["name"] == "desktop_status") {
+					protocol["slot_probe"] = tool["name"]
+				}
+			}
 			protocol["catalog_digest"] = mcpCatalogDigest(tools)
 		}
 		updated[agent.Ref] = map[string]any{
@@ -1494,6 +1499,7 @@ func (s *Server) newBeat() hub.Beat {
 	beat.DefaultUser = s.cfg.DefaultUser
 	beat.DefaultHome = s.cfg.DefaultHome
 	beat.DefaultCwd = s.cfg.DefaultCwd
+	beat.SlotChoices = strings.Join([]string{os.Getenv("GPTADMIN_SLOT_BROWSER_USE"), os.Getenv("GPTADMIN_SLOT_COMPUTER_USE"), os.Getenv("GPTADMIN_SLOT_SECRETS")}, ",")
 	beat.MCPAgents = s.mcpAgentsForCapabilities()
 	stats := s.storageStats()
 	beat.SpoolBytes = stats.SpoolBytes

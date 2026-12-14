@@ -431,6 +431,7 @@ type agentTombstone struct {
 func intPtr(v int) *int { return &v }
 
 var hubSettingRegistry = []hubSettingDefinition{
+	{Key: "preferred_slots", Type: "object", Category: "mcp_registry", Title: "Preferred providers", Description: "Global defaults and per-shell overrides. Preferences grant no permissions.", Default: map[string]any{}, Order: 3},
 	{Key: "public_app_bindings", Type: "object", Category: "mcp_registry", Title: "Public app bindings", Description: "Map public slugs to exact child MCP IDs; edit using the native settings_set API with expected_revision.", Default: map[string]any{}, Advanced: true, ReadOnly: true, Order: 4},
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
@@ -1616,6 +1617,9 @@ func validateHubSettingValue(key string, value any) (any, error) {
 	}
 	switch def.Type {
 	case "object":
+		if key == "preferred_slots" {
+			return validateSlotSettings(value)
+		}
 		bindings, ok := value.(map[string]any)
 		if !ok || key != "public_app_bindings" || len(bindings) > 256 {
 			return nil, fmt.Errorf("%s must be an object with at most 256 bindings", key)
@@ -2076,6 +2080,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/.well-known/oauth-authorization-server", s.oauthAuthorizationServer)
 	mux.HandleFunc("/register", s.oauthRegister)
 	mux.HandleFunc("/admin/api/oauth/recover-registration", s.requireCtl(s.adminRecoverOAuthRegistration))
+	mux.HandleFunc("/admin/api/oauth/registration-status", s.requireCtl(s.adminOAuthRegistrationStatus))
 	mux.HandleFunc("/authorize", s.oauthAuthorize)
 	mux.HandleFunc("/token", s.oauthToken)
 	// Canonical OAuth paths are namespaced; root aliases remain for clients
@@ -4569,6 +4574,7 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 	// Capability absence on a fresh authenticated poll must clear a previous
 	// announcement, including an executor rollback to an older binary.
 	meta["file_transfer_version"] = intFromString(r.URL.Query().Get("file_transfer_version"))
+	meta["slot_choices"] = r.URL.Query().Get("slot_choices")
 	if s.localExecutors[agentID] != nil && s.fileShareExecutor != nil {
 		meta["file_stream_version"] = 1
 	}
@@ -8799,6 +8805,9 @@ func (s *Server) renderAdminLogin(w http.ResponseWriter, r *http.Request, errMsg
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
 	next := safeAdminNext(r.URL.Query().Get("next"))
+	if r.Method == http.MethodPost && strings.HasPrefix(r.PostForm.Get("next"), "/oauth/authorize?") {
+		next = safeAdminNext(r.PostForm.Get("next"))
+	}
 	if next == "/admin/login" || next == "/admin/logout" {
 		next = "/admin/"
 	}
@@ -9532,6 +9541,10 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(q.Get("client_id"), redirectURI)
 	if !registeredClient || !s.oauthRegistrationValid(q.Get("client_id")) {
 		s.auditMissingOAuthRegistration(r)
+		if r.Method == http.MethodGet && wantsHTML(r) && s.cfg.AdminPassword != "" {
+			s.renderRegistrationRecovery(w, r, q, resource)
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}

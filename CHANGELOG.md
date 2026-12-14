@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Preferred providers — contract v1 (after build 1247)
+- Client and Server + Client user setup now offer independent browser, desktop
+  and credential preferences. Existing installations keep their choices. The
+  Hub projects caller-visible readiness through `discover({query:"slots"})`.
+  See [provider choices and prerequisites](docs/components/PREFERRED_SLOTS.md).
+
 ### Added
 - `scripts/grepmesh_api_mcp.py`: call a GrepMesh MCP endpoint directly (`search`,
   `search_text`, `search_status`, `find_paths`, `read_text`) over the 2026-07-28 or the

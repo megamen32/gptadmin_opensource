@@ -10,6 +10,10 @@ import (
 // restoreOriginalOAuthRegistration imports only the exact pre-continuity
 // registration; tokens and profiles are never inferred or overwritten.
 func (s *Server) restoreOriginalOAuthRegistration(clientID, redirect string) error {
+	return s.checkOriginalRegistration(clientID, redirect, true)
+}
+
+func (s *Server) checkOriginalRegistration(clientID, redirect string, commit bool) error {
 	if !s.authContinuityEnabled() || s.cfg.ConfigDir == "" {
 		return errors.New("no independent registration archive")
 	}
@@ -56,6 +60,9 @@ func (s *Server) restoreOriginalOAuthRegistration(clientID, redirect string) err
 	}
 	if bundle.Generation == ^uint64(0) {
 		return errors.New("generation exhausted")
+	}
+	if !commit {
+		return nil
 	}
 	bundle.Generation++
 	bundle.Profiles = &accessProfilesState{Profiles: profiles}

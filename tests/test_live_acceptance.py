@@ -255,6 +255,102 @@ def test_live_runner_checks_actual_go_hub_process(disposable_real_hub: str) -> N
     assert summary["tool_count"] >= 7
 
 
+def test_instruction_get_registry_and_three_real_consumers(disposable_real_hub: str) -> None:
+    """One existing read must have a discoverable operation identity and one result."""
+    import shutil
+    assert shutil.which("unshare"), "three-surface gate requires Linux user and mount namespaces"
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+    login = urllib.request.Request(disposable_real_hub + "/admin/login",
+        data=urllib.parse.urlencode({"password": "pw", "next": "/admin/"}).encode(), method="POST")
+    with opener.open(login, timeout=10):
+        pass
+    path = "/admin/api/instruction-sets/parity-fixture"
+    create = urllib.request.Request(disposable_real_hub + path,
+        data=b'{"content":"independent fixture"}', method="PUT",
+        headers={"Content-Type": "application/json", "If-Match": "*"})
+    with opener.open(create, timeout=10):
+        pass
+    with opener.open(disposable_real_hub + path, timeout=10) as response:
+        web = json.load(response)
+        etag = response.headers["ETag"]
+    live_acceptance._call_tool(disposable_real_hub, "ctl", "discover", {})
+    envelope = live_acceptance._json_response(disposable_real_hub, "/mcp", "ctl", {
+        "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {
+            "name": "exec", "arguments": {
+                "code": 'return await mcp.call("control:hub", "control_catalog", {section:"operations"});',
+            },
+        },
+    })
+    assert not envelope.get("result", {}).get("isError"), envelope
+    assert "result" in envelope["result"]["structuredContent"], envelope
+    catalog = envelope["result"]["structuredContent"]["result"]
+    operations = catalog["section"]["operations"]
+    operation = next(item for item in operations if item["id"] == "instruction_sets.get")
+    assert operation == {
+        "id": "instruction_sets.get", "target": "hub", "tool": "instruction_sets",
+        "action": "get", "method": "GET", "path": "/admin/api/instruction-sets/{id}",
+        "cli": "gptadmin node instruction-set show", "scope": "named_non_default", "read_only": True,
+    }
+    schema = live_acceptance._call_tool(disposable_real_hub, "ctl", "schema", {
+        "target": "hub", "tool": operation["tool"], "detail": "full",
+    })
+    actions = schema["response"]["tools"][0]["inputSchema"]["properties"]["action"]["enum"]
+    assert operation["action"] in actions
+    mcp = live_acceptance._call_tool(disposable_real_hub, "ctl", "exec", {
+        "code": 'return await mcp.call("hub", "instruction_sets", {action:"get",id:"parity-fixture"});',
+    })["result"]
+    port = urllib.parse.urlsplit(disposable_real_hub).port
+    command = '''set -eu
+mount -t tmpfs tmpfs /etc
+mkdir /etc/gptadmin-node
+mkdir /etc/gptadmin-node/fixture
+printf 'GPTADMIN_HUB_PORT=%s\\nCTL_TOKEN=%s\\n' "$1" "$3" > /etc/gptadmin-node/fixture/gptadmin.env
+exec python3 "$2/cli.py" node instruction-set "${@:4}" --name fixture
+'''
+    args = ["unshare", "-Ur", "-m", "bash", "-c", command, "fixture", str(port), str(ROOT)]
+    show = ["show", "--set-id", "parity-fixture"]
+    result = subprocess.run([*args, "ctl", *show],
+                            capture_output=True, text=True, timeout=20, check=True)
+    cli = json.loads(result.stdout)
+    for value in (mcp, cli):
+        assert {key: value[key] for key in web} == web
+        assert value["etag"] == etag
+    denied = subprocess.run([*args, "invalid", *show], capture_output=True, text=True, timeout=20)
+    assert denied.returncode != 0 and "independent fixture" not in denied.stdout
+    with pytest.raises(urllib.error.HTTPError) as http_denied:
+        urllib.request.urlopen(disposable_real_hub + path, timeout=10)
+    assert http_denied.value.code in (401, 403)
+    with pytest.raises(live_acceptance.LiveAcceptanceError):
+        live_acceptance._call_tool(disposable_real_hub, "invalid", "exec", {
+            "code": 'return await mcp.call("hub", "instruction_sets", {action:"get",id:"parity-fixture"});',
+        })
+
+    collection = '/admin/api/instruction-sets'
+    with opener.open(disposable_real_hub + collection, timeout=10) as response:
+        assert response.headers['Cache-Control'] == 'no-store'
+        listing = json.load(response)['instruction_sets']
+    ids = [item['id'] for item in listing]
+    assert ids == sorted(ids) and 'default' in ids and web in listing
+    code = {'code': 'return await mcp.call("hub", "instruction_sets", {action:"list"});'}
+    assert live_acceptance._call_tool(disposable_real_hub, 'ctl', 'exec', code)['result']['instruction_sets'] == listing
+    listed = subprocess.run([*args, 'ctl', 'list'], capture_output=True, text=True, timeout=20)
+    assert listed.returncode == 0, listed.stderr
+    assert json.loads(listed.stdout)['instruction_sets'] == listing
+    assert {**operation, 'id': 'instruction_sets.list', 'action': 'list', 'path': collection,
+            'scope': 'default_and_named', 'cli': 'gptadmin node instruction-set list'} in operations
+    for token, options in [('invalid', ['list']), ('ctl', ['list', '--set-id', 'parity-fixture']), ('ctl', ['show'])]:
+        rejected = subprocess.run([*args, token, *options], capture_output=True, text=True, timeout=20)
+        assert rejected.returncode and not rejected.stdout
+    with pytest.raises(urllib.error.HTTPError) as denied_list:
+        urllib.request.urlopen(disposable_real_hub + collection, timeout=10)
+    assert denied_list.value.code in (401, 403)
+    with pytest.raises(live_acceptance.LiveAcceptanceError):
+        live_acceptance._call_tool(disposable_real_hub, 'invalid', 'exec', code)
+
+
 def test_live_runner_rereads_profile_on_reconnect_to_actual_go_hub(disposable_real_hub: str) -> None:
     """A repeated smoke must read the real profile even when discovery deduplicates it."""
 

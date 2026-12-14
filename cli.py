@@ -1045,6 +1045,9 @@ def install_component_from_pkg(pkg_tgz: Path, component: str):
         tdp = Path(td)
         extract_tgz(pkg_tgz, tdp)
         _copy_pkg_runtime_payloads(tdp)
+        adapter = tdp / 'bin' / 'computer-use-adapter'
+        if adapter.is_file() and _binary_looks_native(adapter):
+            _install_runtime_binary(adapter, BIN_DIR / adapter.name)
         indicator = tdp / 'bin' / 'gptadmin-status'
         if IS_USER_INSTALL and sys.platform == 'linux' and indicator.is_file() and _binary_looks_native(indicator):
             _install_runtime_binary(indicator, INSTALL_DIR / 'setup' / 'gptadmin-status')
@@ -2702,6 +2705,93 @@ def _reject_new_executor_admin_password(args, env):
         die('Admin password enrollment is not supported for a new executor. Approve the device fingerprint on the managing Hub, or pass a one-time scoped device grant via --mcp-relay-token.')
 
 
+SLOT_PROVIDERS = {'browser_use': 'bezbrowser', 'computer_use': 'agent-desktop', 'secrets': 'builtin'}
+
+
+def _slot_choices(saved, requested, fresh):
+    choices = {}
+    for slot, provider in SLOT_PROVIDERS.items():
+        key = 'GPTADMIN_SLOT_' + slot.upper()
+        choice = requested.get(slot) or saved.get(key) or ('inherit' if fresh else '')
+        if not choice:
+            continue  # An upgrade is not consent to install new companions.
+        allowed = {'inherit', 'disabled', provider}
+        if slot == 'secrets':
+            allowed.update(('edge-autofill', 'windows-credential-manager', 'windows-hello'))
+        if choice not in allowed:
+            die(f'Invalid {key}; expected one of {sorted(allowed)}')
+        choices[key] = choice
+    return choices
+
+
+def _setup_slot_choices(args, env, fresh, silent):
+    requested = {}
+    for slot, provider in SLOT_PROVIDERS.items():
+        key = 'GPTADMIN_SLOT_' + slot.upper()
+        value = getattr(args, slot, None) or os.environ.get(key)
+        if fresh and not silent and not value:
+            answer = ask(f'Use {provider} for {slot}? No permissions are granted', 'y')
+            value = 'inherit' if answer.lower() in ('y', 'yes', 'да') else 'disabled'
+        requested[slot] = value
+    return _slot_choices(env, requested, fresh)
+
+
+def _prepare_browser(prefix, stage_only):
+    revision = '180a62a6df33183d8211b274a302daeb20dfd082'
+    with tempfile.TemporaryDirectory() as source:
+        def git(*args):
+            return subprocess.run(['git', *args], cwd=source, check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-q')
+        git('fetch', '--depth=1', 'https://github.com/megamen32/bezbrowser.git', revision)
+        if git('rev-parse', 'FETCH_HEAD') != revision:
+            raise ValueError('Unexpected BezBrowser revision')
+        git('checkout', '--detach', revision)
+        command = ['node', 'scripts/install.mjs', '--prefix', str(prefix), '--activate', '--expected-current', 'none']
+        if stage_only:
+            command.extend(['--service', 'none'])
+        result = json.loads(subprocess.run(command, cwd=source, check=True, capture_output=True, text=True).stdout)
+        print(f"browser_use: permission required — load the extension yourself from {result['extensionPath']}")
+        return result['child']
+
+
+def _configure_slot_children(env, stage_only):
+    if not any(env.get('GPTADMIN_SLOT_' + slot) not in (None, 'disabled') for slot in ('BROWSER_USE', 'COMPUTER_USE')):
+        return
+    if not IS_USER_INSTALL or os.geteuid() == 0:
+        print('Desktop companions unavailable: require an unprivileged user installation.')
+        return
+    if MCP_SUPERVISOR_CONFIG.exists() or MCP_CONFIG_FILE.exists() or Path(env['SHELLMCP_MCP_CONFIG']) != MCP_SUPERVISOR_CONFIG:
+        print('Existing MCP registry preserved. Use the authorized MCP manager to add missing providers.')
+        return
+    cfg = _mcp_config()
+    servers = cfg['mcpServers']
+    for slot in ('browser_use', 'computer_use'):
+        choice = env.get('GPTADMIN_SLOT_' + slot.upper())
+        if not choice or choice == 'disabled':
+            continue
+        provider = SLOT_PROVIDERS[slot]
+        prefix = INSTALL_DIR / 'providers' / provider
+        try:
+            if slot == 'browser_use':
+                child = _prepare_browser(prefix, stage_only)
+            else:
+                cmd = [str(BIN_DIR / 'computer-use-adapter'), 'prepare', '--prefix', str(prefix)]
+                result = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+                child = {'command': result['command'], 'args': result['args'], 'transport': 'stdio'}
+                print('computer_use: prepared; verify permissions in the user desktop session.')
+            if not Path(child['command']).is_absolute() or not Path(child['command']).is_file():
+                raise ValueError('Provider command unavailable')
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+            print_warn(f'{slot} unavailable ({type(exc).__name__}); check prerequisites and register the provider with the MCP manager.')
+            continue
+        servers[provider] = dict(child, enabled=True, agent_id=provider, gptadmin_builtin=True)
+        _mcp_save(cfg)
+        _mcp_refresh_generated_configs(cfg)
+    if servers and env.get('GPTADMIN_INSTALL_ROLE') == 'executor' and env.get('SHELLMCP_TRANSPORT') == 'polling':
+        # Queue polling alone does not publish child catalogs or protocol health.
+        env_set_many({'SHELLMCP_HEARTBEAT': '1', 'HB_INTERVAL_S': '30'})
+
+
 def setup_interactive(args):
     need_root()
     for c in REQUIRED_CMDS:
@@ -2714,6 +2804,8 @@ def setup_interactive(args):
     env = env_read()
     fresh_desktop = not env and not ENV_FILE.exists()
     role = selected_install_role(args, env)
+    if args.stage_only and (not fresh_desktop or not IS_USER_INSTALL or os.geteuid() == 0 or role not in ('node', 'executor') or BIN_DIR.exists()):
+        die('--stage-only requires a fresh unprivileged user installation')
     if role == 'legacy-split':
         print('Migration layout: legacy split Hub + ShellMCP is enabled explicitly.')
         install_hub = True
@@ -2749,6 +2841,9 @@ def setup_interactive(args):
         install_hub = ch == '1'
         install_shellmcp = ch == '2'
 
+    if role in ('node', 'executor'):
+        fresh_slots = fresh_desktop and not any((BIN_DIR / name).exists() for name in ('gptadmin-node', 'shellmcp', 'gptadmin_hub'))
+        env.update(_setup_slot_choices(args, env, fresh_slots, silent))
     install_grepmesh = _grepmesh_enabled_from_args(args, env, install_shellmcp or role == 'node')
     env['GREPMESH_ENABLE'] = 'true' if install_grepmesh else 'false'
 
@@ -2975,6 +3070,11 @@ def setup_interactive(args):
                 download(pkg_all, pkg)
             install_component_from_pkg(pkg, 'shellmcp')
 
+    if role in ('node', 'executor'):
+        _configure_slot_children(env, args.stage_only)
+    if args.stage_only:
+        print('Staged installation only; services have not been started.')
+        return
     write_hub_unit(install_hub, install_shellmcp)
     write_shellmcp_unit(install_hub, install_shellmcp)
     grepmesh_ready = _configure_builtin_grepmesh(env, install_grepmesh) if install_shellmcp or role == 'node' else False
@@ -3225,7 +3325,7 @@ class _MCPNodeClient:
         return result
 
 
-def _mcp_unified_client():
+def _mcp_unified_client(*, resolve_executor=True):
     if not _local_unified_node_enabled():
         return None
     # These are the same installed primary overrides used by the native updater.
@@ -3263,6 +3363,8 @@ def _mcp_unified_client():
         die('Installed Node listener port is invalid')
     origin = f'http://{"[" + host + "]" if ":" in host else host}:{port}'
     client = _MCPNodeClient(origin, token, '')
+    if not resolve_executor:
+        return client
     overview = client.request('GET', '/admin/api/overview?limit=1')
     configured = env.get('SHELL_NAME') or env.get('SHELLMCP_NAME')
     identity = {}
@@ -6885,6 +6987,7 @@ def cmd_update(args):
     if role:
         selected_install_role(args, env)
     saved_auth_material = _capture_persistent_auth_material(env)
+    saved_slots = _slot_choices(env, {}, False)
     if not env and not any(p.exists() for p in (UNIT_PATH_HUB, UNIT_PATH_SHELLMCP, CLI_PATH, BIN_DIR / 'gptadmin_hub', BIN_DIR / 'shellmcp')):
         die('GPTAdmin installation was not found. Run: gptadmin setup')
 
@@ -7030,6 +7133,7 @@ def cmd_update(args):
     # restart, then persist it atomically through env_set_many.
     env = env_read()
     _restore_persistent_auth_material(env, saved_auth_material)
+    env.update(saved_slots)
     if not install_hub:
         _remove_known_legacy_standalone_token(_known_standalone_admin_credentials(env))
         _prepare_standalone_credentials(env)
@@ -8917,6 +9021,17 @@ def _node_manager(cli_entry: Path):
     return next((p for p in candidates if p.is_file()), None)
 
 
+def cmd_oauth_registration_status(args):
+    client = _mcp_unified_client(resolve_executor=False)
+    if client is None:
+        die('OAuth registration diagnosis unavailable: local Node owner transport is not configured')
+    path = '/admin/api/oauth/registration-status?' + urllib.parse.urlencode({'client_id': args.client_id})
+    result = client.request('GET', path)
+    if result.get('status') not in ('active', 'revoked', 'absent', 'unavailable', 'non_authoritative_reader') or result.get('recovery_eligibility') != 'unavailable':
+        die('OAuth registration diagnosis unavailable: invalid response')
+    print(json.dumps({'status': result['status'], 'recovery_eligibility': 'unavailable'}))
+
+
 def main():
     # Installation scope was selected from argv during module bootstrap.
     guided = _mcp_guided_add_args(sys.argv[1:])
@@ -8950,6 +9065,9 @@ def main():
     sub.add_parser('node', help='Установить или обновить единый Node (Linux/systemd, macOS/launchd)')
 
     sub.add_parser('version', help='Показать версию и информацию о сборке').set_defaults(func=cmd_version)
+    oauth_status = sub.add_parser('oauth-registration-status', help='Проверить регистрацию OAuth через разрешённый owner API; восстановление недоступно')
+    oauth_status.add_argument('client_id', help='Публичный идентификатор приложения OAuth')
+    oauth_status.set_defaults(func=cmd_oauth_registration_status)
     ap_doctor = sub.add_parser('doctor', help='Проверка здоровья: Hub, MCP clients, Tunnel и конфиг')
     ap_doctor.add_argument('--json', action='store_true', help='Вывести машиночитаемый JSON без секретов')
     ap_doctor.set_defaults(func=cmd_doctor)
@@ -8968,6 +9086,14 @@ def main():
     ap_backup_restore.add_argument('target')
     ap_backup_restore.set_defaults(func=cmd_backup)
     ap_setup = sub.add_parser('setup', help='Установка и настройка')
+    ap_setup.add_argument('--stage-only', action='store_true', help='Prepare a fresh user installation without activating services')
+    for slot, provider in SLOT_PROVIDERS.items():
+        option = slot.replace('_', '-')
+        group = ap_setup.add_mutually_exclusive_group()
+        group.add_argument('--' + option, dest=slot, nargs='?', const=provider,
+                           help=f'Prefer {provider} or inherit global {slot} choice')
+        group.add_argument('--no-' + option, dest=slot, action='store_const', const='disabled',
+                           help=f'Keep {slot} disabled across upgrades')
     ap_setup.add_argument('--pkg-all')
     ap_setup.add_argument('--pkg-hub')
     ap_setup.add_argument('--pkg-shellmcp')

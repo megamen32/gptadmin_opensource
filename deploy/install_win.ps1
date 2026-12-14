@@ -58,6 +58,9 @@ param(
     [switch]$System,
     [switch]$Uninstall,
     [switch]$NoStart,
+    [switch]$NoBrowserUse,
+    [switch]$NoComputerUse,
+    [switch]$NoSecrets,
     [switch]$Isolated,
     [ValidateRange(0, 2147483647)]
     [int]$LatestBuild = 0,
@@ -417,6 +420,13 @@ function Download-And-InstallArtifact {
         }
         if (Test-Path -LiteralPath $CurrentExe) { Copy-Item -LiteralPath $CurrentExe -Destination "$CurrentExe.bak" -Force }
         Copy-Item -LiteralPath $exe.FullName -Destination $CurrentExe -Force
+        if ($UserMode -and -not $IsAdmin -and -not $installedRole -and -not $Isolated -and -not $NoComputerUse) {
+            $adapter = Join-Path $tmp 'bin\computer-use-adapter.exe'
+            if (Test-Path -LiteralPath $adapter -PathType Leaf) {
+                Copy-Item -LiteralPath $adapter -Destination $BinDir -Force
+                $script:SlotAdapterInstalled = $true
+            }
+        }
         if ($LocalHub) {
             # The admin UI and public payloads ride in the same archive.
             foreach ($name in @('admin', 'openapi.yaml', 'custom-gpt-instructions.md')) {
@@ -509,6 +519,27 @@ function Write-Config {
     }
     # Preserve explicit peer, profile and transport options set by the operator.
     $merged = @{} + $saved
+    if (-not $Isolated) {
+        $choices = @{ BROWSER_USE=$NoBrowserUse; COMPUTER_USE=$NoComputerUse; SECRETS=$NoSecrets }
+        foreach ($slot in $choices.Keys) {
+            $key = "GPTADMIN_SLOT_$slot"
+            if ($choices[$slot]) { $merged[$key] = 'disabled' }
+            elseif (-not $installedRole) { $merged[$key] = 'inherit' }
+        }
+        # Never start a desktop provider as SYSTEM or under the elevated wizard.
+        $adapter = Join-Path $BinDir 'computer-use-adapter.exe'
+        if ($script:SlotAdapterInstalled -and -not $installedRole -and -not $NoComputerUse -and $UserMode -and -not $IsAdmin -and
+            (Test-Path -LiteralPath $adapter -PathType Leaf) -and -not (Test-Path -LiteralPath $McpConfigFile)) {
+            $prefix = Join-Path $InstallDir 'providers\agent-desktop'
+            $prepared = & $adapter prepare --prefix $prefix | ConvertFrom-Json
+            if ($LASTEXITCODE -eq 0 -and $prepared.command -eq (Join-Path $prefix 'agent-desktop.exe')) {
+                $child = @{ref='agent-desktop';name='agent-desktop';transport='stdio';enabled=$true;command=$prepared.command;args=@('mcp')}
+                [IO.File]::WriteAllText($McpConfigFile, (ConvertTo-Json -InputObject @($child) -Compress), [Text.UTF8Encoding]::new($false))
+                $merged.SHELLMCP_MCP_CONFIG = $McpConfigFile
+                $merged.SHELLMCP_HEARTBEAT = '1'
+            } else { Write-Warning 'Desktop provider unavailable. Check the user session and platform prerequisites.' }
+        }
+    }
     foreach ($line in $agentEnv) {
         $kv = $line -split '=', 2
         $merged[$kv[0]] = $kv[1]
@@ -630,6 +661,7 @@ if ($Uninstall) {
     exit 0
 }
 
+$script:SlotAdapterInstalled = $false
 Assert-IsolatedTarget
 Download-And-InstallArtifact
 Write-Config

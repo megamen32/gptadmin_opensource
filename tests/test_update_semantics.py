@@ -233,6 +233,9 @@ def test_update_restores_auth_material_if_package_install_rewrites_env(monkeypat
         "ADMIN_PASSWORD": "admin-before",
         "OAUTH_CLIENT_SECRET": "oauth-before",
         "GPTADMIN_CODEX_MCP_BEARER": "jwt-before",
+        "GPTADMIN_SLOT_COMPUTER_USE": "disabled",
+        "GPTADMIN_SLOT_BROWSER_USE": "inherit",
+        "GPTADMIN_SLOT_SECRETS": "builtin",
         "INSTALL_HUB": "true",
     }
     env_file.write_text("\n".join(f"{key}={value}" for key, value in original.items()) + "\n")

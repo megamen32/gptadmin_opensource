@@ -150,6 +150,11 @@ try {
         }
     }
     $arguments = @{ InstallDir=$directory; Role=$role }
+    if (-not $installed.role) {
+        if ($request.browser_use -eq '0') { $arguments.NoBrowserUse = $true }
+        if ($request.computer_use -eq '0') { $arguments.NoComputerUse = $true }
+        if ($request.secrets -eq '0') { $arguments.NoSecrets = $true }
+    }
     if ($installed.scope -eq 'user') { $arguments.User = $true } else { $arguments.System = $true }
     if ($hub) { $arguments.HubUrl = $hub }
     foreach ($entry in @(@('hub_port','HubPort'), @('shell_port','ShellmcpPort'))) {

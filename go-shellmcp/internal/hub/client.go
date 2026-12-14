@@ -183,6 +183,7 @@ func configuredRootCAs() *x509.CertPool {
 }
 
 type Beat struct {
+	SlotChoices          string           `json:"slot_choices,omitempty"`
 	Hostname             string           `json:"hostname,omitempty"`
 	Name                 string           `json:"name"`
 	ServerID             string           `json:"server_id"`
@@ -403,6 +404,9 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	}
 	if beat.DefaultCwd != "" {
 		q.Set("default_cwd", beat.DefaultCwd)
+	}
+	if beat.SlotChoices != "" {
+		q.Set("slot_choices", beat.SlotChoices)
 	}
 	if beat.SpoolBytes > 0 {
 		q.Set("spool_bytes", fmt.Sprintf("%d", beat.SpoolBytes))

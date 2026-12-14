@@ -301,7 +301,7 @@ func redactSecretValues(value any, secrets []string) any {
 	return receiptredaction.Values(value, secrets)
 }
 
-const secretRequestRule = "Need a password, token or key? Call secret_request with name or scope (site/app): it reuses a saved secret or returns input_url for the human. Never ask for secrets in chat."
+const secretRequestRule = "For authorized built-in secrets only, secret_request with name or scope reuses a saved secret or returns input_url for the human. Never ask for secrets in chat."
 const secretRequestExample = `secret_request({scope:"github.com"})`
 const secretCredentialHint = "With authorized Hub access, use secret_request for a credential the human must supply."
 

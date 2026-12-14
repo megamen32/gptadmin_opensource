@@ -2354,7 +2354,10 @@ def instruction_set_rpc(origin, token, arguments):
 
 def cmd_instruction_set(args, layout: Layout, runner: Runner) -> None:
     require_root()
-    if not args.set_id or args.set_id == 'default' or any(c in args.set_id for c in '/\\%\x00\r\n'):
+    if args.action == 'list':
+        if args.set_id is not None or args.text is not None or args.yes:
+            raise UsageError('list accepts only --name')
+    elif not args.set_id or args.set_id == 'default' or any(c in args.set_id for c in '/\\%\x00\r\n'):
         raise UsageError('an explicit named, non-default instruction set is required')
     if args.action == 'append' and (not args.yes or not args.text or not args.text.strip()):
         raise UsageError('append requires --yes and nonempty --text')
@@ -2364,6 +2367,13 @@ def cmd_instruction_set(args, layout: Layout, runner: Runner) -> None:
     if urllib.parse.urlsplit(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
         raise PreflightError('local owner access requires a loopback Node listener')
     token = read_admin_token(layout, name, env)
+    if args.action == 'list':
+        result = instruction_set_rpc(origin, token, {'action': 'list'})
+        items = result.get('instruction_sets')
+        if not isinstance(items, list) or not all(isinstance(item, dict) and item.get('id') for item in items):
+            raise PreflightError('instruction set list unavailable')
+        print(json.dumps(result, ensure_ascii=False))
+        return
     before = instruction_set_rpc(origin, token, {'action': 'get', 'id': args.set_id})
     if before.get('id') != args.set_id or not isinstance(before.get('content'), str) or not isinstance(before.get('etag'), str) or not before['etag'] or before['etag'] == '*':
         raise PreflightError('named instruction set identity or revision unavailable')
@@ -4162,10 +4172,10 @@ def build_parser() -> argparse.ArgumentParser:
     access.add_argument('--yes', action='store_true', help='confirm this single access change')
     access.set_defaults(func=cmd_client_access)
 
-    instructions = sub.add_parser('instruction-set', help='inspect or append to an existing named instruction set')
-    instructions.add_argument('action', choices=['show', 'append'])
+    instructions = sub.add_parser('instruction-set', help='list sets, inspect or append to a named instruction set')
+    instructions.add_argument('action', choices=['show', 'append', 'list'])
     instructions.add_argument('--name', required=True, help='local Node instance')
-    instructions.add_argument('--set-id', required=True, help='existing non-default instruction set')
+    instructions.add_argument('--set-id', help='required for show and append; existing non-default instruction set')
     instructions.add_argument('--text', help='text to append')
     instructions.add_argument('--yes', action='store_true', help='confirm append')
     instructions.set_defaults(func=cmd_instruction_set)

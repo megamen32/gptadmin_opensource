@@ -164,12 +164,28 @@ def verify_native_runtime(runtime: Path, expected_version: str) -> None:
                 searched = rpc(url, "tools/call", {"name": "search_text", "arguments": {
                     "query": "GPTAdmin pinned companion canary", "hosts": "local",
                 }})
-                result = searched.get("result", {})
-                if searched.get("error") or result.get("isError"):
-                    raise RuntimeError(f"pinned GrepMesh search failed: {searched}")
-                payload = json.loads(result["content"][0]["text"])
-                if not payload.get("results"):
-                    raise RuntimeError(f"pinned GrepMesh did not return the real canary: {payload}")
+                job = None
+                while True:
+                    result = searched.get("result", {})
+                    if searched.get("error") or result.get("isError"):
+                        raise RuntimeError(f"pinned GrepMesh search failed: {searched}")
+                    payload = json.loads(result["content"][0]["text"])
+                    if job and payload.get("job_id") != job:
+                        raise RuntimeError("pinned GrepMesh changed search identity")
+                    if any(Path(hit["path"]) == canary / "proof.txt" and
+                           hit["data"] == "GPTAdmin pinned companion canary"
+                           for hit in payload.get("results", [])):
+                        break
+                    job = payload.get("job_id")
+                    cursor = payload.get("cursor")
+                    delay = payload.get("next_poll_after_ms", 100) / 1000
+                    if (payload.get("state") != "running" or not job or not cursor
+                            or delay <= 0 or time.monotonic() + delay >= deadline):
+                        raise RuntimeError(f"pinned GrepMesh did not return the real canary: {payload}")
+                    time.sleep(delay)
+                    searched = rpc(url, "tools/call", {"name": "search_status", "arguments": {
+                        "job_id": job, "cursor": cursor, "page_size": 64,
+                    }})
             finally:
                 process.terminate()
                 try:

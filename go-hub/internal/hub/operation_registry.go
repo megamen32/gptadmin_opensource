@@ -1,0 +1,96 @@
+package hub
+
+import (
+	"net/http"
+	"sort"
+)
+
+// OperationDefinition describes an existing business operation, not permission
+// to invoke it. Adapters retain their existing authentication and ACL checks.
+type OperationDefinition struct {
+	ID       string `json:"id"`
+	Target   string `json:"target"`
+	Tool     string `json:"tool"`
+	Action   string `json:"action"`
+	Method   string `json:"method"`
+	Path     string `json:"path"`
+	CLI      string `json:"cli"`
+	Scope    string `json:"scope"`
+	ReadOnly bool   `json:"read_only"`
+	execute  func(*Server, string) instructionReadResult
+}
+
+var operationRegistry = []OperationDefinition{{
+	ID: "instruction_sets.get", Target: "hub", Tool: firstString(instructionSetTool(), "name"), Action: "get",
+	Method: http.MethodGet, Path: "/admin/api/instruction-sets/{id}",
+	CLI: "gptadmin node instruction-set show", Scope: "named_non_default", ReadOnly: true,
+	execute: (*Server).executeInstructionGet,
+}, {
+	ID: "instruction_sets.list", Target: "hub", Tool: firstString(instructionSetTool(), "name"), Action: "list",
+	Method: http.MethodGet, Path: "/admin/api/instruction-sets",
+	CLI: "gptadmin node instruction-set list", Scope: "default_and_named", ReadOnly: true,
+	execute: (*Server).executeInstructionList,
+}}
+
+type instructionReadResult struct {
+	Set    InstructionSet
+	Sets   []InstructionSet
+	Status int
+}
+
+// decideInstructionGet is pure: the executor supplies the observed snapshot.
+func decideInstructionGet(set InstructionSet, exists bool) instructionReadResult {
+	if !exists {
+		return instructionReadResult{Status: http.StatusNotFound}
+	}
+	return instructionReadResult{Set: set, Status: http.StatusOK}
+}
+
+func (s *Server) executeInstructionGet(id string) instructionReadResult {
+	set, exists := s.namedInstructionSetSnapshot(id)
+	return decideInstructionGet(set, exists)
+}
+
+func (s *Server) executeInstructionList(_ string) instructionReadResult {
+	defaultSet := s.instructionSetSnapshot()
+	s.instructionSetsMu.RLock()
+	named := cloneInstructionSets(s.instructionSets)
+	s.instructionSetsMu.RUnlock()
+	return decideInstructionList(defaultSet, named)
+}
+
+func decideInstructionList(defaultSet InstructionSet, named map[string]InstructionSet) instructionReadResult {
+	items := make([]InstructionSet, 1, len(named)+1)
+	items[0] = defaultSet
+	for _, set := range named {
+		items = append(items, set)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return instructionReadResult{Sets: items, Status: http.StatusOK}
+}
+
+func (s *Server) executeRegisteredOperation(r *http.Request, operationID, argument string) instructionReadResult {
+	for _, op := range operationRegistry {
+		if op.ID == operationID {
+			if r == nil || authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) != nil {
+				return instructionReadResult{Status: http.StatusForbidden}
+			}
+			return op.execute(s, argument)
+		}
+	}
+	return instructionReadResult{Status: http.StatusNotImplemented}
+}
+
+func (s *Server) visibleOperations(r *http.Request, target string) []OperationDefinition {
+	visible := make([]OperationDefinition, 0, len(operationRegistry))
+	if target != "control:hub" || r == nil || !(s.authenticatedAdminCookie(r) ||
+		(s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken) && s.legacyCtlTokenAllowed()) || s.requestHasAdminRole(r)) {
+		return visible
+	}
+	for _, op := range operationRegistry {
+		if authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) == nil {
+			visible = append(visible, op)
+		}
+	}
+	return visible
+}

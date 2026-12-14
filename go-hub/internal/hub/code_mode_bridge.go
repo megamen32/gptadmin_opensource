@@ -838,6 +838,10 @@ func (b *codeModeBridge) discover(this *qjs.This) (*qjs.Value, error) {
 	if err := b.server.authorizePublicFacade(request, "discover", args); err != nil {
 		return nil, b.fail("forbidden", err.Error(), nil)
 	}
+	if query == "slots" {
+		b.recordToolCall("hub", "discover", "completed")
+		return b.jsonValue(this, b.server.preferredSlots(request)), nil
+	}
 	raw := mapValue(b.server.appsSDKCallRawForRequest(request, "discover", args))
 	if firstString(raw, "status") == "failed" {
 		return nil, b.fail("discover_unavailable", firstString(raw, "error", "detail"), nil)

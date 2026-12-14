@@ -363,6 +363,12 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 		presented = s.presentInstructionContext(r, name, args, s.compactTargetDescriptors(name, presented))
 	}()
 	// Scope a selected schema even in full mode; full means detail, not breadth.
+	if name == "discover" && firstString(args, "query") == "slots" {
+		if mapValue(raw)["servers"] == nil {
+			return raw
+		}
+		return s.preferredSlots(r)
+	}
 	if (name == "schema" || name == "list_mcp_tools" || name == "listMcpTools") && firstString(args, "tool") != "" {
 		if value, ok := raw.(map[string]any); ok {
 			raw = compactSchema(value, args)

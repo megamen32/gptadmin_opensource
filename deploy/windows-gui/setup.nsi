@@ -66,12 +66,19 @@ Var MenuFolder
 Var AutomationResult
 Var TrayChoice
 Var TrayAction
+Var BrowserChoice
+Var DesktopChoice
+Var SecretsChoice
+Var BrowserPref
+Var DesktopPref
+Var SecretsPref
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Установка BezHands"
 !define MUI_WELCOMEPAGE_TEXT "BezHands помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
 !insertmacro MUI_PAGE_WELCOME
 Page custom ChooseRole LeaveRole
+Page custom ChooseProviders LeaveProviders
 !insertmacro MUI_PAGE_INSTFILES
 Page custom FinishPage
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "Удалить BezHands и отключить его автозапуск?$\r$\n$\r$\nНастройки подключения, данные и учётные данные останутся на компьютере. Повторная установка сможет их использовать."
@@ -90,6 +97,9 @@ Page custom FinishPage
   WriteINIStr "$RequestFile" setup hub_port "$HubPort"
   WriteINIStr "$RequestFile" setup shell_port "$ShellPort"
   WriteINIStr "$RequestFile" setup name "$DeviceName"
+  WriteINIStr "$RequestFile" setup browser_use "$BrowserPref"
+  WriteINIStr "$RequestFile" setup computer_use "$DesktopPref"
+  WriteINIStr "$RequestFile" setup secrets "$SecretsPref"
   FlushINI "$RequestFile"
 !macroend
 
@@ -162,6 +172,21 @@ Function .onInit
     StrCpy $MenuFolder "GPT Admin ($InstallId)"
   ${EndIf}
   ${GetParameters} $Parameters
+  ClearErrors
+  ${GetOptions} $Parameters "/NOBROWSERUSE" $0
+  ${IfNot} ${Errors}
+    StrCpy $BrowserPref 0
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $Parameters "/NOCOMPUTERUSE" $0
+  ${IfNot} ${Errors}
+    StrCpy $DesktopPref 0
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $Parameters "/NOSECRETS" $0
+  ${IfNot} ${Errors}
+    StrCpy $SecretsPref 0
+  ${EndIf}
   ; Advanced automation still requires an explicit role for a fresh install.
   ClearErrors
   ${GetOptions} $Parameters "/ROLE=" $0
@@ -182,6 +207,39 @@ Function .onInit
   ${GetOptions} $Parameters "/NAME=" $DeviceName
   ClearErrors
   ${GetOptions} $Parameters "/RESULTFILE=" $AutomationResult
+FunctionEnd
+
+Function ChooseProviders
+  ${If} $ExistingRole != ""
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Предпочтения на этом компьютере" "Выбор не предоставляет доступа и не меняет разрешения Windows."
+  nsDialogs::Create 1018
+  Pop $Dialog
+  ${NSD_CreateCheckBox} 0 0 100% 14u "Использовать BezBrowser для сайтов"
+  Pop $BrowserChoice
+  ${NSD_CreateCheckBox} 0 23u 100% 14u "Использовать agent-desktop для приложений"
+  Pop $DesktopChoice
+  ${NSD_CreateCheckBox} 0 46u 100% 14u "Использовать встроенное хранилище секретов"
+  Pop $SecretsChoice
+  ${NSD_CreateLabel} 0 72u 100% 54u "Для работы с браузером и рабочим столом нужны настроенные компоненты в сеансе пользователя. Системная установка их не запускает."
+  Pop $0
+  ${If} $BrowserPref != 0
+    ${NSD_Check} $BrowserChoice
+  ${EndIf}
+  ${If} $DesktopPref != 0
+    ${NSD_Check} $DesktopChoice
+  ${EndIf}
+  ${If} $SecretsPref != 0
+    ${NSD_Check} $SecretsChoice
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function LeaveProviders
+  ${NSD_GetState} $BrowserChoice $BrowserPref
+  ${NSD_GetState} $DesktopChoice $DesktopPref
+  ${NSD_GetState} $SecretsChoice $SecretsPref
 FunctionEnd
 
 Function ChooseRole

@@ -110,6 +110,9 @@ func TestControlCatalogRestrictedProfileDoesNotExposeHubOrOtherOwnerValues(t *te
 	for _, section := range sections {
 		byID[firstString(section, "id")] = section
 	}
+	if operations := byID["operations"]["operations"].([]OperationDefinition); len(operations) != 0 {
+		t.Fatalf("restricted remote target saw local operations: %#v", operations)
+	}
 	for _, id := range []string{"hub-shellmcp", "webhooks", "failover", "network-proxy"} {
 		section := byID[id]
 		if section == nil {
