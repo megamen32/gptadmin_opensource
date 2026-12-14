@@ -93,7 +93,15 @@ def consent_gate(root, password):
         archive = root / 'a' / 'oauth_clients_state.json'
         assert not archive.exists()
         archive.write_text(json.dumps({'clients': {missing: {'created_at': 42, 'role': 'client', 'redirect_uris': [callback]}}}))
-        assert begin(missing)[0] == 400
+        status, _, _ = begin(missing)
+        assert status == 200, status
+        assert page.get_by_role('heading', name='Регистрация OAuth не найдена').is_visible()
+        assert page.locator('#client').inner_text() == missing
+        assert page.locator('#callback').inner_text() == callback
+        assert page.locator('#restore').is_visible()
+        assert guest.get(ingress + '/oauth/authorize?' + urlencode(dict(
+            client_id=missing, redirect_uri=callback, resource=resource)),
+            headers={'Accept': 'application/json'}).status == 400
         recovery = '/admin/api/oauth/recover-registration'
         body = dict(client_id=missing, redirect_uri=callback)
         assert guest.post(ingress + recovery, data=body, headers={'Origin': origin}).status in (401, 403)
