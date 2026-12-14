@@ -74,6 +74,114 @@ def test_new_install_and_legacy_choices(tmp_path):
                 assert choices == expected
 
 
+@pytest.mark.skipif(os.environ.get('TEST_SLOT_INSTALL') != '1', reason='downloads pinned desktop provider')
+def test_fresh_setup_preserves_existing_mcp_and_registers_selected_desktop(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    payload = tmp_path / 'package' / 'bin'
+    payload.mkdir(parents=True)
+    for module, binary, target in [('computer-use-adapter', 'computer-use-adapter', '.'),
+                                   ('go-hub', 'gptadmin-node', './cmd/gptadmin-node')]:
+        subprocess.run(['go', '-C', str(root/module), 'build', '-o', str(payload/binary), target], check=True)
+    pkg = tmp_path / 'package.tar.gz'
+    with tarfile.open(pkg, 'w:gz') as archive:
+        archive.add(payload, arcname='bin')
+    home = tmp_path / 'user'
+    config = home / 'etc'
+    config.mkdir(parents=True)
+    (config/'mcp.json').write_text(json.dumps({'mcpServers': {'existing': {'url': 'https://example.invalid/mcp'}}}))
+    env = dict(PATH=os.environ['PATH'], HOME=str(home), GPTADMIN_INSTALL_MODE='user', GPTADMIN_HOME=str(home/'app'), GPTADMIN_CONFIG_DIR=str(config))
+    cmd = [sys.executable, str(root/'cli.py'), 'setup', '--user', '--silent', '--stage-only', '--role', 'node',
+           '--tunnel', 'none', '--no-browser-use', '--computer-use', 'agent-desktop', '--pkg-hub', str(pkg)]
+    result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    children = {child['ref']: child for child in json.loads((config/'mcp-supervisor.json').read_text())}
+    assert next(child for child in children.values() if child['name'] == 'existing')['url'] == 'https://example.invalid/mcp'
+    assert children['agent-desktop']['args'] == ['mcp']
+    check_desktop_discovery(home, env)
+    check_desktop_repair(home, env, root)
+
+
+def check_desktop_discovery(home, env):
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+    settings = dict(line.split('=', 1) for line in (home/'etc/gptadmin.env').read_text().splitlines() if '=' in line)
+    token = secrets.token_hex(32)
+    settings.update(CTL_TOKEN=token, HUB_PORT=str(port), HB_INTERVAL_S='1', GPTADMIN_AUTO_UPDATE='false')
+    node = subprocess.Popen([home/'app/bin/gptadmin-node'], env={**env, **settings}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        url = f'http://127.0.0.1:{port}/mcp'
+        def call(name, arguments):
+            data = json.dumps({'jsonrpc':'2.0', 'id':1, 'method':'tools/call', 'params':{'name':name, 'arguments':arguments}}).encode()
+            req = urllib.request.Request(url, data=data, headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+            with urllib.request.urlopen(req, timeout=15) as response:
+                return json.load(response)
+        rows = []
+        for _ in range(30):
+            assert node.poll() is None
+            try:
+                rows = call('discover', {'query':'slots'})['result']['structuredContent']['slots']
+                if rows:
+                    break
+            except (urllib.error.URLError, KeyError):
+                pass
+            time.sleep(.5)
+        assert rows, 'node did not expose a machine'
+        target = 'mcp:'+rows[0]['machine']+':agent-desktop'
+        schema = json.dumps(call('schema', {'target':target}))
+        assert 'desktop_status' in schema, schema
+    finally:
+        node.terminate()
+        node.wait(timeout=20)
+
+
+def check_desktop_repair(home, env, root):
+    registry = home/'etc/mcp-supervisor.json'
+    registry.write_text(json.dumps([child for child in json.loads(registry.read_text()) if child['ref'] != 'agent-desktop']))
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+    token = secrets.token_hex(32)
+    env_file = home/'etc/gptadmin.env'
+    with env_file.open('a') as stream:
+        stream.write(f'\nCTL_TOKEN={token}\nHUB_PORT={port}\n')
+    settings = dict(line.split('=', 1) for line in env_file.read_text().splitlines() if '=' in line)
+    node = subprocess.Popen([home/'app/bin/gptadmin-node'], env={**env, **settings, 'HB_INTERVAL_S':'1', 'GPTADMIN_AUTO_UPDATE':'false'}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(30):
+            try:
+                req = urllib.request.Request(f'http://127.0.0.1:{port}/admin/api/overview?limit=1', headers={'Authorization':'Bearer '+token})
+                with urllib.request.urlopen(req, timeout=1):
+                    break
+            except urllib.error.URLError:
+                time.sleep(.5)
+        result = subprocess.run([sys.executable, str(root/'cli.py'), 'mcp', 'install', 'agent-desktop'], env={**env, 'GPTADMIN_AUTH_MODE':'writer'}, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr
+        assert any(child['ref'] == 'agent-desktop' for child in json.loads(registry.read_text()))
+        provider = home/'app/providers/agent-desktop/agent-desktop'
+        provider.rename(provider.with_suffix('.saved'))
+        again = subprocess.run([sys.executable, str(root/'cli.py'), 'mcp', 'install', 'agent-desktop'], env={**env, 'GPTADMIN_AUTH_MODE':'writer'}, capture_output=True, text=True, timeout=60)
+        assert again.returncode == 0, again.stderr
+        assert provider.is_file(), 'explicit repair did not restore the managed executable'
+        def call(name, arguments):
+            data = json.dumps({'jsonrpc':'2.0', 'id':1, 'method':'tools/call', 'params':{'name':name, 'arguments':arguments}}).encode()
+            req = urllib.request.Request(f'http://127.0.0.1:{port}/mcp', data=data, headers={'Authorization':'Bearer '+token, 'Content-Type':'application/json'})
+            with urllib.request.urlopen(req, timeout=15) as response:
+                return json.load(response)
+        rows = call('discover', {'query':'slots'})['result']['structuredContent']['slots']
+        target = 'mcp:'+rows[0]['machine']+':agent-desktop'
+        assert 'desktop_status' in json.dumps(call('schema', {'target':target}))
+        before = registry.read_bytes()
+        with env_file.open('a') as stream:
+            stream.write('\nGPTADMIN_SLOT_COMPUTER_USE=disabled\n')
+        denied = subprocess.run([sys.executable, str(root/'cli.py'), 'mcp', 'install', 'agent-desktop'], env={**env, 'GPTADMIN_AUTH_MODE':'writer'}, capture_output=True, text=True, timeout=60)
+        assert denied.returncode != 0 and 'explicitly disabled' in denied.stderr
+        assert registry.read_bytes() == before
+    finally:
+        node.terminate()
+        node.wait(timeout=20)
+
+
 @pytest.mark.skipif(os.environ.get('TEST_SLOT_INSTALL') != '1', reason='downloads pinned providers')
 def test_real_slot_packages(tmp_path):
     root = Path(__file__).resolve().parents[1]

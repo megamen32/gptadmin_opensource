@@ -2754,15 +2754,25 @@ def _prepare_browser(prefix, stage_only):
         return result['child']
 
 
-def _configure_slot_children(env, stage_only):
+def _configure_slot_children(env, stage_only, fresh, explicit):
+    if not fresh and not explicit:
+        return  # An ordinary upgrade does not install companions.
     if not any(env.get('GPTADMIN_SLOT_' + slot) not in (None, 'disabled') for slot in ('BROWSER_USE', 'COMPUTER_USE')):
         return
     if not IS_USER_INSTALL or os.geteuid() == 0:
         print('Desktop companions unavailable: require an unprivileged user installation.')
         return
-    if MCP_SUPERVISOR_CONFIG.exists() or MCP_CONFIG_FILE.exists() or Path(env['SHELLMCP_MCP_CONFIG']) != MCP_SUPERVISOR_CONFIG:
+    if MCP_SUPERVISOR_CONFIG.exists() or Path(env['SHELLMCP_MCP_CONFIG']) != MCP_SUPERVISOR_CONFIG:
         print('Existing MCP registry preserved. Use the authorized MCP manager to add missing providers.')
         return
+    if MCP_CONFIG_FILE.exists():
+        try:
+            previous = json.loads(MCP_CONFIG_FILE.read_text(encoding='utf-8'))
+            if not isinstance(previous, dict) or not isinstance(previous.get('mcpServers', {}), dict):
+                raise ValueError('invalid MCP registry')
+        except (OSError, ValueError):
+            print_warn('Existing MCP registry could not be read; it was not changed.')
+            return
     cfg = _mcp_config()
     servers = cfg['mcpServers']
     for slot in ('browser_use', 'computer_use'):
@@ -2770,6 +2780,9 @@ def _configure_slot_children(env, stage_only):
         if not choice or choice == 'disabled':
             continue
         provider = SLOT_PROVIDERS[slot]
+        if provider in servers:
+            print(f'{slot}: existing provider registration preserved.')
+            continue
         prefix = INSTALL_DIR / 'providers' / provider
         try:
             if slot == 'browser_use':
@@ -2779,6 +2792,8 @@ def _configure_slot_children(env, stage_only):
                 result = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
                 child = {'command': result['command'], 'args': result['args'], 'transport': 'stdio'}
                 print('computer_use: prepared; verify permissions in the user desktop session.')
+                if IS_MACOS:
+                    print('macOS: the user must grant Accessibility and Screen Recording in System Settings; setup does not grant or request access.')
             if not Path(child['command']).is_absolute() or not Path(child['command']).is_file():
                 raise ValueError('Provider command unavailable')
         except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
@@ -3071,7 +3086,8 @@ def setup_interactive(args):
             install_component_from_pkg(pkg, 'shellmcp')
 
     if role in ('node', 'executor'):
-        _configure_slot_children(env, args.stage_only)
+        _configure_slot_children(env, args.stage_only, fresh_slots,
+                                 any(getattr(args, slot, None) for slot in ('browser_use', 'computer_use')))
     if args.stage_only:
         print('Staged installation only; services have not been started.')
         return
@@ -4505,7 +4521,41 @@ def cmd_mcp_install(args):
     client = _mcp_unified_client()
     if client is not None:
         agents = _mcp_node_agents(client)
+        if args.name == 'agent-desktop' and env_read().get('GPTADMIN_SLOT_COMPUTER_USE') == 'disabled':
+            die('Computer Use is explicitly disabled; change the preference before installing')
+        if args.name == 'agent-desktop':
+            prefix = INSTALL_DIR / 'providers' / 'agent-desktop'
+            expected = prefix / ('agent-desktop.exe' if os.name == 'nt' else 'agent-desktop')
+            previous = agents.get(args.name)
+            repair = not previous
+            if previous and not expected.is_file():
+                current = client.call('mcp_manage', {'action': 'config', 'ref': args.name})
+                if current.get('config_revision') != _mcp_node_revision(previous):
+                    die('MCP child changed during inspection; refresh its config before retrying')
+                agent = current.get('agent') or {}
+                repair = agent.get('command') == str(expected) and agent.get('args') == ['mcp']
+            if repair:
+                if not IS_USER_INSTALL or (hasattr(os, 'geteuid') and os.geteuid() == 0):
+                    die('Desktop preparation requires an unprivileged user installation')
+                cmd = [str(BIN_DIR / 'computer-use-adapter'), 'prepare', '--prefix', str(prefix)]
+                try:
+                    result = json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
+                    if Path(result['command']) != expected or not expected.is_file() or result['args'] != ['mcp']:
+                        raise ValueError('provider unavailable')
+                except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                    die('Desktop provider could not be prepared; existing MCP configuration was not changed')
+                if not previous:
+                    config = {'ref': args.name, 'name': args.name, 'command': str(expected), 'args': ['mcp'], 'transport': 'stdio', 'enabled': True}
+                    installed = client.call('mcp_manage', {'action': 'upsert', 'config': config, 'expected_revision': 'absent'})
+                    if installed.get('action') != 'upsert' or installed.get('ref') != args.name:
+                        die('Node did not confirm the provider registration; inspect its status before retrying')
+                    print('Computer Use registered; OS permissions and desktop readiness must be checked separately.')
+                    if IS_MACOS:
+                        print('macOS: the user must grant Accessibility and Screen Recording in System Settings; setup does not grant or request access.')
+                    return
         names = [args.name] if args.name else [ref for ref, agent in agents.items() if agent.get('enabled')]
+        if not args.name and env_read().get('GPTADMIN_SLOT_COMPUTER_USE') == 'disabled':
+            names = [ref for ref in names if ref != 'agent-desktop']
         if not names or any(ref not in agents for ref in names):
             die('No matching native MCP children; register one with mcp add first')
         for ref in names:

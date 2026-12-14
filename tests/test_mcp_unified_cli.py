@@ -159,6 +159,35 @@ def test_unified_install_enables_existing_child_without_restarting_node(native):
     assert native.calls[-1] == ("mcp_manage", {"action": "enable", "ref": "other"})
 
 
+def test_install_preserves_third_party_desktop_provider(native, monkeypatch, tmp_path):
+    native.agents['agent-desktop'] = {'ref': 'agent-desktop', 'url': 'https://example.test/mcp', 'enabled': True, 'config_revision': 'a' * 64}
+    monkeypatch.setattr(cli, 'INSTALL_DIR', tmp_path)
+    monkeypatch.setattr(cli, 'IS_USER_INSTALL', False)
+    monkeypatch.setattr(cli, 'env_read', lambda: {})
+    cli.cmd_mcp_install(argparse.Namespace(name='agent-desktop'))
+    assert native.agents['agent-desktop']['url'] == 'https://example.test/mcp'
+    assert not any(args.get('action') == 'upsert' for _, args in native.calls)
+
+
+@pytest.mark.parametrize('definition', [
+    {'url': 'https://example.test/mcp', 'transport': 'streamable-http'},
+    {'command': 'npx', 'args': ['-y', 'example-provider'], 'transport': 'stdio'},
+    {'command': 'uvx', 'args': ['example-provider'], 'transport': 'stdio'},
+])
+def test_install_existing_external_provider_preserves_definition(native, definition):
+    native.agents['external'] = {'ref': 'external', 'enabled': True, 'config_revision': 'a' * 64, **definition}
+    cli.cmd_mcp_install(argparse.Namespace(name='external'))
+    assert all(native.agents['external'][key] == value for key, value in definition.items())
+    assert native.calls[-1] == ('mcp_manage', {'action': 'enable', 'ref': 'external'})
+
+
+def test_ordinary_upgrade_does_not_prepare_saved_desktop_choice(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError('ordinary upgrade must not prepare a provider')
+    monkeypatch.setattr(cli.subprocess, 'run', forbidden)
+    cli._configure_slot_children({'GPTADMIN_SLOT_COMPUTER_USE': 'agent-desktop'}, False, False, False)
+
+
 def test_unified_cat_redacts_header_and_env_values(native, capsys):
     native.agents["other"].update(headers={"Authorization": "private-test-marker"},
                                   env={"ANY_NAME": "private-test-marker"})
