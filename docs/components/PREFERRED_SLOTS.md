@@ -7,6 +7,7 @@ Preferences guide tool choice; they neither authorize calls nor revoke existing 
 |---|---|---|
 | `browser_use` | BezBrowser 0.4.5 | Websites and tabs. Check `browser_status` for a connected extension and the intended browser. |
 | `computer_use` | [agent-desktop 1.4.1](../../computer-use-adapter/README.md) | Native application UI. Check `desktop_status` in the intended desktop session. |
+| `memory` | Disabled until selected | One replaceable registered MCP provider, for example GrepMesh. Its selection grants no access and never adds filesystem roots. Check its schema, availability and the connection's permissions before use. |
 | `secrets` | Built-in | Authorized `secret_request` can reuse a saved value by reference or offer a private input form. Never request a password in chat. |
 
 ## Setup

@@ -3,11 +3,13 @@ package hub
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
-var slotNames = [...]string{"browser_use", "computer_use", "secrets"}
-var slotDefaults = map[string]string{"browser_use": "bezbrowser", "computer_use": "agent-desktop", "secrets": "builtin"}
+var slotNames = [...]string{"browser_use", "computer_use", "secrets", "memory"}
+var slotDefaults = map[string]string{"browser_use": "bezbrowser", "computer_use": "agent-desktop", "secrets": "builtin", "memory": "disabled"}
+var memoryProvider = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 var humanSecrets = map[string]string{
 	"edge-autofill":              "Ask the user to select a saved login in Edge. Browser autofill only.",
 	"windows-credential-manager": "The user manages saved credentials in Windows Credential Manager. No vault API here.",
@@ -16,7 +18,7 @@ var humanSecrets = map[string]string{
 
 func validSlot(slot, choice string) bool {
 	provider, ok := slotDefaults[slot]
-	return ok && (choice == provider || choice == "disabled" || choice == "inherit" || slot == "secrets" && humanSecrets[choice] != "")
+	return ok && (choice == provider || choice == "disabled" || choice == "inherit" || slot == "secrets" && humanSecrets[choice] != "" || slot == "memory" && memoryProvider.MatchString(choice))
 }
 
 func validateSlotSettings(value any) (any, error) {
@@ -79,7 +81,7 @@ func (s *Server) preferredSlots(r *http.Request) map[string]any {
 		row := map[string]any{"machine": id}
 		for i, slot := range slotNames {
 			choice := ""
-			if len(local) == len(slotNames) {
+			if (len(local) == len(slotNames) || len(local) == len(slotNames)-1) && i < len(local) {
 				choice = local[i]
 			}
 			p := effectiveSlot(slot, firstString(defaults, slot), firstString(mapValue(settings[id]), slot), choice)
@@ -116,6 +118,11 @@ func (s *Server) preferredSlots(r *http.Request) map[string]any {
 				case "auth_required", "permission_required":
 					item["state"] = "permission_required"
 				case "ready":
+					if slot == "memory" {
+						item["state"] = "not_probed"
+						item["next"] = fmt.Sprintf(`schema({target:%q}); check listed tools and permissions before use`, target)
+						continue
+					}
 					probe := "browser_status"
 					if slot == "computer_use" {
 						probe = "desktop_status"

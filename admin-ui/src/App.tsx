@@ -18,6 +18,7 @@ import ProxyRouteScreen from "./ProxyRouteScreen";
 import FailoverScreen from "./FailoverScreen";
 import SecurityScreen from "./SecurityScreen";
 import SecretsScreen from "./SecretsScreen";
+import CapabilityPreferences from "./CapabilityPreferences";
 import ProfilesScreen from "./ProfilesScreen";
 import MachinesScreen from "./MachinesScreen";
 import { useEffect, useRef, useState } from "react";
@@ -1239,6 +1240,7 @@ function CapabilitiesScreen() {
       if (def.options?.length && !def.options.includes(text)) throw new Error(`${def.title}: недопустимое значение.`);
       return text;
     }
+    if (def.type === "object") return value;
     return String(value ?? "");
   }
 
@@ -1334,6 +1336,7 @@ function CapabilitiesScreen() {
   }
 
   return <><header className="topbar"><div><span className="eyebrow">OPTIONAL CAPABILITIES / 05</span><h1>Виртуальные MCP</h1></div><button className="button secondary topbar-action" type="button" onClick={() => void load()}>Обновить</button></header><div className="content-wrap"><section className="intro"><div><p className="section-kicker">HUB-DRIVEN SETTINGS</p><h2>Настройки из Hub schema</h2><p className="lede">Форма строится автоматически из settings_schema. Новая настройка в Hub появляется здесь без отдельной правки React.</p></div><div className={`data-badge state-${loadState}`} role="status"><span className="state-dot" aria-hidden="true" />{stateLabel(loadState)}</div></section>
+  <CapabilityPreferences value={settingsDraft.preferred_slots} disabled={savingSettings || loadState !== "ready"} onChange={(value) => setSettingsDraft(current => ({ ...current, preferred_slots: value }))} />
   <section className="card auth-card"><div className="card-heading"><div><p className="section-kicker">UNIFIED SETTINGS REGISTRY</p><h3>Hub settings</h3></div><label className="muted"><input type="checkbox" checked={showAdvanced} onChange={(event) => setShowAdvanced(event.target.checked)} /> Расширенные</label></div>
     {categories.map((category) => <div key={category} style={{marginTop:18}}><h4>{category.replaceAll("_", " ")}</h4>{settingsSchema.filter((def) => def.category === category && (showAdvanced || !def.advanced)).map((def) => <div key={def.key} className="client-row" style={{alignItems:"center"}}><div style={{minWidth:0}}><strong>{def.title || def.key}</strong><span>{def.description}</span><span className="muted">{def.key}{def.unit ? ` · ${def.unit}` : ""}{def.restart_required ? " · restart required" : ""}{def.dangerous ? " · dangerous" : ""}{def.read_only ? " · read only" : ""}</span></div><div style={{minWidth:180}}>{settingControl(def)}</div></div>)}</div>)}
     <button className="button primary" type="button" onClick={() => void saveSettings()} disabled={savingSettings}>{savingSettings ? "Сохраняем…" : "Сохранить настройки"}</button>
