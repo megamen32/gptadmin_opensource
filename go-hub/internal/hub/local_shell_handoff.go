@@ -275,7 +275,11 @@ func (s *Server) commitShellQueueDispatchLocked(w http.ResponseWriter, job *shel
 	if err := s.saveTaskStateLocked(job.ID); err != nil {
 		log.Printf("task dispatch commit failed: %v", err)
 		job.Status, job.StartedAt = previousStatus, previousStarted
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "task dispatch persistence failed; retry polling"})
+		if errors.Is(err, errVaultOutboxFull) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "secret audit backlog full; retry polling", "retryable": true, "executed": false})
+		} else {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "task dispatch persistence failed; retry polling"})
+		}
 		return false
 	}
 	return true

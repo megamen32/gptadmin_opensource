@@ -453,6 +453,7 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "completed_job_retention_hours", Type: "integer", Category: "jobs", Title: "Хранение завершённых jobs", Description: "Сколько часов сохранять завершённые shell/MCP jobs в persisted task state.", Default: 24, Minimum: intPtr(1), Maximum: intPtr(720), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "orphan_shell_job_min_age_seconds", Type: "integer", Category: "jobs", Title: "Минимальный возраст orphan shell job", Description: "Running shell job переводится в failed только после max(этого порога, requested timeout + 300 секунд).", Default: 900, Minimum: intPtr(300), Maximum: intPtr(86400), Unit: "seconds", RestartRequired: false, Order: 20},
 	{Key: "audit_max_events", Type: "integer", Category: "audit", Title: "Audit events в памяти", Description: "Максимальное число последних audit events, удерживаемых Hub в памяти.", Default: 500, Minimum: intPtr(100), Maximum: intPtr(50000), Unit: "events", RestartRequired: false, Advanced: true, Order: 10},
+	{Key: "vault_outbox_max_events", Type: "integer", Category: "audit", Title: "Secret audit backlog", Description: "Максимум ожидающих операций аудита секретов; при заполнении новые операции не выдаются исполнителю до освобождения места.", Default: 10000, Minimum: intPtr(1), Maximum: intPtr(100000), Unit: "events", RestartRequired: false, Advanced: true, Order: 11},
 	{Key: "shell_queue_long_poll_seconds", Type: "integer", Category: "transport", Title: "Shell queue long-poll", Description: "Long-poll timeout для ShellMCP; явный MCP_RELAY_POLL_MAX_TIMEOUT сохраняется как дополнительный потолок и передаётся исполнителю при конфликте.", Default: 55, Minimum: intPtr(5), Maximum: intPtr(120), Unit: "seconds", RestartRequired: false, Order: 10},
 	{Key: "file_transfer_chunk_bytes", Type: "integer", Category: "transport", Title: "File transfer chunk", Description: "Maximum bytes per transfer chunk for compatible executors.", Default: transferlimits.DefaultChunkBytes, Minimum: intPtr(transferlimits.MinChunkBytes), Maximum: intPtr(transferlimits.MaxChunkBytes), Unit: "bytes", RestartRequired: false, Order: 50},
 	{Key: "file_transfer_concurrency", Type: "integer", Category: "transport", Title: "Concurrent file transfers", Description: "Maximum open file transfers per compatible executor.", Default: transferlimits.DefaultConcurrency, Minimum: intPtr(1), Maximum: intPtr(transferlimits.MaxConcurrency), RestartRequired: false, Order: 60},
@@ -525,6 +526,7 @@ type shellControl struct {
 }
 
 type shellJob struct {
+	VaultUse                    *vaultUseRecord             `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
 	offlineShell                bool
@@ -1649,7 +1651,7 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		}
 		return v, nil
 	case "integer":
-		if key == "shell_queue_long_poll_seconds" || key == "file_transfer_chunk_bytes" || key == "file_transfer_concurrency" || key == "file_transfer_expiry_seconds" || key == "exec_output_default_bytes" || key == "exec_output_max_bytes" || strings.HasPrefix(key, "content_") || strings.HasPrefix(key, "receipt_") {
+		if key == "vault_outbox_max_events" || key == "shell_queue_long_poll_seconds" || key == "file_transfer_chunk_bytes" || key == "file_transfer_concurrency" || key == "file_transfer_expiry_seconds" || key == "exec_output_default_bytes" || key == "exec_output_max_bytes" || strings.HasPrefix(key, "content_") || strings.HasPrefix(key, "receipt_") {
 			if _, ok := publicBindingExpectedRevision(value); !ok {
 				return nil, fmt.Errorf("%s must be an integer", key)
 			}
@@ -4492,6 +4494,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				return
 			}
 			if s.commitShellQueueDispatchLocked(w, job) {
+				s.forwardVaultUseLocked(r, job)
 				s.shellQueues[name] = choice.Queue
 				s.protectIssuedShellLocked(r, job)
 				writeShellQueueEnvelope(w, choice.Payload)
@@ -4929,6 +4932,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "task result persistence failed; retry delivery"})
 		return
 	}
+	s.forwardVaultUseLocked(r, job)
 	copy := s.terminalCopyLocked(job)
 	offline := job.offlineShell
 	s.cond.Broadcast()
@@ -6076,6 +6080,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		return map[string]any{"status": "failed", "error": "file_transfer action requires an executor advertising file_transfer_version 2"}, http.StatusBadRequest
 	}
 	secretValues := []string(nil)
+	r = withVaultUses(r, target, toolName)
 	if toolName == "shell_exec" {
 		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForRequest(r, target, args)
 		if err != nil {
@@ -6844,6 +6849,7 @@ func (s *Server) enqueueRelayWithTraceParentForRequest(r *http.Request, agentID,
 		s.relayJobs[id].Error = taskPersistenceFailure(err)["error"]
 		s.relayJobs[id].DoneAt = nowFloat()
 	} else {
+		s.recordVaultUsesLocked(r, id)
 		s.relayQueues[agentID] = append(s.relayQueues[agentID], id)
 	}
 	s.cond.Broadcast()
@@ -7345,7 +7351,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		}
 	}
 	id, createdAt := s.newOwnerTaskID(s.localReadbackOwnerID())
-	job := &shellJob{ID: id, Server: server, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
@@ -7405,6 +7411,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		s.mu.Unlock()
 		return taskEnqueueFailure(err)
 	}
+	s.recordVaultUsesLocked(r, job.ID)
 	s.shellQueues[server] = append(s.shellQueues[server], job.ID)
 	s.cond.Broadcast()
 	s.mu.Unlock()

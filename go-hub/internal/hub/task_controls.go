@@ -51,6 +51,7 @@ func (s *Server) acknowledgeTaskControlLocked(server, id string) error {
 	var acknowledged *persistedShellTask
 	var revision int64
 	if err := s.withTaskDatabase(func(t *taskTransaction) error {
+		t.vaultOutboxMax = s.hubSettingIntLocked("vault_outbox_max_events")
 		var exists bool
 		if err := t.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM task_controls WHERE task_id=? AND server=?)", id, server).Scan(&exists); err != nil {
 			return err

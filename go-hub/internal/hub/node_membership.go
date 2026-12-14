@@ -657,6 +657,8 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 		s.nodeBearerAdmissionHTTP(w, r)
 	case "/secret-resolve":
 		s.nodeSecretResolveHTTP(w, r)
+	case "/secret-use":
+		s.nodeVaultUseHTTP(w, r)
 	case "/disable":
 		s.requireCtl(func(w http.ResponseWriter, r *http.Request) { s.nodeMembershipSetState(w, r, nodeStateDisabled) })(w, r)
 	case "/enable":
@@ -1248,7 +1250,7 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		s.refreshSearchCatalogHeartbeat(member.Name)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revision": revision, "changed": revision != request.Revision,
-		"writer_id": s.memberControlSourceID(writerID), "writer_url": writerURL, "auth_generation": s.writerAuthGeneration(), "executor_catalog_status": request.ExecutorCatalogStatus,
+		"writer_id": s.memberControlSourceID(writerID), "writer_url": writerURL, "audit_recipient": s.authLocalID, "auth_generation": s.writerAuthGeneration(), "executor_catalog_status": request.ExecutorCatalogStatus,
 		"quorum_hubs": s.quorumExecutorOrigins()})
 }
 
@@ -1506,6 +1508,7 @@ func (s *Server) membershipWriterTick() {
 }
 
 type nodeHeartbeatResponse struct {
+	AuditRecipient string   `json:"audit_recipient"`
 	QuorumHubs     []string `json:"quorum_hubs"`
 	Revision       uint64   `json:"revision"`
 	Changed        bool     `json:"changed"`
@@ -1833,6 +1836,7 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 		log.Print("membership heartbeat rejected: control source differs from enrolled writer")
 		return
 	}
+	s.flushVaultOutbox(client, writer, firstNonEmpty(heartbeatResponse.AuditRecipient, heartbeatResponse.WriterID))
 	// An explicit null/empty quorum_hubs withdraws old central-queue routing.
 	// An older writer which omits the field retains the previous contract.
 	var advertised map[string]json.RawMessage

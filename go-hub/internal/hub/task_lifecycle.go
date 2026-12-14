@@ -420,6 +420,7 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 	s.mu.Unlock()
 
 	resolvedArgs := originalArgs
+	r = withVaultUses(r, "shell:"+server, toolName)
 	secretValues := []string(nil)
 	if toolName == "shell_exec" {
 		var err error
@@ -450,6 +451,7 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 	job.ApprovalID = ""
 	job.Arguments = cloneMap(resolvedArgs)
 	job.SecretValues = append([]string(nil), secretValues...)
+	job.VaultUse = s.snapshotVaultUse(r)
 	if toolName == "shell_exec" {
 		job.Cmd = firstString(resolvedArgs, "cmd", "command")
 		job.Cwd = firstString(resolvedArgs, "cwd")
@@ -460,6 +462,7 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 	if err := change.commit(); err != nil {
 		return nil, taskCommitRPCError(err)
 	}
+	s.recordVaultUsesLocked(r, job.ID)
 	s.shellQueues[job.Server] = append(s.shellQueues[job.Server], job.ID)
 	s.cond.Broadcast()
 	return map[string]any{"resultType": "complete"}, nil

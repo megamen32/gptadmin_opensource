@@ -238,7 +238,7 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 			env[envName] = value
 			continue
 		}
-		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner))
+		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
 		}
@@ -365,7 +365,7 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 		return nil, nil, ErrSecretNotFound
 	}
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
-		return s.secretStore.resolveVisible(ref, secretOwners(r, owner))
+		return s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
 	})
 	if err != nil {
 		return nil, nil, err

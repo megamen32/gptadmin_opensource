@@ -30,6 +30,7 @@ var errTaskConflict = errors.New("task changed in another Hub; reload and retry"
 var errTaskSchemaNeedsInit = errors.New("task database needs initialization")
 
 type taskTransaction struct {
+	vaultOutboxMax         int
 	ownerControl           *Server
 	afterOwnerCommit       []ownerRequestUpdate
 	tx                     *sql.Tx
@@ -414,6 +415,7 @@ func (t *taskTransaction) save(state persistedTaskState) error {
 		if err := put("shell", key, persistedTaskUpdated(p.CreatedAt, p.StartedAt, p.DoneAt), p.DoneAt, p.Revision, p); err != nil {
 			return err
 		}
+		if changed["shell:"+key] { if err:=t.enqueueVaultUse(p);err!=nil{return err} }
 		if p.Revision == 0 {
 			if err := t.linkRequestTask(p.RequestKey, p.ID); err != nil {
 				return err

@@ -99,11 +99,19 @@ func authorityTestWait(t *testing.T, condition string, ready func() bool) {
 	}
 }
 
-func authorityTestVoters(t *testing.T, ctx context.Context) []*Server {
+func authorityTestVoters(t *testing.T, ctx context.Context, configuredOrigins ...[]string) []*Server {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("GPTADMIN_HOME", filepath.Join(root, "home"))
 	cfg := reviewQuorumConfig(t, root)
+	if len(configuredOrigins) > 0 {
+		if len(configuredOrigins[0]) != len(cfg.Peers) {
+			t.Fatal("incorrect configured origin count")
+		}
+		for i := range cfg.Peers {
+			cfg.Peers[i].HubURL = configuredOrigins[0][i]
+		}
+	}
 	var listeners []net.Listener
 	for i := range cfg.Peers {
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -138,11 +146,33 @@ func authorityTestVoters(t *testing.T, ctx context.Context) []*Server {
 		local.Peers = append([]quorum.Peer(nil), cfg.Peers...)
 		local.NodeID, local.NodeKey, local.Bootstrap = peer.ID, nodeKey, i == 0
 		local.BindAddress, local.Advertise, local.DataDir = peer.Address, peer.Address, filepath.Join(dir, "raft")
+		if len(configuredOrigins) > 0 {
+			local.Mode = quorum.Replicated
+		}
 		// Reserve the other addresses until their own Raft transports bind.
 		if err := listeners[i].Close(); err != nil {
 			t.Fatal(err)
 		}
-		reviewOpenQuorum(t, s, local)
+		if len(configuredOrigins) > 0 {
+			data, err := json.Marshal(local)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "quorum-config.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s.cfg.QuorumConfigFile = path
+			s.cfg.NodePublicURL = configuredOrigins[0][i]
+			if err := s.withTaskDatabase(func(*taskTransaction) error { return nil }); err != nil {
+				t.Fatalf("initialize local task database: %v", err)
+			}
+			if err := s.configureQuorum(); err != nil {
+				t.Fatalf("configure real quorum: %v", err)
+			}
+		} else {
+			reviewOpenQuorum(t, s, local)
+		}
 		voters = append(voters, s)
 	}
 	writer := voters[0]

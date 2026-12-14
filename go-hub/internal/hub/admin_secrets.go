@@ -86,23 +86,25 @@ func (s *SecretStore) visibleOwner(ref string, owners []string) string {
 	return ""
 }
 
-func (s *SecretStore) resolveVisible(key string, owners []string) (string, error) {
+func (s *SecretStore) resolveVisible(key string, owners []string, uses *vaultUses) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return "", ErrSecretNotFound
 	}
 	if owner := s.visibleOwner(key, owners); owner != "" {
-		return s.Resolve(key, owner)
+		return s.resolveUsed(key, owner, uses)
 	}
 	// Preserve private names first, then the effective profile, then shared.
 	if found := s.findVisible(owners, SecretQuery{Name: key}); len(found) > 0 {
 		ref := found[0].Ref
-		return s.Resolve(ref, s.visibleOwner(ref, owners))
+		return s.resolveUsed(ref, s.visibleOwner(ref, owners), uses)
 	}
 	return "", ErrSecretNotFound
 }
 
 type vaultAction struct {
+	Password, Code string
+	Assertion json.RawMessage `json:"assertion"`
 	Sets                                                 []string `json:"sets"`
 	ConnectionID                                         string   `json:"connection_id"`
 	SecretSet                                            string   `json:"secret_set"`
@@ -169,6 +171,12 @@ func (s *Server) adminSecrets(w http.ResponseWriter, r *http.Request) {
 	}
 	result := map[string]any{}
 	switch in.Action {
+	case "reveal_begin", "reveal":
+		s.vaultReveal(w,r,in)
+		return
+	case "history":
+		s.vaultHistory(w, in.Ref)
+		return
 	case "binding", "bind":
 		binding, code := s.vaultConnection(in)
 		if code != 200 {

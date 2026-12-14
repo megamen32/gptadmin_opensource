@@ -99,14 +99,19 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden)
 		return
 	}
-	value, err := s.secretStore.resolveVisible(input.Ref, secretOwners(caller, owner))
+	uses := &vaultUses{}
+	value, err := s.secretStore.resolveVisible(input.Ref, secretOwners(caller, owner), uses)
 	if err != nil {
 		deny(http.StatusForbidden)
 		return
 	}
 	bundle.WriterID = s.memberControlSourceID(s.authLocalID)
 	s.excludeSnapshotControlCredentials(&bundle)
-	writeJSON(w, http.StatusOK, map[string]any{"value": value, "writer_id": bundle.WriterID, "generation": state.Generation, "authority_digest": authSnapshotDigest(bundle), "token_digest": hashNodeSecret(input.Token)})
+	response := map[string]any{"value": value, "writer_id": bundle.WriterID, "generation": state.Generation, "authority_digest": authSnapshotDigest(bundle), "token_digest": hashNodeSecret(input.Token)}
+	if r.Header.Get("X-GPTAdmin-Vault-IDs") == "1" {
+		response["vault_ids"] = uses.ids
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, args map[string]any) (string, error) {
@@ -146,6 +151,7 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 	}
 	req.Header.Set("Authorization", "Bearer "+identity.NodeKey)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GPTAdmin-Vault-IDs", "1")
 	req.GetBody = nil
 	resp, err := s.nodeBearerAdmissionClient.Do(req)
 	if err != nil {
@@ -160,16 +166,20 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 		return "", ErrSecretNotFound
 	}
 	var output struct {
-		Value           *string `json:"value"`
-		WriterID        string  `json:"writer_id"`
-		Generation      uint64  `json:"generation"`
-		AuthorityDigest string  `json:"authority_digest"`
-		TokenDigest     string  `json:"token_digest"`
+		IDs             []string `json:"vault_ids"`
+		Value           *string  `json:"value"`
+		WriterID        string   `json:"writer_id"`
+		Generation      uint64   `json:"generation"`
+		AuthorityDigest string   `json:"authority_digest"`
+		TokenDigest     string   `json:"token_digest"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&output) != nil || dec.Decode(&struct{}{}) != io.EOF || output.Value == nil || output.WriterID != identity.WriterID || output.Generation != state.Generation || output.AuthorityDigest != state.Digest || output.TokenDigest != hashNodeSecret(token) {
 		return "", ErrSecretNotFound
+	}
+	for _, id := range output.IDs {
+		requestVaultUses(r).add(id)
 	}
 	return *output.Value, nil
 }

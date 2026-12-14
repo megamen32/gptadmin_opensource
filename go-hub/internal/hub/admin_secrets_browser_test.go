@@ -3,11 +3,14 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -35,16 +38,34 @@ func TestAdminSecretsBrowser(t *testing.T) {
 	if err := os.Symlink(dist, filepath.Join(s.cfg.PublicDir, "admin")); err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewTLSServer(s.Handler())
+	mux := http.NewServeMux()
+	mux.Handle("/", s.Handler())
+	mux.HandleFunc("/__qa/synthetic-history", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Ref string `json:"ref"`
+		}
+		if r.Method != http.MethodPost || json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil || s.secretStore.visibleOwner(input.Ref, []string{"", "owner"}) == "" {
+			http.Error(w, "invalid synthetic fixture", http.StatusBadRequest)
+			return
+		}
+		record := vaultUseRecord{IDs: []string{sha256Hex([]byte(input.Ref))}, Actor: strings.Repeat("a", 64), Destination: strings.Repeat("b", 64), Command: strings.Repeat("c", 64), Method: "environment", Operation: strings.Repeat("d", 64), Started: float64(time.Now().Unix()), Outcome: "completed"}
+		if err := s.putIndependentVaultUse("synthetic-browser", record, 24); err != nil {
+			http.Error(w, "fixture unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewTLSServer(mux)
 	defer server.Close()
-	s.cfg.PublicOrigin = server.URL
-	s.cfg.MCPResource = server.URL
+	origin := strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
+	s.cfg.PublicOrigin = origin
+	s.cfg.MCPResource = origin
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "node", "testdata/vault_browser.cjs")
 	alice, _ := vaultClient(t, s, "QA-Alice")
 	bob, _ := vaultClient(t, s, "QA-Bob")
-	cmd.Env = append(os.Environ(), "QA_URL="+server.URL, "QA_CLIENT="+alice, "QA_OTHER="+bob)
+	cmd.Env = append(os.Environ(), "QA_URL="+origin, "QA_CLIENT="+alice, "QA_OTHER="+bob)
 	output, err := cmd.CombinedOutput()
 	server.Close()
 	audit, readErr := os.ReadFile(s.auditStatePath())

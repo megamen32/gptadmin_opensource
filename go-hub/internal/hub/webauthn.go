@@ -165,11 +165,11 @@ func (s *Server) setWebAuthnSession(w http.ResponseWriter, r *http.Request, sess
 		return err
 	}
 	s.mu.Lock()
-	if strings.HasPrefix(session.Kind, "inbox:") {
+	if strings.HasPrefix(session.Kind, "inbox:") || strings.HasPrefix(session.Kind, "vault:") {
 		now := s.now()
 		count := 0
 		for id, old := range s.webauthnSessions {
-			if strings.HasPrefix(old.Kind, "inbox:") {
+			if strings.HasPrefix(old.Kind, "inbox:") || strings.HasPrefix(old.Kind, "vault:") {
 				if !now.Before(old.Session.Expires) {
 					delete(s.webauthnSessions, id)
 				} else {

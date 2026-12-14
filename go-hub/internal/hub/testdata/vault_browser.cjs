@@ -1,4 +1,6 @@
-const { chromium, request } = require('playwright');
+let browserAPI;
+try { browserAPI = require('playwright'); } catch { browserAPI = require('playwright-core'); }
+const { chromium, request } = browserAPI;
 const assert = require('node:assert/strict');
 const origin = process.env.QA_URL;
 const endpoint = origin + '/admin/api/secrets';
@@ -15,7 +17,7 @@ async function main() {
     page.on('console', message => checks.push(Promise.resolve(!message.text().includes(marker))));
     page.on('response', res => {
       if (res.url() === endpoint) checks.push(res.text().then(text =>
-        res.headers()['cache-control'] === 'no-store' && !text.includes(marker)));
+        res.headers()['cache-control'] === 'no-store' && (res.request().postDataJSON().action==='reveal' && res.status()===200 || !text.includes(marker))));
     });
     for (const headers of [{}, { Authorization: 'Bearer ' + process.env.QA_CLIENT }]) {
       const denied = await api.post(endpoint, { headers: { Origin: origin, ...headers }, data: { action: 'list' } });
@@ -75,6 +77,37 @@ async function main() {
         assert.ok((await Promise.all(checks)).every(Boolean));
         await page.reload();
         await page.getByText('QA-demo', { exact: true }).waitFor();
+        await page.getByText('История использования', { exact: true }).waitFor();
+        await page.getByText('История использования', { exact: true }).click();
+         await page.getByText('В недавнем журнале нет записей').waitFor();
+         if(scope==='Red' && suffix==='first') {
+           const list = await (await page.request.post(endpoint, {headers:{Origin:origin},data:{action:'list'}})).json();
+           const secret = list.items.find(item => item.name === 'QA-demo');
+           assert.ok(secret && secret.secret_ref);
+           for (const headers of [{}, {Authorization:'Bearer '+process.env.QA_CLIENT}]) {
+             const denied = await api.post(endpoint,{headers:{Origin:origin,...headers},data:{action:'history',ref:secret.secret_ref}});
+             assert.equal(denied.status(),403);
+             assert.ok(!(await denied.text()).includes(marker));
+           }
+           assert.equal((await page.request.post(origin+'/__qa/synthetic-history', {data:{ref:secret.secret_ref}})).status(), 204);
+           await page.getByText('История использования', { exact:true }).click();
+           await page.getByText('История использования', { exact:true }).click();
+           await page.getByText('История неполная: некоторые использования могут отсутствовать.').waitFor();
+           await page.getByText(/Подключение: .*completed/).waitFor();
+         }
+        if(scope==='Red' && suffix==='first') {
+          await button('Показать значение').click();
+          await page.getByLabel('Пароль владельца').fill('synthetic-login');
+          await button('Подтвердить просмотр').click();
+          const revealed=page.getByLabel('Значение секрета');
+          await revealed.waitFor();
+          assert.ok(await revealed.inputValue()===marker+suffix);
+          assert.equal(await revealed.getAttribute('type'),'password');
+          await button('Показать текст').click();
+          assert.equal(await revealed.getAttribute('type'),'text');
+          await button('Скрыть').click();
+          await revealed.waitFor({state:'detached'});
+        }
         await page.locator('article').getByText(scope === 'shared' ? 'Общий для разрешённых профилей' : /Наборы: .*Red/).waitFor();
         assert.ok(!(await page.content()).includes(marker));
         assert.ok(!(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).includes(marker));
@@ -123,6 +156,30 @@ async function main() {
       await button('Удалить').click();
       await page.getByText('Сохранённых секретов пока нет.').waitFor();
     }
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('WebAuthn.enable');
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol:'ctap2', transport:'internal', hasResidentKey:true, hasUserVerification:true, isUserVerified:true, automaticPresenceSimulation:true } });
+    await button('Добавить секрет').click();
+    await page.getByLabel('Имя', {exact:true}).fill('QA-virtual-passkey');
+    await page.getByLabel('Кому доступен').selectOption('shared');
+    await page.getByLabel('Новое значение').fill(marker+'virtual');
+    page.once('dialog',d=>d.accept()); await button('Сохранить').click();
+    await page.getByText('QA-virtual-passkey',{exact:true}).waitFor();
+    await page.goto(origin+'/admin/#security');
+    const registered = page.waitForResponse(r=>r.url().endsWith('/admin/api/security/mfa/webauthn/register/finish'),{timeout:6000});
+    await button('Добавить ключ входа').click();
+    const finish=await registered.catch(()=>null);
+    if(!finish) throw new Error('virtual registration did not finish: '+(await page.locator('.error, [role=alert]').allTextContents()).map(s=>s.includes(marker)?'<redacted>':s).join(' '));
+    assert.equal(finish.status(),200);
+    await page.goto(origin+'/admin/#secrets');
+    await page.getByText('QA-virtual-passkey',{exact:true}).waitFor();
+    await button('Показать значение').click();
+    await button('Подтвердить через Touch ID').click();
+    const virtualReveal=page.getByLabel('Значение секрета');
+    await virtualReveal.waitFor(); assert.equal(await virtualReveal.inputValue(),marker+'virtual');
+    assert.equal(await virtualReveal.getAttribute('type'),'password');
+    await button('Скрыть').click(); await virtualReveal.waitFor({state:'detached'});
+    await cdp.detach();
     assert.ok((await Promise.all(checks)).every(Boolean));
     console.log('Chromium: admin login, denied employee/anonymous/foreign origin, independent Developer bindings, Owner action denial, overlapping and shared masked CRUD, reload, MCP readback, no-store passed');
   } finally { await api.dispose(); await browser.close(); }

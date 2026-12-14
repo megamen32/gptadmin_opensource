@@ -97,6 +97,8 @@ export default function SecretsScreen() {
     {data.items?.length === 0 && <p className="v2-empty">Сохранённых секретов пока нет.</p>}
     {data.items?.map(item => <article className="v2-card" key={item.secret_ref} style={{ overflowWrap: "anywhere" }}>
       <h2>{item.name || item.label}</h2>
+      <VaultHistory reference={item.secret_ref} />
+      <VaultReveal reference={item.secret_ref} />
       <p>{audience(item)}</p>
       <p>{[item.scope?.join(", "), item.account, new Date(item.created_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}</p>
       {item.visibility !== "profile" && <button className="v2-button" disabled={busy} onClick={() => { setMetadata(true); setEditing(item); }}>Изменить</button>}{" "}
@@ -106,4 +108,71 @@ export default function SecretsScreen() {
       }}>Удалить</button>
     </article>)}
   </section>;
+}
+
+type VaultBegin = { password?: boolean; publicKey?: Omit<PublicKeyCredentialRequestOptions, "challenge" | "allowCredentials"> & { challenge: string; allowCredentials?: Array<Omit<PublicKeyCredentialDescriptor, "id"> & {id: string}> } };
+function VaultReveal({ reference }: { reference: string }) {
+  const [open, setOpen] = useState(false);
+  const [options, setOptions] = useState<VaultBegin>();
+  const [value, setValue] = useState("");
+  const [unmasked, setUnmasked] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!value) return;
+    const timer = window.setTimeout(() => { setValue(""); setUnmasked(false); setOpen(false); }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [value]);
+  async function begin() {
+    setError(""); setValue(""); setOpen(true);
+    try { setOptions(await vault<VaultBegin>("reveal_begin", {ref: reference})); }
+    catch { setError("Подтверждение недоступно."); }
+  }
+  async function show(fields: Fields) {
+    setError("");
+    try { const result = await vault<{value:string}>("reveal", {ref:reference, ...fields}); setValue(result.value); setOptions(undefined); }
+    catch { setError("Не удалось подтвердить просмотр. Начните заново."); setOptions(undefined); }
+  }
+  async function touch() {
+    try {
+      const request = options?.publicKey;
+      if (!request) throw new Error("missing challenge");
+      const decode = (s:string) => Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4)), c=>c.charCodeAt(0));
+      const encode = (b:ArrayBuffer) => btoa(Array.from(new Uint8Array(b), v=>String.fromCharCode(v)).join("")).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+      const credential = await navigator.credentials.get({publicKey:{...request, challenge:decode(request.challenge), allowCredentials:request.allowCredentials?.map(c=>({...c,id:decode(c.id)}))}}) as PublicKeyCredential | null;
+      if (!credential) throw new Error("no credential");
+      const response = credential.response as AuthenticatorAssertionResponse;
+      await show({assertion: {id:credential.id,rawId:encode(credential.rawId),type:credential.type,response:{clientDataJSON:encode(response.clientDataJSON),authenticatorData:encode(response.authenticatorData),signature:encode(response.signature),userHandle:response.userHandle ? encode(response.userHandle) : null}}} as unknown as Fields);
+    } catch { setError("Не удалось подтвердить просмотр. Начните заново."); setOptions(undefined); }
+  }
+  return <section>
+    {!open && <button className="v2-button" type="button" onClick={() => void begin()}>Показать значение</button>}
+    {open && !value && options?.password && <form autoComplete="off" onSubmit={event => {
+      event.preventDefault(); const form=event.currentTarget; const password=form.querySelector<HTMLInputElement>('[name=password]')!; const code=form.querySelector<HTMLInputElement>('[name=code]')!;
+      void show({password:password.value,code:code.value}); password.value=""; code.value="";
+    }}><label>Пароль владельца<input type="password" name="password" autoComplete="current-password" required /></label><label>Код подтверждения, если включён<input name="code" autoComplete="one-time-code" /></label><button className="v2-button">Подтвердить просмотр</button></form>}
+    {open && !value && options?.publicKey && <button className="v2-button" type="button" onClick={() => void touch()}>Подтвердить через Touch ID</button>}
+    {value && <><label>Значение секрета<input aria-label="Значение секрета" type={unmasked ? "text" : "password"} value={value} readOnly autoComplete="off" /></label><button className="v2-button" type="button" onClick={() => setUnmasked(!unmasked)}>{unmasked ? "Маскировать" : "Показать текст"}</button></>}
+    {error && <p role="alert">{error}</p>}
+    {open && <button className="v2-button" type="button" onClick={() => {setOpen(false);setOptions(undefined);setValue("");setUnmasked(false);setError("");}}>Скрыть</button>}
+  </section>;
+}
+
+type Usage = { time: string; actor: string; method: string; destination: string; command: string; outcome: string };
+function VaultHistory({ reference }: { reference: string }) {
+  const [rows, setRows] = useState<Usage[]>();
+  const [coverage, setCoverage] = useState<{last_use:string;tracking_since:string;coverage:string}>();
+  const [error, setError] = useState(false);
+  return <details onToggle={event => {
+    if (!event.currentTarget.open) return;
+    setError(false);
+    void vault<{events: Usage[];last_use:string;tracking_since:string;coverage:string}>("history", {ref: reference}).then(result => {setRows(result.events);setCoverage(result);}).catch(() => setError(true));
+  }}><summary>История использования</summary>
+    {error ? <p role="alert">История недоступна</p> : rows && <>
+      <p>{rows.length ? `Последнее в недавнем журнале: ${new Date(rows[0].time).toLocaleString("ru-RU")}` : "В недавнем журнале нет записей"}</p>
+      {coverage?.coverage === "incomplete" && <p>История неполная: некоторые использования могут отсутствовать.</p>}
+      {coverage?.last_use && <p>Последнее учтённое: {new Date(coverage.last_use).toLocaleString("ru-RU")}; учёт с {new Date(coverage.tracking_since).toLocaleString("ru-RU")}. Более раннее использование неизвестно.</p>}
+      <p>Показаны недавние операции. Идентификаторы подключения, назначения и инструмента обезличены.</p>
+      {rows.map((row, i) => <p key={i}>{new Date(row.time).toLocaleString("ru-RU")} · Подключение: {row.actor} · {row.method} · Назначение: {row.destination} · Инструмент: {row.command} · {row.outcome}</p>)}
+    </>}
+  </details>;
 }
