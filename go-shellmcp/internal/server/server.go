@@ -1611,6 +1611,9 @@ func shellRequestFromQueueJob(q hub.QueueJob, spillDir string) shell.Request {
 	// Legacy executors still see withhold_output and cannot spill plaintext.
 	req.WithholdOutput = q.WithholdOutput && len(q.OutputKey) == 0
 	req.OutputKey = q.OutputKey
+	if q.ReceiptRedaction == nil {
+		req.SealedStreamLimit = q.SealedStreamLimit
+	}
 	if source, ok := q.Arguments["stdin"].(string); ok {
 		req.Stdin = source
 	}
@@ -1822,7 +1825,14 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 		out.RedactionVersion = receiptredaction.Version
 	}
 	if len(req.OutputKey) != 0 && out.Result != nil {
-		sealed, err := receiptredaction.SealOutput(req.OutputKey, jobID, out.Result)
+		payload := out.Result
+		if len(res.ProtectedStreams) != 0 && req.ReceiptRedaction == nil {
+			payload = struct {
+				shell.Result
+				Streams map[string][]byte `json:"protected_streams"`
+			}{res, res.ProtectedStreams}
+		}
+		sealed, err := receiptredaction.SealOutput(req.OutputKey, jobID, payload)
 		out.Result = nil
 		if err != nil {
 			out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}

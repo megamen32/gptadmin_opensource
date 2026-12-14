@@ -220,6 +220,7 @@ type Beat struct {
 
 type QueueJob struct {
 	OutputKey         []byte                   `json:"output_key,omitempty"`
+	SealedStreamLimit int64                    `json:"sealed_stream_limit,omitempty"`
 	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
 	DurableOffer      bool                     `json:"durable_offer,omitempty"`
 	OperationID       string                   `json:"operation_id,omitempty"`

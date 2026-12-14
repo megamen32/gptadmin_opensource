@@ -43,5 +43,11 @@ func (s *Server) openReceiptOutput(id string, ciphertext []byte, attached []stri
 	if err != nil {
 		return nil, err
 	}
-	return mask.walk(output), nil
+	streams := mapValue(output["protected_streams"])
+	delete(output, "protected_streams")
+	result := mask.walk(output).(map[string]any)
+	if len(streams) != 0 && len(attached) == 0 {
+		s.retainProtectedStreamsLocked(id, streams, result, mask)
+	}
+	return result, nil
 }

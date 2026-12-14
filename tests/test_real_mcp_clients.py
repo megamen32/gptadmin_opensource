@@ -28,10 +28,10 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _run_client(command: list[str], env: dict[str, str], timeout: int = 45) -> subprocess.CompletedProcess[str]:
+def _run_client(command: list[str], env: dict[str, str], timeout: int = 45, *, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
     """Run a client command without exposing its environment or raw output."""
 
-    return subprocess.run(command, env=env, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(command, env=env, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
 @pytest.fixture
@@ -136,13 +136,22 @@ def test_installed_mcp_clients_connect_to_canonical_hub(disposable_hub: str, tmp
     assert "Authorization: Bearer ctl" in claude_get.stdout
 
     opencode_config = tmp_path / "opencode-config"
-    opencode_env = {**common_env, "XDG_CONFIG_HOME": str(opencode_config)}
-    opencode_add = _run_client(["opencode", "mcp", "add", "gptadmin", "--url", mcp_url, "--header", "Authorization=Bearer ctl"], opencode_env)
+    opencode_env = {**common_env, "XDG_CONFIG_HOME": str(opencode_config),
+                    "XDG_DATA_HOME": str(tmp_path / 'data'), "XDG_STATE_HOME": str(tmp_path / 'state'),
+                    "XDG_CACHE_HOME": str(tmp_path / 'cache')}
+    # OpenCode writes project configuration relative to cwd, even with XDG_CONFIG_HOME.
+    opencode_add = _run_client(["opencode", "mcp", "add", "gptadmin", "--url", mcp_url, "--header", "Authorization=Bearer ctl"], opencode_env, cwd=tmp_path)
     assert opencode_add.returncode == 0
-    opencode_list = _run_client(["opencode", "mcp", "list"], opencode_env)
-    assert opencode_list.returncode == 0
-    assert "gptadmin" in opencode_list.stdout
-    assert mcp_url in opencode_list.stdout
+    # A fresh standalone runtime has no connected sessions. Read the registration
+    # through the client's configuration API, including its actual transport.
+    opencode_get = _run_client(["opencode", "api", "get", "/api/config", "--standalone"], opencode_env, cwd=tmp_path)
+    assert opencode_get.returncode == 0
+    document, = [row for row in json.loads(opencode_get.stdout)
+                 if row.get("type") == "document" and row.get("path") == str(tmp_path / "opencode.json")]
+    remote = document["info"]["mcp"]["servers"]["gptadmin"]
+    assert remote["type"] == "remote" and remote["url"] == mcp_url
+    assert remote["headers"]["Authorization"] == "Bearer ctl"
+    assert remote.get("disabled", False) is False
 
     request = urllib.request.Request(
         mcp_url,

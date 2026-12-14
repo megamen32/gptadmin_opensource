@@ -52,10 +52,18 @@ deliberate exfiltration by a program that already has access to a secret.
 When a Hub has a native store (including an empty store that can acquire a
 secret during execution), shell jobs are dispatched only to executors that
 advertise protected-output support. A standalone executor has no store or
-matching oracle: it connects stdout and stderr to the null device before the
-process starts. The receipt and persisted task contain `<output withheld>`
-instead of either stream, while preserving the return code and timeout flag.
-Errors are generic. Older executors keep these jobs queued until upgraded.
+matching oracle. With sealed output it captures in memory and encrypts the
+complete result to the issuing Hub. Only the issuer masks and stores readable
+output. An overflowing stream keeps `<output withheld>` inline. Without attached
+secrets, a complete sealed stream up to `content_source_max_bytes` (8 MiB safety
+ceiling per stream) can also be downloaded by an unscoped administrator after
+the original machine is verified. Its path is an issuer-local handle, never an
+executor filename. The separate non-indexed store uses `content_total_max_bytes`,
+`content_max_sources` and `content_ttl_seconds`. Incomplete streams and failed
+storage admissions have no download handle. Downloads recheck the current vault
+before slicing; a changed snapshot invalidates subsequent chunks. Without sealed
+support the protected fallback discards both streams; older executors without
+protected-output support keep these jobs queued until upgraded.
 Protected jobs using an SSH backend are not started. No vault values or
 references are sent to the executor for output matching. Attached inputs are
 still sent through the existing authorized execution mechanism.

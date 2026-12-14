@@ -245,6 +245,9 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		if withhold && r.URL.Query().Get("sealed_output") == "1" {
 			if key, err := s.receiptOutputKey(job.ID); err == nil {
 				payload["output_key"] = key.PublicKey().Bytes()
+				if len(job.SecretValues) == 0 && policy == nil {
+					payload["sealed_stream_limit"] = min(s.hubSettingIntLocked("content_source_max_bytes"), receiptredaction.MaxSealedStream)
+				}
 			}
 		}
 		payload["withhold_output"] = withhold

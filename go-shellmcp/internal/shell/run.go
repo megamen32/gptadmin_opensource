@@ -29,44 +29,46 @@ const DefaultSpillThresholdBytes int64 = 1024 * 1024
 const DefaultTimeout = 300 * time.Second
 
 type Request struct {
-	OutputKey        []byte                           `json:"-"`
-	WithholdOutput   bool                             `json:"-"`
-	MaskChunk        func(string, bool) (string, int) `json:"-"`
-	ReceiptRedaction *receiptredaction.Policy         `json:"-"`
-	Cmd              string                           `json:"cmd,omitempty"`
-	Argv             []string                         `json:"argv,omitempty"`
-	Stdin            string                           `json:"stdin,omitempty"`
-	TraceID          string                           `json:"trace_id,omitempty"`
-	TraceParent      string                           `json:"traceparent,omitempty"`
-	Env              map[string]string                `json:"env,omitempty"`
-	Cwd              string                           `json:"cwd,omitempty"`
-	Timeout          int                              `json:"timeout,omitempty"`
-	SpillDir         string                           `json:"spill_dir,omitempty"`
-	Background       bool                             `json:"background,omitempty"`
-	RunAsUser        string                           `json:"run_as_user,omitempty"`
-	User             string                           `json:"user,omitempty"`
-	DefaultUser      string                           `json:"-"`
-	DefaultCwd       string                           `json:"-"`
-	OnStarted        func(int) error                  `json:"-"`
+	OutputKey         []byte                           `json:"-"`
+	SealedStreamLimit int64                            `json:"-"`
+	WithholdOutput    bool                             `json:"-"`
+	MaskChunk         func(string, bool) (string, int) `json:"-"`
+	ReceiptRedaction  *receiptredaction.Policy         `json:"-"`
+	Cmd               string                           `json:"cmd,omitempty"`
+	Argv              []string                         `json:"argv,omitempty"`
+	Stdin             string                           `json:"stdin,omitempty"`
+	TraceID           string                           `json:"trace_id,omitempty"`
+	TraceParent       string                           `json:"traceparent,omitempty"`
+	Env               map[string]string                `json:"env,omitempty"`
+	Cwd               string                           `json:"cwd,omitempty"`
+	Timeout           int                              `json:"timeout,omitempty"`
+	SpillDir          string                           `json:"spill_dir,omitempty"`
+	Background        bool                             `json:"background,omitempty"`
+	RunAsUser         string                           `json:"run_as_user,omitempty"`
+	User              string                           `json:"user,omitempty"`
+	DefaultUser       string                           `json:"-"`
+	DefaultCwd        string                           `json:"-"`
+	OnStarted         func(int) error                  `json:"-"`
 }
 
 type Result struct {
-	ReturnCode   int      `json:"returncode"`
-	Stdout       string   `json:"stdout"`
-	Stderr       string   `json:"stderr"`
-	Error        string   `json:"error,omitempty"`
-	TimedOut     bool     `json:"timed_out,omitempty"`
-	DurationMS   int64    `json:"duration_ms"`
-	Cwd          string   `json:"cwd_effective,omitempty"`
-	RunAsUser    string   `json:"run_as_user,omitempty"`
-	Spilled      bool     `json:"_spilled,omitempty"`
-	Truncated    bool     `json:"truncated,omitempty"`
-	StdoutPath   string   `json:"stdout_path,omitempty"`
-	StderrPath   string   `json:"stderr_path,omitempty"`
-	StdoutBytes  int64    `json:"stdout_bytes,omitempty"`
-	StderrBytes  int64    `json:"stderr_bytes,omitempty"`
-	StdoutBase64 string   `json:"stdout_base64,omitempty"`
-	Files        []string `json:"files,omitempty"`
+	ProtectedStreams map[string][]byte `json:"-"`
+	ReturnCode       int               `json:"returncode"`
+	Stdout           string            `json:"stdout"`
+	Stderr           string            `json:"stderr"`
+	Error            string            `json:"error,omitempty"`
+	TimedOut         bool              `json:"timed_out,omitempty"`
+	DurationMS       int64             `json:"duration_ms"`
+	Cwd              string            `json:"cwd_effective,omitempty"`
+	RunAsUser        string            `json:"run_as_user,omitempty"`
+	Spilled          bool              `json:"_spilled,omitempty"`
+	Truncated        bool              `json:"truncated,omitempty"`
+	StdoutPath       string            `json:"stdout_path,omitempty"`
+	StderrPath       string            `json:"stderr_path,omitempty"`
+	StdoutBytes      int64             `json:"stdout_bytes,omitempty"`
+	StderrBytes      int64             `json:"stderr_bytes,omitempty"`
+	StdoutBase64     string            `json:"stdout_base64,omitempty"`
+	Files            []string          `json:"files,omitempty"`
 }
 
 // stdoutTailRawBytes reports whether the captured stdout tail needs an
@@ -174,9 +176,11 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 		emit = func(e Event) { frames.Lock(); defer frames.Unlock(); send(e) }
 	}
 	makeCapture := newCapture
+	inlineLimit := limitBytes
 	if len(req.OutputKey) != 0 {
 		// Only the issuing Hub may turn a sealed receipt into readable output.
 		makeCapture = memoryCapture
+		limitBytes = max(inlineLimit, min(req.SealedStreamLimit, receiptredaction.MaxSealedStream))
 	}
 	stdout, err := makeCapture(limitBytes, stdoutPath, emit, "stdout")
 	if err != nil {
@@ -251,6 +255,15 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	_ = stdout.Close()
 	_ = stderr.Close()
 	if len(req.OutputKey) != 0 {
+		for _, stream := range []*capture{stdout, stderr} {
+			if stream.Total() > inlineLimit && !stream.Spilled() {
+				if res.ProtectedStreams == nil {
+					res.ProtectedStreams = make(map[string][]byte)
+				}
+				res.ProtectedStreams[stream.name] = stream.buf.Bytes()
+			}
+		}
+		stdoutSpilled, stderrSpilled = stdout.Total() > inlineLimit, stderr.Total() > inlineLimit
 		// A tail alone can expose a fragment of a secret across the cutoff.
 		res.Truncated = stdoutSpilled || stderrSpilled
 		if stdoutSpilled {

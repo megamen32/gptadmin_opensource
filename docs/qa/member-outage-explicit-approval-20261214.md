@@ -128,10 +128,24 @@ and forwards `tasks/cancel` to that peer with the caller's own bearer. The
 owner re-authorizes; nothing is granted by forwarding. No reachable owner is a
 failure, never a success.
 
-Not covered: the root MCP `tasks/cancel` method has the same local-only
-check and is unchanged. `TestTaskControlAtOwnerFailsClosedWithoutOwner` is a
-guard written after the change; its own RED is the fixture run above.
+The initial change did not cover root MCP `tasks/cancel`; its subsequent
+direct-protocol regression and fix are documented below.
+`TestTaskControlAtOwnerFailsClosedWithoutOwner` is a guard written after the
+initial change; its own RED is the fixture run above.
 
 The fixture's first draft expected the cancelled task object as the reply.
 The protocol reply is `{"resultType": "complete"}`; the fixture now reads the
 task again and checks its status.
+
+## Direct MCP cancellation
+
+The same isolated member scenario was run against `7a0791d4` with an
+additional required task ID and a direct JSON-RPC `tasks/cancel` call through
+the writer. Before the direct-MCP fix, the foreign synthetic caller was denied
+and the authorized task owner received `unknown taskId` (RED). With the fix,
+both member executors returned task IDs, denied the foreign caller without
+changing the task, accepted the owner's cancellation, reported `cancelled`,
+and did not execute the command after explicit approval (GREEN). The retained
+`member_outage_run.py` exercises direct MCP and Code Mode cancellations, and
+the complete member-outage scenario passed; focused Go task-control tests
+also passed. These runs used synthetic credentials in an isolated container.

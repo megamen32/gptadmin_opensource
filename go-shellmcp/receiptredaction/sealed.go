@@ -7,6 +7,10 @@ import (
 	"errors"
 )
 
+// Bound both streams before the inner and outer base64 encodings and leave
+// room for the inline receipt within the 64 MiB queue transport ceiling.
+const MaxSealedStream = 8 << 20
+
 // SealOutput encrypts the whole result, including early command errors and
 // binary output. No vault values or matching service go to the executor.
 func SealOutput(key []byte, id string, value any) ([]byte, error) {

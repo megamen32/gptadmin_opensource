@@ -134,6 +134,10 @@ func (s *Server) adminTaskOutput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"detail": "the original task machine cannot be verified; refresh its registration"})
 		return
 	}
+	if strings.HasPrefix(path, protectedOutputPrefix) {
+		s.serveProtectedOutput(w, id, input, strings.TrimPrefix(path, protectedOutputPrefix))
+		return
+	}
 	args := map[string]any{"action": input.Action, "path": path}
 	if input.TransferID != "" {
 		args["transfer_id"] = input.TransferID

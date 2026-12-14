@@ -205,9 +205,18 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
     staged_address = '127.0.0.1:4449' if node_replacement or legacy_transition or legacy_lifecycle else '192.0.2.3:4447'
     fixed_mcp = 'location = /mcp { proxy_pass http://192.0.2.2:4302; }' if node_replacement or legacy_transition or legacy_lifecycle else ''
     config = root/"nginx.conf"
+    # A root-mapped user namespace has no worker UID to drop to.
+    single_uid = os.geteuid() == 0 and Path('/proc/self/uid_map').read_text().split()[2] == '1'
     config.write_text(f'''pid {root}/nginx.pid;
+{'user root; master_process off;' if single_uid else ''}
+error_log {root}/startup.log info;
 events {{ worker_connections 64; }}
 http {{
+  client_body_temp_path {root}/body;
+  proxy_temp_path {root}/proxy;
+  fastcgi_temp_path {root}/fastcgi;
+  uwsgi_temp_path {root}/uwsgi;
+  scgi_temp_path {root}/scgi;
   map $http_upgrade $connection_upgrade {{ default upgrade; '' close; }}
   proxy_http_version 1.1;
   proxy_set_header Upgrade $http_upgrade;
@@ -232,7 +241,7 @@ http {{
     location / {{ proxy_pass http://192.0.2.3:4301; }}
   }}
 }}''')
-    nginx=sp.Popen(["nginx","-c",str(config),"-g","daemon off;"],stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    nginx=sp.Popen(["nginx","-c",str(config),"-g","daemon off;"],stdout=sp.DEVNULL)
     stack.callback(stop,nginx)
     if ws_recovery:
         # Route the member's real TLS connections at TCP level, like the live

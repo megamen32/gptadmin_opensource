@@ -392,6 +392,8 @@ async def run(binary, shell_binary, root):
         print("node100 retained its executor identity and joined writer node44 as a reader", flush=True)
 
         token = issued["access_token"]
+        foreign = writer.admin("/admin/api/mcp/issue-token", {
+            "client_id": "foreign-cancel", "role": "client", "access_mode": "full", "ttl_days": 1})["access_token"]
         async with mcp_client(origin, tls, token, writer.target) as (session, context):
             for member in (former, other):
                 identity = json.loads((member.directory / "shellmcp_identity.json").read_text())
@@ -422,6 +424,32 @@ async def run(binary, shell_binary, root):
                     held = await task_call(session, context, 'return await mcp.tasks.get(' + json.dumps(submitted) + ');')
                     if cancelled.get('resultType') != 'complete' or held.get('taskId') != submitted or held.get('status') != 'cancelled':
                         raise RuntimeError(f'{member.name}: held task was not cancelled: {held!r}')
+                direct = await task_reply(session, context, 'return await mcp.tasks.start(' + json.dumps(member.target) +
+                                          ', "shell_exec", ' + json.dumps({'cmd': 'touch before-approval-denied', 'timeout': 5}) + ');', target=member.target)
+                detail = direct.structuredContent or {}
+                task_id = (detail.get('result') or {}).get('taskId')
+                if direct.isError or detail.get('status') != 'completed' or not isinstance(task_id, str) or not task_id:
+                    raise RuntimeError(f'{member.name}: direct cancellation test requires a task ID')
+                async def direct_cancel(bearer):
+                    payload = {'jsonrpc': '2.0', 'id': 1, 'method': 'tasks/cancel', 'params': {
+                        'taskId': task_id, '_meta': {'io.modelcontextprotocol/clientCapabilities': {
+                            'extensions': {'io.modelcontextprotocol/tasks': {}}}}}}
+                    async with httpx.AsyncClient(verify=tls, trust_env=False, timeout=30) as client:
+                        response = await client.post(origin + '/mcp', headers={
+                            'Authorization': 'Bearer ' + bearer, 'Accept': 'application/json, text/event-stream'}, json=payload)
+                        response.raise_for_status()
+                        return response.json()
+                if 'error' not in await direct_cancel(foreign):
+                    raise RuntimeError(f'{member.name}: foreign caller could cancel task')
+                held = await task_call(session, context, 'return await mcp.tasks.get(' + json.dumps(task_id) + ');')
+                if held.get('status') in ('cancelled', 'completed'):
+                    raise RuntimeError(f'{member.name}: foreign caller changed task')
+                result = await direct_cancel(token)
+                if 'error' in result or result.get('result', {}).get('resultType') != 'complete':
+                    raise RuntimeError(f'{member.name}: direct cancellation failed: {result!r}')
+                held = await task_call(session, context, 'return await mcp.tasks.get(' + json.dumps(task_id) + ');')
+                if held.get('taskId') != task_id or held.get('status') != 'cancelled':
+                    raise RuntimeError(f'{member.name}: direct cancellation readback failed')
                 await approve_polling_executor(writer, member, writer_process)
                 await asyncio.sleep(3)
                 if marker.exists():

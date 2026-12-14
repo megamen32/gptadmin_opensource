@@ -693,6 +693,7 @@ type Server struct {
 	toolSearchClosed              bool
 	memoryBudget                  *hubMemoryBudget
 	contentMu                     sync.Mutex
+	protectedReadMu               sync.Mutex
 	contentStore                  *ContentStore
 	contentEffectiveLimits        *ContentLimits
 	authRateMu                    sync.Mutex
@@ -11693,10 +11694,8 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		if !mcpTasksOptedIn(params) {
 			rpcErr = mcpTasksCapabilityError(isMCP20260728Request(r, body))
 		} else {
-			_, rpcErr = s.mcpTaskGetForRequest(r, firstString(params, "taskId"), "")
-			if rpcErr == nil {
-				result, rpcErr = s.mcpTaskCancel(firstString(params, "taskId"), "")
-			}
+			hint := lookupHint(mapValue(mapValue(params["_meta"])["io.gptadmin/owner"]))
+			result, rpcErr = s.taskControlAtOwner(r, firstString(params, "taskId"), hint)
 		}
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {
@@ -11731,10 +11730,10 @@ func shellJobOutputResources(job *shellJob) []map[string]any {
 		return nil
 	}
 	resources := []map[string]any{}
-	if firstString(result, "stdout_path") != "" {
+	if path := firstString(result, "stdout_path"); path != "" && !strings.HasPrefix(path, protectedOutputPrefix) {
 		resources = append(resources, map[string]any{"uri": "gptadmin://task/" + url.PathEscape(job.ID) + "/stdout", "name": "stdout", "mimeType": "text/plain"})
 	}
-	if firstString(result, "stderr_path") != "" {
+	if path := firstString(result, "stderr_path"); path != "" && !strings.HasPrefix(path, protectedOutputPrefix) {
 		resources = append(resources, map[string]any{"uri": "gptadmin://task/" + url.PathEscape(job.ID) + "/stderr", "name": "stderr", "mimeType": "text/plain"})
 	}
 	return resources
@@ -11809,7 +11808,7 @@ func (s *Server) taskOutputResourceRead(r *http.Request, uri, owner string) map[
 	if err := s.authorizeTaskReceipt(r, caller, acl); err != nil {
 		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "task resource not found"}}}
 	}
-	if path == "" {
+	if path == "" || strings.HasPrefix(path, protectedOutputPrefix) {
 		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "task output was not spilled"}}}
 	}
 	readArgs := map[string]any{"action": "read_file", "path": path, "max_bytes": limit, "offset": offset}

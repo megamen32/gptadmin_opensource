@@ -174,6 +174,32 @@ func TestStandaloneOutputProcess(t *testing.T) {
 	}
 	if out := run(`printf '%0200d' 0; printf '\164estViolet\124ulipQ9'; printf intact >&2`); out["stdout"] != "<output withheld>" || out["stderr"] != "intact" || out["truncated"] != true {
 		t.Error("overflow did not fail closed")
+	} else if out["_spilled"] != true || taskOutputFile(out, "stdout") == "" {
+		t.Error("missing protected overflow download")
+	} else {
+		path := taskOutputFile(out, "stdout")
+		var id string
+		s.mu.Lock()
+		for _, job := range s.shellJobs {
+			if taskOutputFile(job.Result, "stdout") == path {
+				id = job.ID
+			}
+		}
+		s.mu.Unlock()
+		source := strings.TrimPrefix(path, protectedOutputPrefix)
+		data, err := s.protectedSnapshot(id, "stdout", source)
+		check("download", data)
+		if err != nil || string(data) != strings.Repeat("0", 200)+"<redacted:secret:hidden>" {
+			t.Errorf("masked overflow did not preserve safe prefix: %v (%d bytes)", err, len(data))
+		}
+		if _, err := s.protectedSnapshot(id, "stderr", source); err == nil {
+			t.Error("cross-stream read allowed")
+		}
+		stored, err := os.ReadFile(filepath.Join(s.cfg.ConfigDir, "protected-output", "streams.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		check("stored overflow", stored)
 	}
 	for _, suffix := range []string{"", "-wal"} {
 		data, err := os.ReadFile(s.taskDatabasePath() + suffix)
