@@ -258,7 +258,7 @@ def test_live_runner_checks_actual_go_hub_process(disposable_real_hub: str) -> N
 def test_instruction_get_registry_and_three_real_consumers(disposable_real_hub: str) -> None:
     """One existing read must have a discoverable operation identity and one result."""
     import shutil
-    assert shutil.which("unshare"), "three-surface gate requires Linux user and mount namespaces"
+    assert shutil.which("bwrap"), "three-surface gate requires bubblewrap isolation"
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
@@ -304,13 +304,14 @@ def test_instruction_get_registry_and_three_real_consumers(disposable_real_hub: 
     })["result"]
     port = urllib.parse.urlsplit(disposable_real_hub).port
     command = '''set -eu
-mount -t tmpfs tmpfs /etc
 mkdir /etc/gptadmin-node
 mkdir /etc/gptadmin-node/fixture
 printf 'GPTADMIN_HUB_PORT=%s\\nCTL_TOKEN=%s\\n' "$1" "$3" > /etc/gptadmin-node/fixture/gptadmin.env
 exec python3 "$2/cli.py" node instruction-set "${@:4}" --name fixture
 '''
-    args = ["unshare", "-Ur", "-m", "bash", "-c", command, "fixture", str(port), str(ROOT)]
+    args = ["bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev",
+            "--proc", "/proc", "--tmpfs", "/etc", "bash", "-c", command,
+            "fixture", str(port), str(ROOT)]
     show = ["show", "--set-id", "parity-fixture"]
     result = subprocess.run([*args, "ctl", *show],
                             capture_output=True, text=True, timeout=20, check=True)

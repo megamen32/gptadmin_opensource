@@ -24,7 +24,7 @@ CLI	cli.py	instructions set-file	operator; installation scoped	--user --system <
 CLI	cli.py	instructions show	operator; installation scoped	--user --system	cmd_instructions	related: default instructions
 CLI	cli.py	issue-token|token	operator; installation scoped	--user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
 CLI	cli.py	logs	operator; installation scoped	--user --system <service>?	cmd_logs	no verified counterpart
-CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <command>? <args>!... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
+CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <command>? <args>... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
 CLI	cli.py	mcp add (guided)	operator; installation scoped	--user --system -- <command> --host --name --token --bearer? --oauth --transport=streamable-http|sse|stdio --owner-profile --header-file --header-secret --bearer-secret <url>?	dispatch	related: child config
 CLI	cli.py	mcp cat	operator; installation scoped	--user --system <name>?	cmd_mcp_cat	no verified counterpart
 CLI	cli.py	mcp catalog	operator; installation scoped	--user --system --json	cmd_mcp_catalog	related: local vs relay discovery
@@ -254,8 +254,8 @@ HTTP	go-hub/internal/hub	POST /admin/api/mcp/tokens/{id}/rotate	s.requireCtl(s.t
 HTTP	go-hub/internal/hub	POST /admin/api/mcp/tool	s.requireCtl(s.adminMCPTool))	admin_mcp_tool.go:adminMCPTool	a3547b3ee51efa3d	related: routed call
 HTTP	go-hub/internal/hub	POST /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/node/handoff	s.requireCtl(s.nodeHandoffHTTP))	node_handoff.go:nodeHandoffHTTP	320dd432b4bf28bd	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d20fa6607bb8e8ec	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d20fa6607bb8e8ec	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	a8259e1d9cf4d216	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	a8259e1d9cf4d216	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/accept	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	3b325b87a3397ab7	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/acl-check	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	3b325b87a3397ab7	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/progress	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	3b325b87a3397ab7	no verified counterpart
@@ -268,7 +268,7 @@ HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/enable	s.requireCtl(s.admin
 HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/probe	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/reconcile	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/registry-maintenance	s.requireCtl(s.adminRegistryMaintenance))	server.go:adminRegistryMaintenance	c4b2b334137b3ff5	related: cleanup
-HTTP	go-hub/internal/hub	POST /admin/api/secrets	s.adminSecrets)	admin_secrets.go:adminSecrets	93cc5959325a4ed6	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/secrets	s.adminSecrets)	admin_secrets.go:adminSecrets	ba7f544995f24200	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/heartbeat	s.requireCtl(s.adminSecurityHeartbeat))	server.go:adminSecurityHeartbeat	4a662c92cae7f68d	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/enroll	s.requireCtl(s.adminTOTPEnroll))	security_settings.go:adminTOTPEnroll	14946e5b40f4b0a3	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/verify	s.requireCtl(s.adminTOTPVerify))	security_settings.go:adminTOTPVerify	936991660148971c	no verified counterpart
