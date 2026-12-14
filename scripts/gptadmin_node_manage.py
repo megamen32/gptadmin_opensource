@@ -2691,6 +2691,15 @@ def cmd_status(args, layout: Layout, runner: Runner) -> None:
         except (OSError, urllib.error.URLError) as error:
             membership = {'error': type(error).__name__}
 
+    drain = {'draining': None}
+    try:
+        token = read_admin_token(layout, name, env)
+        status, payload = http_json('GET', origin + DRAIN_ENDPOINT, token=token)
+        if status == 200 and isinstance(payload, dict) and type(payload.get('draining')) is bool:
+            drain = payload
+    except (PreflightError, OSError, urllib.error.URLError, ValueError):
+        pass
+
     print(json.dumps({
         'name': name, 'unit': unit,
         'versions': versions,
@@ -2700,6 +2709,7 @@ def cmd_status(args, layout: Layout, runner: Runner) -> None:
         'health': health,
         'identity': identity_info,
         'membership': membership,
+        'drain': drain,
     }, sort_keys=True))
 
 

@@ -70,6 +70,8 @@ or disable with `gptadmin node autoupdate disable`. Enable enrolls every active
 Node instance on that host in `/etc/gptadmin-node/autoupdate.json`; the updater
 refuses to run if the live instance set differs from enrollment. The config is
 root-owned and explicitly stores `enabled: true` only after opt-in.
+`gptadmin node status --name NAME` reports `drain.draining` as true or false
+when the existing local administrative transport can read it; null means unknown.
 
 The primary server's `gptadmin-hub.service` is also a unified Node process, despite
 its historical unit name. Opt-in recognizes only the live `gptadmin-node` binary

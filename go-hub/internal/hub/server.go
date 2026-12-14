@@ -9523,6 +9523,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	}
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(q.Get("client_id"), redirectURI)
 	if !registeredClient || !s.oauthRegistrationValid(q.Get("client_id")) {
+		s.auditMissingOAuthRegistration(r)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
@@ -9665,6 +9666,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	}
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(r.Form.Get("client_id"), redirectURI)
 	if !registeredClient || !s.oauthRegistrationValid(r.Form.Get("client_id")) {
+		s.auditMissingOAuthRegistration(r)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
@@ -13212,6 +13214,14 @@ func jwtAudienceMatchesAny(value any, expected []string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Server) auditMissingOAuthRegistration(r *http.Request) {
+	s.mu.Lock()
+	s.addAuditLocked("oauth_authorize_denied", map[string]any{
+		"reason": "missing_registration", "method": r.Method, "trace_id": requestTraceID(r),
+	})
+	s.mu.Unlock()
 }
 
 func (s *Server) authAudit(name string, r *http.Request, fields map[string]any) {
