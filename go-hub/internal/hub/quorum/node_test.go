@@ -17,7 +17,21 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/raft"
 )
+
+func TestVoterTransportRejectsOverlappingAppendEntries(t *testing.T) {
+	nodes, voters := testCluster(t)
+	peer := voters[1]
+	pipeline, err := nodes[0].transport.AppendEntriesPipeline(raft.ServerID(peer.id), raft.ServerAddress(peer.addr))
+	if pipeline != nil {
+		_ = pipeline.Close()
+	}
+	if !errors.Is(err, raft.ErrPipelineReplicationNotSupported) {
+		t.Fatalf("expected synchronous replication during leadership changes, got %v", err)
+	}
+}
 
 type testVoter struct {
 	id, key, addr, serverName, certFile, keyFile string
