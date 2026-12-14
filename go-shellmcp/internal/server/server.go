@@ -1710,7 +1710,7 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 		s.performObservedOperation(runCtx, op, payload, []any{name, args, policy}, func() hub.TaskResult {
 			if op != "" {
 				if err := s.claimOperationDispatch(jobID); err != nil {
-					return operationFailure(payload, "task_outcome_unknown")
+					return dispatchClaimFailure(payload, err)
 				}
 			}
 			if runCtx.Err() != nil {
@@ -1761,7 +1761,7 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 		s.performOperationContext(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
 			if op != "" {
 				if err := s.claimOperationDispatch(jobID); err != nil {
-					return operationFailure(hub.TaskResult{ID: jobID}, "task_outcome_unknown")
+					return dispatchClaimFailure(hub.TaskResult{ID: jobID}, err)
 				}
 			}
 			if ctx.Err() != nil {

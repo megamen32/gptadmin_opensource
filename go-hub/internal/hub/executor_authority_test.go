@@ -3,6 +3,12 @@ package hub
 import "testing"
 
 func TestServesExecutorQueues(t *testing.T) {
+	if !servesExecutorQueues(executorAuthority{StandaloneWriter: true}) {
+		t.Fatal("standalone writer must serve authenticated member queues")
+	}
+	if servesExecutorQueues(executorAuthority{Ordered: true, StandaloneWriter: true}) {
+		t.Fatal("ordered follower must not serve member queues even with a static writer configuration")
+	}
 	for _, tc := range []struct {
 		name        string
 		raft        bool

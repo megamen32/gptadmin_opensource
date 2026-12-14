@@ -105,6 +105,17 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		b.recordOrigin(firstString(progress, "target"), firstString(progress, "tool", "method"))
 		return task, nil
 	}
+	if action == "cancel" {
+		if _, rpcErr := b.server.mcpTaskGetForRequest(request, id, ""); rpcErr != nil {
+			// The record is held by another hub; it authorizes and cancels.
+			result, rpcErr := b.server.taskControlAtOwner(request, id, lookupHint(args))
+			if rpcErr != nil {
+				return nil, b.fail("task_control_failed", firstString(mapValue(rpcErr), "message"), map[string]any{"taskId": id})
+			}
+			b.recordToolCall("hub", "tasks/cancel", "completed")
+			return b.jsonValue(this, result), nil
+		}
+	}
 	task, readErr := read()
 	if readErr != nil {
 		return nil, readErr

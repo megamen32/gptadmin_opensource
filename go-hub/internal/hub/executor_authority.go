@@ -2,9 +2,10 @@ package hub
 
 // executorAuthority is what a hub knows about its own part in the mesh.
 type executorAuthority struct {
-	Raft        bool // this process holds the Raft handle
-	Ordered     bool // this process runs an ordered control store
-	Coordinator bool // the mesh view names this node coordinator
+	Raft             bool // this process holds the Raft handle
+	Ordered          bool // this process runs an ordered control store
+	Coordinator      bool // the mesh view names this node coordinator
+	StandaloneWriter bool // legacy writer without a mesh control store
 }
 
 // servesExecutorQueues decides whether this hub owns the durable executor
@@ -13,7 +14,7 @@ type executorAuthority struct {
 // ordered node without a view that names it stays silent even when its write
 // gate happens to be open.
 func servesExecutorQueues(a executorAuthority) bool {
-	return a.Raft || (a.Ordered && a.Coordinator)
+	return a.Raft || (a.Ordered && a.Coordinator) || (!a.Ordered && a.StandaloneWriter)
 }
 
 // The caller reads the two role sources and applies the decision.
@@ -22,6 +23,9 @@ func (s *Server) executorAuthorityNow() executorAuthority {
 	if s.ordered != nil {
 		a.Ordered = true
 		a.Coordinator = s.ordered.coordinator()
+	}
+	if s.quorumNode == nil && s.ordered == nil {
+		a.StandaloneWriter = s.cfg.AuthMode != "reader"
 	}
 	return a
 }

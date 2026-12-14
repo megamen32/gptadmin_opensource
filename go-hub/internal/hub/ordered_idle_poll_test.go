@@ -9,6 +9,39 @@ import (
 	"time"
 )
 
+func TestOrderedReaderRejectsUnverifiedLegacyProbe(t *testing.T) {
+	for _, commit := range []string{"unknown", "54761033ad31906d1729491d31ff68e74897c7c1"} {
+		t.Run(commit, func(t *testing.T) {
+			writer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/version" {
+					writeJSON(w, http.StatusOK, map[string]string{"build_version": "1228", "git_commit": commit})
+					return
+				}
+				w.Header().Set("X-GPTAdmin-Legacy-Ordered-Writer", "1228")
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer writer.Close()
+			member := New(Config{ConfigDir: t.TempDir(), AuthMode: "reader"})
+			defer member.Close()
+			member.nodePeerClient = writer.Client()
+			member.nodeIdentity = &nodeIdentity{NodeID: "reader", NodeKey: strings.Repeat("k", 32), WriterURL: writer.URL}
+			credential := strings.Repeat("w", 32)
+			identity := map[string]string{"server_id": "local-id", "public_key": "local-key", "fingerprint": "local-fp"}
+			if err := member.RegisterLocalExecutor("local", identity, credential); err != nil {
+				t.Fatal(err)
+			}
+			orderedMemberFixtureView(t, member, "writer")
+			r := httptest.NewRequest(http.MethodGet, "/queue/local/durable-capability?server_id=local-id&fingerprint=local-fp&public_key=local-key", nil)
+			r.Header.Set("Authorization", "Bearer "+credential)
+			out := httptest.NewRecorder()
+			member.Handler().ServeHTTP(out, r)
+			if out.Code != http.StatusForbidden || (out.Header().Get("X-GPTAdmin-Legacy-Ordered-Writer") == "1228") != (commit != "unknown") {
+				t.Fatalf("unexpected probe: %d %v", out.Code, out.Header())
+			}
+		})
+	}
+}
+
 func TestOrderedIdlePollUsesCurrentCoordinator(t *testing.T) {
 	for _, scenario := range []string{"promoted", "promoted-legacy-hubs", "promotion-during-poll", "demoted", "wrong-credential"} {
 		t.Run(scenario, func(t *testing.T) {

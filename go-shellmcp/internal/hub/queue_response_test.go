@@ -29,6 +29,22 @@ func TestDurablePollNeverLeasesFromOldHub(t *testing.T) {
 	}
 }
 
+func TestStandalonePollIgnoresLegacyMemberHint(t *testing.T) {
+	var polls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/durable-capability") {
+			polls.Add(1)
+		}
+		w.Header().Set("X-GPTAdmin-Legacy-Ordered-Writer", "1228")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	_, _, err := New(srv.URL, nil, "", "", "").PollQueueDurable(context.Background(), Beat{Name: "host"}, 1)
+	if err == nil || polls.Load() != 0 {
+		t.Fatal("standalone client polled after a rejected capability probe")
+	}
+}
+
 func TestDurablePollProbeAndOfferUseSameIngress(t *testing.T) {
 	var oldPolls atomic.Int64
 	old := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

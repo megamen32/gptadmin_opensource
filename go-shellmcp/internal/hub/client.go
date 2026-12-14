@@ -292,28 +292,32 @@ func (c *Client) PollQueueDurable(ctx context.Context, beat Beat, timeout int) (
 	if origin == "" {
 		origin = c.BaseURL
 	}
-	if err := c.probeDurableQueue(ctx, beat, origin); err != nil {
+	durable, err := c.probeDurableQueue(ctx, beat, origin)
+	if err != nil {
 		return QueueJob{}, false, err
 	}
-	return c.pollQueue(ctx, beat, timeout, "", true, origin)
+	return c.pollQueue(ctx, beat, timeout, "", durable, origin)
 }
 
 // The dedicated path cannot lease a job on an older Hub.
-func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string) error {
+func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string) (bool, error) {
 	q := url.Values{"server_id": {beat.ServerID}, "fingerprint": {beat.Fingerprint}, "public_key": {beat.PublicKey}}
 	p := "/queue/" + url.PathEscape(beat.Name) + "/durable-capability?" + q.Encode()
 	resp, body, err := c.doRequest(ctx, http.MethodGet, p, nil, 1<<20, 0, origin)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
+	if c.LocalReceipt != nil && origin == c.BaseURL && resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GPTAdmin-Legacy-Ordered-Writer") == "1228" {
+		return false, nil
+	}
 	var status struct {
 		Durable int `json:"durable_accept"`
 	}
 	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &status) != nil || status.Durable != 1 {
-		return errors.New("Hub does not support durable queue acceptance")
+		return false, errors.New("Hub does not support durable queue acceptance")
 	}
-	return nil
+	return true, nil
 }
 
 func (c *Client) ReplyQueueIdentity(ctx context.Context, beat Beat, challenge string) error {

@@ -2715,7 +2715,8 @@ func (s *Server) requireShell(next http.HandlerFunc) http.HandlerFunc {
 				// never seen may register its own fresh credential. The agent
 				// then sits in the pending list until an admin approves it;
 				// known agents keep strict shared-or-bound token auth.
-				if enroll := s.queueSelfEnrollToken(r, "shell:"+name, len(parts) == 1); enroll != "" {
+				enrollmentProbe := len(parts) == 1 || len(parts) == 2 && parts[1] == "durable-capability" && parts[0] == name
+				if enroll := s.queueSelfEnrollToken(r, "shell:"+name, enrollmentProbe); enroll != "" {
 					expected = enroll
 					r.Header.Set(selfEnrollTokenHeader, enroll)
 				}
@@ -4183,8 +4184,14 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		origin = s.memberPollOriginFallback()
 	}
+	if s.quorumNode != nil {
+		origin = ""
+	}
 	if len(parts) == 2 && parts[1] == "durable-capability" && r.Method == http.MethodGet {
 		s.mu.Lock()
+		if r.Header.Get(selfEnrollTokenHeader) != "" {
+			s.touchShellPollLocked(name, r)
+		}
 		local := s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])
 		allowed := s.executorOwnsQueueCredentialLocked(r, name)
 		s.mu.Unlock()

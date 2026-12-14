@@ -393,6 +393,39 @@ async def run(binary, shell_binary, root):
 
         token = issued["access_token"]
         async with mcp_client(origin, tls, token, writer.target) as (session, context):
+            for member in (former, other):
+                identity = json.loads((member.directory / "shellmcp_identity.json").read_text())
+                def pending():
+                    return next((row for row in writer.admin('/servers')['servers']
+                                 if row['server_id'] == member.target and row['status'] == 'awaiting_approval'), None)
+                item = await wait_for(member.name + ' pending approval', writer_process, pending)
+                if (item['meta'].get('approved') is not False or
+                    item['meta'].get('server_id') != identity['server_id'] or
+                    item['meta'].get('fingerprint') != identity['fingerprint']):
+                    raise RuntimeError(f'{member.name}: pending identity mismatch')
+                marker = member.directory / 'before-approval-denied'
+                # Trust does not transfer with the executor: approval gates
+                # delivery, so submitted work is held and must not run yet.
+                before = await task_reply(session, context, 'return await mcp.tasks.start(' + json.dumps(member.target) +
+                                          ', "shell_exec", ' + json.dumps({'cmd':'touch before-approval-denied', 'timeout': 5}) + ');', target=member.target)
+                denied = before.structuredContent or {}
+                submitted = (denied.get('result') or {}).get('taskId')
+                if not before.isError and denied.get('status') != 'failed' and not submitted:
+                    raise RuntimeError(f'{member.name}: unexpected pending reply: {denied!r}')
+                await asyncio.sleep(3)
+                if marker.exists():
+                    raise RuntimeError(f'{member.name}: pending executor executed work')
+                if submitted:
+                    # The record lives on the member; the caller can still stop
+                    # its own held task through the writer before approval.
+                    cancelled = await task_call(session, context, 'return await mcp.tasks.cancel(' + json.dumps(submitted) + ');')
+                    held = await task_call(session, context, 'return await mcp.tasks.get(' + json.dumps(submitted) + ');')
+                    if cancelled.get('resultType') != 'complete' or held.get('taskId') != submitted or held.get('status') != 'cancelled':
+                        raise RuntimeError(f'{member.name}: held task was not cancelled: {held!r}')
+                await approve_polling_executor(writer, member, writer_process)
+                await asyncio.sleep(3)
+                if marker.exists():
+                    raise RuntimeError(f'{member.name}: cancelled or refused work ran after approval')
             for node in executors:
                 await execute(session, context, "before outage", node)
             marker = secrets.token_hex(12)

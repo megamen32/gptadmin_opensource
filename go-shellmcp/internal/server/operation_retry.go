@@ -206,6 +206,14 @@ func operationFailure(to hub.TaskResult, code string) hub.TaskResult {
 	to.Error = map[string]string{"code": code, "message": code}
 	return to
 }
+
+func dispatchClaimFailure(to hub.TaskResult, err error) hub.TaskResult {
+	if errors.Is(err, errDispatchCapacity) {
+		to.Error = map[string]any{"code": "executor_dispatch_capacity", "message": "the executor receipt journal has no free slots", "executed": false}
+		return to
+	}
+	return operationFailure(to, "task_outcome_unknown")
+}
 func completedOperation(r operationRecord, out hub.TaskResult, until time.Time) operationRecord {
 	r.Expires = until.UnixNano()
 	if data, err := json.Marshal(out); err == nil && len(data) <= replayBytes {
