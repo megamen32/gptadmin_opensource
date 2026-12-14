@@ -48,7 +48,7 @@ func TestManagedResourceChildProcess(t *testing.T) {
 			listenersMu.Lock()
 			active := len(listeners)
 			listenersMu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": subscriptions.Load(), "reads": reads.Load(), "toolCalls": toolCalls.Load(), "active": active})
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": subscriptions.Load(), "reads": reads.Load(), "toolCalls": toolCalls.Load(), "active": active, "inheritedMarker": os.Getenv("GPTADMIN_TEST_INHERITED_MARKER") == "benign"})
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/fixture-emit" {
@@ -224,6 +224,7 @@ func mustFixtureJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func TestManagedResourceListenRealNode(t *testing.T) {
 	t.Setenv(diagnosticsSocketEnv, "")
+	t.Setenv("GPTADMIN_TEST_INHERITED_MARKER", "benign")
 	childListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +239,7 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.Command(binary, "-test.run=^TestManagedResourceChildProcess$")
-	child.Env = append(os.Environ(), "GPTADMIN_RESOURCE_FIXTURE=1")
+	child.Env = []string{"GPTADMIN_RESOURCE_FIXTURE=1"}
 	child.ExtraFiles = []*os.File{childFile}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
@@ -517,12 +518,16 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	var counts struct {
-		Subscriptions int `json:"subscriptions"`
+		Subscriptions   int  `json:"subscriptions"`
+		InheritedMarker bool `json:"inheritedMarker"`
 	}
 	if err := json.NewDecoder(stats.Body).Decode(&counts); err != nil {
 		t.Fatal(err)
 	}
 	stats.Body.Close()
+	if counts.InheritedMarker {
+		t.Fatal("child fixture inherited the parent's benign environment marker")
+	}
 	if counts.Subscriptions != 1 {
 		t.Fatalf("compatible listeners used %d upstream subscriptions", counts.Subscriptions)
 	}
