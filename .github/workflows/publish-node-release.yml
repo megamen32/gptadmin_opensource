@@ -3,7 +3,6 @@ name: Publish verified Node and full release
   workflow_run:
     workflows: ['Public Product CI']
     types:
-    - requested
     - completed
 permissions:
   contents: write
@@ -11,9 +10,8 @@ permissions:
 jobs:
   build-test-publish:
     if: >-
-      ((github.event.action == 'requested' && github.event.workflow_run.run_attempt == 1) ||
-      (github.event.action == 'completed' && github.event.workflow_run.run_attempt > 1 &&
-      github.event.workflow_run.conclusion == 'success')) &&
+      github.event.action == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.name == 'Public Product CI' &&

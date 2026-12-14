@@ -427,13 +427,22 @@ async def outages(nodes, start, stop, request, origin, tls, token, outsider, pol
             await retained[1].read_at(origin, tls, token)
         retained = leader, mobile
         checkpoint = request(leader, "/healthz")[1]["raft_applied_index"]
+        restarted = time.time()
         start(victim)
         await caught_up(nodes, request, victim, leader, checkpoint)
         await old.read_at(origin, tls, token)
         if victim == initial:
             await lookup_denied(origin, tls, outsider, old, "not_found")
             await old.submit(origin, tls, token)
-        # The restarted voter owns its embedded executor. Prove the route by its physical effect.
+        # A forwarded read can succeed before the embedded executor resumes polling.
+        def rejoined_executor():
+            status, data, _ = request(leader, "/servers", token=nodes[leader]["env"]["CTL_TOKEN"])
+            return status == 200 and any(row["server_id"] == voters[victim].target and
+                                         row["status"] == "online" and row["last_seen"] >= restarted
+                                         for row in data["servers"])
+
+        await eventually("fresh executor heartbeat after restart", rejoined_executor)
+        await edge_ready(origin, tls, nodes[leader]["id"])
         await Command(voters[victim]).submit(origin, tls, token)
         print(f"node{victim} ({'leader' if before == victim else 'follower'}) stopped and rejoined; "
               f"successor node{leader}, poller task {mobile.task_id}, original effect count=1", flush=True)
