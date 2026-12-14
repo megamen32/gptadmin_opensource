@@ -427,13 +427,38 @@ async def outages(nodes, start, stop, request, origin, tls, token, outsider, pol
             await retained[1].read_at(origin, tls, token)
         retained = leader, mobile
         checkpoint = request(leader, "/healthz")[1]["raft_applied_index"]
+        restarted = time.time()
         start(victim)
         await caught_up(nodes, request, victim, leader, checkpoint)
         await old.read_at(origin, tls, token)
         if victim == initial:
             await lookup_denied(origin, tls, outsider, old, "not_found")
             await old.submit(origin, tls, token)
-        # The restarted voter owns its embedded executor. Prove the route by its physical effect.
+        # The first heartbeat can report only failed polls, or counters left by
+        # the previous process. Observe a successful round trip after it.
+        previous = None
+        def rejoined_executor():
+            nonlocal previous
+            status, data, _ = request(leader, "/servers", token=nodes[leader]["env"]["CTL_TOKEN"])
+            if status != 200:
+                return False
+            for row in data["servers"]:
+                if row["server_id"] != voters[victim].target:
+                    continue
+                meta = row["meta"]
+                if (row["status"] != "online" or row["last_seen"] < restarted or
+                        not meta.get("poll_heartbeat") or not meta.get("approved")):
+                    previous = None
+                    return False
+                polls = meta.get("queue_poll_count", 0)
+                errors = meta.get("queue_poll_errors", 0)
+                prior, previous = previous, (polls, errors, row["last_seen"])
+                return (prior is not None and row["last_seen"] > prior[2] and
+                        polls > prior[0] and errors == prior[1] and polls > errors)
+            return False
+
+        await eventually("successful executor queue poll after restart", rejoined_executor)
+        await edge_ready(origin, tls, nodes[leader]["id"])
         await Command(voters[victim]).submit(origin, tls, token)
         print(f"node{victim} ({'leader' if before == victim else 'follower'}) stopped and rejoined; "
               f"successor node{leader}, poller task {mobile.task_id}, original effect count=1", flush=True)

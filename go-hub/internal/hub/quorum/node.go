@@ -102,10 +102,12 @@ func OpenWithExternalState(input Config, apply func(index, externalSequence uint
 		return nil, err
 	}
 	transport := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream:  stream,
-		MaxPool: 2,
-		Timeout: c.RPCDeadline,
-		Logger:  hclog.NewNullLogger(),
+		// Raft 1.8 can strand both pipeline handoffs when the decoder exits on leadership loss.
+		MaxRPCsInFlight: 1,
+		Stream:          stream,
+		MaxPool:         2,
+		Timeout:         c.RPCDeadline,
+		Logger:          hclog.NewNullLogger(),
 	})
 	closeTransport := true
 	defer func() {

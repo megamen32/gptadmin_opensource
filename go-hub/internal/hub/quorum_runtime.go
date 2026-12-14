@@ -435,6 +435,10 @@ func (s *Server) withQuorumAdmission(next http.Handler) http.Handler {
 		}
 		termBeforeVerification := s.quorumNode.CurrentTerm()
 		if err := s.quorumNode.VerifyLeader(r.Context()); err != nil {
+			if err == r.Context().Err() {
+				http.Error(w, "quorum admission cancelled", http.StatusServiceUnavailable)
+				return
+			}
 			s.quorumAuthorityActiveWriter.Store(false)
 			// A peer tools/list read belongs to the physical local child, not
 			// to the Raft leader. Keep the original bearer and all normal

@@ -99,7 +99,7 @@ def test_one_publisher_consumes_exact_ci_attempt_then_publishes_node_and_full():
     assert "concurrency" not in workflow
     assert job["concurrency"] == manual["concurrency"]
     assert job["concurrency"]["cancel-in-progress"] is False
-    assert workflow["on"]["workflow_run"]["types"] == ["requested", "completed"]
+    assert workflow["on"]["workflow_run"]["types"] == ["completed"]
     assert "workflow_run.event == 'push'" in job["if"]
     assert "workflow_run.head_branch == 'main'" in job["if"]
     assert job["env"]["CI_RUN_ATTEMPT"] == "${{ github.event.workflow_run.run_attempt }}"
@@ -217,11 +217,12 @@ def test_old_ci_fast_path_fails_before_any_publication_mutation(monkeypatch, tmp
 
 
 @pytest.mark.parametrize("action,attempt,conclusion,expected", [
-    ("requested", 1, None, True),
+    ("requested", 1, None, False),
     ("requested", 2, None, False),
     ("in_progress", 1, None, False),
     ("in_progress", 2, None, False),
-    ("completed", 1, "success", False),
+    ("completed", 1, "success", True),
+    ("completed", 1, "failure", False),
     ("completed", 2, "success", True),
     ("completed", 3, "success", True),
     ("completed", 2, "failure", False),

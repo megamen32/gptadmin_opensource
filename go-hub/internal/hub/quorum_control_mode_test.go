@@ -169,6 +169,9 @@ func TestOwnerLocalControlBootstrap(t *testing.T) {
 	if err := leader.ensureQuorumAuthorityMaterialized(ctx); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("cancelled request does not fence independent dispatch", func(t *testing.T) {
+		checkCancelledAdmission(t, ctx, leader)
+	})
 	if got := leader.memberControlSourceID("physical-writer"); got != "n0" {
 		t.Fatalf("fresh owner_local source = %q", got)
 	}

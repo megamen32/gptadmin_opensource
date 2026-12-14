@@ -117,6 +117,10 @@ def tls_backend(tmp_path):
             host = self.connection.peer_name
             if self.path == "/healthz":
                 leader = state["leader"]
+                if host == 'b.test' and leader == 'a.test' and 'follower_probe' in state:
+                    state['follower_probe'].set()
+                if host == 'a.test' and leader == 'b.test' and 'old_probe' in state:
+                    state['old_probe'].wait(6)
                 is_leader = host == leader
                 payload = {"ok": is_leader, "hub_ready": is_leader, "replica_ready": True, "baseline_ready": True,
                            "cluster_id": "cluster", "node_id": "node-" + host[0], "voter_count": 3,
@@ -134,6 +138,10 @@ def tls_backend(tmp_path):
 
         def do_POST(self):
             state["requests"].append((self.connection.peer_name, self.rfile.read(int(self.headers["Content-Length"]))))
+            if self.path == '/mcp':
+                self.send_response(200 if self.connection.peer_name == state['leader'] else 503)
+                self.end_headers()
+                return
             state["leader"] = "b.test"
             # The upstream consumed and committed the request, then lost the response.
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -185,15 +193,21 @@ def test_real_haproxy_never_replays_ambiguous_post(tmp_path, tls_backend):
     binary = haproxy_binary()
     pool, state = tls_backend
     ports = set()
-    while len(ports) < 5:
+    while len(ports) < 6:
         ports.add(free_port())
-    public, checks, tunnel, reclaim, old = ports
+    public, checks, tunnel, reclaim, old, stats = ports
     config = tmp_path / "edge.cfg"
-    config.write_text(ingress.render(base_config(f"127.0.0.1:{public}", old), pool, True, checks, tunnel, reclaim))
+    base = base_config(f"127.0.0.1:{public}", old).replace('global\n', f'global\n    stats socket ipv4@127.0.0.1:{stats} level user\n')
+    config.write_text(ingress.render(base, pool, True, checks, tunnel, reclaim, waiters=1))
+    def successor_up():
+        with socket.create_connection(('127.0.0.1', stats), timeout=2) as sock:
+            sock.sendall(b'show stat\n')
+            with sock.makefile() as rows:
+                return any(row.startswith('gptadmin_quorum_voter2,physical,') and ',UP,' in row for row in rows)
     manifest = tmp_path / "pool.json"
     manifest.write_text(json.dumps(pool.projection()))
     def request(method, path, body=None):
-        conn = HTTPConnection("127.0.0.1", public, timeout=3)
+        conn = HTTPConnection("127.0.0.1", public, timeout=5)
         try:
             conn.request(method, path, body=body, headers={"Host": "public.test"})
             res = conn.getresponse()
@@ -201,8 +215,8 @@ def test_real_haproxy_never_replays_ambiguous_post(tmp_path, tls_backend):
         finally:
             conn.close()
 
-    def wait_for(predicate):
-        deadline = time.monotonic() + 10
+    def wait_for(predicate, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 if predicate():
@@ -212,7 +226,7 @@ def test_real_haproxy_never_replays_ambiguous_post(tmp_path, tls_backend):
             time.sleep(.1)
         pytest.fail("edge transition timed out")
 
-    edge = subprocess.Popen([binary, "-db", "-f", str(config)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    edge = subprocess.Popen([binary, "-db", "-f", str(config)], stdout=subprocess.DEVNULL)
     checker = None
     try:
         wait_for(lambda: request("GET", "/resource")[0] == 503)  # cold start must fail closed
@@ -220,14 +234,57 @@ def test_real_haproxy_never_replays_ambiguous_post(tmp_path, tls_backend):
                                     "--quorum-checks", str(manifest), "--check-port", str(checks)])
         wait_for(lambda: request("GET", "/resource")[0] == 200)
         assert json.loads(request("GET", "/resource")[1]) == {"member": "a.test", "public": "public.test", "host": "a.test"}
+        # Elect immediately after the successor's follower probe, not just before its next one.
+        state['follower_probe'] = threading.Event()
+        assert state['follower_probe'].wait(5)
+        state['old_probe'] = threading.Event()
         status, _ = request("POST", "/once", b"single dispatch")
         assert status == 502
-        wait_for(lambda: b"b.test" in request("GET", "/resource")[1])
+        wait_for(successor_up, timeout=1)
+        assert json.loads(request('GET', '/resource')[1])['member'] == 'b.test'
+        state['old_probe'].set()
         assert state["requests"] == [("a.test", b"single dispatch")]
+        state['leader'] = '-'
+        election = threading.Timer(.7, state.update, kwargs={'leader': 'c.test'})
+        election.start()
+        try:
+            assert request('POST', '/mcp', b'wait once')[0] == 200
+            assert state['requests'][1:] == [('c.test', b'wait once')]
+        finally:
+            election.join()
+        # A single disconnected caller must not donate its body to a later election.
+        state['leader'] = '-'
+        abandoned = HTTPConnection('127.0.0.1', public, timeout=5)
+        abandoned.request('POST', '/mcp', b'abandoned', {'Host': 'public.test'})
+        time.sleep(.1)
+        started = time.monotonic()
+        assert request('POST', '/mcp', b'saturated')[0] == 503
+        assert time.monotonic() - started < 1
+        abandoned.close()
+        time.sleep(.2)
+        state['leader'] = 'a.test'
+        wait_for(lambda: b'a.test' in request('GET', '/resource')[1])
+        time.sleep(.6)
+        assert state['requests'][1:] == [('c.test', b'wait once')]
+        assert request('POST', '/mcp', b'after cancel')[0] == 200
+        expected = [('c.test', b'wait once'), ('a.test', b'after cancel')]
+        state['leader'] = '-'
+        started = time.monotonic()
+        assert request('POST', '/mcp', b'expired')[0] == 503
+        assert time.monotonic() - started < 5
+        wait_for(lambda: request('GET', '/resource')[0] == 503)
+        started = time.monotonic()
+        assert request('POST', '/mcp', b'no majority')[0] == 503
+        assert time.monotonic() - started < 1
+        state['leader'] = 'b.test'
+        wait_for(lambda: b'b.test' in request('GET', '/resource')[1])
+        assert state['requests'][1:] == expected
         checker.terminate()
         checker.wait(timeout=5)
         wait_for(lambda: request("GET", "/resource")[0] == 503)
     finally:
+        if 'old_probe' in state:
+            state['old_probe'].set()
         for proc in (checker, edge):
             if proc and proc.poll() is None:
                 proc.terminate()
