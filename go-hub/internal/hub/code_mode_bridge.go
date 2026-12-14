@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -855,10 +856,20 @@ func (b *codeModeBridge) discover(this *qjs.This) (*qjs.Value, error) {
 		if query != "" {
 			addChildLookup(row, row, "")
 		}
-		delete(row, "meta")
 		servers = append(servers, row)
 	}
-	result := b.server.compactTargetDescriptors("discover", map[string]any{"servers": servers})
+	sort.SliceStable(servers, func(i, j int) bool {
+		return discoveryMatchScore(servers[i], strings.ToLower(query)) > discoveryMatchScore(servers[j], strings.ToLower(query))
+	})
+	for _, row := range servers {
+		delete(row, "meta")
+	}
+	resultData := map[string]any{"servers": servers}
+	if len(strings.Fields(query)) > 1 && len(servers) > 20 {
+		resultData["servers"] = servers[:20]
+		resultData["truncated"] = true
+	}
+	result := b.server.compactTargetDescriptors("discover", resultData)
 	b.recordToolCall("hub", "discover", "completed")
 	return b.jsonValue(this, result), nil
 }

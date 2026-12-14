@@ -401,8 +401,12 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			}
 			value = cloneMap(value)
 			sort.SliceStable(filtered, func(i, j int) bool {
-				return exactDiscoveryMatch(mapValue(filtered[i]), q) && !exactDiscoveryMatch(mapValue(filtered[j]), q)
+				return discoveryMatchScore(mapValue(filtered[i]), q) > discoveryMatchScore(mapValue(filtered[j]), q)
 			})
+			if len(strings.Fields(q)) > 1 && len(filtered) > 20 {
+				value["truncated"] = true
+				filtered = filtered[:20]
+			}
 			value["servers"] = filtered
 			switch strings.TrimSpace(q) {
 			case "password", "secret", "api key", "token":
@@ -677,7 +681,7 @@ func discoveryRowMatchesQuery(row map[string]any, query string) bool {
 	}
 	id := firstString(row, "server_id")
 	name := firstString(row, "name")
-	if !strings.Contains(strings.ToLower(id+" "+name+" "+firstString(mapValue(row["meta"]), "child_ref")), query) {
+	if discoveryMatchScore(row, query) == 0 {
 		return false
 	}
 	paired, _ := row["paired"].(bool)
@@ -692,6 +696,37 @@ func discoveryRowMatchesQuery(row map[string]any, query string) bool {
 		prefix = id[:index]
 	}
 	return prefix != "" && strings.Contains(query, strings.ToLower(prefix))
+}
+
+// Match only visible target identity fields, never generic transport words.
+func discoveryMatchScore(row map[string]any, query string) int {
+	if query == "" {
+		return 1
+	}
+	if exactDiscoveryMatch(row, query) {
+		return 10000
+	}
+	text := strings.ToLower(firstString(row, "server_id") + " " + firstString(row, "name") + " " + firstString(mapValue(row["meta"]), "child_ref"))
+	if strings.Contains(text, query) {
+		return 1000
+	}
+	terms := strings.Fields(query)
+	if len(terms) < 2 {
+		return 0
+	}
+	score := 0
+	seen := map[string]bool{}
+	for _, term := range terms {
+		term = strings.Trim(term, ":,.;!?()[]{}\"'")
+		if len(term) < 3 || term == "mcp" || seen[term] {
+			continue
+		}
+		seen[term] = true
+		if strings.Contains(text, term) {
+			score++
+		}
+	}
+	return score
 }
 
 // compactDiscovery lists online targets in full. Without a query, a status
@@ -733,6 +768,9 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 		servers = append(servers, entry)
 	}
 	out := map[string]any{"servers": servers}
+	if raw["truncated"] != nil {
+		out["truncated"] = raw["truncated"]
+	}
 	if files := raw["files"]; files != nil {
 		out["files"] = files
 	}
