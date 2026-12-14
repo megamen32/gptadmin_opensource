@@ -91,6 +91,11 @@ wait_http() {
     sleep 0.1
   done
   echo "endpoint did not become ready: $url" >&2
+  for pid in "${pids[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "fixture process $pid exited before readiness" >&2
+    fi
+  done
   return 1
 }
 

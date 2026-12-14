@@ -48,7 +48,9 @@ def cli(parser, source, path='', inherited=()):
             label += '=' + '|'.join(map(str, arg.choices))
             if not flags and arg.dest in ('action', 'mode', 'operation'):
                 choices = arg.choices
-        args.append(label + ('!' if arg.required else '') + str(arg.nargs or ''))
+        # A positional REMAINDER accepts zero tokens even on Python versions marking it required.
+        required = arg.required and not (not flags and arg.nargs == argparse.REMAINDER)
+        args.append(label + ('!' if required else '') + str(arg.nargs or ''))
     options = tuple(dict.fromkeys((*inherited, *args)))
     if children:
         for child, names in children.items():

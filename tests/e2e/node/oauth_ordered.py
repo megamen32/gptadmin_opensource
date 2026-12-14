@@ -93,7 +93,12 @@ def consent_gate(root, password):
         archive = root / 'a' / 'oauth_clients_state.json'
         assert not archive.exists()
         archive.write_text(json.dumps({'clients': {missing: {'created_at': 42, 'role': 'client', 'redirect_uris': [callback]}}}))
-        assert begin(missing)[0] == 400
+        assert begin(missing)[0] == 200
+        assert page.locator('#client').inner_text() == missing
+        assert page.locator('#callback').inner_text() == callback
+        assert page.locator('#restore').is_visible()
+        assert not page.locator('[name=first_choice]').count()
+        continuation = page.url
         recovery = '/admin/api/oauth/recover-registration'
         body = dict(client_id=missing, redirect_uri=callback)
         assert guest.post(ingress + recovery, data=body, headers={'Origin': origin}).status in (401, 403)
@@ -101,8 +106,11 @@ def consent_gate(root, password):
             return page.evaluate('''async ([url, data]) => (await fetch(url, {method:'POST',
                 headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})).status''', [recovery, payload])
         assert recover(dict(body, redirect_uri=callback + '/wrong')) == 409
-        assert recover(body) == 200
-        assert begin(missing)[0] == 200
+        with page.expect_response(lambda r: r.url.endswith(recovery) and r.request.method == 'POST') as restored:
+            page.locator('#restore').click()
+        assert restored.value.status == 200
+        page.locator('[name=first_choice][value=custom]').wait_for()
+        assert page.url == continuation
         assert page.locator('[name=first_choice][value=custom]').is_visible()
         effect(kept, False)
         effect(b, True)

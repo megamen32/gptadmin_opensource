@@ -301,10 +301,12 @@ def test_github_transport_only_uses_explicit_get_with_a_process_timeout(monkeypa
     assert "shell" not in calls[0][1]
 
 
-def test_early_preparation_keeps_every_tag_and_publication_after_success_gate():
+def test_publisher_starts_only_after_success_even_on_first_attempt():
     workflow = yaml.safe_load((WORKFLOWS / "publish-node-release.yml").read_text())
-    assert workflow["on"]["workflow_run"]["types"] == ["requested", "completed"]
+    assert workflow["on"]["workflow_run"]["types"] == ["completed"]
     job = workflow["jobs"]["build-test-publish"]
+    assert "workflow_run.conclusion == 'success'" in job['if']
+    assert 'run_attempt' not in job['if']
     for guard in ("event == 'push'", "head_branch == 'main'", "head_repository.id == github.repository_id",
                   "repository.id == github.repository_id", "name == 'Public Product CI'"):
         assert guard in job["if"]
