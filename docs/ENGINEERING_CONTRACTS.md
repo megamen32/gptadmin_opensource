@@ -1,5 +1,20 @@
 # GPTAdmin: требования по областям
 
+## Agent-facing low-capability model contract
+
+Every agent-facing capability must be usable by low-capability, inexpensive models, not merely by strong models. Design the public discovery, instructions, tool descriptions, schemas, calls, responses and recovery path as one coherent consumer experience: an ordinary request must lead to the intended authorized outcome without hidden knowledge, internal identifiers, special prompting or an escalation to a stronger model. Reuse existing interfaces, preserve existing access boundaries and errors, and prefer the smallest complete context and results over verbosity; never hide a denial, incomplete result, recovery handle or business data to save tokens. Other component and release documents link to this contract rather than duplicating or weakening it.
+
+**Model routing.** Use Luna for cheap checks. Use Terra for implementation, debugging and integration; make multiple focused corrections in the same session as needed rather than escalating by retry count. Astra is exceptional, only for extremely difficult planning or writing workflows; execution then returns to Terra. Keep existing work and checks, avoid duplicate runs, and do not switch a running session away from the owner's chosen model.
+
+**Observable black-box acceptance.** For each agent-facing capability and material discovery or presentation change, exercise representative success and denial scenarios with Luna or an explicitly identified equivalent low-capability model, through the supported public consumer interface and isolated inert data or authorized test resources. The acceptance evidence must include:
+
+1. A fresh, minimal clean context containing the actual mandatory instructions and effective tool schemas, with no prior solution, leaked fixture identifiers, hints, model-specific coaching or extra tools. Give an ordinary user's task, not a prescribed call sequence. Record the model, interface, context and limits; do not strip security rules to manufacture a pass.
+2. The model's actual tool calls, arguments, responses, errors and call count from discovery through both the intended action and an independent consumer readback of the outcome. Validate the target, completion and result; a selected tool, successful listing, HTTP status or receipt alone is not completion. Test unauthorized targets and actions separately and prove denial without dispatch or side effect. Account for failed, retried and recovery calls.
+3. Actual provider-reported input and output tokens for the complete task, including instructions, tool schemas, arguments and results, with cached input/read/write reported separately and without double counting. Record total calls, errors, incomplete outcomes and completion. State unavailable usage or tokenizer information rather than estimating it as actual; a local tokenizer or byte count is a clearly labelled proxy only. Report baseline and changed variant under comparable conditions, not a saving inferred from first choice or partial context.
+
+Driver-only simulation, synthetic routing tests, catalog snapshots, text-only answers and strong-model success are useful diagnostics but **are not model acceptance**. If the supported isolated model/tool loop or usage accounting is unavailable, the gate remains unproven: report the exact missing evidence rather than claiming completion. No production data, real people or money participate in testing.
+
+
 ## Node release retention
 
 At most five distinct complete managed Node releases may exist per node,
