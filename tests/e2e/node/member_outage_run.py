@@ -286,6 +286,13 @@ class TaskCallError(RuntimeError):
             and receipt.get("detail") == "enrolled executor has not advertised a bound quorum queue"
         )
         reason = ", awaiting executor enrollment" if self.awaiting_executor else ""
+        if status == 503 and not reason:
+            known = {"quorum executor is not available for new work", "quorum authority is not ready",
+                     "quorum voter set is not ready", "quorum task and authority baseline is not ready",
+                     "executor_queue_unavailable", "owner_unavailable"}
+            cause = next((v for v in (receipt.get("detail"), error.get("message"), receipt.get("code"))
+                          if isinstance(v, str) and v in known), "unclassified")
+            reason = f", {cause}, not_executed={receipt.get('executed') is False}, retryable={receipt.get('retryable') is True}"
         super().__init__(f"MCP task call {detail.get('status')} ({self.code}, HTTP {status}{reason})")
 
 

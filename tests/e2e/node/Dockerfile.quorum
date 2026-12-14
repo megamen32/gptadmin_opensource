@@ -16,5 +16,5 @@ RUN apt-get update \
 COPY --from=inspector /out/quorum-log-read /usr/local/bin/
 COPY --from=edge /usr/local/sbin/haproxy /usr/sbin/haproxy
 COPY tests/e2e/node/quorum_failover_run.py tests/e2e/node/quorum_matrix.py tests/e2e/node/quorum_storage.py tests/e2e/node/owner_content_probe.py /src/tests/e2e/node/
-COPY scripts/gptadmin_quorum_ingress.py scripts/gptadmin_failover_proxy.py /src/scripts/
+COPY scripts/gptadmin_quorum_ingress.py scripts/gptadmin_failover_proxy.py scripts/gptadmin_quorum_wait.lua /src/scripts/
 CMD ["python3", "-B", "/src/tests/e2e/node/quorum_failover_run.py", "/usr/local/bin/gptadmin-node", "/tmp", "--shell-binary", "/usr/local/bin/gptadmin-shellmcp"]

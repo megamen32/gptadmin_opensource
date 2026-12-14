@@ -39,7 +39,7 @@ fi
 set +e
 case "$suite" in
   legacy)
-    docker run --rm --init "gptadmin-ci-failover:$source_sha"
+    docker run --rm --init --tmpfs /tmp:rw,nosuid,nodev,exec,size=512m "gptadmin-ci-failover:$source_sha"
     ;;
   member-outage)
     docker run --rm --init "gptadmin-ci-failover:$source_sha" \

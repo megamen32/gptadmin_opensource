@@ -29,7 +29,10 @@ func (s *Server) ensureQuorumAuthorityMaterialized(ctx context.Context) error {
 	}
 	term := node.CurrentTerm()
 	if err := node.VerifyLeader(ctx); err != nil {
-		s.quorumAuthorityActiveWriter.Store(false)
+		// VerifyLeader returns a caller's context error only after majority confirmation.
+		if err != ctx.Err() {
+			s.quorumAuthorityActiveWriter.Store(false)
+		}
 		return err
 	}
 	return s.materializeVerifiedQuorumAuthority(ctx, term)

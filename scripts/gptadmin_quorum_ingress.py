@@ -7,6 +7,12 @@ enable quorum_ingress_checks. Both containers must trust the specified CA.
 For the current HAOS SNI routes, use --haos-physical-port 19103 and pin each name to 127.0.0.1:19103.
 
 Render shadow and active from the same hash-pinned private copy of the edge.
+The edge needs HAProxy 3.2 with Lua and the reviewed gptadmin_quorum_wait.lua
+at the same absolute path alongside this script. Pin both files before reload.
+POSTs to /mcp wait at most four seconds for a fresh pinned leader check; the
+remaining server timeout is drawn from the five-second client budget. The
+caller retains its absolute deadline. --waiters sets the per-process ceiling
+(1..128). No body is sent to the checker, cached or replayed by the action.
 Shadow adds a loopback HTTP frontend (19102) and leaves public routing intact.
 Validate both with the recovery image's haproxy -c and its router-users.cfg.
 Install shadow using the edge owner's locked hash-checked reload. Probe
@@ -81,14 +87,23 @@ def backend_name(index: int) -> str:
 
 def selection(pool: IngressPool, condition: str) -> str:
     lines = []
+    tests = f"{condition} " if condition else ""
     for index in range(len(pool.members)):
         name = backend_name(index)
-        tests = f"{condition} " if condition else ""
-        lines.append(f"    use_backend {name} if {tests}{{ nbsrv({name}) gt 0 }}")
+        # A failed probe is tolerated, so the former leader can still be UP after election.
+        lines.append(f"    use_backend {name} if {tests}{{ var(txn.quorum_route) -m int {index} }} {{ var(proc.gptadmin_leader) -m int {index} }} {{ nbsrv({name}) gt 0 }}")
     fallback = "use_backend" if condition else "default_backend"
     suffix = " if " + condition if condition else ""
     lines.append(f"    {fallback} {PREFIX}unavailable{suffix}")
     return "\n".join(lines) + "\n"
+
+
+def admission(condition: str) -> str:
+    scope = condition + ' ' if condition else ''
+    down = ' '.join(f'{{ nbsrv({backend_name(i)}) eq 0 }}' for i in range(3))
+    return (f'    http-request set-var(txn.quorum_route) var(proc.gptadmin_leader) if {scope}!{{ path /mcp }}\n'
+            f'    http-request deny deny_status 503 if {scope}{{ path /mcp }} {down}\n'
+            f'    http-request lua.quorum-wait if {scope}{{ path /mcp }}\n')
 
 
 def physical_listener(base: str, frontend: str, pool: IngressPool, port: int, certs: str) -> str:
@@ -144,7 +159,12 @@ def reviewed_backend(base: str, name: str) -> list[str]:
 
 
 def render(base: str, pool: IngressPool, active: bool, check_port: int, tunnel_port: int, reclaim_port: int,
-           physical_port: int | None = None, certs: str = "/data/certs/") -> str:
+           physical_port: int | None = None, certs: str = "/data/certs/", waiters: int = 128) -> str:
+    if not 1 <= waiters <= 128:
+        raise ValueError('quorum admission requires 1..128 slots')
+    lua = Path(__file__).resolve().with_name('gptadmin_quorum_wait.lua')
+    if not re.fullmatch(r'/[A-Za-z0-9._/-]+', str(lua)):
+        raise ValueError('unsafe quorum action path')
     ports = [check_port, tunnel_port, reclaim_port]
     if physical_port is not None:
         ports.append(physical_port)
@@ -154,6 +174,8 @@ def render(base: str, pool: IngressPool, active: bool, check_port: int, tunnel_p
         raise ValueError("render both stages from the original reviewed edge")
     frontend = section(base, "frontend", FRONTEND)
     updated = frontend[0]
+    if active:
+        updated = re.sub(r'(?m)^\s+use_backend\b', lambda m: ''.join(admission('host_gptadmin_' + route) for route in PUBLIC_ROUTES) + m[0], updated, count=1)
     for route in PUBLIC_ROUTES:
         original_name = "be_gptadmin_" + route
         reviewed_backend(base, original_name)
@@ -164,13 +186,16 @@ def render(base: str, pool: IngressPool, active: bool, check_port: int, tunnel_p
         if active:
             updated = re.sub(rule, lambda _: selection(pool, condition), updated)
     result = base[:frontend.start()] + updated + base[frontend.end():]
+    paths = ' '.join(pool.check_path(member) for member in pool.members)
+    load = f'global\n    lua-load {lua} {waiters} {check_port} {paths}\n'
+    result = load + result if active else result + '\n' + load
     if physical_port is not None:
         result += physical_listener(base, frontend[0], pool, physical_port, certs)
     result += f"""
 frontend {PREFIX}tunnel
     mode http
     bind 127.0.0.1:{tunnel_port}
-    use_backend {PREFIX}reclaim if {{ method POST }} {{ path /admin/api/failover/reclaim/accept }}
+{admission('')}    use_backend {PREFIX}reclaim if {{ method POST }} {{ path /admin/api/failover/reclaim/accept }}
 """ + selection(pool, "")
     result += f"""
 backend {PREFIX}reclaim
@@ -193,6 +218,8 @@ backend {backend_name(index)}
     retries 0
     retry-on none
     no option redispatch
+    option abortonclose
+    http-request set-timeout server var(txn.quorum_remaining) if {{ var(txn.quorum_remaining) -m found }}
     load-server-state-from-file none
     http-request deny deny_status 503 if {{ req.hdr(X-GPTAdmin-Quorum-Ingress) -m found }}
     http-request set-header X-GPTAdmin-Quorum-Ingress 1
@@ -200,10 +227,13 @@ backend {backend_name(index)}
     http-request set-header X-Forwarded-Proto https
 {host_rule}    option httpchk
     timeout check 3s
+    http-check set-var(proc.gptadmin_probe{index}) uuid()
     http-check connect addr 127.0.0.1 port {check_port}
     http-check send meth GET uri {pool.check_path(member)} ver HTTP/1.1 hdr Host localhost
     http-check expect status 200
-    server physical {member.destination} ssl sni str({member.host}) verify required verifyhost {member.host} ca-file {pool.ca_file} alpn http/1.1 check inter 2s fastinter 1s fall 2 rise 1 init-state fully-down
+    http-check set-var(proc.gptadmin_ready{index}) var(proc.gptadmin_probe{index})
+    http-check set-var(proc.gptadmin_leader) int({index})
+    server physical {member.destination} ssl sni str({member.host}) verify required verifyhost {member.host} ca-file {pool.ca_file} alpn http/1.1 check inter 2s downinter 500ms fastinter 1s fall 2 rise 1 init-state fully-down
 """
     return result
 
@@ -236,6 +266,7 @@ def main() -> None:
     build.add_argument("--pool", type=Path, required=True)
     build.add_argument("--stage", choices=["shadow", "active"], required=True)
     build.add_argument("--check-port", type=int, default=19101)
+    build.add_argument("--waiters", type=int, default=128, help="MCP admission slots per edge (1..128, default 128)")
     build.add_argument("--tunnel-port", type=int, default=19102)
     build.add_argument("--reclaim-port", type=int, default=9101)
     build.add_argument("--haos-physical-port", type=int, help="generate the dedicated loopback TLS-to-LAN bridge")
@@ -255,7 +286,7 @@ def main() -> None:
             raise ValueError("base hash changed")
         pool = IngressPool.parse(json.loads(args.pool.read_bytes()))
         candidate = render(raw.decode(), pool, args.stage == "active", args.check_port, args.tunnel_port,
-                           args.reclaim_port, args.haos_physical_port, args.certs)
+                           args.reclaim_port, args.haos_physical_port, args.certs, args.waiters)
         write_new(args.out, candidate.encode())
 
 

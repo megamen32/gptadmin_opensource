@@ -178,6 +178,30 @@ func authorityTestPutInstruction(s *Server, id, content, match string) int {
 	return response.Code
 }
 
+func checkCancelledAdmission(t *testing.T, ctx context.Context, writer *Server) {
+	t.Helper()
+	admitted := context.WithValue(ctx, ownerAdmissionTermKey{}, writer.quorumNode.CurrentTerm())
+	for _, path := range []string{"/mcp", "promotion"} {
+		cancelled, stop := context.WithCancel(ctx)
+		stop()
+		if path == "/mcp" {
+			req := httptest.NewRequestWithContext(cancelled, http.MethodPost, path, nil)
+			response := httptest.NewRecorder()
+			writer.withQuorumAdmission(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("cancelled request admitted")
+			})).ServeHTTP(response, req)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("cancelled admission: HTTP %d", response.Code)
+			}
+		} else if err := writer.ensureQuorumAuthorityMaterialized(cancelled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled verification: %v", err)
+		}
+		if err := writer.verifyOwnerDispatch(admitted); err != nil {
+			t.Fatalf("%s cancelled an independent dispatch: %v", path, err)
+		}
+	}
+}
+
 func TestQuorumConcurrentWritesDuringPromotion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
