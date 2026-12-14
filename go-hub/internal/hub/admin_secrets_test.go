@@ -78,6 +78,10 @@ func TestAdminSecretsScopes(t *testing.T) {
 		t.Fatal("legacy record appeared in managed inventory")
 	}
 	call(`{"action":"delete","ref":"`+legacy.Ref+`","confirm":true}`, 409)
+	call(`{"action":"update","ref":"`+legacy.Ref+`","name":"changed","visibility":"shared","confirm":true}`, 409)
+	call(`{"action":"update","ref":"`+refs["private"]+`","name":"changed","visibility":"shared","confirm":true}`, 409)
+	call(`{"action":"update","ref":"`+refs["common"]+`","name":"changed","visibility":"shared"}`, 400)
+	call(`{"action":"update","ref":"`+refs["common"]+`","name":"changed","visibility":"shared","value":"fixture-value","confirm":true}`, 400)
 	call(`{"action":"add","name":"private","visibility":"profile","profile_id":"ops","value":"duplicate","confirm":true}`, 409)
 	call(`{"action":"replace","ref":"`+refs["private"]+`","visibility":"shared","value":"changed","confirm":true}`, 400)
 	check := func(subject, profile string, private, common, old bool) {

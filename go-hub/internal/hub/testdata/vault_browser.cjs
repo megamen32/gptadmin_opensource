@@ -88,6 +88,27 @@ async function main() {
         assert.equal(other.includes('QA-demo'),scope!=='Red');
       }
       if(scope==='Red'){
+        await button('Изменить').click();
+        await page.getByLabel('Имя', { exact: true }).fill('QA-edited');
+        await page.getByLabel('Кому доступен').selectOption({label:'Blue'});
+        page.once('dialog', d => d.accept());
+        await button('Сохранить').click();
+        await page.getByText('QA-edited', { exact: true }).waitFor();
+        assert.ok(!(await rpc(process.env.QA_CLIENT,'secret_status',{name:'QA-edited'})).includes('QA-edited'));
+        assert.ok((await rpc(process.env.QA_OTHER,'secret_status',{name:'QA-edited'})).includes('QA-edited'));
+        await button('Изменить').click();
+        await page.getByLabel('Кому доступен').selectOption([{label:'Red'},{label:'Blue'}]);
+        page.once('dialog', d => d.accept());
+        await button('Сохранить').click();
+        await page.getByText('QA-edited', { exact: true }).waitFor();
+        assert.ok((await rpc(process.env.QA_CLIENT,'secret_status',{name:'QA-edited'})).includes('QA-edited'));
+        assert.ok((await rpc(process.env.QA_OTHER,'secret_status',{name:'QA-edited'})).includes('QA-edited'));
+        await button('Изменить').click();
+        await page.getByLabel('Имя', { exact: true }).fill('QA-demo');
+        await page.getByLabel('Кому доступен').selectOption({label:'Red'});
+        page.once('dialog', d => d.accept());
+        await button('Сохранить').click();
+        await page.getByText('QA-demo', { exact: true }).waitFor();
         await change('QA-Bob','Owner — все текущие и будущие управляемые секреты','default');
         assert.ok((await rpc(process.env.QA_OTHER,'secret_status',{name:'QA-demo'})).includes('QA-demo'));
         assert.match(await rpc(process.env.QA_OTHER,'settings_get',{}),/denies|denied/);

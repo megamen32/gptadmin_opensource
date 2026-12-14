@@ -190,7 +190,7 @@ func (s *Server) adminSecrets(w http.ResponseWriter, r *http.Request) {
 		result["set_id"] = id
 		s.addSecurityAudit("vault_"+in.Action, map[string]any{"set_id": id})
 	case "list":
-	case "add", "replace", "delete":
+	case "add", "replace", "delete", "update":
 		if !in.Confirm {
 			deny(400)
 			return
@@ -217,6 +217,9 @@ func (s *Server) adminSecrets(w http.ResponseWriter, r *http.Request) {
 
 func (s *SecretStore) changeRemembered(in vaultAction, profiles map[string]AccessProfile) int {
 	meta := SecretRequestMeta{Name: strings.TrimSpace(in.Name), Account: strings.TrimSpace(in.Account), Scope: strings.Split(in.Scope, ","), Remember: true}
+	if in.Action == "update" {
+		return s.updateRemembered(in, meta)
+	}
 	label := meta.Name
 	var owner string
 	if in.Action == "add" {
@@ -285,6 +288,44 @@ func (s *SecretStore) changeRemembered(in vaultAction, profiles map[string]Acces
 		if errors.Is(err, ErrSecretRequestConsumed) {
 			return 409
 		}
+		return 503
+	}
+	return 200
+}
+
+func (s *SecretStore) updateRemembered(in vaultAction, meta SecretRequestMeta) int {
+	if in.Value != "" || in.ProfileID != "" || in.Ref == "" || meta.Name == "" || len(meta.Scope) > maxSecretScopeEntries {
+		return 400
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, ok := s.requests[in.Ref]
+	if !ok || !old.Remember || old.Status != "ready" || !(old.OwnerFingerprint == sharedVault || strings.HasPrefix(old.OwnerFingerprint, setVault)) {
+		return 409
+	}
+	owner := sharedVault
+	if in.Visibility == "sets" && len(in.Sets) > 0 && len(in.Sets) <= 128 {
+		sort.Strings(in.Sets)
+		for i, id := range in.Sets {
+			if s.sets[id] == "" || i > 0 && in.Sets[i-1] == id {
+				return 400
+			}
+		}
+		owner = setVault + strings.Join(in.Sets, ",")
+	} else if in.Visibility != "shared" || len(in.Sets) != 0 {
+		return 400
+	}
+	for ref, record := range s.requests {
+		if ref != in.Ref && record.OwnerFingerprint == owner && record.Remember && record.Status == "ready" && strings.EqualFold(record.Name, meta.Name) {
+			return 409
+		}
+	}
+	next := old
+	next.Name, next.Label, next.Account = meta.Name, meta.Name, meta.Account
+	next.Scope, next.OwnerFingerprint = normalizeSecretScopes(meta.Scope), owner
+	s.requests[in.Ref] = next
+	if err := s.saveStateLocked(); err != nil {
+		s.requests[in.Ref] = old
 		return 503
 	}
 	return 200

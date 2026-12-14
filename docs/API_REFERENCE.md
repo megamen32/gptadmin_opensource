@@ -46,7 +46,10 @@ returns managed metadata and a `sets` map of immutable IDs to names.
 `name`, `value` and explicit `visibility`: `sets` with one or more distinct IDs
 in `sets`, `shared`, or the legacy `profile` with an existing `profile_id`.
 Membership in several sets uses one encrypted value and one reference.
-`replace` takes `ref` and `value`; `delete` takes `ref`. Mutations require
+`update` takes `ref`, `name`, `scope`, `account`, and explicit `visibility`
+(`sets` with IDs or `shared`); it changes metadata and membership without
+accepting a value or changing the reference. Legacy profile-owned entries cannot
+be updated this way. `replace` takes `ref` and `value`; `delete` takes `ref`. Mutations require
 `confirm: true`. Replacement keeps the audience and name,
 retires the old reference and issues a new one. There is no reveal operation.
 

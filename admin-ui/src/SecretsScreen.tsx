@@ -19,6 +19,7 @@ export default function SecretsScreen() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Item | "new" | null>(null);
+  const [metadata, setMetadata] = useState(false);
   const [profiles, setProfiles] = useState<AccessProfile[]>([]);
   const audience = (item: Item) => item.visibility === "sets" ? `Наборы: ${item.sets?.map(id => data.sets?.[id] || "удалён").join(", ")}` : item.visibility === "shared" ? "Общий для разрешённых профилей" : `Профиль: ${profiles.find(p => p.id === item.profile_id)?.name || item.profile_id} (${item.profile_id})`;
 
@@ -47,7 +48,7 @@ export default function SecretsScreen() {
   return <section className="v2-page">
     <header className="v2-page-header"><h1>Секреты</h1>{data.items && <div className="v2-header-actions">
       <button className="v2-button" disabled={busy} onClick={() => void run("list")}>Обновить</button>
-      <button className="v2-button v2-primary" disabled={busy} onClick={() => setEditing("new")}>Добавить секрет</button>
+      <button className="v2-button v2-primary" disabled={busy} onClick={() => { setMetadata(false); setEditing("new"); }}>Добавить секрет</button>
     </div>}</header>
     <p>Значения скрыты и недоступны для просмотра. Имя, сайт и аккаунт видны в списке.</p>
     {error && <p role="alert" className="v2-error">{error}</p>}
@@ -65,30 +66,31 @@ export default function SecretsScreen() {
     {editing && <form className="v2-card" autoComplete="off" key={editing === "new" ? "new" : editing.secret_ref} onSubmit={event => {
       event.preventDefault();
       const form = event.currentTarget;
-      const value = form.querySelector<HTMLInputElement>("input[type=password]")!;
+      const value = form.querySelector<HTMLInputElement>("input[type=password]");
       const fields: Fields = Object.fromEntries(new FormData(form)) as Record<string, string>;
-      if (editing === "new") {
+      if (editing === "new" || metadata) {
         const select = form.querySelector("select")!;
         const options = Array.from(select.selectedOptions);
         if (options.some(o => o.value === "shared") && options.length > 1) { setError("Выберите либо общий доступ, либо наборы."); return; }
-        if (!window.confirm(`Добавить секрет «${fields.name}»? Доступ: ${options.map(o => o.text).join(", ")}.`)) return;
+        if (!window.confirm(`${metadata ? "Изменить" : "Добавить"} секрет «${fields.name}»? Доступ: ${options.map(o => o.text).join(", ")}.`)) return;
         if (select.value === "shared") fields.visibility = "shared";
         else { fields.visibility = "sets"; fields.sets = options.map(o => o.value); }
       } else if (!window.confirm(`Заменить значение «${editing.name}»? ${audience(editing)}. Прежняя ссылка перестанет работать.`)) return;
-      void run(editing === "new" ? "add" : "replace", { ...fields, value: value.value, confirm: true });
-      value.value = "";
+      if (editing !== "new") fields.ref = editing.secret_ref;
+      void run(editing === "new" ? "add" : metadata ? "update" : "replace", { ...fields, ...(value ? { value: value.value } : {}), confirm: true });
+      if (value) value.value = "";
     }}>
-      {editing === "new" ? <>
-        <label>Имя<input name="name" required /></label>
-        <label>Кому доступен<select multiple required defaultValue={[]}>
+      {editing === "new" || metadata ? <>
+        <label>Имя<input name="name" required defaultValue={editing === "new" ? "" : editing.name} /></label>
+        <label>Кому доступен<select multiple required defaultValue={editing === "new" ? [] : editing.visibility === "shared" ? ["shared"] : editing.sets}>
           <option value="shared">Общий для разрешённых профилей</option>
           {Object.entries(data.sets ?? {}).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
         <p className="v2-muted">Выберите один или несколько наборов или только общий доступ. Owner видит все управляемые секреты.</p>
-        <label>Сайты или приложения через запятую<input name="scope" /></label>
-        <label>Аккаунт<input name="account" /></label>
+        <label>Сайты или приложения через запятую<input name="scope" defaultValue={editing === "new" ? "" : editing.scope?.join(", ")} /></label>
+        <label>Аккаунт<input name="account" defaultValue={editing === "new" ? "" : editing.account} /></label>
       </> : <><h2>{editing.name || editing.label}</h2><p>{audience(editing)}</p><input type="hidden" name="ref" value={editing.secret_ref} /></>}
-      <label>Новое значение<input type="password" autoComplete="new-password" required /></label>
+  {!metadata && <label>Новое значение<input type="password" autoComplete="new-password" required /></label>}
       <button className="v2-button v2-primary" disabled={busy}>Сохранить</button>{" "}
       <button className="v2-button" type="button" onClick={() => setEditing(null)}>Отмена</button>
     </form>}
@@ -97,7 +99,8 @@ export default function SecretsScreen() {
       <h2>{item.name || item.label}</h2>
       <p>{audience(item)}</p>
       <p>{[item.scope?.join(", "), item.account, new Date(item.created_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}</p>
-      {item.visibility === "profile" && !profiles.some(p => p.id === item.profile_id) ? <span className="v2-notice">Профиль недоступен. Доступ закрыт.</span> : <button className="v2-button" disabled={busy} onClick={() => setEditing(item)}>Заменить</button>}{" "}
+      {item.visibility !== "profile" && <button className="v2-button" disabled={busy} onClick={() => { setMetadata(true); setEditing(item); }}>Изменить</button>}{" "}
+      {item.visibility === "profile" && !profiles.some(p => p.id === item.profile_id) ? <span className="v2-notice">Профиль недоступен. Доступ закрыт.</span> : <button className="v2-button" disabled={busy} onClick={() => { setMetadata(false); setEditing(item); }}>Заменить</button>}{" "}
       <button className="v2-text-button v2-danger" disabled={busy} onClick={() => {
         if (window.confirm(`Удалить «${item.name || item.label}» без возможности восстановления? ${audience(item)}.`)) void run("delete", { ref: item.secret_ref, confirm: true });
       }}>Удалить</button>
