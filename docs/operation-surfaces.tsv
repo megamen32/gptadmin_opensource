@@ -122,7 +122,7 @@ HTTP	go-hub/internal/hub	* /actions/instructions.md	s.actionsInstructions)	serve
 HTTP	go-hub/internal/hub	* /actions/openapi.yaml	s.actionsOpenAPI)	server.go:actionsOpenAPI	54604ea5823a644b	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin	s.adminIndex)	server.go:adminIndex	b8755aadbd74d349	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/	s.adminStatic)	server.go:adminStatic	41d13164c0aa643a	no verified counterpart
-HTTP	go-hub/internal/hub	* /admin/api/clients	s.requireCtl(s.adminClients))	server.go:adminClients	24d5095110b0d59b	related: client inventory
+HTTP	go-hub/internal/hub	* /admin/api/clients	s.requireCtl(s.adminClients))	server.go:adminClients	12a91f4e2b0a9fc5	related: client inventory
 HTTP	go-hub/internal/hub	* /admin/api/jobs	s.requireCtl(s.adminJobs))	server.go:adminJobs	8eee0f1757499a28	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/nodes/file-stream	s.acceptFileShareStream)	file_share_tunnel.go:acceptFileShareStream	3384ddbc375794e4	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/overview	s.requireCtl(s.adminOverview))	server.go:adminOverview	d3dffeb095a7c679	related: local vs remote status

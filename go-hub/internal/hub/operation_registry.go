@@ -19,6 +19,7 @@ type OperationDefinition struct {
 	ReadOnly   bool   `json:"read_only"`
 	execute    func(*Server, string) instructionReadResult
 	clientRead func(authSnapshot, string, int64, bool, bool) clientAccessReadResult
+	clientList func([]managedMCPToken, authSnapshot, bool, bool, bool, int64) []managedClientListRow
 }
 
 var operationRegistry = []OperationDefinition{{
@@ -40,7 +41,30 @@ var operationRegistry = []OperationDefinition{{
 	ID: "client_access.get", Target: "control:hub", Method: http.MethodGet,
 	Path: "/admin/api/client-access/{id}", CLI: "gptadmin node client-access show",
 	Scope: "owner", ReadOnly: true, clientRead: decideClientAccessRead,
+}, {
+	ID: "access_clients.list", Target: "hub", Tool: "access_clients", Action: "list",
+	Method: http.MethodGet, Path: "/admin/api/clients", Scope: "managed_inventory", ReadOnly: true,
+	clientList: decideManagedClientList,
 }}
+
+type managedClientListRow struct {
+	managedMCPToken
+	BindingRevision uint64                         `json:"binding_revision"`
+	Capabilities    *clientAccessCapabilitiesValue `json:"capabilities,omitempty"`
+}
+
+func decideManagedClientList(clients []managedMCPToken, bundle authSnapshot, owner, writer, control bool, now int64) []managedClientListRow {
+	inventory := make([]managedClientListRow, 0, len(clients))
+	for _, client := range clients {
+		var capabilities *clientAccessCapabilitiesValue
+		if client.TokenKind != "oauth_refresh" && client.TokenKind != "legacy_ctl" {
+			value := clientAccessCapabilities(bundle, client.ID, owner, writer, control, now)
+			capabilities = &value
+		}
+		inventory = append(inventory, managedClientListRow{client, client.BindingRevision, capabilities})
+	}
+	return inventory
+}
 
 type clientAccessReadResult struct {
 	Access       clientAccessValue
@@ -118,7 +142,7 @@ func (s *Server) visibleOperations(r *http.Request, target string) []OperationDe
 		return visible
 	}
 	for _, op := range operationRegistry {
-		if op.clientRead != nil {
+		if op.clientRead != nil || op.clientList != nil {
 			continue
 		}
 		if authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) == nil {
