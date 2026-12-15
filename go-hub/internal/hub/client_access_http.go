@@ -139,7 +139,6 @@ func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAcce
 	if actor == "" || oauthOnboardedRequest(r) {
 		return nil, accessChangeError(403, "owner_required", "owner authentication is required"), "", false
 	}
-	current, failure := clientAccessCurrent(bundle, id, now.Unix())
 	if r.Method == http.MethodGet {
 		key := r.URL.Query().Get("request_key")
 		operation := r.URL.Query().Get("operation_id")
@@ -154,6 +153,7 @@ func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAcce
 			operation = keyOperation
 		}
 		if operation != "" {
+			current, _ := clientAccessCurrent(bundle, id, now.Unix())
 			if bundle.ClientAccess != nil {
 				if receipt, exists := bundle.ClientAccess.Operations[operation]; exists && receipt.Actor == actor && receipt.ClientID == id {
 					return clientAccessReply(receipt, current, true), nil, operation, false
@@ -161,10 +161,16 @@ func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAcce
 			}
 			return nil, accessChangeError(404, "operation_not_found", "no committed operation with this key is available"), "", false
 		}
-		if failure != nil {
-			return nil, failure, "", false
+		for _, op := range operationRegistry {
+			if op.ID == "client_access.get" && op.clientRead != nil {
+				result := op.clientRead(bundle, id, now.Unix(), s.authWriteErrorLocked() == nil, canInspect)
+				if result.Failure != nil {
+					return nil, result.Failure, "", false
+				}
+				return map[string]any{"ok": true, "access": result.Access, "capabilities": result.Capabilities}, nil, "", false
+			}
 		}
-		return map[string]any{"ok": true, "access": current, "capabilities": clientAccessCapabilities(bundle, id, true, s.authWriteErrorLocked() == nil, canInspect, now.Unix())}, nil, "", false
+		return nil, accessChangeError(503, "operation_unavailable", "client access read unavailable"), "", false
 	}
 	if err := s.authWriteErrorLocked(); err != nil {
 		return nil, accessChangeError(503, "authority_readonly", err.Error()), "", false
@@ -184,6 +190,7 @@ func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAcce
 		return nil, failure, operation, false
 	}
 	if decision.Replay {
+		current, _ := clientAccessCurrent(bundle, id, now.Unix())
 		return clientAccessReply(decision.Receipt, current, true), nil, operation, false
 	}
 	if s.ordered != nil {
