@@ -10,10 +10,176 @@ import runpy
 import subprocess
 import sys
 from pathlib import Path
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 EXPECTED_URL_FRAGMENT = "github.com/megamen32/gptadmin_opensource"
+
+
+@pytest.mark.parametrize(('role', 'package_var', 'full'), [('executor', 'PKG_SHELLMCP_URL', False), ('node', 'PKG_HUB_URL', False), ('node', 'PKG_HUB_URL', True)])
+def test_executor_with_client_mirror_does_not_require_release_feed(tmp_path, role, package_var, full):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    curl = tools / 'curl'
+    curl.write_text('''#!/bin/sh
+while [ "$1" != "-o" ]; do shift; done
+printf '#!/bin/sh\\nexit 0\\n' > "$2"
+''')
+    curl.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
+               GPTADMIN_USER_HOME=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'home'),
+               GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
+               GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
+               GPTADMIN_INSTALL_ROLE=role, GPTADMIN_SETUP_HUB_URL='https://example.invalid',
+               GPTADMIN_INSTALL_SILENT='1', CLI_URL='https://mirror.example/cli')
+    for name in ('RELEASES_URL', 'PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'):
+        env.pop(name, None)
+    env[package_var] = 'https://mirror.example/component.tar.gz'
+    if full:
+        env['PKG_ALL_URL'] = 'https://mirror.example/full.tar.gz'
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(('corrupt', 'separate_matrix'), [(False, False), (True, False), (False, True)])
+def test_dynamic_full_bootstrap_invokes_real_cli(tmp_path, corrupt, separate_matrix):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    curl = tools / 'curl'
+    curl.write_text('''#!/usr/bin/env python3
+import os, sys, json, hashlib
+from pathlib import Path
+url = next(x for x in sys.argv if x.startswith('https://'))
+out = Path(sys.argv[sys.argv.index('-o') + 1])
+with open(os.environ['REQUESTS'], 'a') as f: f.write(url + '\\n')
+if 'raw.githubusercontent.com' in url: sys.exit(22)
+if url.endswith('/releases.atom'):
+    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1247</id><title>GPTAdmin v1247</title></entry></feed>')
+elif url.endswith('/gptadmin-release-matrix.json') or url.endswith('/override-matrix'):
+    data = Path(os.environ['ARCHIVE']).read_bytes()
+    digest = '0'*64 if os.environ.get('CORRUPT') else hashlib.sha256(data).hexdigest()
+    entries = [{'file':'gptadmin-ubuntu-x64-full.tar.gz','sha256':digest,'size':len(data)},{'file':'gptadmin-ubuntu-x64-client.tar.gz'}]
+    if os.environ.get('SEPARATE') and url.endswith('/override-matrix'): entries = [{'file':'other-hub.tar.gz'}]
+    out.write_text(json.dumps({'schema':'gptadmin.release-matrix/v2','build_version':1247,'artifacts':entries}))
+elif url.endswith('/gptadmin-ubuntu-x64-full.tar.gz'):
+    out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
+else: sys.exit(22)
+''')
+    curl.chmod(0o755)
+    uname = tools / 'uname'
+    uname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo x86_64\n')
+    uname.chmod(0o755)
+    import tarfile
+    archive = tmp_path / 'full.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(ROOT / 'cli.py', arcname='cli/gptadmin.py')
+    env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
+               GPTADMIN_USER_HOME=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'home'),
+               GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
+               GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
+               GPTADMIN_INSTALL_ROLE='executor', GPTADMIN_INSTALL_SILENT='1',
+               GPTADMIN_SETUP_HUB_URL='http://example.invalid',
+               REQUESTS=str(tmp_path / 'requests'), ARCHIVE=str(archive),
+               GPTADMIN_RELEASE_MATRIX_URL='https://mirror.example/override-matrix')
+    for name in ('RELEASES_URL', 'CLI_URL', 'PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'):
+        env.pop(name, None)
+    if corrupt:
+        env['CORRUPT'] = '1'
+    if separate_matrix:
+        env['SEPARATE'] = '1'
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/gptadmin-ubuntu-x64-full.tar.gz'
+    assert expected in (tmp_path / 'requests').read_text().splitlines()
+    assert 'https://mirror.example/override-matrix' in (tmp_path / 'requests').read_text().splitlines()
+    if corrupt:
+        assert result.returncode != 0
+        assert not (tmp_path / 'bin/gptadmin').exists()
+        assert 'digest' in (result.stdout + result.stderr).lower()
+        return
+    assert (tmp_path / 'bin/gptadmin').read_bytes() == (ROOT / 'cli.py').read_bytes()
+    assert result.returncode != 0
+    assert 'Нужен корректный HTTPS URL' in result.stdout + result.stderr
+
+
+def test_bootstrap_resolves_full_release_before_cli_fallback(tmp_path):
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    curl = tools / 'curl'
+    curl_source = '''#!/usr/bin/env python3
+import os, sys, hashlib, json
+from pathlib import Path
+url = next(x for x in sys.argv[1:] if x.startswith('https://'))
+out = Path(sys.argv[sys.argv.index('-o') + 1])
+with open(os.environ['REQUESTS'], 'a') as f: f.write(url + '\\n')
+if 'raw.githubusercontent.com' in url: sys.exit(22)
+if url.endswith('/releases.atom'):
+    full = '' if os.environ.get('NODE_ONLY') else '<entry><id>tag:github.com,2008:Repository/1/v1247</id><title>GPTAdmin v1247</title></entry>'
+    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1188</id><title>Node v1188</title></entry>' + full + '</feed>')
+elif url == 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=1':
+    import json
+    out.write_text(json.dumps([{'tag_name':'v%s' % (2000 + i), 'name':'GPTAdmin Node', 'draft':False, 'prerelease':False, 'assets':[]} for i in range(100)]))
+elif url == 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=2':
+    out.write_text('[{"tag_name":"v1247","name":"GPTAdmin v1247","draft":false,"prerelease":false,"assets":[{"name":"gptadmin-release-matrix.json"}]}]')
+elif url.endswith('/v1247/gptadmin-release-matrix.json'):
+    data = Path(os.environ['ARCHIVE']).read_bytes()
+    out.write_text(json.dumps({'schema':'gptadmin.release-matrix/v2','build_version':int(os.environ.get('MATRIX_VERSION', '1247')),'artifacts':[{'file':'gptadmin-ubuntu-x64-full.tar.gz','sha256':hashlib.sha256(data).hexdigest(),'size':len(data)},{'file':'gptadmin-ubuntu-x64-client.tar.gz'}]}))
+elif url.endswith('/v1247/gptadmin-ubuntu-x64-full.tar.gz'):
+    out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
+else: sys.exit(22)
+'''
+    curl.write_text(curl_source)
+    curl.chmod(0o755)
+    uname = tools / 'uname'
+    uname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo x86_64\n')
+    uname.chmod(0o755)
+    import io
+    import tarfile
+    archive = tmp_path / 'fixture.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        data = b'#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n'
+        info = tarfile.TarInfo('cli/gptadmin.py')
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
+               GPTADMIN_HOME=str(tmp_path / 'home'), GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
+               GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
+               GPTADMIN_INSTALL_SILENT='1', GPTADMIN_DOWNLOAD_QUIET='1',
+               REQUESTS=str(tmp_path / 'requests'), ARCHIVE=str(archive), CAPTURE=str(tmp_path / 'args'))
+    for name in ('RELEASES_URL', 'CLI_URL', 'PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'):
+        env.pop(name, None)
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/gptadmin-ubuntu-x64-full.tar.gz'
+    assert expected in (tmp_path / 'requests').read_text().splitlines()
+    assert expected in (tmp_path / 'args').read_text().splitlines()
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=dict(env, NODE_ONLY='1'),
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert 'releases?per_page=100&page=2' in (tmp_path / 'requests').read_text()
+    local = dict(env, RELEASES_URL='https://mirror.example/releases',
+                 PKG_ALL_URL='https://mirror.example/full.tar.gz',
+                 PKG_HUB_URL='https://mirror.example/hub.tar.gz',
+                 PKG_SHELLMCP_URL='https://mirror.example/client.tar.gz',
+                 CLI_URL='https://mirror.example/cli')
+    # Reuse the real installer with an isolated executable CLI fixture.
+    cli = tmp_path / 'fixture-cli'
+    cli.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE"\n')
+    curl.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\ncp "$CLI_FIXTURE" "$2"\n')
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=dict(local, CLI_FIXTURE=str(cli)),
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    args = (tmp_path / 'args').read_text().splitlines()
+    assert all(local[name] in args for name in ('PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'))
+    # Restore the feed fixture for the malformed-matrix check below.
+    curl.write_text(curl_source)
+    entry = tmp_path / 'bin/gptadmin'
+    entry.write_text('preserve existing CLI')
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=dict(env, MATRIX_VERSION='1188'),
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'Release matrix does not contain' in result.stderr
+    assert entry.read_text() == 'preserve existing CLI'
 
 
 def test_install_sh_exists():
@@ -48,7 +214,7 @@ def test_explicit_executor_with_hub_is_noninteractive(tmp_path):
                GPTADMIN_HOME=str(tmp_path / 'home'), GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
                GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
                GPTADMIN_INSTALL_ROLE='executor', GPTADMIN_SETUP_HUB_URL='https://fixture.example',
-               GPTADMIN_DOWNLOAD_QUIET='1', CAPTURE=str(tmp_path / 'args'))
+               GPTADMIN_DOWNLOAD_QUIET='1', RELEASES_URL='https://fixture.example/releases', CAPTURE=str(tmp_path / 'args'))
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env,
                             stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -92,6 +258,7 @@ def test_bootstrap_replaces_file_and_symlink_and_cleans_temp(tmp_path):
                GPTADMIN_DOWNLOAD_QUIET='1')
     for name in ('RELEASES_URL', 'CLI_URL', 'PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'):
         env.pop(name, None)
+    env['RELEASES_URL'] = 'https://fixture.example/releases'
     for symlink, system, arch, package in ((False, 'Linux', 'x86_64', 'ubuntu-x64'),
                                            (True, 'Linux', 'aarch64', 'ubuntu-arm64'),
                                            (False, 'Darwin', 'x86_64', 'macos-x64'),
@@ -101,7 +268,7 @@ def test_bootstrap_replaces_file_and_symlink_and_cleans_temp(tmp_path):
             entry.unlink()
         entry.symlink_to(slot) if symlink else entry.write_text('old executable')
         result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, check=True, capture_output=True, text=True)
-        assert 'https://github.com/megamen32/gptadmin_opensource/releases/latest/download/' in result.stdout
+        assert 'https://fixture.example/releases/' in result.stdout
         assert f'gptadmin-{package}-full.tar.gz' in result.stdout
         assert not entry.is_symlink() and entry.read_text().startswith('#!/bin/sh')
         assert slot.read_text() == 'rollback'

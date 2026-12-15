@@ -13,6 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "cli.py"
 
 
+@pytest.mark.parametrize(('hub', 'shell', 'hub_url', 'expected'), [
+    (True, True, 'hub', ('all', 'all')),
+    (True, False, 'hub', ('hub', 'hub')),
+    (True, False, None, ('hub', 'all')),
+    (False, True, 'hub', ('shellmcp', 'client')),
+])
+def test_update_package_choice(hub, shell, hub_url, expected):
+    assert cli._update_package_choice(hub, shell, 'all', hub_url, 'client') == expected
+
+
 def test_newer_installed_version_skip_preserves_existing_config_bytes(tmp_path):
     config = tmp_path / 'config'
     config.mkdir()

@@ -6719,15 +6719,26 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
     if not client_origin:
         raise RuntimeError('candidate gate: client-facing TENANT_ORIGIN/public URL is missing')
     client_host = urllib.parse.urlsplit(client_origin).netloc
-    # Verify the address the real client imports, not a control-plane shortcut.
-    public_schema_url = client_origin.rstrip('/') + '/actions/openapi.yaml'
-    req = urllib.request.Request(public_schema_url, headers={'User-Agent': 'gptadmin-candidate-gate/1'})
-    with urllib.request.urlopen(req, timeout=12) as response:  # noqa: S310 - configured public client URL
-        if response.status != 200:
-            raise RuntimeError(f'candidate gate: client OpenAPI returned HTTP {response.status}')
-        live_schema = response.read().decode('utf-8')
-    if 'operationId: discover' not in live_schema or 'operationId: execute' not in live_schema:
-        raise RuntimeError('candidate gate: client OpenAPI does not document discover/execute')
+    # Manual nodes reach their configured Hub even when their issuer is not resolvable locally.
+    schema_origin = client_origin
+    if env.get('GPTADMIN_INSTALL_ROLE') == 'node' and env.get('TUNNEL_MODE') == 'manual':
+        schema_origin = canonical_public_url(env.get('HUB_PUBLIC_URL') or env.get('HUB_URL') or '') or client_origin
+    origins = list(dict.fromkeys((client_origin, schema_origin)))
+    for origin in origins:
+        req = urllib.request.Request(origin.rstrip('/') + '/actions/openapi.yaml', headers={'User-Agent': 'gptadmin-candidate-gate/1'})
+        try:
+            with urllib.request.urlopen(req, timeout=12) as response:  # noqa: S310 - configured client URLs
+                if response.status != 200:
+                    raise RuntimeError(f'candidate gate: client OpenAPI returned HTTP {response.status}')
+                live_schema = response.read().decode('utf-8')
+            if 'operationId: discover' not in live_schema or 'operationId: execute' not in live_schema:
+                raise RuntimeError('candidate gate: client OpenAPI does not document discover/execute')
+            break
+        except urllib.error.HTTPError:
+            raise
+        except (OSError, urllib.error.URLError):
+            if origin == origins[-1]:
+                raise
 
     with tempfile.TemporaryDirectory(prefix='gptadmin-candidate-gate-') as raw:
         root = Path(raw)
@@ -7024,6 +7035,14 @@ def _require_real_local_shell_exec(env: dict, timeout_s: int = 90) -> dict:
     )
 
 
+def _update_package_choice(install_hub, install_shellmcp, pkg_all, pkg_hub, pkg_shellmcp):
+    if install_hub and install_shellmcp:
+        return 'all', pkg_all
+    if install_hub:
+        return 'hub', pkg_hub or pkg_all
+    return 'shellmcp', pkg_shellmcp
+
+
 @_transactional_update
 def cmd_update(args):
     """In-place upgrade for existing installs.
@@ -7060,13 +7079,18 @@ def cmd_update(args):
     pkg_all = args.pkg_all or platform_pkg_url_default()
     pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
     pkg_shellmcp = args.pkg_shellmcp or platform_pkg_url_default('client')
+    choice, selected = _update_package_choice(
+        install_hub, install_shellmcp, args.pkg_all or pkg_all,
+        args.pkg_hub or (None if args.pkg_all else pkg_hub), pkg_shellmcp,
+    )
     # Legacy installs also need an immutable full-release URL, not latest.
-    if install_hub and install_shellmcp:
-        pkg_all = _role_package_url(pkg_all)
-    elif install_hub:
-        pkg_hub = _role_package_url(args.pkg_hub or args.pkg_all or pkg_hub)
-    elif install_shellmcp:
-        pkg_shellmcp = _role_package_url(pkg_shellmcp)
+    selected = _role_package_url(selected)
+    if choice == 'all':
+        pkg_all = selected
+    elif choice == 'hub':
+        pkg_hub = selected
+    else:
+        pkg_shellmcp = selected
     target_pkg = pkg_all if (install_hub and install_shellmcp) else (pkg_hub if install_hub else pkg_shellmcp)
     remote_info = _remote_artifact_build_info(target_pkg)
     if not _release_manifest_bypass_enabled() and (not remote_info.get('sha256') or remote_info.get('size') is None):
@@ -7167,7 +7191,12 @@ def cmd_update(args):
         # candidate is rejected here; no Hub service has been stopped yet.
         if install_hub:
             print('[Update] black-box testing downloaded Hub before restart...')
-            gate = _run_hub_candidate_pre_restart_gate(pkg, env)
+            try:
+                gate = _run_hub_candidate_pre_restart_gate(pkg, env)
+            except RuntimeError as error:
+                die(str(error))
+            except Exception:
+                die('candidate gate: client or isolated candidate check failed; check the configured client-facing URL and network, then retry')
             print(f"  Candidate gate passed via {gate['client_origin']} ({gate['target']})")
 
         # Only a candidate that passed the external contract may cross the
