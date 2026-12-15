@@ -621,6 +621,30 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
         ordinary = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST", {"client_id": "fixture-ordinary", "role": "client", "ttl_days": 1})
         revoked = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST", {"client_id": "fixture-revoked", "role": "client", "ttl_days": 1})
         api(200, hub.owner, "/admin/api/clients/" + revoked["token_id"], "DELETE")
+        profile("fixture-profile-a", {"name": "Fixture profile A", "access_mode": "readonly", "allowed_targets": [], "allowed_tools": []})
+        profile("fixture-profile-b", {"name": "Fixture profile B", "access_mode": "readonly", "allowed_targets": [], "allowed_tools": []})
+        admin = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST", {"client_id": "fixture-profile-admin", "role": "admin", "ttl_days": 1})
+        for label, credential in (("owner", hub.owner), ("admin", admin["access_token"])):
+            profiles = api(200, credential, "/admin/api/access-profiles")["profiles"]
+            actual = facade(credential, "exec", "return await mcp.call('hub', 'access_profiles', {action: 'list'});")
+            assert not actual.get("isError")
+            body = actual["structuredContent"]["result"]
+            if "response" in body:
+                body = body["response"]
+            assert profiles == body["profiles"]
+            ids = [row["id"] for row in profiles]
+            assert ids == sorted(ids)
+            expected = {"fixture-profile-a": "Fixture profile A", "fixture-profile-b": "Fixture profile B"}
+            assert {row["id"]: row["name"] for row in profiles if row["id"] in expected} == expected
+            assert all(ordinary["access_token"] not in json.dumps(row) and admin["access_token"] not in json.dumps(row) for row in profiles)
+        for label, credential in (("delegated", delegated_token), ("ordinary", ordinary["access_token"])):
+            status, _ = hub.request("/admin/api/access-profiles", token=credential)
+            assert status == 403, (label, status)
+            status, _ = hub.request("/admin/api/access-profiles?tool_tree=1", token=credential)
+            assert status == 403, (label, status)
+            denied = facade(credential, "exec", "return await mcp.call('hub', 'access_profiles', {action: 'list'});")
+            assert denied["structuredContent"]["status"] == "failed" and denied["structuredContent"]["error"]["code"] == "forbidden", label
+        print("Profile list: owner/admin same sorted Web/MCP rows; delegated/ordinary denied; tool tree denied", flush=True)
         for credential, visible, hidden in ((hub.owner, [ordinary["token_id"], revoked["token_id"]], []),
                                             (delegated_token, [ordinary["token_id"], connections[default]], [revoked["token_id"], connections[delegated], connections[legacy]])):
             web = api(200, credential, "/admin/api/clients")["clients"]
