@@ -155,7 +155,7 @@ HTTP	go-hub/internal/hub	DELETE /connection/	s.connectionMCPEndpoint)	connection
 HTTP	go-hub/internal/hub	DELETE /webhook-routes/	s.requireCtl(s.webhookRoutesEndpoint))	webhook_routes.go:webhookRoutesEndpoint	0c513cd10fb12d0d	related: webhook delete; published: DELETE /webhook-routes/{route}
 HTTP	go-hub/internal/hub	GET /_file-share/	s.httpFileShare)	file_share.go:httpFileShare	804d556f762d3c26	related: file transfer
 HTTP	go-hub/internal/hub	GET /admin/api/access-profiles	s.requireCtl(s.adminAccessProfiles))	access_profiles.go:adminAccessProfiles	1f55c48601cdc32d	pair: profile list
-HTTP	go-hub/internal/hub	GET /admin/api/access-profiles/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))	access_profiles.go:adminAccessProfile	9846a797dfeb58e5	pair: profile get
+HTTP	go-hub/internal/hub	GET /admin/api/access-profiles/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))	access_profiles.go:adminAccessProfile	d81b068e5d597b2b	pair: profile get
 HTTP	go-hub/internal/hub	GET /admin/api/agents/connect-info	s.requireCtl(s.trackAccessOperation(s.adminAgentConnectInfo)))	agent_connect_info.go:adminAgentConnectInfo	7782dff7cdae8d72	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/approvals	s.requireCtl(s.adminApprovals))	server.go:adminApprovals	a47b457144fbd1eb	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/approvals/	s.requireCtl(s.adminApproval))	server.go:adminApproval	628ce65e8d9b0d8f	no verified counterpart
@@ -334,7 +334,7 @@ HTTP	go-hub/internal/hub	POST /webhook-routes/	s.requireCtl(s.webhookRoutesEndpo
 HTTP	go-hub/internal/hub	POST /webhooks/v1/	s.webhookEndpoint)	webhook_gateway.go:webhookEndpoint	2a1940d1d6aae3b0	published: POST /webhooks/v1/{route}
 HTTP	go-hub/internal/hub	PUT /_file-share/	s.httpFileShare)	file_share.go:httpFileShare	804d556f762d3c26	related: file transfer
 HTTP	go-hub/internal/hub	PUT /admin/api/access-profile-trees/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))	access_profile_tree.go:adminAccessProfileTree	ef85c41d730e5b9b	pair: apply profile tree
-HTTP	go-hub/internal/hub	PUT /admin/api/access-profiles/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))	access_profiles.go:adminAccessProfile	9846a797dfeb58e5	pair: profile write
+HTTP	go-hub/internal/hub	PUT /admin/api/access-profiles/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))	access_profiles.go:adminAccessProfile	d81b068e5d597b2b	pair: profile write
 HTTP	go-hub/internal/hub	PUT /admin/api/client-access/	s.requireCtl(s.adminClientAccess))	client_access_http.go:adminClientAccess	6d42382d715d6ce4	partial: connection revisions vs bindings
 HTTP	go-hub/internal/hub	PUT /admin/api/client-bindings/	s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))	access_profiles.go:adminClientBinding	7e7ce968ad6e316c	pair: bind client
 HTTP	go-hub/internal/hub	PUT /admin/api/client-roles/	s.requireCtl(s.trackAccessOperation(s.adminClientRole)))	access_admin_roles.go:adminClientRole	8686bbdeb703cbf4	related: client role

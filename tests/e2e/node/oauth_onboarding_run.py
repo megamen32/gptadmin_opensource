@@ -645,6 +645,24 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
             denied = facade(credential, "exec", "return await mcp.call('hub', 'access_profiles', {action: 'list'});")
             assert denied["structuredContent"]["status"] == "failed" and denied["structuredContent"]["error"]["code"] == "forbidden", label
         print("Profile list: owner/admin same sorted Web/MCP rows; delegated/ordinary denied; tool tree denied", flush=True)
+        for label, credential in (("owner", hub.owner), ("admin", admin["access_token"])):
+            for profile_id, name in (("fixture-profile-a", "Fixture profile A"), ("fixture-profile-b", "Fixture profile B")):
+                path = "/admin/api/access-profiles/" + profile_id
+                response = owner.request.get(hub.origin + path, headers={"Authorization": "Bearer " + credential})
+                assert response.status == 200
+                web, etag = response.json(), response.headers.get("etag")
+                mcp = facade(credential, "exec", "return await mcp.call('hub','access_profiles',{action:'get',id:" + json.dumps(profile_id) + "});")
+                actual = mcp["structuredContent"]["result"]
+                if "response" in actual:
+                    actual = actual["response"]
+                assert actual.pop("etag") == etag and actual == web and web["id"] == profile_id and web["name"] == name, label
+                assert ordinary["access_token"] not in json.dumps(actual) and admin["access_token"] not in json.dumps(actual)
+            assert hub.request("/admin/api/access-profiles/fixture-missing", token=credential)[0] == 404
+        for label, credential in (("delegated", delegated_token), ("ordinary", ordinary["access_token"])):
+            assert hub.request("/admin/api/access-profiles/fixture-profile-a", token=credential)[0] == 403, label
+            denied = facade(credential, "exec", "return await mcp.call('hub','access_profiles',{action:'get',id:'fixture-profile-a'});")
+            assert denied["structuredContent"]["status"] == "failed" and denied["structuredContent"]["error"]["code"] == "forbidden", label
+        print("Profile get: owner/admin exact Web/MCP fields and ETag; missing 404; delegated/ordinary denied", flush=True)
         for credential, visible, hidden in ((hub.owner, [ordinary["token_id"], revoked["token_id"]], []),
                                             (delegated_token, [ordinary["token_id"], connections[default]], [revoked["token_id"], connections[delegated], connections[legacy]])):
             web = api(200, credential, "/admin/api/clients")["clients"]
