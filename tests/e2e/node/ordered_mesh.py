@@ -568,6 +568,14 @@ http {{
         # binary rather than restarting the same image.
         suffix = "upgrade" if previous_binary is not None else "restart"
         for index, phase in ((1, "reader-" + suffix), (0, "writer-" + suffix)):
+            prober = None
+            if previous_binary is not None:
+                # The owner asked (2026-12-12): an upgrade must not break the
+                # connection or command execution for even a second. The
+                # prober keeps using the public ingress while this Node is
+                # replaced; its verdict is checked after the phase settles.
+                from ordered_ws_recovery import UpgradeProber
+                prober = UpgradeProber(recovery, retained[0], writer_down=index == 0)
             stop(processes[index][1])
             i = index
             processes[index] = (processes[index][0],
@@ -581,6 +589,9 @@ http {{
                 wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
             recovery.cycle(phase)
             recovery.receipt(retained, phase + "-old-task")
+            if prober is not None:
+                prober.judge(phase)
+                prober = None
             if client_access:
                 wait("access receipt after " + phase, access.verify)
         recovery.sticky_ingress_cycle(ingress_link)

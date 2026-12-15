@@ -123,6 +123,76 @@ class UpgradeHandler(socketserver.BaseRequestHandler):
             return
 
 
+class UpgradeProber:
+    """Keeps using the public ingress while an upgrade replaces Nodes.
+
+    Reads and writes must both succeed throughout each replacement. No election
+    refusal is accepted without a separately verified bounded contract.
+    """
+
+    def __init__(self, recovery, read_task, writer_down=False):
+        import threading
+        self.recovery = recovery
+        self.task_id = read_task
+        self.writer_down = writer_down
+        self.stop = threading.Event()
+        self.reads = self.read_failures = self.writes = self.write_failures = 0
+        self.write_gap = [None, None]
+        self.read_failures_detail = []
+        self.started = [threading.Event(), threading.Event()]
+        self.threads = [threading.Thread(target=self.loop, args=(probe, started), daemon=True)
+                        for probe, started in zip((self.read, self.write), self.started)]
+        self.error = None
+        for thread in self.threads:
+            thread.start()
+        for started in self.started:
+            assert started.wait(15), 'prober did not start'
+
+    def loop(self, probe, started):
+        started.set()
+        while not self.stop.is_set():
+            probe()
+
+    def read(self):
+        self.reads += 1
+        try:
+            value = self.recovery.request(self.recovery.shell_url, "tasks/get", {"taskId": self.task_id})
+            assert value.get("taskId") == self.task_id, value
+        except Exception as error:  # noqa: BLE001 - recorded, judged at the end
+            self.read_failures += 1
+            self.read_failures_detail.append(repr(error)[:200])
+
+    def write(self):
+        self.writes += 1
+        try:
+            self.recovery.shell("probe")
+            self.write_gap[1] = None
+        except Exception as error:  # noqa: BLE001 - recorded, judged at the end
+            self.write_failures += 1
+            moment = time.monotonic()
+            if self.write_gap[0] is None:
+                self.write_gap[0] = moment
+            self.write_gap[1] = moment
+            if isinstance(error, AssertionError):
+                self.error = repr(error)[:300]
+
+    def judge(self, label):
+        self.stop.set()
+        for thread in self.threads:
+            thread.join(timeout=90)
+        assert not any(thread.is_alive() for thread in self.threads), (label, 'prober did not stop')
+        assert self.error is None, (label, "prober assertion", self.error)
+        assert self.reads and self.writes, (label, 'prober did not exercise reads and writes')
+        assert self.read_failures == 0, (label, "reads failed during the upgrade",
+                                         self.read_failures, self.read_failures_detail[:6])
+        assert self.write_failures == 0, (label, 'writes failed during upgrade', self.write_failures)
+        print(f"{label}: prober reads={self.reads} failures=0, writes={self.writes} "
+              f"failures={self.write_failures}"
+              + (f", write failures observed" if self.write_failures else ""),
+              flush=True)
+        return self.write_failures
+
+
 def wait_event(label, predicate, timeout=45):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
