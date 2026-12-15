@@ -8,18 +8,19 @@ import (
 // OperationDefinition describes an existing business operation, not permission
 // to invoke it. Adapters retain their existing authentication and ACL checks.
 type OperationDefinition struct {
-	ID         string `json:"id"`
-	Target     string `json:"target"`
-	Tool       string `json:"tool"`
-	Action     string `json:"action"`
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	CLI        string `json:"cli"`
-	Scope      string `json:"scope"`
-	ReadOnly   bool   `json:"read_only"`
-	execute    func(*Server, string) instructionReadResult
-	clientRead func(authSnapshot, string, int64, bool, bool) clientAccessReadResult
-	clientList func([]managedMCPToken, authSnapshot, bool, bool, bool, int64) []managedClientListRow
+	ID          string `json:"id"`
+	Target      string `json:"target"`
+	Tool        string `json:"tool"`
+	Action      string `json:"action"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	CLI         string `json:"cli"`
+	Scope       string `json:"scope"`
+	ReadOnly    bool   `json:"read_only"`
+	execute     func(*Server, string) instructionReadResult
+	clientRead  func(authSnapshot, string, int64, bool, bool) clientAccessReadResult
+	clientList  func([]managedMCPToken, authSnapshot, bool, bool, bool, int64) []managedClientListRow
+	profileList func(map[string]AccessProfile) []AccessProfile
 }
 
 var operationRegistry = []OperationDefinition{{
@@ -45,7 +46,20 @@ var operationRegistry = []OperationDefinition{{
 	ID: "access_clients.list", Target: "hub", Tool: "access_clients", Action: "list",
 	Method: http.MethodGet, Path: "/admin/api/clients", Scope: "managed_inventory", ReadOnly: true,
 	clientList: decideManagedClientList,
+}, {
+	ID: "access_profiles.list", Target: "hub", Tool: "access_profiles", Action: "list",
+	Method: http.MethodGet, Path: "/admin/api/access-profiles", Scope: "authorized_profiles", ReadOnly: true,
+	profileList: decideAccessProfileList,
 }}
+
+func decideAccessProfileList(profiles map[string]AccessProfile) []AccessProfile {
+	items := make([]AccessProfile, 0, len(profiles))
+	for _, profile := range profiles {
+		items = append(items, cloneAccessProfile(profile))
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	return items
+}
 
 type managedClientListRow struct {
 	managedMCPToken
@@ -142,7 +156,7 @@ func (s *Server) visibleOperations(r *http.Request, target string) []OperationDe
 		return visible
 	}
 	for _, op := range operationRegistry {
-		if op.clientRead != nil || op.clientList != nil {
+		if op.clientRead != nil || op.clientList != nil || op.profileList != nil {
 			continue
 		}
 		if authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) == nil {

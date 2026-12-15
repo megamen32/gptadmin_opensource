@@ -814,11 +814,7 @@ func (s *Server) adminAccessProfiles(w http.ResponseWriter, r *http.Request) {
 		writeAccessProfileError(w, err)
 		return
 	}
-	items := make([]AccessProfile, 0, len(profiles))
-	for _, profile := range profiles {
-		items = append(items, cloneAccessProfile(profile))
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	items := operationRegistry[5].profileList(profiles)
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": items})
 }
 
