@@ -17,15 +17,15 @@ def test_windows_landing_offers_graphical_installer_first():
     page = (ROOT / 'website/src/app/page.tsx').read_text()
     component = (ROOT / 'website/src/components/site/install-command.tsx').read_text()
     assert 'gptadmin-setup.exe' not in page
-    assert 'releases/download/v1246/gptadmin-setup.exe' in component
+    assert 'releases/download/v1247/gptadmin-setup.exe' in component
     assert component.index('gptadmin-setup.exe') < component.index('/gptadmin-win.zip')
-    assert 'x64' in component
+    assert '${windowsInstaller}.sha256' in component
 
 
 def test_install_selector_names_all_desktop_platforms_and_missing_installers():
     text = (ROOT / 'website/src/components/site/install-command.tsx').read_text()
     assert all(f'id: "{platform}"' in text for platform in ('linux', 'macos', 'windows'))
-    assert 'Графический установщик пока недоступен' in text
+    assert 'downloads.macPending' in text and '.dmg' not in text
     assert 'aria-label="Скопировать команду"' in (ROOT / 'website/src/components/site/copy-command.tsx').read_text()
 
 
