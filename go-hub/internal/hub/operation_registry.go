@@ -21,6 +21,7 @@ type OperationDefinition struct {
 	clientRead  func(authSnapshot, string, int64, bool, bool) clientAccessReadResult
 	clientList  func([]managedMCPToken, authSnapshot, bool, bool, bool, int64) []managedClientListRow
 	profileList func(map[string]AccessProfile) []AccessProfile
+	profileGet  func(map[string]AccessProfile, string) (AccessProfile, bool)
 }
 
 var operationRegistry = []OperationDefinition{{
@@ -50,7 +51,19 @@ var operationRegistry = []OperationDefinition{{
 	ID: "access_profiles.list", Target: "hub", Tool: "access_profiles", Action: "list",
 	Method: http.MethodGet, Path: "/admin/api/access-profiles", Scope: "authorized_profiles", ReadOnly: true,
 	profileList: decideAccessProfileList,
+}, {
+	ID: "access_profiles.get", Target: "hub", Tool: "access_profiles", Action: "get",
+	Method: http.MethodGet, Path: "/admin/api/access-profiles/{id}", Scope: "authorized_profile", ReadOnly: true,
+	profileGet: decideAccessProfileGet,
 }}
+
+func decideAccessProfileGet(profiles map[string]AccessProfile, id string) (AccessProfile, bool) {
+	profile, ok := profiles[id]
+	if !ok {
+		return AccessProfile{}, false
+	}
+	return cloneAccessProfile(profile), true
+}
 
 func decideAccessProfileList(profiles map[string]AccessProfile) []AccessProfile {
 	items := make([]AccessProfile, 0, len(profiles))
@@ -156,7 +169,7 @@ func (s *Server) visibleOperations(r *http.Request, target string) []OperationDe
 		return visible
 	}
 	for _, op := range operationRegistry {
-		if op.clientRead != nil || op.clientList != nil || op.profileList != nil {
+		if op.clientRead != nil || op.clientList != nil || op.profileList != nil || op.profileGet != nil {
 			continue
 		}
 		if authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) == nil {

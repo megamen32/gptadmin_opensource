@@ -902,13 +902,13 @@ func (s *Server) adminAccessProfile(w http.ResponseWriter, r *http.Request) {
 			writeAccessProfileError(w, err)
 			return
 		}
-		profile, ok := profiles[id]
+		profile, ok := operationRegistry[6].profileGet(profiles, id)
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "access profile not found"})
 			return
 		}
 		w.Header().Set("ETag", accessProfileETag(profile.Version))
-		writeJSON(w, http.StatusOK, cloneAccessProfile(profile))
+		writeJSON(w, http.StatusOK, profile)
 	case http.MethodPut:
 		if strings.TrimSpace(r.Header.Get("If-Match")) == "" {
 			writeJSON(w, http.StatusPreconditionRequired, map[string]any{"detail": "If-Match is required"})
