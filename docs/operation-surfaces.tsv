@@ -21,7 +21,7 @@ CLI	cli.py	indicator show	operator; installation scoped	--user --system <action>
 CLI	cli.py	indicator status	operator; installation scoped	--user --system <action>=show|hide|status!	dispatch	no verified counterpart
 CLI	cli.py	instructions path	operator; installation scoped	--user --system	cmd_instructions	no verified counterpart
 CLI	cli.py	instructions set-file	operator; installation scoped	--user --system <source>!	cmd_instructions	related: default instructions
-CLI	cli.py	instructions show	operator; installation scoped	--user --system	cmd_instructions	related: default instructions
+CLI	cli.py	instructions show	operator; installation scoped	--user --system	cmd_instructions	related: default instructions; verified: default instruction read
 CLI	cli.py	issue-token|token	operator; installation scoped	--user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
 CLI	cli.py	logs	operator; installation scoped	--user --system <service>?	cmd_logs	no verified counterpart
 CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <command>? <args>... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
@@ -172,7 +172,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/failover/state	s.requireCtl(s.adminFailo
 HTTP	go-hub/internal/hub	GET /admin/api/handover	s.requireCtl(s.adminHandover))	server.go:adminHandover	1b47c6248cbed201	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets	s.requireCtl(s.adminInstructionSets))	named_instruction_sets.go:adminInstructionSets	5320f649e413e2e0	verified: instruction list
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/	s.requireCtl(s.adminInstructionSet))	named_instruction_sets.go:adminInstructionSet	bf80ef0456bd38da	verified: named non-default read
-HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	b60dbb71a763cd6d	related: default instructions; pair: default read
+HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	c2c65f4f1b227e77	related: default instructions; verified: default instruction read; pair: default read
 HTTP	go-hub/internal/hub	GET /admin/api/machines	s.requireCtl(s.adminMachines))	admin_machines.go:adminMachines	425efaa1b07b2153	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/mcp/tokens/{id}/value	s.requireCtl(s.trackAccessOperation(s.adminMCPTokenAction)))	server.go:adminMCPTokenAction	eaa94aac1f13d888	related: client token
 HTTP	go-hub/internal/hub	GET /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
@@ -339,7 +339,7 @@ HTTP	go-hub/internal/hub	PUT /admin/api/client-access/	s.requireCtl(s.adminClien
 HTTP	go-hub/internal/hub	PUT /admin/api/client-bindings/	s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))	access_profiles.go:adminClientBinding	7e7ce968ad6e316c	pair: bind client
 HTTP	go-hub/internal/hub	PUT /admin/api/client-roles/	s.requireCtl(s.trackAccessOperation(s.adminClientRole)))	access_admin_roles.go:adminClientRole	8686bbdeb703cbf4	related: client role
 HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/	s.requireCtl(s.adminInstructionSet))	named_instruction_sets.go:adminInstructionSet	bf80ef0456bd38da	partial: append vs replace; pair: named replacement
-HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	b60dbb71a763cd6d	related: default instructions; pair: default replacement
+HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	c2c65f4f1b227e77	related: default instructions; pair: default replacement
 HTTP	go-hub/internal/hub	PUT /admin/api/proxy-route	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	related: proxy route
 HTTP	go-hub/internal/hub	PUT /admin/api/security/preset	s.requireCtl(s.adminSecurityPreset))	security_settings.go:adminSecurityPreset	c4a3f10da7e1042e	no verified counterpart
 HTTP	go-hub/internal/hub	PUT /admin/api/security/profile	s.requireCtl(s.adminSecurityProfile))	security_settings.go:adminSecurityProfile	5319c61f57628b03	related: security policy
@@ -429,7 +429,7 @@ MCP	hub	file_share revoke	target/profile/action filtered	action!,context,hash,id
 MCP	hub	file_share upload_url	target/profile/action filtered	action!,context,hash,id,max_size{"minimum": 0},name,overwrite,path,single_use,target,ttl_seconds{"maximum": 86400, "minimum": 1}	8f9de31fa2363efc	related: file transfer
 MCP	hub	fleetExec	target/profile/action filtered	approval_ids,cmd!,context,cwd,idempotency_key{"maxLength": 200, "minLength": 1},servers,timeout	7f919a863db9e6f0	related: shell execution
 MCP	hub	fleet_transfer	target/profile/action filtered	context,destination!,destination_path!{"minLength": 1},resume_id,source!,source_path!{"minLength": 1}	d18e212a9f9cce45	related: file transfer
-MCP	hub	instruction_sets get	target/profile/action filtered	action!,content,etag,id	ea7193cea6667fd0	verified: named non-default read; pair: default read
+MCP	hub	instruction_sets get	target/profile/action filtered	action!,content,etag,id	ea7193cea6667fd0	verified: named non-default read; verified: default instruction read; pair: default read
 MCP	hub	instruction_sets list	target/profile/action filtered	action!,content,etag,id	ea7193cea6667fd0	verified: instruction list
 MCP	hub	instruction_sets update	target/profile/action filtered	action!,content,etag,id	ea7193cea6667fd0	partial: append vs replace; pair: default replacement; pair: named replacement
 MCP	hub	job	target/profile/action filtered	ack,detail{"enum": ["compact", "full"]},id!,owner_endpoint,owner_id,owner_target	653805eb2d196b7f	related: job receipt
@@ -565,5 +565,6 @@ OpenAPI	public/openapi.yaml	POST /proxy-control/v1/revoke	published	shared speci
 OpenAPI	public/openapi.yaml	POST /webhook-routes	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
 OpenAPI	public/openapi.yaml	POST /webhooks/v1/{route}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_gateway.go:webhookEndpoint
 OpenAPI	public/openapi.yaml	PUT /webhook-routes/{route}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
+Registry	hub	instruction_sets.default	default	gptadmin instructions show	bf0a62248f6bece6	verified: default instruction read
 Registry	hub	instruction_sets.get	named_non_default	gptadmin node instruction-set show	e85a9cb1145d1233	verified: named non-default read
 Registry	hub	instruction_sets.list	default_and_named	gptadmin node instruction-set list	3089a616c04142bd	verified: instruction list

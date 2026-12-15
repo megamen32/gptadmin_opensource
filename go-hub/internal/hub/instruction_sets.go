@@ -139,7 +139,12 @@ func (s *Server) adminDefaultInstructionSet(w http.ResponseWriter, r *http.Reque
 	}
 	switch r.Method {
 	case http.MethodGet:
-		set := s.instructionSetSnapshot()
+		result := s.executeRegisteredOperation(r, "instruction_sets.default", "")
+		if result.Status != http.StatusOK {
+			writeJSON(w, result.Status, map[string]any{"detail": "instruction set unavailable"})
+			return
+		}
+		set := result.Set
 		w.Header().Set("ETag", instructionSetETag(set.Version))
 		writeJSON(w, http.StatusOK, set)
 	case http.MethodPut:

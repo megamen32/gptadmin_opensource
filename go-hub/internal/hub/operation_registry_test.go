@@ -12,7 +12,7 @@ func TestOperationRegistryRejectsDriftAndDeniesOtherTargets(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 	request.Header.Set("Authorization", "Bearer ctl")
 	operations := server.visibleOperations(request, "control:hub")
-	if len(operations) != 2 || operations[0].ID != "instruction_sets.get" || operations[1].ID != "instruction_sets.list" {
+	if len(operations) != 3 || operations[0].ID != "instruction_sets.get" || operations[1].ID != "instruction_sets.list" || operations[2].ID != "instruction_sets.default" {
 		t.Fatalf("unexpected operation registry: %#v", operations)
 	}
 	if got := server.visibleOperations(request, "control:other-machine"); len(got) != 0 {

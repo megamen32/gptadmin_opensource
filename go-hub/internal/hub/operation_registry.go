@@ -30,6 +30,11 @@ var operationRegistry = []OperationDefinition{{
 	Method: http.MethodGet, Path: "/admin/api/instruction-sets",
 	CLI: "gptadmin node instruction-set list", Scope: "default_and_named", ReadOnly: true,
 	execute: (*Server).executeInstructionList,
+}, {
+	ID: "instruction_sets.default", Target: "hub", Tool: firstString(instructionSetTool(), "name"), Action: "get",
+	Method: http.MethodGet, Path: "/admin/api/instruction-sets/default",
+	CLI: "gptadmin instructions show", Scope: "default", ReadOnly: true,
+	execute: (*Server).executeInstructionDefault,
 }}
 
 type instructionReadResult struct {
@@ -49,6 +54,9 @@ func decideInstructionGet(set InstructionSet, exists bool) instructionReadResult
 func (s *Server) executeInstructionGet(id string) instructionReadResult {
 	set, exists := s.namedInstructionSetSnapshot(id)
 	return decideInstructionGet(set, exists)
+}
+func (s *Server) executeInstructionDefault(_ string) instructionReadResult {
+	return instructionReadResult{Set: s.instructionSetSnapshot(), Status: http.StatusOK}
 }
 
 func (s *Server) executeInstructionList(_ string) instructionReadResult {
