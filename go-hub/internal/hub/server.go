@@ -8672,23 +8672,7 @@ func (s *Server) adminClients(w http.ResponseWriter, r *http.Request) {
 	now := s.now().Unix()
 	owner := clientAccessOwnerActor(s.bindingOwnerLocked(r, control), bundle, requestAccessMode(r) == accessModeReadonly, now) != ""
 	writer := s.authContinuityEnabled() && s.authInitialized && !s.authState.Pending && s.authWriteErrorLocked() == nil
-	inventory := make([]struct {
-		managedMCPToken
-		BindingRevision uint64                         `json:"binding_revision"`
-		Capabilities    *clientAccessCapabilitiesValue `json:"capabilities,omitempty"`
-	}, 0, len(clients))
-	for _, client := range clients {
-		var capabilities *clientAccessCapabilitiesValue
-		if client.TokenKind != "oauth_refresh" && client.TokenKind != "legacy_ctl" {
-			value := clientAccessCapabilities(bundle, client.ID, owner, writer, control, now)
-			capabilities = &value
-		}
-		inventory = append(inventory, struct {
-			managedMCPToken
-			BindingRevision uint64                         `json:"binding_revision"`
-			Capabilities    *clientAccessCapabilitiesValue `json:"capabilities,omitempty"`
-		}{client, client.BindingRevision, capabilities})
-	}
+	inventory := operationRegistry[4].clientList(clients, bundle, owner, writer, control, now)
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"clients": inventory, "client_count": len(inventory)})
 }

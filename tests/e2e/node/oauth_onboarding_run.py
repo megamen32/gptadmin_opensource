@@ -618,6 +618,27 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
         pending = expect(owner.request.post(hub.origin + "/oauth/authorize", form=posted, headers={"Origin": hub.origin}, max_redirects=0), 302)
         exchange(delegated, "bad", pending.headers["location"], 400)
         delegated_token = submit(delegated, verifier)
+        ordinary = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST", {"client_id": "fixture-ordinary", "role": "client", "ttl_days": 1})
+        revoked = api(200, hub.owner, "/admin/api/mcp/issue-token", "POST", {"client_id": "fixture-revoked", "role": "client", "ttl_days": 1})
+        api(200, hub.owner, "/admin/api/clients/" + revoked["token_id"], "DELETE")
+        for credential, visible, hidden in ((hub.owner, [ordinary["token_id"], revoked["token_id"]], []),
+                                            (delegated_token, [ordinary["token_id"], connections[default]], [revoked["token_id"], connections[delegated], connections[legacy]])):
+            web = api(200, credential, "/admin/api/clients")["clients"]
+            mcp = facade(credential, "exec", "return await mcp.call('hub', 'access_clients', {action: 'list'});")
+            assert not mcp.get("isError"), "list denied"
+            result = mcp["structuredContent"]["result"]
+            if "response" in result:
+                result = result["response"]
+            actual = result["clients"]
+            assert sorted(json.dumps(row, sort_keys=True) for row in web) == sorted(json.dumps(row, sort_keys=True) for row in actual)
+            for rows in (web, actual):
+                ids = {row["id"] for row in rows}
+                assert set(visible) <= ids and not set(hidden) & ids
+                assert all(ordinary["access_token"] not in json.dumps(row) and revoked["access_token"] not in json.dumps(row) for row in rows)
+        status, _ = hub.request("/admin/api/clients", token=ordinary["access_token"])
+        assert status == 403
+        denied = facade(ordinary["access_token"], "exec", "return await mcp.call('hub', 'access_clients', {action: 'list'});")
+        assert denied["structuredContent"]["status"] == "failed" and denied["structuredContent"]["error"]["code"] == "forbidden"
         listing = api(200, delegated_token, "/admin/api/clients")["clients"]
         assert connections[default] in [item["id"] for item in listing] and connections[delegated] not in [item["id"] for item in listing]
         assert connections[legacy] not in [item["id"] for item in listing]
