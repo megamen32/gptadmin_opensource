@@ -4,6 +4,22 @@ import subprocess
 
 from test_live_acceptance import disposable_real_hub
 
+def test_client_access_read_is_not_an_mcp_operation(disposable_real_hub):
+    from test_live_acceptance import live_acceptance
+    url = disposable_real_hub
+    def rpc(method, params):
+        return live_acceptance._json_response(url, '/mcp', 'ctl',
+            {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})
+    names = {tool['name'] for tool in rpc('tools/list', {})['result']['tools']}
+    assert 'ro' in names and 'client_access.get' not in names
+    denial = rpc('tools/call', {'name': 'client_access.get', 'arguments': {'id': 'fixture'}})
+    assert denial.get('error') or denial.get('result', {}).get('isError'), denial
+    catalog = live_acceptance._call_tool(url, 'ctl', 'exec', {
+        'code': 'return await mcp.call("control:hub", "control_catalog", {section:"operations"});'})['result']
+    operations = catalog['section']['operations']
+    assert any(op['id'] == 'instruction_sets.get' for op in operations)
+    assert all(op['id'] != 'client_access.get' for op in operations)
+
 
 def test_cli_inventory_distinguishes_optional_tail_from_required_arguments():
     import argparse

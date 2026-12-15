@@ -8,16 +8,17 @@ import (
 // OperationDefinition describes an existing business operation, not permission
 // to invoke it. Adapters retain their existing authentication and ACL checks.
 type OperationDefinition struct {
-	ID       string `json:"id"`
-	Target   string `json:"target"`
-	Tool     string `json:"tool"`
-	Action   string `json:"action"`
-	Method   string `json:"method"`
-	Path     string `json:"path"`
-	CLI      string `json:"cli"`
-	Scope    string `json:"scope"`
-	ReadOnly bool   `json:"read_only"`
-	execute  func(*Server, string) instructionReadResult
+	ID         string `json:"id"`
+	Target     string `json:"target"`
+	Tool       string `json:"tool"`
+	Action     string `json:"action"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	CLI        string `json:"cli"`
+	Scope      string `json:"scope"`
+	ReadOnly   bool   `json:"read_only"`
+	execute    func(*Server, string) instructionReadResult
+	clientRead func(authSnapshot, string, int64, bool, bool) clientAccessReadResult
 }
 
 var operationRegistry = []OperationDefinition{{
@@ -35,7 +36,25 @@ var operationRegistry = []OperationDefinition{{
 	Method: http.MethodGet, Path: "/admin/api/instruction-sets/default",
 	CLI: "gptadmin instructions show", Scope: "default", ReadOnly: true,
 	execute: (*Server).executeInstructionDefault,
+}, {
+	ID: "client_access.get", Target: "control:hub", Method: http.MethodGet,
+	Path: "/admin/api/client-access/{id}", CLI: "gptadmin node client-access show",
+	Scope: "owner", ReadOnly: true, clientRead: decideClientAccessRead,
 }}
+
+type clientAccessReadResult struct {
+	Access       clientAccessValue
+	Capabilities clientAccessCapabilitiesValue
+	Failure      *clientAccessError
+}
+
+func decideClientAccessRead(bundle authSnapshot, id string, now int64, writer, inspect bool) clientAccessReadResult {
+	current, failure := clientAccessCurrent(bundle, id, now)
+	if failure != nil {
+		return clientAccessReadResult{Failure: failure}
+	}
+	return clientAccessReadResult{Access: current, Capabilities: clientAccessCapabilities(bundle, id, true, writer, inspect, now)}
+}
 
 type instructionReadResult struct {
 	Set    InstructionSet
@@ -80,6 +99,9 @@ func decideInstructionList(defaultSet InstructionSet, named map[string]Instructi
 func (s *Server) executeRegisteredOperation(r *http.Request, operationID, argument string) instructionReadResult {
 	for _, op := range operationRegistry {
 		if op.ID == operationID {
+			if op.execute == nil {
+				return instructionReadResult{Status: http.StatusForbidden}
+			}
 			if r == nil || authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) != nil {
 				return instructionReadResult{Status: http.StatusForbidden}
 			}
@@ -96,6 +118,9 @@ func (s *Server) visibleOperations(r *http.Request, target string) []OperationDe
 		return visible
 	}
 	for _, op := range operationRegistry {
+		if op.clientRead != nil {
+			continue
+		}
 		if authorizeToolAction(r, op.Target, op.Tool, map[string]any{"action": op.Action}) == nil {
 			visible = append(visible, op)
 		}
