@@ -255,6 +255,50 @@ def test_live_runner_checks_actual_go_hub_process(disposable_real_hub: str) -> N
     assert summary["tool_count"] >= 7
 
 
+def test_default_instruction_three_surfaces(disposable_real_hub: str, tmp_path: Path) -> None:
+    import sys
+    fixture = 'isolated default instruction'
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    login = urllib.request.Request(disposable_real_hub + '/admin/login', data=urllib.parse.urlencode({'password': 'pw'}).encode(), method='POST')
+    opener.open(login, timeout=10).close()
+    path = '/admin/api/instruction-sets/default'
+    with opener.open(disposable_real_hub + path, timeout=10) as response:
+        etag = response.headers['ETag']
+    put = urllib.request.Request(disposable_real_hub + path, data=json.dumps({'content': fixture}).encode(), method='PUT', headers={'Content-Type': 'application/json', 'If-Match': etag})
+    opener.open(put, timeout=10).close()
+    with opener.open(disposable_real_hub + path, timeout=10) as response:
+        web = json.load(response)
+    live_acceptance._call_tool(disposable_real_hub, 'ctl', 'discover', {})
+    mcp = live_acceptance._call_tool(disposable_real_hub, 'ctl', 'exec', {'code': 'return await mcp.call("hub","instruction_sets",{action:"get",id:"default"});'})['result']
+    config = tmp_path / 'config'
+    env = dict(os.environ, GPTADMIN_CONFIG_DIR=str(config))
+    cli = subprocess.run([sys.executable, str(ROOT/'cli.py'), 'instructions', 'show'], env=env, capture_output=True, text=True, check=True, timeout=20)
+    assert web['content'] == mcp['content'] == cli.stdout.rstrip('\n') == fixture
+    with pytest.raises(urllib.error.HTTPError) as denied:
+        urllib.request.urlopen(disposable_real_hub + path, timeout=10)
+    assert denied.value.code in (401, 403)
+    with pytest.raises(live_acceptance.LiveAcceptanceError):
+        live_acceptance._call_tool(disposable_real_hub, 'invalid', 'exec', {'code': 'return await mcp.call("hub","instruction_sets",{action:"get",id:"default"});'})
+
+
+def test_default_instruction_cli_local_file_permissions(tmp_path: Path) -> None:
+    import sys
+    config = tmp_path / 'config'
+    config.mkdir()
+    target = config / 'startup_instructions.md'
+    target.write_text('synthetic private instruction')
+    env = dict(os.environ, GPTADMIN_CONFIG_DIR=str(config))
+    command = [sys.executable, str(ROOT/'cli.py'), 'instructions', 'show']
+    accessible = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+    assert accessible.returncode == 0 and accessible.stdout == 'synthetic private instruction'
+    target.chmod(0)
+    try:
+        denied = subprocess.run(command, env=env, capture_output=True, text=True, timeout=20)
+        assert denied.returncode != 0 and 'synthetic private instruction' not in denied.stdout + denied.stderr
+    finally:
+        target.chmod(0o600)
+
+
 def test_instruction_get_registry_and_three_real_consumers(disposable_real_hub: str) -> None:
     """One existing read must have a discoverable operation identity and one result."""
     import shutil

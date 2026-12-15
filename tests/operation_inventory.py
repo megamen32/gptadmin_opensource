@@ -226,6 +226,7 @@ def link(cli='', http='', mcp=''):
 REGISTERED_READS = {
     'instruction_sets.get': 'verified: named non-default read',
     'instruction_sets.list': 'verified: instruction list',
+    'instruction_sets.default': 'verified: default instruction read',
 }
 
 
@@ -253,6 +254,7 @@ LINKS = {
     REGISTERED_READS['instruction_sets.get']: link('node instruction-set show', 'GET /admin/api/instruction-sets/', 'instruction_sets get'),
     'partial: append vs replace': link('node instruction-set append', 'PUT /admin/api/instruction-sets/', 'instruction_sets update'),
     REGISTERED_READS['instruction_sets.list']: link('node instruction-set list', 'GET /admin/api/instruction-sets', 'instruction_sets list'),
+    REGISTERED_READS['instruction_sets.default']: link('instructions show', 'GET /admin/api/instruction-sets/default', 'instruction_sets get'),
     'pair: read connection access': link('node client-access show', 'GET /admin/api/client-access/'),
     'pair: bind client': link(http='PUT /admin/api/client-bindings/', mcp='access_clients bind'),
     'pair: unbind client': link(http='DELETE /admin/api/client-bindings/', mcp='access_clients unbind'),
