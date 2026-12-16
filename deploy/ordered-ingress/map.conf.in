@@ -1,8 +1,8 @@
-# http context. Render only from the enrolled pair and trusted private origins.
+# http context. Render one member line per signed roster node from trusted
+# private origins; never from a returned address.
 map_hash_bucket_size 128;
 map $gptadmin_writer $gptadmin_destination {
     default 127.0.0.1:1;
     independent @LOCAL_ADDR@;
-    @LOCAL_ID@ @LOCAL_ADDR@;
-    @PEER_ID@ @PEER_ADDR@;
+    @MEMBER_ID@ @MEMBER_ADDR@;
 }

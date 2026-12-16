@@ -21,7 +21,7 @@ On the first ordered start, GPTAdmin imports missing keys from the node's local 
 
 Owner-local Raft also carries instruction sets, security settings, WebAuthn credentials, virtual MCP configuration and its baseline checkpoint. The older replicated storage mode additionally replicates task rows, controls, requests, webhook routes and receipts, and secret ingress state. These existing Raft storage modes remain available.
 
-## Two-member public ingress (opt-in)
+## Public ingress (opt-in)
 
 Use one nginx admission point, not one writer-only LAN port per Node. Both
 ports could accept writes during a partition. The operator signs the candidate
@@ -30,24 +30,33 @@ after missed probes and the recovery delay. nginx neither elects nor promotes.
 The delay is not an exclusive lease. `/healthz`, a successful TCP dial, a missing
 peer, and the generic local readiness check do not confer authority.
 
-The existing loopback `/_gptadmin/ingress-readyz?role=coordinator&peer=…`
-accepts the **other** signed mesh NodeId. Both upgraded Nodes must have live
-meshd, fresh matching status mirrors, initialized auth snapshots, the same
-coordinator and exactly one writable owner. A returning owner behind the other
-generation is denied. A successful decision returns 204 and `X-GPTAdmin-Writer`.
+The existing loopback `/_gptadmin/ingress-readyz?role=coordinator` asks every
+other signed roster member. All upgraded Nodes must have live meshd, fresh
+matching status mirrors, initialized auth snapshots, the same coordinator and
+exactly one writable owner. A returning owner behind the other generation is
+denied. A successful decision returns 204 and `X-GPTAdmin-Writer`.
 Only the observation crosses `gptadmin-control`; this lookup has
 no user credential. The destination independently checks the expected identity
 and its own current admission before processing the original request.
 
+**Three-member admission.** The resolver takes no peer. It reads the signed
+roster from `meshd /v1/status`, never the transport peer list, and admits a
+writer only when two distinct members agree: the writable member naming itself
+and one other member naming it as coordinator. The writer may be the local Node
+or any other roster member. A silent member is not waited for once the answers
+so far already decide, so one down member adds no delay. Disagreement, a writer
+behind the local generation or a node outside the roster returns 403.
+
 `tests/e2e/node/ordered_ingress.py` renders `deploy/ordered-ingress/` for nginx.
 Use the map once in `http`, the server fragment in each public server and
 the location fragment in place of its public `proxy_pass`. `LOCAL_ADDR` must
-be a loopback address and port. Render both IDs from the signed roster.
-Map only the two enrolled mesh IDs to operator-approved private endpoints;
-never use a returned address. Preserve TLS, the existing pause guard, private
-bootstrap logging, Host, forwarded headers, Upgrade and streaming settings in
-both public locations. Override `X-GPTAdmin-Expected-Writer`, disable upstream
-retry and strip every client header and body from the internal subrequest.
+be a loopback address and port. Render one map line per member from the signed
+roster: the local Node to the loopback address, every other member to an
+operator-approved private endpoint; never use a returned address. Preserve
+TLS, the existing pause guard, private bootstrap logging, Host, forwarded
+headers, Upgrade and streaming settings in both public locations. Override
+`X-GPTAdmin-Expected-Writer`, disable upstream retry and strip every client
+header and body from the internal subrequest.
 Keep direct observer, synchronization, enrollment recovery, local health and
 physical executor paths independent. Member heartbeats and control connections
 using the public writer URL need the same writer decision as MCP and admin.

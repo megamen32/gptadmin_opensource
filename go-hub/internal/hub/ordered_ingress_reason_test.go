@@ -40,9 +40,8 @@ func TestOrderedIngressRefusalNamesReason(t *testing.T) {
 		mesh             *meshcore.Client
 	}{
 		{name: "no observer", peer: "writer", want: "observer_unavailable"},
-		{name: "no peer", peer: "reader", mesh: client, want: "peer_not_configured"},
-		{name: "empty peer", peer: "", mesh: client, want: "peer_not_configured"},
 		{name: "no mirror and no daemon", peer: "writer", mesh: client, want: "mirror_untrusted"},
+		{name: "roster resolver without a peer parameter", peer: "", mesh: client, want: "mirror_untrusted"},
 	} {
 		w := serve(&orderedControl{id: "reader", statusFile: filepath.Join(t.TempDir(), "absent-status"), mesh: tc.mesh}, tc.peer)
 		if reason := w.Header().Get("X-GPTAdmin-Writer-Reason"); w.Code != http.StatusForbidden || reason != tc.want {

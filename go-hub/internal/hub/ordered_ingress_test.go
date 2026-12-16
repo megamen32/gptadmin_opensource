@@ -1,6 +1,18 @@
 package hub
 
-import "testing"
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	meshcore "github.com/megamen32/mesh-core/bindings/go"
+)
 
 func TestOrderedIngressAgreement(t *testing.T) {
 	a := orderedObservation{Node: "a", Writer: "b", Generation: 7}
@@ -21,5 +33,276 @@ func TestOrderedIngressAgreement(t *testing.T) {
 	a.Writable = true
 	if agreedWriter(a, b) != "" {
 		t.Fatal("two writers admitted")
+	}
+}
+
+// ingressMesh doubles the mesh daemon: the verified roster view, the transport
+// peer list and the admission observation each member answers.
+type ingressMesh struct {
+	coordinator  string
+	roster       []string
+	peers        []string
+	observations map[string]orderedObservation
+	hang         map[string]bool
+
+	mu    sync.Mutex
+	asked []string
+}
+
+func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/send" {
+		m.send(w, r)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/v1/status":
+		alive := make(map[string]any, len(m.roster))
+		for _, id := range m.roster {
+			alive[id] = map[string]any{"status": "alive"}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"owners":      map[string]any{"coordinator": map[string]any{"owner_node_id": m.coordinator}},
+			"alive_table": alive,
+		})
+	case "/v1/peers":
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": m.peers})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (m *ingressMesh) send(w http.ResponseWriter, r *http.Request) {
+	var request struct{ Peer, Service, Body string }
+	if json.NewDecoder(r.Body).Decode(&request) != nil || request.Service != "gptadmin-control" || request.Body != "ordered-admission-v1" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	m.mu.Lock()
+	m.asked = append(m.asked, request.Peer)
+	remote, known := m.observations[request.Peer]
+	hang := m.hang[request.Peer]
+	m.mu.Unlock()
+	switch {
+	case hang:
+		<-r.Context().Done()
+	case !known:
+		w.WriteHeader(http.StatusBadGateway)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(remote)
+	}
+}
+
+func (m *ingressMesh) askedPeers() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.asked...)
+}
+
+func ingressServer(t *testing.T, mesh *ingressMesh, local string, generation uint64) *Server {
+	t.Helper()
+	directory := t.TempDir()
+	socket := filepath.Join(directory, "core.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := &http.Server{Handler: http.HandlerFunc(mesh.serve)}
+	served := make(chan struct{})
+	go func() {
+		_ = daemon.Serve(listener)
+		close(served)
+	}()
+	t.Cleanup(func() {
+		_ = daemon.Close()
+		<-served
+	})
+	client, err := meshcore.New(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := filepath.Join(directory, "owner-status.json")
+	document := `{"roles":{"coordinator":{"owner_node_id":"` + mesh.coordinator + `"}}}`
+	if err := os.WriteFile(status, []byte(document), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := FromEnv()
+	cfg.AuthMode = "reader"
+	cfg.ConfigDir = t.TempDir()
+	return &Server{
+		cfg:             cfg,
+		ordered:         &orderedControl{id: local, statusFile: status, mesh: client},
+		authInitialized: true,
+		authLocalID:     local,
+		authState:       authSnapshotState{WriterID: mesh.coordinator, Generation: generation, Digest: "digest", ClientAccessDigest: "receipts"},
+	}
+}
+
+// admit sends the nginx auth_request the way the loopback resolver does.
+func admit(s *Server, original string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/_gptadmin/ingress-readyz?role=coordinator", nil)
+	r.RemoteAddr = "127.0.0.1:4000"
+	r.Header.Set("X-GPTAdmin-Original-URI", original)
+	w := httptest.NewRecorder()
+	s.withLocalIngressReadiness(http.NotFoundHandler()).ServeHTTP(w, r)
+	return w
+}
+
+var (
+	ingressWriter = orderedObservation{Node: "b", Writer: "b", Generation: 7, Digest: "digest", Receipts: "receipts", Writable: true}
+	ingressReader = orderedObservation{Node: "a", Writer: "b", Generation: 7, Digest: "digest", Receipts: "receipts"}
+	ingressRoster = []string{"a", "b", "c"}
+)
+
+// The writer may be any signed roster member: the local reader c, the writer b
+// and the reader a form one roster, and neither a nor c is the writer.
+func TestOrderedIngressAdmitsAnyRosterWriter(t *testing.T) {
+	for _, query := range []string{"role=coordinator", "role=coordinator&peer=a"} {
+		mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}
+		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/_gptadmin/ingress-readyz?"+query, nil)
+		r.RemoteAddr = "127.0.0.1:4000"
+		w := httptest.NewRecorder()
+		ingressServer(t, mesh, "c", 7).withLocalIngressReadiness(http.NotFoundHandler()).ServeHTTP(w, r)
+		if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+			t.Errorf("roster writer b refused for %q: %d %q", query, w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+		}
+	}
+}
+
+// A member that does not answer must not delay the two that agree: the third
+// roster member may be down during a succession, exactly when ingress matters.
+func TestOrderedIngressStopsAtTwoAgreeingMembers(t *testing.T) {
+	for name, mesh := range map[string]*ingressMesh{
+		"remote writer, the other member is silent": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}, hang: map[string]bool{"a": true}},
+		"local writer": {coordinator: "c", roster: ingressRoster, hang: map[string]bool{"b": true}, observations: map[string]orderedObservation{
+			"a": {Node: "a", Writer: "c", Generation: 7, Digest: "digest", Receipts: "receipts"}}},
+	} {
+		started := time.Now()
+		w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+		// A remote writer waits for the last member's answer (a reader ahead of
+		// it must be heard); the local writer does not.
+		bound := 2600 * time.Millisecond
+		if mesh.coordinator == "c" {
+			bound = 1500 * time.Millisecond
+		}
+		if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != mesh.coordinator || time.Since(started) > bound {
+			t.Fatalf("%s: want 204 %s within %s, got %d %q after %s", name, mesh.coordinator, bound, w.Code, w.Header().Get("X-GPTAdmin-Writer"), time.Since(started))
+		}
+	}
+}
+
+func TestOrderedIngressRefusesUnsafeRoster(t *testing.T) {
+	for name, mesh := range map[string]*ingressMesh{
+		"split brain": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{
+			"a": ingressReader, "b": {Node: "b", Writer: "a", Generation: 7, Digest: "digest", Receipts: "receipts"}}},
+		"writer behind the local generation": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{
+			"a": ingressReader, "b": {Node: "b", Writer: "b", Generation: 6, Digest: "digest", Receipts: "receipts", Writable: true}}},
+		"reply names a node outside the roster": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{
+			"a": {Node: "x", Writer: "x", Generation: 7, Digest: "digest", Receipts: "receipts", Writable: true}, "b": {Node: "b", Writer: "x", Generation: 7, Digest: "digest", Receipts: "receipts"}}},
+		"only readers answer": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"a": ingressReader}, hang: map[string]bool{"b": true}},
+	} {
+		w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+		if w.Code != http.StatusForbidden || w.Header().Get("X-GPTAdmin-Writer") != "" {
+			t.Fatalf("%s: unsafe roster admitted: %d %q", name, w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+		}
+	}
+}
+
+// The answer for a remote writer does not depend on the order of the replies:
+// the resolver waits for every member, so a reader ahead of the writer blocks
+// it whichever reply arrives first. A local writer is its own authority and
+// is not delayed by a member that stays silent.
+func TestOrderedIngressDecisionDoesNotDependOnReplyOrder(t *testing.T) {
+	ahead := orderedObservation{Node: "c", Writer: "b", Generation: 8, Digest: "digest", Receipts: "receipts"}
+	for name, mesh := range map[string]*ingressMesh{
+		"reader ahead of the remote writer, the other member silent": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter, "c": ahead}, hang: map[string]bool{"a": true}},
+		"reader ahead of the remote writer, everyone answers":        {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter, "c": ahead}},
+	} {
+		w := admit(ingressServer(t, mesh, "a", 7), "/admin/api/state")
+		if w.Code != http.StatusForbidden || w.Header().Get("X-GPTAdmin-Writer") != "" {
+			t.Fatalf("%s: writer behind a newer reader admitted: %d %q", name, w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+		}
+	}
+	mesh := &ingressMesh{coordinator: "c", roster: ingressRoster, hang: map[string]bool{"b": true}, observations: map[string]orderedObservation{
+		"a": {Node: "a", Writer: "c", Generation: 7, Digest: "digest", Receipts: "receipts"}}}
+	started := time.Now()
+	if w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state"); w.Code != http.StatusNoContent || time.Since(started) > 1500*time.Millisecond {
+		t.Fatalf("silent third member delayed the local writer: %d after %s", w.Code, time.Since(started))
+	}
+}
+
+// Two remote members may agree on a writer that lags the local authority or
+// carries a different one: the local reader refused that before, and still does.
+func TestOrderedIngressRefusesWriterBehindLocalGeneration(t *testing.T) {
+	for name, mesh := range map[string]*ingressMesh{
+		"writer behind the local generation": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}},
+		"writer ahead with a different digest": {coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{
+			"a": ingressReader, "b": {Node: "b", Writer: "b", Generation: 8, Digest: "other", Receipts: "receipts", Writable: true}}},
+	} {
+		w := admit(ingressServer(t, mesh, "c", 8), "/admin/api/state")
+		if w.Code != http.StatusForbidden || w.Header().Get("X-GPTAdmin-Writer") != "" {
+			t.Fatalf("%s: writer not agreed with the local authority admitted: %d %q", name, w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+		}
+	}
+}
+
+// The transport may list a peer the operator never signed. Only the roster is
+// asked; reachability of another node is not authority.
+func TestOrderedIngressIgnoresNonRosterTransportPeer(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, peers: []string{"a", "b", "x"}, hang: map[string]bool{"x": true},
+		observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}
+	w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+		t.Fatalf("transport peer list changed the roster decision: %d %q", w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+	}
+	for _, peer := range mesh.askedPeers() {
+		if peer == "x" {
+			t.Fatal("node outside the signed roster was asked for admission")
+		}
+	}
+}
+
+func TestOrderedIngressKeepsIndependentAndLoopbackContracts(t *testing.T) {
+	s := ingressServer(t, &ingressMesh{coordinator: "b", roster: ingressRoster}, "c", 7)
+	if w := admit(s, "/mcp?x=1"); w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "independent" {
+		t.Fatalf("disagreement must keep the restricted independent route: %d %q", w.Code, w.Header().Get("X-GPTAdmin-Writer"))
+	}
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/_gptadmin/ingress-readyz?role=coordinator", nil)
+	r.RemoteAddr = "192.0.2.9:4000"
+	w := httptest.NewRecorder()
+	s.withLocalIngressReadiness(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("admission resolver answered a non-loopback caller: %d", w.Code)
+	}
+}
+
+func TestAgreeRosterWriter(t *testing.T) {
+	local := orderedObservation{Node: "c", Writer: "b", Generation: 7, Digest: "digest", Receipts: "receipts"}
+	outside := []orderedObservation{{Node: "x", Writer: "x", Generation: 7, Writable: true}, {Node: "a", Writer: "x", Generation: 7}}
+	for name, tc := range map[string]struct {
+		local   orderedObservation
+		remotes []orderedObservation
+		roster  []string
+		want    string
+	}{
+		"remote writer with local witness":  {local, []orderedObservation{ingressWriter}, ingressRoster, "b"},
+		"remote writer with remote witness": {local, []orderedObservation{ingressReader, ingressWriter}, ingressRoster, "b"},
+		// The local reader must agree with every non-writable member: a writer
+		// behind the local generation is refused even when two remote members
+		// agree on it (the single-peer path refused it before).
+		"local writer with one witness": {orderedObservation{Node: "c", Writer: "c", Generation: 7, Digest: "digest", Receipts: "receipts", Writable: true},
+			[]orderedObservation{{Node: "a", Writer: "c", Generation: 7, Digest: "digest", Receipts: "receipts"}}, ingressRoster, "c"},
+		"repeated reader is still one reader":  {local, []orderedObservation{ingressReader, ingressReader}, ingressRoster, ""},
+		"witness of a node outside the roster": {local, outside, ingressRoster, ""},
+		"local node outside the roster":        {local, []orderedObservation{ingressWriter}, []string{"a", "b", "x"}, ""},
+		"remote impersonating the local node": {local, []orderedObservation{
+			{Node: "c", Writer: "c", Generation: 7, Writable: true}, {Node: "a", Writer: "c", Generation: 7}}, ingressRoster, ""},
+	} {
+		if got := agreeRosterWriter(tc.local, tc.remotes, tc.roster); got != tc.want {
+			t.Fatalf("%s: agreeRosterWriter = %q, want %q", name, got, tc.want)
+		}
 	}
 }
