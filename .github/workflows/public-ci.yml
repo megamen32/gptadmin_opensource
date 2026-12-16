@@ -3,12 +3,17 @@ name: Public Product CI
   push:
     branches:
     - main
+    - release/**
   pull_request:
     branches:
     - main
   workflow_dispatch: {}
 permissions:
   contents: read
+# Two tiers. Full (main, tags, pull requests, manual runs) runs every job and
+# is the only tier that can feed a release. Fast (pushes to the release/<VERSION>
+# integration branch) runs only the cheap source gates below, sharded for
+# about three minutes of wall time; every release-only job is skipped.
 concurrency:
   group: public-product-${{ github.ref }}
   cancel-in-progress: true
@@ -23,6 +28,7 @@ jobs:
   new-source-size:
     name: New program source size
     needs: macos-release-packages
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.macos-release-packages.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,9 +41,13 @@ jobs:
         PUSH_BASE: ${{ github.event.before }}
       run: |
         base="${PR_BASE:-$PUSH_BASE}"
+        # The first push of a release/<VERSION> branch has no previous tip:
+        # compare it with public main, which it will be merged into.
+        if [ "$base" = 0000000000000000000000000000000000000000 ]; then base="origin/main"; fi
         if [ -z "$base" ]; then base="HEAD^"; fi
         python3 tools/ci_test_shards.py file-size --base "$base"
   go-unit-tests:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -80,6 +90,7 @@ jobs:
     - name: Run every test in its deterministic shard
       env:
         SHARD: ${{ matrix.shard }}
+        SHARD_COUNT: ${{ strategy.job-total }}
       run: |
         mkdir -p .tmp/ci-go-tmp
         export TMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp" GOTMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp"
@@ -87,7 +98,7 @@ jobs:
         if [[ "$RUNNER_OS" == Linux ]]; then
           modules+=(--module go-proxyrelay --module bezhook)
         fi
-        python3 tools/ci_test_shards.py go --index "$SHARD" --count 4 "${modules[@]}"
+        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" "${modules[@]}"
     - name: Parse Python CLI on Mac
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"
@@ -102,11 +113,14 @@ jobs:
         key: ${{ steps.go-cache.outputs.cache-primary-key }}
   go-unit-tests-linux:
     needs: macos-release-packages
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.macos-release-packages.result) }}
     name: Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
+      # Fast tier: eight shards at once. Full tier: the previous four runners.
+      max-parallel: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) && 8 || 4 }}
       matrix:
         os:
         - ubuntu-latest
@@ -115,6 +129,10 @@ jobs:
         - 1
         - 2
         - 3
+        - 4
+        - 5
+        - 6
+        - 7
     steps:
     - name: Checkout exact source
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -144,6 +162,7 @@ jobs:
     - name: Run every test in its deterministic shard
       env:
         SHARD: ${{ matrix.shard }}
+        SHARD_COUNT: ${{ strategy.job-total }}
       run: |
         mkdir -p .tmp/ci-go-tmp
         export TMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp" GOTMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp"
@@ -151,7 +170,7 @@ jobs:
         if [[ "$RUNNER_OS" == Linux ]]; then
           modules+=(--module go-proxyrelay --module bezhook)
         fi
-        python3 tools/ci_test_shards.py go --index "$SHARD" --count 4 "${modules[@]}"
+        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" "${modules[@]}"
     - name: Parse Python CLI on Mac
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"
@@ -165,6 +184,7 @@ jobs:
           ${{ runner.temp }}/gptadmin-go-mod
         key: ${{ steps.go-cache.outputs.cache-primary-key }}
   node-artifact:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Exact Node package (${{ matrix.platform }}/${{ matrix.arch }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -234,20 +254,40 @@ jobs:
           'ip link set lo up; actor="$1"; shift; exec sudo -H -u "$actor" -- "$@"' \
           sh "$native_user" python3 "$GITHUB_WORKSPACE/tests/e2e/node/auth_availability_run.py" \
           "$fixture/bin/gptadmin-node"
-    - name: Gate publication on ordered member outage, WebSocket recovery and restart
+    - name: Install ordered recovery browser dependencies
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
-      timeout-minutes: 8
+      timeout-minutes: 10
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y --no-install-recommends nginx-light iproute2
-        fixture="$(mktemp -d)"
-        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         python3 -m venv "$venv"
         "$venv/bin/python" -m pip install 'playwright==1.61.0'
         PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
+    - name: Gate publication on ordered member outage, WebSocket recovery and restart
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 8
+      run: |
+        fixture="$(mktemp -d)"
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
+    - name: Gate publication on ordered writer restart recovery
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 14
+      run: |
+        fixture="$(mktemp -d)"
+        trap 'rm -rf -- "$fixture"' EXIT
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        # Three roster members as in the fleet: the writer, a loopback-only member
+        # no ingress can route to, and the reader whose ingress resolver has one
+        # fixed peer, the writer. Each scenario must recover within 30 s and stay
+        # recovered; the Hub's resolver names why it refused.
+        for scenario in "autoheal" "held --outage-seconds 75" "partition"; do
+          sudo unshare -n python3 tests/e2e/node/ordered_writer_restart.py \
+            "$fixture/bin/gptadmin-node" "$fixture/bin" --scenario $scenario
+        done
     - name: Gate publication on rolling upgrade from exact public 1247
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 10
@@ -392,6 +432,7 @@ jobs:
         test -s dist/index.html
         grep -q '/admin/assets/' dist/index.html
   failover-e2e:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Real failover (${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -458,6 +499,7 @@ jobs:
     - name: Run real Linux install e2e (served installer, systemd container)
       run: tests/e2e/install/run-install-e2e.sh
   candidate-client-contract:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Candidate client contract
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -509,6 +551,7 @@ jobs:
           --package build/gptadmin-hub.tar.gz \
           --local-origin
   macos-release-packages:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Verify both macOS ShellMCP release packages
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -736,18 +779,24 @@ jobs:
             assert (root / 'plugins/marketplace.json').is_file()
         PY
         uv sync
-        if [ "$SHARD" = 0 ]; then
-          uv run python -m playwright install --with-deps chromium --only-shell
-        fi
-        uv run python tools/ci_test_shards.py pytest --index "$SHARD" --count 2 -- tests/ -q --durations=10 --ignore=tests/test_public_mirror.py --ignore=tests/test_site_docs.py --ignore=tests/test_docs_product_contract.py --ignore=tests/test_release_workflow_contract.py --ignore=tests/test_admin_ui_build_contract.py --deselect=tests/test_completion_matrix.py::test_completion_matrix_commands_execute --deselect=tests/test_golden_paths.py::test_golden_path_commands_execute_once_per_platform_contract --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_waits_for_successful_build_before_tagging --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_uses_the_same_exact_operator_allowlist --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_release_waits_for_installer_and_operator_checks --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_actual_ci_gate_rejects_failure_and_unjustified_skips --deselect=tests/test_gptadmin_codex_plugin.py::test_gptadmin_marketplace_entry_is_installable_and_points_at_plugin --deselect=tests/test_installer_served_contract.py::test_served_installer_matches_repository_copy
+        uv run python -m playwright install --with-deps chromium --only-shell
+        uv run python tools/ci_test_shards.py pytest --index "$SHARD" --count "$SHARD_COUNT" -- tests/ -q --durations=10 --ignore=tests/test_public_mirror.py --ignore=tests/test_site_docs.py --ignore=tests/test_docs_product_contract.py --ignore=tests/test_release_workflow_contract.py --ignore=tests/test_admin_ui_build_contract.py --deselect=tests/test_completion_matrix.py::test_completion_matrix_commands_execute --deselect=tests/test_golden_paths.py::test_golden_path_commands_execute_once_per_platform_contract --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_waits_for_successful_build_before_tagging --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_uses_the_same_exact_operator_allowlist --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_release_waits_for_installer_and_operator_checks --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_actual_ci_gate_rejects_failure_and_unjustified_skips --deselect=tests/test_gptadmin_codex_plugin.py::test_gptadmin_marketplace_entry_is_installable_and_points_at_plugin --deselect=tests/test_installer_served_contract.py::test_served_installer_matches_repository_copy
       env:
         SHARD: ${{ matrix.shard }}
+        SHARD_COUNT: ${{ strategy.job-total }}
     strategy:
       fail-fast: false
+      # Fast tier runs all six shards at once; the full tier keeps its
+      # established two-runner footprint in the initial CI wave.
+      max-parallel: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) && 6 || 2 }}
       matrix:
         shard:
         - 0
         - 1
+        - 2
+        - 3
+        - 4
+        - 5
   desktop-installers:
     name: Desktop installers
     needs: [node-artifact]
@@ -783,16 +832,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-    - name: Require every public product gate
+    - name: Require every public product gate of the selected tier
       env:
         RESULTS: ${{ toJSON(needs) }}
+        FULL_TIER: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
       run: |
         python3 - <<'PY'
         import json,os
         results=json.loads(os.environ['RESULTS'])
-        assert results and all(job['result']=='success' for job in results.values()), results
+        # Fast tier: these jobs must succeed and every other job may only be
+        # skipped. Full tier: every job must succeed. Unknown tier fails.
+        fast={'new-source-size','go-unit-tests-linux','public-python'}
+        full={'true':True,'false':False}[os.environ['FULL_TIER']]
+        assert results and fast <= set(results), results
+        bad={name:job['result'] for name,job in results.items()
+             if job['result']!=('success' if full or name in fast else 'skipped')}
+        assert not bad, bad
         PY
   release-platform-critical:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -900,6 +958,7 @@ jobs:
         compression-level: 0
         retention-days: 1
   release-platform-android:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})
     needs: node-artifact
     runs-on: ubuntu-latest
@@ -1010,6 +1069,7 @@ jobs:
         compression-level: 0
         retention-days: 1
   release-platform:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})
     needs: release-platform-critical
     runs-on: ubuntu-latest

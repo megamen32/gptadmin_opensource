@@ -6,6 +6,12 @@ Run a command on an approved machine from your AI client. BezHands Server (the H
 
 ![AI client connects through BezHands Server to a Client on an approved machine](docs/assets/client-hub-machine.svg)
 
+## Self-hosting and trust
+
+BezHands is designed for self-hosting. The Hub is operated by the installation owner, and the project's hosted FRP tunnel is an optional convenience for users who do not already have suitable connectivity. A separately managed domain is a documented alternative. Providing transport must not confer administrative or executor permissions.
+
+Review the [public release artifacts](https://github.com/megamen32/gptadmin_opensource/releases) and [security model](docs/SECURITY_DOCS.md) independently. Self-hosting does not imply that every optional integration or download channel is independent of third-party services. The complete runtime dependency and trust claims require release-specific verification.
+
 ## Install a Node
 
 On the [landing page](https://became.bezrabotnyi.com/), select your OS. Download the [Windows installer](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe) ([SHA-256](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe.sha256)) or the [Linux/macOS setup script](https://became.bezrabotnyi.com/install.sh). The Unix download is a Bash script, not a graphical installer. Alternatively, copy the command for your terminal:

@@ -2,6 +2,15 @@
 
 GPT‑Админ gives AI agents access to your servers. Security is the top priority.
 
+## Trust boundaries and independent verification
+
+- The installation owner controls the Hub and chooses the permitted devices and permissions. Network transport and authorization are separate concerns.
+- A hosted FRP tunnel is optional. Its operator must not receive administrative or executor permissions merely by providing transport. Confidentiality depends on the actual TLS termination and credential handling; a tunnel may also expose traffic metadata or affect availability.
+- Separate hosting, software distribution, updates, and optional integrations when assessing dependencies. A download from GitHub does not by itself prove runtime independence or reproducibility.
+- Review release checksums and available provenance, the corresponding source, and the effective permissions. An independent human or AI-assisted review is useful, but is not a substitute for release-specific testing.
+- If an antivirus reports a detection, preserve the version, sample hash and vendor report. Submit the sample through the vendor's official false-positive process and verify the outcome before treating the finding as resolved. Do not rely on disabling protection or adding broad exclusions.
+- Full independence and absence of operator access are security claims that must be supported by evidence: observed network dependencies, TLS boundaries, owner-controlled credentials and authorization checks. This section states design goals, not a completed independent audit.
+
 ## Auth model (summary)
 
 GPT‑Админ has three auth mechanisms — see [Configuration → Auth model](./CONFIGURATION.md#auth-model)

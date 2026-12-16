@@ -135,6 +135,39 @@ func orderedStatusFile(status map[string]json.RawMessage) ([]byte, error) {
 	return json.Marshal(file)
 }
 
+// orderedDaemonView is the observer's current view in the status-file shape.
+func (s *Server) orderedDaemonView(ctx context.Context) ([]byte, error) {
+	status, err := s.ordered.mesh.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if status == nil {
+		return nil, errors.New("mesh status unavailable")
+	}
+	return orderedStatusFile(status)
+}
+
+// republishOrderedView writes the observer's view before this Hub answers.
+// Admission needs a fresh mirror, so a restarted Hub must not wait for the
+// periodic republish; a silent observer costs at most one budget.
+func (s *Server) republishOrderedView(ctx context.Context, budget time.Duration) {
+	for deadline := time.Now().Add(budget); ; {
+		if raw, err := s.orderedDaemonView(ctx); err == nil && writeOrderedStatus(s.ordered.statusFile, raw) == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.taskRuntimeStop:
+			return
+		case <-time.After(budget / 10):
+		}
+	}
+}
+
 // mirrorOrderedStatus keeps the status-file contract while the daemon is the
 // only observer: the hub republishes the view it applies. It polls the daemon
 // on interval and rewrites an unchanged view once refresh has elapsed. An
@@ -152,15 +185,8 @@ func (s *Server) mirrorOrderedStatus(ctx context.Context, interval, refresh time
 			return
 		case <-ticker.C:
 		}
-		status, err := s.ordered.mesh.Status(ctx)
-		if err != nil || status == nil {
-			continue
-		}
-		raw, err := orderedStatusFile(status)
-		if err != nil {
-			continue
-		}
-		if bytes.Equal(raw, published) && time.Since(publishedAt) < refresh {
+		raw, err := s.orderedDaemonView(ctx)
+		if err != nil || (bytes.Equal(raw, published) && time.Since(publishedAt) < refresh) {
 			continue
 		}
 		if err := writeOrderedStatus(s.ordered.statusFile, raw); err != nil {
@@ -283,6 +309,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
 	if s.ordered.mesh != nil {
 		if cfg.StatusFile != "" {
+			s.republishOrderedView(ctx, time.Second)
 			go s.mirrorOrderedStatus(ctx, time.Second, orderedStatusRefresh)
 		}
 		go func() {

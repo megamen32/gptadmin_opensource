@@ -42,6 +42,48 @@ printf '#!/bin/sh\\nexit 0\\n' > "$2"
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="setsid is Linux-only")
+@pytest.mark.parametrize('silent_env', [False, True])
+def test_install_without_tty_falls_back_to_silent_setup(tmp_path, silent_env):
+    """Docker/cloud-init/agent shells have no controlling terminal: pick silent setup instead of crashing."""
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    cli = tmp_path / 'fixture-cli'
+    cli.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$CAPTURE"\n')
+    curl = tools / 'curl'
+    curl.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\ncp "$CLI_FIXTURE" "$2"\n')
+    curl.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
+               GPTADMIN_USER_HOME=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'home'),
+               GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
+               GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
+               GPTADMIN_DOWNLOAD_QUIET='1', CLI_URL='https://mirror.example/cli',
+               RELEASES_URL='https://mirror.example/releases',
+               PKG_ALL_URL='https://mirror.example/full.tar.gz',
+               PKG_HUB_URL='https://mirror.example/hub.tar.gz',
+               PKG_SHELLMCP_URL='https://mirror.example/client.tar.gz',
+               CAPTURE=str(tmp_path / 'args'), CLI_FIXTURE=str(cli))
+    env.pop('GPTADMIN_INSTALL_SILENT', None)
+    if silent_env:
+        env['GPTADMIN_INSTALL_SILENT'] = '1'
+    result = subprocess.run(['setsid', 'bash', str(DEPLOY / 'install.sh')], env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    out = result.stdout + result.stderr
+    assert result.returncode == 0, out
+    assert '--silent' in (tmp_path / 'args').read_text().splitlines()
+    if silent_env:
+        assert 'Терминала нет' not in out
+    else:
+        assert 'Терминала нет — ставлю без вопросов' in out
+
+
+def test_install_sh_checks_openable_tty_not_device_node():
+    content = (DEPLOY / "install.sh").read_text()
+    assert "tty_usable(){ [ -t 0 ] || { : </dev/tty; } 2>/dev/null; }" in content
+    assert "[ -r /dev/tty ]" not in content
+    assert "no TTY available" not in content
+
+
 @pytest.mark.parametrize(('corrupt', 'separate_matrix'), [(False, False), (True, False), (False, True)])
 def test_dynamic_full_bootstrap_invokes_real_cli(tmp_path, corrupt, separate_matrix):
     tools = tmp_path / 'tools'

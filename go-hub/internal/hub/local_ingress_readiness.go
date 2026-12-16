@@ -7,6 +7,19 @@ import (
 
 const localIngressReadinessPath = "/_gptadmin/ingress-readyz"
 
+// orderedFenceReason names which fence refused at the destination: independent
+// mode serves only its own safe subset, another node is the routed writer, or
+// this node is the routed writer but not writable yet.
+func orderedFenceReason(ordered *orderedControl, expected string) string {
+	switch {
+	case expected == "independent":
+		return "independent_mode_refused"
+	case ordered == nil || ordered.id != expected:
+		return "writer_changed"
+	}
+	return "writer_not_writable"
+}
+
 // A connector checks its own origin. Command and control-plane admission
 // remain the responsibility of their respective handlers.
 func (s *Server) withLocalIngressReadiness(next http.Handler) http.Handler {
@@ -18,7 +31,7 @@ func (s *Server) withLocalIngressReadiness(next http.Handler) http.Handler {
 				return
 			}
 			if s.ordered == nil || s.ordered.id != expected || !s.orderedAdmission().Writable {
-				writeJSON(w, 503, map[string]any{"detail": "ordered writer changed", "executed": false})
+				writeJSON(w, 503, map[string]any{"detail": "ordered writer changed", "reason": orderedFenceReason(s.ordered, expected), "executed": false})
 				return
 			}
 		}

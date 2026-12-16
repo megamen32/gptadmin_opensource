@@ -69,15 +69,20 @@ def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
     cases = [(os, shard) for group in groups
              for os in group["strategy"]["matrix"]["os"]
              for shard in group["strategy"]["matrix"]["shard"]]
-    assert len(cases) == 8
-    assert set(cases) == {(os, shard) for os in ("ubuntu-latest", "macos-26-intel") for shard in range(4)}
+    assert len(cases) == 12
+    assert set(cases) == ({("macos-26-intel", shard) for shard in range(4)}
+                          | {("ubuntu-latest", shard) for shard in range(8)})
     job = groups[0]
-    profile = {key: value for key, value in job.items() if key not in {"needs", "strategy"}}
+    profile = {key: value for key, value in job.items() if key not in {"needs", "strategy", "if"}}
     for group in groups:
-        assert {key: value for key, value in group.items() if key not in {"needs", "strategy"}} == profile
-        assert group["strategy"]["matrix"]["shard"] == [0, 1, 2, 3]
+        assert {key: value for key, value in group.items() if key not in {"needs", "strategy", "if"}} == profile
         assert group["strategy"]["fail-fast"] is False
         assert group["name"] == "Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})"
+    assert groups[0]["strategy"]["matrix"]["shard"] == [0, 1, 2, 3]
+    assert groups[1]["strategy"]["matrix"]["shard"] == list(range(8))
+    # Full tier keeps four Linux runners; the release-branch fast tier runs all eight.
+    assert groups[1]["strategy"]["max-parallel"] == (
+        "${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) && 8 || 4 }}")
     restore = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/cache/restore@"))
     save = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/cache/save@"))
     assert restore["uses"].split("@")[1] == save["uses"].split("@")[1]
@@ -89,7 +94,9 @@ def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
     assert save["continue-on-error"] is True
     assert not any(step.get("uses", "").startswith("actions/cache@") for step in job["steps"])
     run = next(step["run"] for step in job["steps"] if step.get("name") == "Run every test in its deterministic shard")
-    assert '--index "$SHARD" --count 4' in run
+    assert '--index "$SHARD" --count "$SHARD_COUNT"' in run
+    env = next(step["env"] for step in job["steps"] if step.get("name") == "Run every test in its deterministic shard")
+    assert env["SHARD_COUNT"] == "${{ strategy.job-total }}"
 
 
 def test_one_publisher_consumes_exact_ci_attempt_then_publishes_node_and_full():

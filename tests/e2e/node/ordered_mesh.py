@@ -47,7 +47,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False):
     assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     if previous_binary is not None:
         assert member_recovery and ws_recovery and previous_binary != binary
@@ -59,7 +59,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
     run("ip","addr","add","192.0.2.1/24","dev","lan")
     run("ip","link","set","lan","up")
     namespaces = []
-    for i in range(2):
+    for i in range(3 if third_member else 2):
         keeper = sp.Popen(["unshare","-n","sleep","infinity"])
         stack.callback(stop, keeper)
         path = f"/proc/{keeper.pid}/ns/net"
@@ -93,14 +93,18 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         run(signer,"keygen","--key",path)
         return Path(str(path)+".pub").read_text().strip()
     domain = keygen(root/"domain.key")
+    # A third member is the fleet shape: the writer, a loopback-only member no
+    # ingress can route to, and the reader that owns the public ingress.
+    names = "abc" if third_member else "ab"
+    priorities = (0, 2, 1) if third_member else (0, 1)
     nodes = []
     peers = []
-    for i, name in enumerate("ab"):
+    for i, name in enumerate(names):
         d = root/name
         d.mkdir(mode=0o700)
         node_id = keygen(d/"node.key")
         addr = f"192.0.2.{i+2}"
-        nodes.append(dict(name=name,node_id=node_id,priority=i,roles=["candidate"],addrs_hint=[f"{addr}:{4100+i}"]))
+        nodes.append(dict(name=name,node_id=node_id,priority=priorities[i],roles=["candidate"],addrs_hint=[f"{addr}:{4100+i}"]))
         peers.append(dict(id=node_id,server_name=f"{name}.test",internal_hub_url=f"https://{addr}:{4200+i}"))
         run("openssl","req","-newkey","rsa:2048","-nodes","-subj",f"/CN={name}.test","-keyout",d/"tls.key","-out",d/"req")
         (d/"ext").write_text(f"subjectAltName=DNS:{name}.test\nextendedKeyUsage=serverAuth,clientAuth\n")
@@ -152,7 +156,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             if i == 1:
                 from ordered_ws_recovery import child_config
                 env["SHELLMCP_MCP_CONFIG"] = str(child_config(d))
-        env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="127.0.0.1" if third_member and i == 2 else "0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
         if member_recovery:
             env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
@@ -176,7 +180,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         req=Request(f"http://127.0.0.1:{4300+i}/admin/api/mcp/issue-token",json.dumps(dict(client_id="ordered-fixture",role="admin",ttl_days=1)).encode(),headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
         with in_node(i), urlopen(req,timeout=5) as resp:
             return json.load(resp)["access_token"]
-    wait("initial signed-roster owner",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(2)))
+    wait("initial signed-roster owner",lambda:all(owner(i)==nodes[0]["node_id"] for i in range(len(nodes))))
     admins = []
     def provision():
         admins.append(issue_admin(0))

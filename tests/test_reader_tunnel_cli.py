@@ -18,6 +18,16 @@ import pytest
 CLI = Path(os.environ.get('GPTADMIN_GUARD_TEST_CLI', Path(__file__).resolve().parents[1] / 'cli.py'))
 
 
+def package_stub(home, name):
+    # Package payloads must be self-written scripts, never host ELF binaries:
+    # hardened CI runners drop executables extracted from archives into /tmp,
+    # and the installer then reports the binary as missing.
+    path = home / ('stub-' + name)
+    path.write_text('#!/bin/sh\ncase "$1" in --version) echo "gptadmin-%s stub" ;; esac\nexit 0\n' % name)
+    path.chmod(0o755)
+    return path
+
+
 def configure(home, initial=None, *, preserve=False, managed=False, wrong_issuer=False):
     binaries = home / 'bin'
     binaries.mkdir(parents=True, exist_ok=True)
@@ -527,7 +537,7 @@ echo '{"ok":true,"name":"gptadmin_hub"}'
 ''')
     package = tmp_path / 'client.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
-        archive.add('/bin/true', 'bin/shellmcp')
+        archive.add(package_stub(tmp_path, 'shellmcp'), 'bin/shellmcp')
     (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
         'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
                                               'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
@@ -652,7 +662,7 @@ def test_setup_failure_withdraws_new_reader_route(tmp_path, interrupted):
         path.chmod(0o700)
     package = tmp_path / 'server.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
-        archive.add('/bin/true', 'bin/gptadmin-hub')
+        archive.add(package_stub(tmp_path, 'hub'), 'bin/gptadmin-hub')
     env = dict(HOME=str(tmp_path), PATH=f'{commands}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
                GPTADMIN_INSTALL_MODE='user', GPTADMIN_HOME=str(tmp_path), GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'))
     args = [sys.executable, str(CLI), '--user', 'setup', '--silent', '--hub', '--tunnel', 'frp', '--pkg-hub', str(package)]
@@ -692,7 +702,7 @@ esac
 ''')
     package = tmp_path / 'server.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
-        archive.add('/bin/true', 'bin/gptadmin-hub')
+        archive.add(package_stub(tmp_path, 'hub'), 'bin/gptadmin-hub')
     env = dict(HOME=str(tmp_path), PATH=f'{commands}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
                GPTADMIN_INSTALL_MODE='user', GPTADMIN_HOME=str(tmp_path), GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'))
     cli = [sys.executable, str(CLI), '--user']
@@ -804,7 +814,7 @@ def test_failed_update_removes_only_new_hook_link(tmp_path, preinstalled):
     (config / 'gptadmin.env').write_text('INSTALL_HUB=false\nINSTALL_SHELLMCP=true\nHUB_URL=http://127.0.0.1:1\n')
     package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
-        archive.add('/bin/true', 'bin/bezhook')
+        archive.add(package_stub(tmp_path, 'bezhook'), 'bin/bezhook')
     (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
         'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
                                              'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
@@ -845,8 +855,8 @@ def test_packaged_hook_on_user_path(tmp_path, existing, colocated):
     legacy.write_text('def cmd_autoupdate(): pass\nraise SystemExit("old CLI cannot manage the reader tunnel")\n')
     with tarfile.open(package, 'w:gz') as archive:
         archive.add(legacy, 'cli/gptadmin.py')
-        archive.add('/bin/true', 'bin/gptadmin-node')
-        archive.add('/bin/true', 'bin/bezhook')
+        archive.add(package_stub(tmp_path, 'node'), 'bin/gptadmin-node')
+        archive.add(package_stub(tmp_path, 'bezhook'), 'bin/bezhook')
     env = dict(HOME=str(tmp_path), PATH=f'{commands}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
                GPTADMIN_INSTALL_MODE='user', GPTADMIN_CLI_PATH=str(commands / 'gptadmin'),
                GPTADMIN_HOME=str(tmp_path / 'install'), GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'))
