@@ -418,11 +418,15 @@ func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessPr
 	table := func(rows string) string { return `<table class="rights">` + rows + `</table>` }
 	if client.ProfileID == "" {
 		manage := "не управляет"
+		role := ""
+		if client.Role == "owner" {
+			role = row("Роль подключения", "владелец")
+		}
 		if client.Role == "owner" || client.Role == "admin" {
 			manage = "управляет"
 		}
 		p := AccessProfile{AccessMode: accessModeFull, InspectAllFiles: client.Role == "owner" && !client.Onboarded}
-		return table(row("Другие подключения", manage) + row("Машины", "все, включая новые") +
+		return table(role + row("Другие подключения", manage) + row("Машины", "все, включая новые") +
 			row("Команды", "запускать") + row("Файлы", "читать и изменять") + row("Просмотр файлов", oauthInspectionScope(p)) + oauthInspectionWarnings(p, agents) + row("Передача файлов", "только папки, разрешённые на машине"))
 	}
 	profile, bound := profiles[client.ProfileID]

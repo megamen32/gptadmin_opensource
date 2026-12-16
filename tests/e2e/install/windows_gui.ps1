@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 param([Parameter(Mandatory = $true)][string]$InstallerPath)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -199,6 +199,7 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if ($window -eq [IntPtr]::Zero) { throw 'No native wizard window appeared.' }
+    if ([NativeWizard]::ReadText($window) -notlike '*Bez Hands*') { throw 'Wizard product name must be Bez Hands.' }
     [void][NativeWizard]::SendMessage([NativeWizard]::GetDlgItem($window, 1), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
     $radios = @()
     for ($i=0; $i -lt 40; $i++) {
@@ -207,6 +208,8 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if ($radios.Count -ne 2) { throw 'Wizard does not expose the two real role choices.' }
+    $radioLabels = @($radios | ForEach-Object { [NativeWizard]::ReadText($_) })
+    if ($radioLabels[0] -cne 'Full (Сервер + Клиент)' -or $radioLabels[1] -cne 'Клиент (подключить этот компьютер)') { throw 'Wizard role labels do not match the public names.' }
     $boxes = @([NativeWizard]::Controls($window, 'Button', $false) | Where-Object { ([NativeWizard]::GetWindowLong($_,-16) -band 15) -eq 3 })
     if ($boxes.Count -ne 1 -or [NativeWizard]::SendMessage($boxes[0],0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1) { throw 'Fresh interactive setup must offer a checked tray choice.' }
     foreach ($radio in $radios) {

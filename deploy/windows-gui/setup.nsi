@@ -22,7 +22,7 @@ Unicode true
 !error "LICENSE_FILE is required; use tools/build-windows-installer.py"
 !endif
 
-Name "BezHands"
+Name "Bez Hands"
 OutFile "${OUTPUT_FILE}"
 InstallDir ""
 RequestExecutionLevel admin
@@ -31,8 +31,8 @@ SetCompressor /SOLID lzma
 ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=1049 "ProductName" "BezHands"
-VIAddVersionKey /LANG=1049 "FileDescription" "Мастер установки BezHands"
+VIAddVersionKey /LANG=1049 "ProductName" "Bez Hands"
+VIAddVersionKey /LANG=1049 "FileDescription" "Мастер установки Bez Hands"
 VIAddVersionKey /LANG=1049 "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1049 "LegalCopyright" "GPT Admin contributors; AGPL-3.0"
@@ -74,14 +74,14 @@ Var DesktopPref
 Var SecretsPref
 
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "Установка BezHands"
-!define MUI_WELCOMEPAGE_TEXT "BezHands помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
+!define MUI_WELCOMEPAGE_TITLE "Установка Bez Hands"
+!define MUI_WELCOMEPAGE_TEXT "Bez Hands помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
 !insertmacro MUI_PAGE_WELCOME
 Page custom ChooseRole LeaveRole
 Page custom ChooseProviders LeaveProviders
 !insertmacro MUI_PAGE_INSTFILES
 Page custom FinishPage
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Удалить BezHands и отключить его автозапуск?$\r$\n$\r$\nНастройки подключения, данные и учётные данные останутся на компьютере. Повторная установка сможет их использовать."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Удалить Bez Hands и отключить его автозапуск?$\r$\n$\r$\nНастройки подключения, данные и учётные данные останутся на компьютере. Повторная установка сможет их использовать."
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "Russian"
@@ -243,17 +243,17 @@ Function LeaveProviders
 FunctionEnd
 
 Function ChooseRole
-  !insertmacro MUI_HEADER_TEXT "Как вы хотите использовать BezHands?" "Выберите подходящий вариант."
+  !insertmacro MUI_HEADER_TEXT "Как вы хотите использовать Bez Hands?" "Выберите подходящий вариант."
   nsDialogs::Create 1018
   Pop $Dialog
   ${If} $Dialog == error
     Abort
   ${EndIf}
-  ${NSD_CreateRadioButton} 0 0 100% 14u "Server + Client (полная установка)"
+  ${NSD_CreateRadioButton} 0 0 100% 14u "Full (Сервер + Клиент)"
   Pop $NodeChoice
   ${NSD_CreateLabel} 12u 17u 96% 22u "Создать свой центр управления. Вы сможете подключать к нему другие компьютеры и ИИ."
   Pop $0
-  ${NSD_CreateRadioButton} 0 45u 100% 14u "Client (подключить этот компьютер)"
+  ${NSD_CreateRadioButton} 0 45u 100% 14u "Клиент (подключить этот компьютер)"
   Pop $ExecutorChoice
   ${NSD_CreateLabel} 12u 62u 96% 20u "У вас уже есть центр управления или его адрес прислал администратор."
   Pop $0
@@ -265,7 +265,7 @@ Function ChooseRole
   ${NSD_Edit_SetTextLimit} $HubInput 800
   ${NSD_CreateLabel} 0 116u 100% 12u ""
   Pop $HelpLabel
-  ${NSD_CreateCheckBox} 0 129u 100% 11u "Показывать значок BezHands в области уведомлений"
+  ${NSD_CreateCheckBox} 0 129u 100% 11u "Показывать значок Bez Hands в области уведомлений"
   Pop $TrayChoice
   SetShellVarContext current
   IfFileExists "$APPDATA\GPTAdmin\status\$InstallId\visible" read_pref 0
@@ -368,14 +368,14 @@ FunctionEnd
     ${EndIf}
     Delete "$INSTDIR\setup\status.pause"
     SetErrorLevel 2
-    Abort "Закройте индикатор BezHands и повторите попытку."
+    Abort "Закройте индикатор Bez Hands и повторите попытку."
   retired:
   Delete "$INSTDIR\setup\status.pause"
 !macroend
 
 Section "GPT Admin"
   !insertmacro MakeRequest
-  DetailPrint "Загружаем и устанавливаем BezHands. Это может занять несколько минут."
+  DetailPrint "Загружаем и устанавливаем Bez Hands. Это может занять несколько минут."
   nsExec::ExecToLog '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action install -RequestFile "$RequestFile" -ResultFile "$ResultFile"'
   Pop $ResultCode
   ${If} $AutomationResult != ""
@@ -403,9 +403,9 @@ Section "GPT Admin"
   CopyFiles /SILENT "$ResultFile" "$INSTDIR\setup\installed.ini"
   WriteINIStr "$INSTDIR\setup\installed.ini" result menu_folder "$MenuFolder"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  WriteRegStr SHCTX "$RegistryKey" "DisplayName" "BezHands"
+  WriteRegStr SHCTX "$RegistryKey" "DisplayName" "Bez Hands"
   WriteRegStr SHCTX "$RegistryKey" "DisplayVersion" "${PRODUCT_VERSION}"
-  WriteRegStr SHCTX "$RegistryKey" "Publisher" "BezHands"
+  WriteRegStr SHCTX "$RegistryKey" "Publisher" "Bez Hands"
   WriteRegStr SHCTX "$RegistryKey" "InstallLocation" "$INSTDIR"
   WriteRegStr SHCTX "$RegistryKey" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr SHCTX "$RegistryKey" "QuietUninstallString" '$\"$INSTDIR\Uninstall.exe$\" /S'
@@ -429,9 +429,9 @@ SectionEnd
 
 Function FinishPage
   ${If} $ExistingRole == ""
-    !insertmacro MUI_HEADER_TEXT "BezHands установлен" "Выберите следующий шаг."
+    !insertmacro MUI_HEADER_TEXT "Bez Hands установлен" "Выберите следующий шаг."
   ${Else}
-    !insertmacro MUI_HEADER_TEXT "BezHands обновлён" "Выберите следующий шаг."
+    !insertmacro MUI_HEADER_TEXT "Bez Hands обновлён" "Выберите следующий шаг."
   ${EndIf}
   nsDialogs::Create 1018
   Pop $Dialog

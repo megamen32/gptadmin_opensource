@@ -213,6 +213,28 @@ def main(node, executor, issuance_only=False, permissions_only=False, full_deleg
                 "profile_id": profile_id, "profile_version": chosen["version"],
                 "binding_revision": binding["binding_revision"], "confirm": True})
 
+        if '--reconnect-app-owner' in sys.argv:
+            client = register()
+            verifier, _ = start(client)
+            submit(client, verifier)
+            verifier, query = params(client)
+            page.goto(hub.origin + '/oauth/authorize?' + urlencode(dict(query, connection_id=connections[client])))
+            page.locator('[name=reconnect_choice][value=profile]').check()
+            page.locator('#reconnect-profile-select').select_option('owner-full')
+            page.locator('[name=reconnect_fleet_ack]').check()
+            summary = page.locator('#rights-effect').inner_text()
+            token = submit(client, verifier)
+            result = facade(token, 'exec', "return await mcp.call('hub','access_clients',{action:'whoami'});")
+            identity = result.get('structuredContent', {}).get('result', {})
+            assert identity.get('admin') is True, ('effective owner mismatch', identity)
+            result = facade(token, 'exec', "return await mcp.call('hub','access_profiles',{action:'list'});")
+            assert not result.get('isError') and 'profiles' in json.dumps(result), result
+            result = facade(token, 'exec', f"return await mcp.call({json.dumps(selected.target)}, 'shell_exec', {{cmd:'printf qa-owner-child'}});")
+            assert not result.get('isError') and 'qa-owner-child' in json.dumps(result), result
+            assert 'владел' in summary.lower(), ('owner absent from consent summary although app is owner', summary)
+            print('RECONNECT APP OWNER PASSED', flush=True)
+            return
+
         if '--execution-only' in sys.argv:
             client = register()
             verifier, _ = start(client)
