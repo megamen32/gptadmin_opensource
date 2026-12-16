@@ -116,8 +116,10 @@ jobs:
           $env:QA_FRPS = Join-Path $base 'frps.exe'
           $env:QA_INSTALLER = Join-Path $base 'install_win.ps1'
           $env:QA_EVIDENCE = Join-Path $base 'evidence'
-          & (Join-Path $base 'reader.test.exe') -test.v -test.run '^TestWindowsReaderNative$' -test.timeout 15m
-          exit $LASTEXITCODE
+          & (Join-Path $base 'reader.test.exe') '-test.v' '-test.run=^TestWindowsReaderNative$' '-test.timeout=15m'
+          $nativeExit = $LASTEXITCODE
+          [IO.File]::WriteAllText((Join-Path $base 'native.exit'), [string]$nativeExit)
+          exit $nativeExit
           '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
             & icacls.exe $base /grant "${name}:(OI)(CI)M" /T /C | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Could not grant the isolated test user access to its fixture' }
@@ -127,7 +129,9 @@ jobs:
             Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
             Copy-Item (Join-Path $base 'native.*.log') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
             Get-Content (Join-Path $base 'native.stdout.log')
-            if ($process.ExitCode -ne 0) { Get-Content (Join-Path $base 'native.stderr.log'); throw "Ordinary-user native test failed: $($process.ExitCode)" }
+            if (-not (Test-Path (Join-Path $base 'native.exit'))) { Get-Content (Join-Path $base 'native.stderr.log'); throw 'Ordinary-user native test did not report its exit status' }
+            $nativeExit = [int](Get-Content -Raw (Join-Path $base 'native.exit'))
+            if ($nativeExit -ne 0) { Get-Content (Join-Path $base 'native.stderr.log'); throw "Ordinary-user native test failed: $nativeExit" }
           } finally {
             if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue }
             Get-ChildItem $base -Filter 'native.*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
