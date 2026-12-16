@@ -394,6 +394,13 @@ func (s *Server) signAdminReauth(expires time.Time) string {
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac)
 }
 
+func (s *Server) reauthCookieScope(r *http.Request) (string, bool) {
+	if isSecureRequest(r) || strings.HasPrefix(s.origin(r), "https://") {
+		return "__Host-" + adminReauthCookieName, true
+	}
+	return adminReauthCookieName, false
+}
+
 func (s *Server) adminReauthValid(r *http.Request) bool {
 	if s.cfg.AdminPassword == "" {
 		return true
@@ -401,7 +408,8 @@ func (s *Server) adminReauthValid(r *http.Request) bool {
 	if !s.adminSessionValid(r) {
 		return false
 	}
-	cookie, err := r.Cookie(adminReauthCookieName)
+	name, _ := s.reauthCookieScope(r)
+	cookie, err := r.Cookie(name)
 	if err != nil || cookie.Value == "" {
 		return false
 	}
@@ -458,14 +466,15 @@ func (s *Server) adminSecurityReauth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := time.Now().Add(adminReauthTTL)
+	name, secure := s.reauthCookieScope(r)
 	http.SetCookie(w, &http.Cookie{
-		Name:     adminReauthCookieName,
+		Name:     name,
 		Value:    s.signAdminReauth(expires),
 		Path:     "/",
 		Expires:  expires,
 		MaxAge:   int(adminReauthTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   isSecureRequest(r) || strings.HasPrefix(s.origin(r), "https://"),
+		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
 	s.addSecurityAudit("security_reauth_ok", map[string]any{"mfa": !state.MFAEnrolledAt.IsZero()})

@@ -212,6 +212,7 @@ else:
     SYSTEMD_FRPC  = 'gptadmin-tunnel-frpc.service'
     SYSTEMD_CLOUDFLARED = 'gptadmin-cloudflared.service'
     SYSTEMD_AUTO_UPDATE = 'gptadmin-auto-update.service'
+    SYSTEMD_SCHEDULED_UPDATE = 'gptadmin-scheduled-update.service'
     SYSTEMD_AUTO_UPDATE_TIMER = 'gptadmin-auto-update.timer'
     UNIT_PATH_HUB   = SYSTEMD_DIR / SYSTEMD_HUB
     UNIT_PATH_HUB_STANDBY = SYSTEMD_DIR / SYSTEMD_HUB_STANDBY
@@ -220,6 +221,7 @@ else:
     UNIT_PATH_FRPC  = SYSTEMD_DIR / SYSTEMD_FRPC
     UNIT_PATH_CLOUDFLARED = SYSTEMD_DIR / SYSTEMD_CLOUDFLARED
     UNIT_PATH_AUTO_UPDATE = SYSTEMD_DIR / SYSTEMD_AUTO_UPDATE
+    UNIT_PATH_SCHEDULED_UPDATE = SYSTEMD_DIR / SYSTEMD_SCHEDULED_UPDATE
     UNIT_PATH_AUTO_UPDATE_TIMER = SYSTEMD_DIR / SYSTEMD_AUTO_UPDATE_TIMER
     FRPC_CONF = ETC_DIR / 'frpc.toml'
 
@@ -336,17 +338,23 @@ def run(cmd, check=True, capture=False, timeout=None):
 
 # .env read/write
 
+def _unquote_env_value(value: str) -> str:
+    value = value.strip()
+    return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'") else value
+
+
 def env_read() -> dict:
-    d = {}
-    if ENV_FILE.exists():
-        for raw in ENV_FILE.read_text().splitlines():
-            line = raw.strip()
-            if not line or line.startswith('#'):
-                continue
-            if '=' in line:
-                k, v = line.split('=', 1)
-                d[k.strip()] = v.strip()
-    return d
+    return _env_values(ENV_FILE.read_text()) if ENV_FILE.exists() else {}
+
+
+def _env_values(text: str) -> dict:
+    values = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip()
+    return values
 
 def env_set_many(upd: dict):
     cur = env_read()
@@ -672,10 +680,9 @@ def _install_cli_executable_from_file(src: Path):
     try:
         candidate_text = src.read_text(encoding='utf-8', errors='replace')
         current_text = CLI_PATH.read_text(encoding='utf-8', errors='replace') if CLI_PATH.exists() else ''
-        # Do not let older component packages downgrade a CLI that already knows
-        # about the new automatic updater. Fresh/future packages with cmd_autoupdate
-        # still update the executable normally.
-        if 'cmd_autoupdate' in current_text and 'cmd_autoupdate' not in candidate_text:
+        # The v1247 package carries an older CLI than the public bootstrap.
+        if any(feature in current_text and feature not in candidate_text
+               for feature in ('cmd_autoupdate', 'FRP_READER')):
             print(f'WARNING: package CLI {src} is older than installed CLI; keeping {CLI_PATH}', file=sys.stderr)
             return
     except Exception as exc:
@@ -1040,11 +1047,36 @@ def _cleanup_obsolete_runtime_files():
     # is explicit and scoped to its own store.
 
 
+def _install_bezhook(src: Path):
+    if not src.is_file() or src.is_symlink() or not _binary_looks_native(src):
+        return
+    link = CLI_PATH.with_name('bezhook')
+    target = BIN_DIR / 'bezhook'
+    if link == target:
+        # Keep the managed link distinguishable from a user's executable
+        # even when the CLI and the package share a bin directory.
+        target = BIN_DIR / '.bezhook-managed'
+        if target.is_symlink():
+            return
+    if link.is_symlink():
+        if link.readlink() != target:
+            return
+    elif link.exists() or have('bezhook'):
+        return
+    _install_runtime_binary(src, target)
+    if not link.is_symlink():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+        if _active_update_snapshot is not None and link.parent != BIN_DIR:
+            _active_update_snapshot.created_hook = link
+
+
 def install_component_from_pkg(pkg_tgz: Path, component: str):
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         extract_tgz(pkg_tgz, tdp)
         _copy_pkg_runtime_payloads(tdp)
+        _install_bezhook(tdp / 'bin' / 'bezhook')
         adapter = tdp / 'bin' / 'computer-use-adapter'
         if adapter.is_file() and _binary_looks_native(adapter):
             _install_runtime_binary(adapter, BIN_DIR / adapter.name)
@@ -1312,7 +1344,8 @@ if IS_MACOS:
     def svc_stop_multi(labels_and_paths):
         for label, path in reversed(labels_and_paths):
             if path.exists() or _launchd_is_loaded(label):
-                svc_disable_stop(label, path)
+                if not svc_disable_stop(label, path):
+                    raise RuntimeError(f'Failed to stop launchd service {label}')
 
     def svc_logs_one(_label: str, log_file: Path):
         if log_file.exists():
@@ -1652,7 +1685,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 EnvironmentFile={env_file}
-ExecStart={cli_path} --{install_scope} update --auto
+ExecStart={cli_path} --{install_scope} update --auto --trigger {trigger}
 """
 
     AUTO_UPDATE_TIMER_TPL = """[Unit]
@@ -1834,8 +1867,10 @@ esac
 
     def write_autoupdate_unit(env: dict):
         UNIT_PATH_AUTO_UPDATE.parent.mkdir(parents=True, exist_ok=True)
-        UNIT_PATH_AUTO_UPDATE.write_text(AUTO_UPDATE_SERVICE_TPL.format(
-            env_file=ENV_FILE, cli_path=CLI_PATH, install_scope=INSTALL_SCOPE))
+        # Existing servers start the original unit for an explicit request.
+        for unit, trigger in ((UNIT_PATH_AUTO_UPDATE, 'server'), (UNIT_PATH_SCHEDULED_UPDATE, 'timer')):
+            unit.write_text(AUTO_UPDATE_SERVICE_TPL.format(
+                env_file=ENV_FILE, cli_path=CLI_PATH, install_scope=INSTALL_SCOPE, trigger=trigger))
 
     def svc_hub_name():   return SYSTEMD_HUB
     def svc_hub_standby_name(): return SYSTEMD_HUB_STANDBY
@@ -1848,12 +1883,13 @@ esac
         UNIT_PATH_AUTO_UPDATE_TIMER.write_text(AUTO_UPDATE_TIMER_TPL.format(
             interval_sec=auto_update_interval_seconds(env_read()),
             random_delay_sec=auto_update_randomized_delay_seconds(env_read()),
-            service_name=SYSTEMD_AUTO_UPDATE))
+            service_name=SYSTEMD_SCHEDULED_UPDATE))
         run(_systemctl_cmd('enable', '--now', timer_unit))
 
     def timer_disable(timer_unit: str):
         run(_systemctl_cmd('disable', '--now', timer_unit), check=False)
         safe_rm(UNIT_PATH_AUTO_UPDATE_TIMER)
+        safe_rm(UNIT_PATH_SCHEDULED_UPDATE)
 
     def timer_status(timer_unit: str, timer_path: Path):
         if not timer_path.exists():
@@ -2026,6 +2062,10 @@ def svc_frpc_disable_stop_all(env: dict | None = None):
 
 
 def frpc_wrapper_script(frpc_bin: str, env: dict) -> str:
+    if env.get('FRP_READER') == '1':
+        # The stock client can include its private connection ID even in errors.
+        return ('#!/usr/bin/env bash\n'
+                f'exec {shlex.quote(frpc_bin)} -c {shlex.quote(str(FRPC_CONF))} >/dev/null 2>&1\n')
     confs = ' '.join(repr(str(frpc_conf_path(spec))) for spec in frpc_endpoint_specs(env))
     return """#!/usr/bin/env bash
 set -Eeuo pipefail
@@ -2082,9 +2122,127 @@ def frpc_public_url(env: dict) -> str:
     return f"https://{env['FRP_SUBDOMAIN']}.{env['FRP_DOMAIN']}"
 
 
+READER_RELAY = 'became.bezrabotnyi.com'
+READER_DOMAIN = 't.became.bezrabotnyi.com'
+
+
+def _reader_label(key: str) -> str:
+    if not re.fullmatch('[0-9a-f]{64}', key):
+        raise ValueError('Invalid reader tunnel key; restore the original key.')
+    return 'u-' + hashlib.sha256(bytes.fromhex(key)).hexdigest()[:32]
+
+
+def _check_reader_origins(env: dict, expected: str):
+    for name in ('PUBLIC_ORIGIN', 'HUB_PUBLIC_URL', 'MCP_RESOURCE'):
+        origin = canonical_public_url(_unquote_env_value(env.get(name, '')))
+        if not origin or origin == expected:
+            continue
+        if urllib.parse.urlsplit(origin).hostname not in ('localhost', '127.0.0.1', '::1'):
+            die(f'FRP: уже настроен другой публичный адрес ({name}). Настройки сохранены.')
+
+
+def _select_reader_relay(env: dict):
+    _configure_reader_endpoint(env)
+    if env.get('FRP_READER') == '1':
+        # Only the validated reader profile replaces local origins, including HTTPS.
+        origin = frpc_public_url(env)
+        env.update(PUBLIC_ORIGIN=origin, HUB_PUBLIC_URL=origin, MCP_RESOURCE=origin)
+
+
+def _configure_reader_endpoint(env: dict):
+    if env.get('FRP_READER') == '1':
+        label = _reader_label((ETC_DIR / 'reader.key').read_text().strip())
+        _check_reader_origins(env, f'https://{label}.{READER_DOMAIN}')
+        if (env.get('FRP_SERVER_ADDR') != READER_RELAY or env.get('FRP_SERVER_PORT') != '443'
+                or env.get('FRP_SERVER_ENDPOINTS') != f'primary={READER_RELAY}:443'
+                or env.get('FRP_DOMAIN') != READER_DOMAIN or env.get('FRP_SUBDOMAIN') != label
+                or any(env.get(k) for k in ('FRP_TOKEN', 'FRP_TOKEN_FILE', 'FRP_SHARED_GROUP_KEY', 'FRP_SHARED_SUBDOMAIN'))):
+            die('FRP: настройки личного и частного туннелей смешаны. Для своего сервера отключите FRP_READER.')
+        return
+    # Do not move a private relay, an existing public address or a shared group.
+    if FRPC_TOKEN_DEFAULT or 'FRPC_SERVER_ENDPOINTS_DEFAULT' in os.environ or any(
+        env.get(k) for k in ('FRP_SUBDOMAIN', 'FRP_DOMAIN', 'FRP_SERVER_ADDR', 'FRP_SERVER_PORT',
+                             'FRP_SERVER_ENDPOINTS', 'FRP_TOKEN', 'FRP_TOKEN_FILE', 'FRP_SHARED_GROUP_KEY',
+                             'FRP_SHARED_SUBDOMAIN', 'FRP_LOCAL_IP')):
+        return
+    _check_reader_origins(env, '')
+    ETC_DIR.mkdir(parents=True, exist_ok=True)
+    path = ETC_DIR / 'reader.key'
+    if not path.exists():
+        # Publish a complete key once; concurrent installers keep the winner.
+        with tempfile.NamedTemporaryFile(dir=ETC_DIR, mode='w') as out:
+            out.write(secrets.token_hex(32))
+            out.flush()
+            os.fsync(out.fileno())
+            try:
+                os.link(out.name, path)
+            except FileExistsError:
+                pass
+    label = _reader_label(path.read_text().strip())
+    env.update(FRP_READER='1', FRP_SUBDOMAIN=label, FRP_DOMAIN=READER_DOMAIN,
+               FRP_SERVER_ADDR=READER_RELAY, FRP_SERVER_PORT='443',
+               FRP_SERVER_ENDPOINTS=f'primary={READER_RELAY}:443')
+
+
+def _reader_config(key: str, label: str, port: int, ca: str) -> str:
+    if label != _reader_label(key) or not 1 <= port <= 65535:
+        raise ValueError('Reader tunnel address or local port does not match this installation.')
+    return f'''serverAddr = "{READER_RELAY}"
+serverPort = 443
+metadatas.reader_key = "{key}"
+log.level = "error"
+loginFailExit = false
+transport.protocol = "wss"
+transport.tcpMux = false
+transport.tls.enable = true
+transport.tls.serverName = "{READER_RELAY}"
+transport.tls.trustedCaFile = {json.dumps(ca)}
+
+[[proxies]]
+name = "reader-{label}"
+type = "http"
+localIP = "127.0.0.1"
+localPort = {port}
+subdomain = "{label}"
+'''
+
+
+def _require_reader_origin(env: dict):
+    if env.get('FRP_READER') != '1' or env.get('FRP_ENABLE') != 'true':
+        return
+    expected = f"https://{_reader_label((ETC_DIR / 'reader.key').read_text().strip())}.{READER_DOMAIN}"
+    if env.get('HUB_PUBLIC_URL') != expected:
+        die('FRP: адрес сервера не соответствует ключу установки.')
+    for delay in (0, 1, 2, 4, 8):
+        time.sleep(delay)
+        result = subprocess.run(['curl', '-qfs', '--max-time', '6', '--max-filesize', '65536',
+                                 expected + '/.well-known/oauth-authorization-server'], stdout=subprocess.PIPE)
+        if not result.returncode:
+            try:
+                data = json.loads(result.stdout)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and data.get('issuer') == expected:
+                return
+    die('Bez Hands установлен локально, но адрес FRP не прошёл проверку. Диагностика: gptadmin tunnel logs')
+
+
 def write_frpc_conf(env: dict):
     FRPC_CONF.parent.mkdir(parents=True, exist_ok=True)
     local_port = env.get('HUB_PORT', '9001')
+    if env.get('FRP_READER') == '1':
+        ca = next((p for p in ('/etc/ssl/certs/ca-certificates.crt', '/etc/ssl/cert.pem',
+                               '/etc/pki/tls/certs/ca-bundle.crt') if Path(p).is_file()), None)
+        if not ca:
+            die('No trusted system CA bundle for the reader tunnel.')
+        key = (ETC_DIR / 'reader.key').read_text().strip()
+        content = _reader_config(key, env['FRP_SUBDOMAIN'], int(local_port), ca)
+        with tempfile.TemporaryDirectory(dir=FRPC_CONF.parent) as tmp:
+            path = Path(tmp) / 'frpc.toml'
+            path.write_text(content)
+            path.chmod(0o600)
+            os.replace(path, FRPC_CONF)
+        return
     local_ip = env.get('FRP_LOCAL_IP', '127.0.0.1')
     shared_label = env.get('FRP_SHARED_SUBDOMAIN', '').strip()
     group_key = env.get('FRP_SHARED_GROUP_KEY', '')
@@ -2818,6 +2976,7 @@ def setup_interactive(args):
     print(f'Install mode: {INSTALL_SCOPE}  install_dir={INSTALL_DIR}  config_dir={ETC_DIR}')
     env = env_read()
     fresh_desktop = not env and not ENV_FILE.exists()
+    reader_enabled = env.get('FRP_READER') == '1' and env.get('FRP_ENABLE') == 'true'
     role = selected_install_role(args, env)
     if args.stage_only and (not fresh_desktop or not IS_USER_INSTALL or os.geteuid() == 0 or role not in ('node', 'executor') or BIN_DIR.exists()):
         die('--stage-only requires a fresh unprivileged user installation')
@@ -2898,6 +3057,8 @@ def setup_interactive(args):
 
     env.setdefault('GPTADMIN_HOME', str(INSTALL_DIR))
     env.setdefault('GPTADMIN_CONFIG_DIR', str(ETC_DIR))
+    if install_hub:
+        _set_server_install_defaults(env, INSTALL_DIR, INSTALL_SCOPE)
     env.setdefault('SHELLMCP_MCP_CONFIG', str(MCP_SUPERVISOR_CONFIG))
     env.setdefault('GPTADMIN_AUDIT_LOG', str((globals().get('LOG_DIR', Path('/var/log/gptadmin'))) / 'audit.log'))
     env['HUB_BIND'] = '127.0.0.1'
@@ -2922,6 +3083,7 @@ def setup_interactive(args):
                 print('     на 127.0.0.1:%s (его можно позже сменить: gptadmin port <port>)' % env['HUB_PORT'])
                 mode = ask('Ваш выбор', '1')
         if mode in {'1', 'frp', 'auto'}:
+            _select_reader_relay(env)
             env['TUNNEL_MODE'] = 'frp'
             env['FRP_ENABLE'] = 'true'
             env['CLOUDFLARE_TUNNEL_ENABLE'] = 'false'
@@ -3027,6 +3189,10 @@ def setup_interactive(args):
         _prepare_standalone_credentials(env)
         _persist_scoped_enrollment_token(env)
     sync_oauth_origin_env(env)
+    new_reader = install_hub and env.get('FRP_READER') == '1' and env.get('FRP_ENABLE') == 'true' and not reader_enabled
+    # A saved request to publish is not proof that the public check passed.
+    if new_reader:
+        (ETC_DIR / '.reader-setup-pending').touch(mode=0o600, exist_ok=False)
     env_set_many(env)
     if not install_hub:
         env_remove_keys([*_STANDALONE_HUB_AUTH_KEYS, 'MCP_RELAY_AGENT_TOKEN'])
@@ -3109,8 +3275,8 @@ def setup_interactive(args):
         svc_enable_start(svc_hub_name(), UNIT_PATH_HUB)
         _require_local_hub_health(env)
         if role != 'node' and not IS_USER_INSTALL and UNIT_PATH_HUB_STANDBY.exists():
-            svc_enable_start(svc_hub_standby_name(), UNIT_PATH_HUB_STANDBY)
-    if env.get('FRP_ENABLE', 'false') == 'true':
+            run(_systemctl_cmd('enable', '--now', svc_hub_standby_name()))
+    if env.get('FRP_ENABLE', 'false') == 'true' and not new_reader:
         svc_frpc_enable_start_all(env)
     if env.get('TUNNEL_MODE') == 'cloudflare' or env.get('CLOUDFLARE_TUNNEL_ENABLE', 'false') == 'true':
         svc_enable_start(svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED)
@@ -3148,6 +3314,16 @@ def setup_interactive(args):
     if role == 'node' or (install_hub and install_shellmcp):
         verified = _require_real_local_shell_exec(env_read(), timeout_s=90)
         print(f"Local runtime execution verified: {verified['target']}")
+    if new_reader:
+        try:
+            svc_frpc_enable_start_all(env)
+            _require_reader_origin(env_read())
+        except BaseException:
+            _cancel_reader_setup()
+            raise
+        (ETC_DIR / '.reader-setup-pending').unlink()
+    elif install_hub:
+        _require_reader_origin(env_read())
     auto_configure_ai_mcp_clients(env_read(), install_hub)
 
     env = env_read()
@@ -3346,10 +3522,7 @@ def _mcp_unified_client(*, resolve_executor=True):
         return None
     # These are the same installed primary overrides used by the native updater.
     # No credential or routing value is copied into the legacy MCP registry.
-    def unquote(value):
-        value = value.strip()
-        return value[1:-1] if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'") else value
-    env = {key: unquote(value) for key, value in env_read().items()}
+    env = {key: _unquote_env_value(value) for key, value in env_read().items()}
     primary = ENV_FILE.parent / 'nodes' / 'primary.env'
     if primary.exists():
         try:
@@ -3359,7 +3532,7 @@ def _mcp_unified_client(*, resolve_executor=True):
         for raw in text.splitlines():
             key, separator, value = raw.strip().partition('=')
             if separator and not key.startswith('#'):
-                env[key.strip()] = unquote(value)
+                env[key.strip()] = _unquote_env_value(value)
     token = env.get('CTL_TOKEN') or env.get('GPTADMIN_CTL_TOKEN')
     if not token:
         credential = (Path('/etc/gptadmin-node/primary/owner.credential')
@@ -4863,12 +5036,15 @@ def maybe_import_and_install_mcp_from_desktop_clients():
         print(f'WARN: не удалось установить MCP services: {e}', file=sys.stderr)
 
 
-def installed_units():
+def installed_units(*, starting=False):
     res = []
     if UNIT_PATH_HUB.exists():   res.append((svc_hub_name(),   UNIT_PATH_HUB))
     if UNIT_PATH_SHELLMCP.exists(): res.append((svc_shellmcp_name(), UNIT_PATH_SHELLMCP))
-    for unit in frpc_installed_units(env_read()):
-        if unit[1].exists(): res.append(unit)
+    env = env_read()
+    if not (starting and env.get('FRP_READER') == '1' and
+            (env.get('FRP_ENABLE') != 'true' or (ETC_DIR / '.reader-setup-pending').exists())):
+        for unit in frpc_installed_units(env):
+            if unit[1].exists(): res.append(unit)
     if UNIT_PATH_CLOUDFLARED.exists(): res.append((svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED))
     return res
 
@@ -4876,7 +5052,8 @@ def installed_units():
 def autoupdate_unit_pairs():
     if IS_MACOS:
         return [(SVC_AUTO_UPDATE_LABEL, UNIT_PATH_AUTO_UPDATE)]
-    return [(SYSTEMD_AUTO_UPDATE, UNIT_PATH_AUTO_UPDATE), (SYSTEMD_AUTO_UPDATE_TIMER, UNIT_PATH_AUTO_UPDATE_TIMER)]
+    return [(SYSTEMD_AUTO_UPDATE, UNIT_PATH_AUTO_UPDATE), (SYSTEMD_SCHEDULED_UPDATE, UNIT_PATH_SCHEDULED_UPDATE),
+            (SYSTEMD_AUTO_UPDATE_TIMER, UNIT_PATH_AUTO_UPDATE_TIMER)]
 
 
 def svc_autoupdate_enable_start(env: dict, *, run_now: bool = False):
@@ -4923,8 +5100,7 @@ def cmd_autoupdate(args):
         env['GPTADMIN_AUTO_UPDATE'] = 'true'
         env.setdefault('GPTADMIN_AUTO_UPDATE_INTERVAL_SEC', '21600')
         env_set_many(env)
-        svc_autoupdate_enable_start(env, run_now=True)
-        print('GPTAdmin auto-update enabled.')
+        svc_autoupdate_enable_start(env)
         return
     if action == 'disable':
         env['GPTADMIN_AUTO_UPDATE'] = 'false'
@@ -5578,7 +5754,7 @@ def cmd_instructions(args):
 
 def cmd_start(_):
     need_root()
-    svc_start_multi(installed_units())
+    svc_start_multi(installed_units(starting=True))
 
 def cmd_stop(_):
     need_root()
@@ -5586,17 +5762,17 @@ def cmd_stop(_):
 
 def cmd_restart(_):
     need_root()
-    for name, path in installed_units():
+    for name, path in installed_units(starting=True):
         svc_restart(name, path)
 
 def cmd_enable(_):
     need_root()
-    for name, path in installed_units():
+    for name, path in installed_units(starting=True):
         svc_enable_start(name, path)
     env = env_read()
     env.setdefault('GPTADMIN_AUTO_UPDATE', 'true')
     env_set_many(env)
-    svc_autoupdate_enable_start(env, run_now=True)
+    svc_autoupdate_enable_start(env)
 
 def cmd_disable(_):
     need_root()
@@ -5946,9 +6122,167 @@ def cmd_tunnel_logs(_):
         else:
             svc_logs_all([(name, path, None) for name, path in units])
 
+def _reader_files():
+    return (FRPC_CONF, UNIT_PATH_FRPC, BIN_DIR / 'run_frpc_all.sh', ENV_FILE)
+
+
+def _reader_unit_active(name):
+    if IS_MACOS:
+        return _launchd_is_loaded(name)
+    status = run(_systemctl_cmd('is-active', name), check=False, capture=True)
+    if (status.returncode, status.stdout.strip()) not in ((0, 'active'), (3, 'inactive'), (3, 'failed')):
+        die('Cannot determine stable service state before enabling the Reader tunnel.')
+    return status.returncode == 0
+
+
+def _save_reader_activation(pending, changes, identity, previously_enabled):
+    hub_active = _reader_unit_active(svc_hub_name())
+    saved_unit = previously_enabled and UNIT_PATH_FRPC.exists()
+    tunnel_active = saved_unit and _reader_unit_active(svc_frpc_name())
+    tunnel_enabled = saved_unit and not IS_MACOS and run(
+        _systemctl_cmd('is-enabled', svc_frpc_name()), check=False, capture=True).returncode == 0
+    # Publish a complete recovery point before the first visible change.
+    with tempfile.TemporaryDirectory(dir=ETC_DIR) as staging:
+        backup = Path(staging) / 'activation'
+        backup.mkdir(mode=0o700)
+        files = []
+        for path in _reader_files():
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                die(f'Cannot snapshot Reader file: {path}')
+            if path.exists():
+                shutil.copy2(path, backup / path.name)
+                files.append(path.name)
+        record = dict(changes=changes, files=files, directory=[identity.st_dev, identity.st_ino],
+                      hub_active=hub_active, tunnel_active=tunnel_active, tunnel_enabled=tunnel_enabled)
+        (backup / 'record.json').write_text(json.dumps(record))
+        backup.rename(pending)
+
+
+def _finish_reader_activation(pending):
+    with tempfile.TemporaryDirectory(dir=ETC_DIR) as retired:
+        pending.rename(Path(retired) / 'done')
+
+
+def _restored_env(original, changes, current):
+    previous = _env_values(original.decode())
+    restored = current.copy()
+    for key, proposed in changes.items():
+        if current.get(key) != proposed:
+            continue
+        if key in previous:
+            restored[key] = previous[key]
+        else:
+            restored.pop(key, None)
+    if restored == previous:
+        return original
+    return ''.join(f'{k}={v}\n' for k, v in sorted(restored.items())).encode()
+
+
+def _withdraw_reader():
+    if IS_MACOS:
+        if not svc_disable_stop(*frpc_desired_unit()):
+            raise RuntimeError('Failed to stop the Reader tunnel.')
+    else:
+        run(_systemctl_cmd('disable', '--now', svc_frpc_name()))
+
+
+def _cancel_reader_setup():
+    env = env_read()
+    if env.get('FRP_READER') == '1' and env.get('FRP_ENABLE') == 'true':
+        if UNIT_PATH_FRPC.exists():
+            _withdraw_reader()
+        env_set_many({'FRP_ENABLE': 'false', 'TUNNEL_MODE': 'manual'})
+    (ETC_DIR / '.reader-setup-pending').unlink()
+
+
+def _require_coordinated_standby():
+    # nginx may already be serving exclusively through this process. Keep it
+    # running, but never race an older writer that ignores the directory lock.
+    if IS_MACOS or not UNIT_PATH_HUB_STANDBY.is_file():
+        return
+    if f'EnvironmentFile={ENV_FILE}' not in UNIT_PATH_HUB_STANDBY.read_text().splitlines():
+        return
+    if not _reader_unit_active(svc_hub_standby_name()):
+        return
+    result = subprocess.run(['curl', '-qfsS', '--noproxy', '*', '--max-time', '5', '--max-filesize', '65536',
+                             'http://127.0.0.1:19001/version'], capture_output=True)
+    try:
+        info = json.loads(result.stdout) if not result.returncode else None
+    except ValueError:
+        info = None
+    if not (isinstance(info, dict) and info.get('ok') is True and info.get('name') == 'gptadmin-go-hub'
+            and isinstance(info.get('capabilities'), list) and 'env-directory-lock-v1' in info['capabilities']):
+        die('Резервный сервер не подтвердил блокировку настроек. Сначала обновите резервный сервер.')
+
+
+def _rollback_reader(pending, identity, *, repair=False, restore_tunnel_enable=True):
+    try:
+        if pending.is_symlink() or not _installation_matches(identity):
+            raise RuntimeError('Installation changed; refusing to overwrite the replacement.')
+        record = json.loads((pending / 'record.json').read_text())
+        if record['directory'] != [identity.st_dev, identity.st_ino]:
+            raise RuntimeError('Recovery data belongs to a different installation.')
+        withdrawn = record.get('withdrawn') is True
+        if UNIT_PATH_FRPC.exists():
+            _withdraw_reader()
+        # Quiesce the HTTP writer before merging changes it already accepted.
+        if IS_MACOS:
+            if not svc_disable_stop(svc_hub_name(), UNIT_PATH_HUB):
+                raise RuntimeError('Failed to stop the local server.')
+        else:
+            run(_systemctl_cmd('stop', svc_hub_name()))
+        for path in _reader_files():
+            saved = pending / path.name
+            existed = path.name in record['files']
+            if existed and not saved.is_file():
+                raise RuntimeError(f'Missing Reader recovery file: {path.name}')
+            if path == ENV_FILE:
+                data = _restored_env(saved.read_bytes() if existed else b'', record['changes'], env_read())
+                existed = existed or bool(data)
+            if not existed:
+                path.unlink(missing_ok=True)
+                continue
+            with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+                replacement = Path(temp) / path.name
+                if path == ENV_FILE:
+                    replacement.write_bytes(data)
+                    replacement.chmod(0o600)
+                else:
+                    shutil.copy2(saved, replacement)
+                os.replace(replacement, path)
+        if withdrawn:
+            env_set_many({'FRP_ENABLE': 'false', 'TUNNEL_MODE': 'manual'})
+        svc_daemon_reload()
+        # Older recovery records always restarted the server.
+        hub_active = record.get('hub_active', True)
+        if hub_active and not repair:
+            svc_restart(svc_hub_name(), UNIT_PATH_HUB)
+            _require_local_hub_health({'HUB_PORT': '9001', **env_read()})
+        if record.get('tunnel_enabled') and restore_tunnel_enable and not withdrawn and not IS_MACOS:
+            run(_systemctl_cmd('enable', svc_frpc_name()))
+        if record.get('tunnel_active') and not repair and not withdrawn:
+            svc_restart(*frpc_desired_unit())
+        if repair and hub_active:
+            # Retire the file snapshot only after the next process can recover
+            # the service intent. Never replay old files over a partial repair.
+            with tempfile.TemporaryDirectory(dir=ETC_DIR) as staging:
+                resume = Path(staging) / 'resume'
+                resume.write_text(json.dumps({'directory': record['directory'],
+                                              'tunnel': bool(record.get('tunnel_active')) and not withdrawn}))
+                os.replace(resume, ETC_DIR / '.reader-resume')
+        _finish_reader_activation(pending)
+    except BaseException:
+        print(f'ERROR: Reader rollback incomplete; recovery files: {pending}', file=sys.stderr)
+        raise
+
+
 def cmd_tunnel_enable(args):
     need_root()
-    env = env_read()
+    pending = ETC_DIR / '.reader-activation'
+    previous = env_read()
+    env = previous.copy()
+    _select_reader_relay(env)
+    env['TUNNEL_MODE'] = 'frp'
     env['FRP_ENABLE'] = 'true'
     env.setdefault('FRP_SERVER_ADDR', FRPC_SERVER_ADDR_DEFAULT)
     env.setdefault('FRP_SERVER_PORT', FRPC_SERVER_PORT_DEFAULT)
@@ -5956,14 +6290,6 @@ def cmd_tunnel_enable(args):
     env.setdefault('FRP_SUBDOMAIN', gen_subdomain())
     env.setdefault('FRP_TOKEN', FRPC_TOKEN_DEFAULT)
     env.setdefault('HUB_PORT', '9001')
-    env_set_many(env)
-
-    frpc_bin = ensure_frpc_installed()
-    write_frpc_conf(env)
-    write_frpc_unit(frpc_bin)
-    svc_daemon_reload()
-    svc_frpc_enable_start_all(env)
-
     env['HUB_PUBLIC_URL'] = frpc_public_url(env)
     # FRP publishes the hub for external clients. Do not clobber the local
     # hub→ShellMCP durable transport URL on bundled installs.
@@ -5972,15 +6298,37 @@ def cmd_tunnel_enable(args):
     else:
         env['HUB_URL'] = env['HUB_PUBLIC_URL']
     sync_oauth_origin_env(env)
-    env_set_many(env)
+    frpc_bin = ensure_frpc_installed()
+    changes = {k: v for k, v in env.items() if previous.get(k) != v}
+    switching = env.get('FRP_READER') == '1' and UNIT_PATH_HUB.exists()
+    if switching:
+        _save_reader_activation(pending, changes, args._installation_identity, previous.get('FRP_ENABLE') == 'true')
+    try:
+        env_set_many(changes)
+        write_frpc_conf(env)
+        write_frpc_unit(frpc_bin)
+        svc_daemon_reload()
 
+        if switching:
+            svc_restart(svc_hub_name(), UNIT_PATH_HUB)
+            _require_local_hub_health(env)
+        svc_frpc_enable_start_all(env)
+        _require_reader_origin(env)
+    except BaseException:
+        if switching:
+            _rollback_reader(pending, args._installation_identity)
+        raise
+    if switching:
+        _finish_reader_activation(pending)
     print('FRP tunnel enabled.')
     print(f"FRP URL: {env['HUB_PUBLIC_URL']}")
 
 def cmd_tunnel_disable(_):
     need_root()
     env = env_read()
-    if frpc_installed_units(env):
+    if env.get('FRP_READER') == '1' and UNIT_PATH_FRPC.exists():
+        _withdraw_reader()
+    elif frpc_installed_units(env):
         svc_frpc_disable_stop_all(env)
     if UNIT_PATH_CLOUDFLARED.exists():
         svc_disable_stop(svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED)
@@ -6222,8 +6570,11 @@ class _UpdateRuntimeSnapshot:
 
     def __init__(self, paths: list[Path]):
         self.root = Path(tempfile.mkdtemp(prefix='gptadmin-update-rollback-'))
+        self.replacing = False
+        self.server_env = None
         self.entries: list[tuple[Path, Path, str, bool]] = []
         self.runtime_stopped = False
+        self.created_hook: Path | None = None
         try:
             for index, source in enumerate(dict.fromkeys(Path(path) for path in paths)):
                 backup = self.root / str(index)
@@ -6243,10 +6594,33 @@ class _UpdateRuntimeSnapshot:
             self.cleanup()
             raise
 
+    def begin_replacement(self, initial):
+        # The old server can still accept settings throughout the download.
+        for source, backup, _, existed in self.entries:
+            if source == ENV_FILE:
+                original = backup.read_bytes() if existed else b''
+                if (existed != source.exists() or (existed and source.read_bytes() != original)
+                        or _env_values(original.decode()) != initial):
+                    die('Server settings changed during update. Retry with the current settings.')
+        self.replacing = True
+
     def restore(self) -> None:
         """Restore the pre-update paths, removing files created by the failed update."""
 
         for source, backup, kind, existed in reversed(self.entries):
+            if source == ENV_FILE and self.server_env is not None:
+                original = backup.read_bytes() if existed else b''
+                previous = _env_values(original.decode())
+                changes = {k: self.server_env.get(k) for k in previous.keys() | self.server_env.keys()
+                           if previous.get(k) != self.server_env.get(k)}
+                data = _restored_env(original, changes, _env_values(source.read_text()))
+                if existed or data:
+                    with tempfile.TemporaryDirectory(dir=source.parent) as staging:
+                        replacement = Path(staging) / source.name
+                        replacement.write_bytes(data)
+                        replacement.chmod(0o600)
+                        os.replace(replacement, source)
+                    continue
             if source.is_dir() and not source.is_symlink():
                 shutil.rmtree(source)
             elif source.exists() or source.is_symlink():
@@ -6258,6 +6632,9 @@ class _UpdateRuntimeSnapshot:
                 shutil.copytree(backup, source, symlinks=True)
             else:
                 shutil.copy2(backup, source)
+        link = self.created_hook
+        if link is not None and link.is_symlink() and link.readlink() == BIN_DIR / 'bezhook':
+            link.unlink()
 
     def cleanup(self) -> None:
         """Remove the private snapshot directory after success or rollback."""
@@ -6313,10 +6690,12 @@ def _update_runtime_paths() -> list[Path]:
         INSTALLED_BUILD_FILE,
         FRPC_CONF,
         UNIT_PATH_HUB,
+        globals().get('UNIT_PATH_HUB_STANDBY', UNIT_PATH_HUB),
         UNIT_PATH_SHELLMCP,
         UNIT_PATH_FRPC,
         UNIT_PATH_CLOUDFLARED,
         UNIT_PATH_AUTO_UPDATE,
+        globals().get('UNIT_PATH_SCHEDULED_UPDATE', UNIT_PATH_AUTO_UPDATE),
         globals().get('UNIT_PATH_AUTO_UPDATE_TIMER', UNIT_PATH_AUTO_UPDATE),
     ]
 
@@ -6384,6 +6763,13 @@ def _reject_legacy_update_for_unified_node():
         die('legacy update is disabled for a unified node; use the unified node deployment path')
 
 
+def _installation_matches(identity):
+    try:
+        return os.path.samestat(identity, ETC_DIR.stat())
+    except FileNotFoundError:
+        return False
+
+
 def _transactional_update(func):
     """Decorate the update command with rollback-safe runtime restoration."""
 
@@ -6394,19 +6780,37 @@ def _transactional_update(func):
         _reject_legacy_update_for_unified_node()
         snapshot = _UpdateRuntimeSnapshot(_update_runtime_paths())
         _active_update_snapshot = snapshot
+        keep_snapshot = False
         try:
             return func(args)
         except BaseException:
+            identity = getattr(args, '_installation_identity', None)
+            if identity is not None and not _installation_matches(identity):
+                print('WARNING: installation changed; skipping rollback of the old installation.', file=sys.stderr)
+                raise
             try:
-                snapshot.restore()
+                if snapshot.server_env is not None:
+                    # Stop the HTTP writer before reading the last accepted settings.
+                    if IS_MACOS:
+                        if not svc_disable_stop(svc_hub_name(), UNIT_PATH_HUB):
+                            raise RuntimeError('Failed to stop the local server.')
+                    else:
+                        run(_systemctl_cmd('stop', svc_hub_name()))
+                if snapshot.replacing:
+                    if identity is not None and not _installation_matches(identity):
+                        raise RuntimeError('Installation changed during rollback.')
+                    snapshot.restore()
             except BaseException:
-                print('WARNING: update rollback could not restore the previous runtime', file=sys.stderr)
+                keep_snapshot = True
+                print(f'ERROR: update rollback incomplete; recovery files: {snapshot.root}', file=sys.stderr)
+                raise
             if snapshot.runtime_stopped:
                 _restart_update_services_after_rollback()
             raise
         finally:
             _active_update_snapshot = None
-            snapshot.cleanup()
+            if not keep_snapshot:
+                snapshot.cleanup()
 
     return wrapped
 
@@ -7043,6 +7447,16 @@ def _update_package_choice(install_hub, install_shellmcp, pkg_all, pkg_hub, pkg_
     return 'shellmcp', pkg_shellmcp
 
 
+def _verify_resumed_reader(args):
+    if not getattr(args, '_resume_reader', False):
+        return
+    if not UNIT_PATH_HUB.exists():
+        raise RuntimeError('Previously active Hub service is missing; Reader recovery remains pending.')
+    _require_local_hub_health({'HUB_PORT': '9001', **env_read()})
+    _require_reader_origin(env_read())
+    args._reader_verified = True
+
+
 @_transactional_update
 def cmd_update(args):
     """In-place upgrade for existing installs.
@@ -7052,6 +7466,7 @@ def cmd_update(args):
     """
     need_root()
     env = env_read()
+    initial = env.copy()
     role = env.get('GPTADMIN_INSTALL_ROLE', '')
     if role:
         selected_install_role(args, env)
@@ -7098,6 +7513,10 @@ def cmd_update(args):
     if not getattr(args, 'force', False):
         installed_info = _installed_build_info(env, install_hub)
         if _should_skip_update(installed_info, remote_info):
+            if getattr(args, '_resume_reader', False):
+                _require_local_hub_health({'HUB_PORT': '9001', **env})
+                _require_reader_origin(env)
+            _verify_resumed_reader(args)
             print(
                 'GPTAdmin already up to date: '
                 f"installed build_version={installed_info.get('build_version')} "
@@ -7113,6 +7532,7 @@ def cmd_update(args):
 
     env.setdefault('SHELLMCP_TOKEN', gen_hex())
     if install_hub:
+        _set_server_install_defaults(env, INSTALL_DIR, INSTALL_SCOPE)
         env.setdefault('GPTADMIN_MESH_MODE', 'ordered')
         env.setdefault('ADMIN_PASSWORD', gen_hex())
         env.setdefault('OAUTH_CLIENT_SECRET', gen_hex(32))
@@ -7139,9 +7559,6 @@ def cmd_update(args):
         if not IS_USER_INSTALL:
             env.setdefault('SHELLMCP_FILE_CHECKPOINT_ROOT', '/var/lib/gptadmin/file-checkpoints')
     sync_oauth_origin_env(env)
-    env_set_many(env)
-    if not install_hub:
-        env_remove_keys([*_STANDALONE_HUB_AUTH_KEYS, 'MCP_RELAY_AGENT_TOKEN'])
 
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
@@ -7201,9 +7618,15 @@ def cmd_update(args):
 
         # Only a candidate that passed the external contract may cross the
         # service-stop boundary.
+        if install_hub:
+            _require_coordinated_standby()
         print('Stopping installed GPTAdmin services for safe in-place update...')
         _mark_update_runtime_started()
         svc_stop_multi(_service_pairs_for_update(install_hub, install_shellmcp, env))
+        _active_update_snapshot.begin_replacement(initial)
+        env_set_many(env)
+        if not install_hub:
+            env_remove_keys([*_STANDALONE_HUB_AUTH_KEYS, 'MCP_RELAY_AGENT_TOKEN'])
         for component in components:
             install_component_from_pkg(pkg, component)
 
@@ -7238,11 +7661,12 @@ def cmd_update(args):
 
     svc_daemon_reload()
     if install_hub:
+        _active_update_snapshot.server_env = env_read()
         svc_enable_start(svc_hub_name(), UNIT_PATH_HUB)
         if not wait_local_hub_health(env, timeout_s=90):
             raise RuntimeError('local Hub health check failed after update')
-        if role != 'node' and not IS_USER_INSTALL and UNIT_PATH_HUB_STANDBY.exists():
-            svc_enable_start(svc_hub_standby_name(), UNIT_PATH_HUB_STANDBY)
+        # Setup owns standby activation. Updates leave both its running state
+        # and boot preference alone, including on a later issuer failure.
     if env.get('FRP_ENABLE', 'false') == 'true':
         svc_frpc_enable_start_all(env)
     if env.get('TUNNEL_MODE') == 'cloudflare' or env.get('CLOUDFLARE_TUNNEL_ENABLE', 'false') == 'true':
@@ -7271,7 +7695,10 @@ def cmd_update(args):
         svc_autoupdate_enable_start(env_read())
     # A new desktop client should work after an ordinary update, without making
     # the user rediscover the Hub URL or a client-specific transport command.
+    if install_hub or getattr(args, '_resume_reader', False):
+        _require_reader_origin(env_read())
     auto_configure_ai_mcp_clients(env_read(), install_hub)
+    _verify_resumed_reader(args)
 
     env = env_read()
     print('GPTAdmin updated in-place.')
@@ -8960,8 +9387,10 @@ def cmd_uninstall(args):
             safe_rm(USER_HOME / 'Library/LaunchAgents/com.gptadmin.status.plist')
         else:
             safe_rm(Path(os.environ.get('XDG_CONFIG_HOME') or USER_HOME / '.config') / 'autostart/gptadmin-status.desktop')
+    hook = CLI_PATH.with_name('bezhook')
+    if hook.is_symlink() and hook.readlink() == BIN_DIR / 'bezhook':
+        hook.unlink()
     safe_rm(INSTALL_DIR)
-    safe_rm(ETC_DIR)
 
     removed_cli = False
     if CLI_PATH.exists():
@@ -8972,6 +9401,8 @@ def cmd_uninstall(args):
             print(f'WARN: не удалось удалить {CLI_PATH}: {e}', file=sys.stderr)
             failures.append(f'не удалось удалить CLI {CLI_PATH}: {e}')
 
+    # Retire the locked directory only after the last installation mutation.
+    safe_rm(ETC_DIR)
     if failures:
         print('GPTAdmin удалён частично, но остались ошибки:', file=sys.stderr)
         for failure in failures:
@@ -9111,6 +9542,214 @@ def cmd_oauth_registration_status(args):
     print(json.dumps({'status': result['status'], 'recovery_eligibility': 'unavailable'}))
 
 
+def _set_server_install_defaults(env, directory, scope):
+    # Services have no guaranteed working directory or installer environment.
+    if not env.get('GPTADMIN_ROOT'):
+        env.setdefault('GPTADMIN_PUBLIC_DIR', str(directory / 'public'))
+    env.setdefault('GPTADMIN_INSTALL_MODE', scope)
+
+
+def _dispatch_install(args):
+    pending = ETC_DIR / '.reader-activation'
+    if args.func is cmd_uninstall:
+        return args.func(args)
+    resume = ETC_DIR / '.reader-resume'
+    if args.func is cmd_seturl:
+        ensure_https(args.url)
+    if args.func in (cmd_stop, cmd_start, cmd_restart):
+        identity = args._installation_identity
+        record_path = pending / 'record.json'
+        record = None
+        if pending.exists():
+            if pending.is_symlink() or not _installation_matches(identity):
+                raise RuntimeError('Installation changed; refusing to overwrite the replacement.')
+            record = json.loads(record_path.read_text())
+            if record['directory'] != [identity.st_dev, identity.st_ino]:
+                raise RuntimeError('Recovery data belongs to a different installation.')
+        result = args.func(args)
+        if record is not None:
+            if args.func is cmd_stop:
+                record.update(hub_active=False, tunnel_active=False)
+            else:
+                record.update(hub_active=UNIT_PATH_HUB.exists() and _reader_unit_active(svc_hub_name()),
+                              tunnel_active=UNIT_PATH_FRPC.exists() and _reader_unit_active(svc_frpc_name()))
+            with tempfile.TemporaryDirectory(dir=pending) as staging:
+                replacement = Path(staging) / 'record'
+                replacement.write_text(json.dumps(record))
+                os.replace(replacement, record_path)
+        if args.func is cmd_stop and _installation_matches(identity):
+            resume.unlink(missing_ok=True)
+        return result
+    updating = args.func is cmd_update or (args.func is cmd_autoupdate and args.action == 'run')
+    setup_pending = (ETC_DIR / '.reader-setup-pending').exists()
+    if setup_pending or pending.exists() or args.func in (setup_interactive, cmd_tunnel_enable):
+        _require_coordinated_standby()
+    if setup_pending:
+        _cancel_reader_setup()
+    if pending.exists():
+        if args.func in (cmd_tunnel_disable, cmd_seturl):
+            identity = args._installation_identity
+            if pending.is_symlink() or not _installation_matches(identity):
+                raise RuntimeError('Installation changed; refusing to overwrite the replacement.')
+            record_path = pending / 'record.json'
+            record = json.loads(record_path.read_text())
+            if record['directory'] != [identity.st_dev, identity.st_ino]:
+                raise RuntimeError('Recovery data belongs to a different installation.')
+            record['withdrawn'] = True
+            with tempfile.TemporaryDirectory(dir=pending) as staging:
+                replacement = Path(staging) / 'record'
+                replacement.write_text(json.dumps(record))
+                os.replace(replacement, record_path)
+        _rollback_reader(pending, args._installation_identity,
+                         repair=updating or args.func in (cmd_port, setup_interactive, cmd_tunnel_disable, cmd_seturl),
+                         restore_tunnel_enable=args.func not in (cmd_tunnel_disable, cmd_seturl))
+    if not resume.exists():
+        return args.func(args)
+    intent = json.loads(resume.read_text())
+    identity = args._installation_identity
+    if intent['directory'] != [identity.st_dev, identity.st_ino]:
+        raise RuntimeError('Reader restart belongs to a different installation.')
+    if updating or args.func is setup_interactive:
+        # Keep the restored server available during download when possible.
+        args._resume_reader = updating and intent['tunnel']
+        try:
+            svc_restart(svc_hub_name(), UNIT_PATH_HUB)
+            if intent['tunnel'] and env_read().get('FRP_ENABLE') == 'true':
+                svc_restart(*frpc_desired_unit())
+        except (subprocess.CalledProcessError, OSError, RuntimeError):
+            print('Previous service could not start; continuing repair.', file=sys.stderr)
+    result = args.func(args)
+    if args.func in (cmd_tunnel_disable, cmd_seturl):
+        if not UNIT_PATH_HUB.exists():
+            raise RuntimeError('Previously active Hub service is missing; Reader recovery remains pending.')
+        svc_restart(svc_hub_name(), UNIT_PATH_HUB)
+        _require_local_hub_health({'HUB_PORT': '9001', **env_read()})
+    if args.func is cmd_port or (updating and not getattr(args, '_reader_verified', False)):
+        if not UNIT_PATH_HUB.exists():
+            raise RuntimeError('Previously active Hub service is missing; Reader recovery remains pending.')
+        _require_local_hub_health({'HUB_PORT': '9001', **env_read()})
+        if intent['tunnel']:
+            _require_reader_origin(env_read())
+    if updating or args.func in (setup_interactive, cmd_port, cmd_tunnel_enable, cmd_tunnel_disable, cmd_disable, cmd_seturl):
+        if _installation_matches(identity):
+            resume.unlink(missing_ok=True)
+    return result
+
+
+def _run_server_update(args, path):
+    # The server records acceptance before starting the oneshot. Only that
+    # request's runner may publish its outcome, never a concurrent timer.
+    if not path.is_file():
+        return _dispatch_install(args)
+    original = path.read_bytes()
+    state = json.loads(original)
+    if state['current']['status'] != 'running':
+        return _dispatch_install(args)
+
+    def installed_version():
+        env = env_read()
+        info = _installed_build_info(env, env.get('INSTALL_HUB') == 'true')
+        try:
+            return int(info.get('build_version') or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    before = installed_version()
+    success = False
+    message = 'Update failed; see service log'
+    try:
+        if not auto_update_enabled(env_read()):
+            message = 'Automatic updates disabled by local settings'
+            print(message, file=sys.stderr)
+            return
+        result = _dispatch_install(args)
+        success = True
+        return result
+    finally:
+        if _installation_matches(args._installation_identity) and path.is_file() and path.read_bytes() == original:
+            state['current']['status'] = 'idle'
+            state['last_result'].update(status='done' if success else 'error', finished_at=int(time.time()),
+                                        message='Update completed' if success else message,
+                                        from_version=before, to_version=installed_version())
+            with tempfile.TemporaryDirectory(dir=path.parent) as staging:
+                output = Path(staging) / path.name
+                output.write_text(json.dumps(state))
+                output.chmod(0o600)
+                os.replace(output, path)
+
+
+def _run_install_command(args):
+    # Lock this installation's directory, not the replaceable env file.
+    # The update's snapshot, rollback and service restarts must share one lock.
+    import fcntl
+
+    need_root()
+    ETC_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(ETC_DIR, os.O_RDONLY | os.O_DIRECTORY)
+    request_lock = None
+    schedule = None
+    try:
+        server_update = args.func is cmd_update and args.auto and not IS_MACOS and args.trigger == 'server'
+        if (args.func is cmd_update and args.auto and not IS_MACOS and not server_update
+                and (args.trigger == 'timer' or os.environ.get('TRIGGER_UNIT') == SYSTEMD_AUTO_UPDATE_TIMER)):
+            # Keep the inode pinned so deleting and recreating a timer cannot revive a queued run.
+            try:
+                schedule = UNIT_PATH_AUTO_UPDATE_TIMER.open('rb')
+                scheduled = os.fstat(schedule.fileno())
+            except FileNotFoundError:
+                print('Bez Hands schedule is disabled; skipping automatic update.')
+                return
+        if server_update:
+            # Reserve the accepted request before waiting for any other writer.
+            request_lock = os.open(INSTALL_DIR / 'update.lock', os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(request_lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            supervised_update = args.func is cmd_update and args.auto
+            if args.func is not cmd_tunnel_disable and not supervised_update:
+                die('Installation busy: another installation change is in progress. Retry when it finishes.')
+            print('Waiting for the current installation change to finish.', file=sys.stderr)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        # Uninstall can retire the directory while we wait. Never apply the
+        # old operator request to a new installation at the same path.
+        args._installation_identity = os.fstat(fd)
+        if not _installation_matches(args._installation_identity):
+            die('Installation changed while waiting. Check the current installation and retry.')
+        if server_update:
+            return _run_server_update(args, INSTALL_DIR / 'update_state.json')
+        if schedule is not None:
+            try:
+                current = UNIT_PATH_AUTO_UPDATE_TIMER.stat()
+            except FileNotFoundError:
+                current = None
+            if current is None or not os.path.samestat(scheduled, current) or scheduled.st_ctime_ns != current.st_ctime_ns:
+                print('Bez Hands schedule changed; skipping automatic update.')
+                return
+        result = _dispatch_install(args)
+        # Keep the job bound to this installation through dispatch. The
+        # launchd child waits on the same lock, then checks the directory.
+        enable_auto = args.func is cmd_autoupdate and args.action == 'enable'
+        if IS_MACOS and (enable_auto or args.func is cmd_enable) and auto_update_enabled(env_read()):
+            if not _installation_matches(args._installation_identity):
+                die('Installation changed before starting the automatic update.')
+            try:
+                target = _launchd_loaded_target(SVC_AUTO_UPDATE_LABEL) or _launchd_service_target(SVC_AUTO_UPDATE_LABEL)
+                run(['launchctl', 'kickstart', target], timeout=int(os.environ.get('GPTADMIN_LAUNCHCTL_KICKSTART_TIMEOUT', '2')))
+            except (subprocess.SubprocessError, OSError):
+                print('WARNING: schedule enabled; immediate update not confirmed. Check the installed version before retrying.',
+                      file=sys.stderr)
+    finally:
+        if schedule is not None:
+            schedule.close()
+        if request_lock is not None:
+            os.close(request_lock)
+        os.close(fd)
+    if enable_auto:
+        print('GPTAdmin auto-update enabled.')
+    return result
+
+
 def main():
     # Installation scope was selected from argv during module bootstrap.
     guided = _mcp_guided_add_args(sys.argv[1:])
@@ -9212,6 +9851,7 @@ def main():
     ap_update.add_argument('--user', action='store_true', help='Use per-user install paths/services')
     ap_update.add_argument('--system', action='store_true', help='Use system install paths/services')
     ap_update.add_argument('--auto', action='store_true', help='Run from the automatic updater; obey GPTADMIN_AUTO_UPDATE')
+    ap_update.add_argument('--trigger', choices=('timer', 'server'), help=argparse.SUPPRESS)
     ap_update.set_defaults(func=cmd_update)
 
     ap_security = sub.add_parser('security', help='Настроить режимы безопасности процессов')
@@ -9463,6 +10103,12 @@ def main():
         maybe_update_hint(args)
     except Exception:
         pass
+    # Serialize all writers of the environment restored by update rollback.
+    if args.func in (setup_interactive, cmd_update, cmd_tunnel_enable, cmd_tunnel_disable,
+                     cmd_seturl, cmd_port, cmd_uninstall, cmd_rotate, cmd_config_shellmcp,
+                     cmd_enable, cmd_disable, cmd_start, cmd_stop, cmd_restart, cmd_mcp_token, cmd_mcp_connect, cmd_mcp_install) or (
+            args.func is cmd_autoupdate and args.action != 'status'):
+        return _run_install_command(args)
     args.func(args)
 
 if __name__ == '__main__':

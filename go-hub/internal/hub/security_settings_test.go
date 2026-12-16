@@ -1,8 +1,11 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -138,6 +141,51 @@ func TestSecurityPresetAndTOTPFailClosedUntilEnrollment(t *testing.T) {
 	}
 }
 
+func TestReauthCookieHTTPSHostScope(t *testing.T) {
+	const origin = "https://one.example.com"
+	const sibling = "https://two.example.com"
+	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "pw", PublicOrigin: origin})
+	handler := s.Handler()
+	edge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cookie-check" {
+			if _, err := r.Cookie("__Host-gptadmin_admin_reauth"); err == nil {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+			}
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer edge.Close()
+	client := edge.Client()
+	client.Timeout = 5 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.Jar, _ = cookiejar.New(nil)
+	// Verify both names against httptest's wildcard certificate, using loopback only.
+	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, edge.Listener.Addr().String())
+	}
+	check := func(want int, resp *http.Response, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: got %d, want %d", resp.Request.URL, resp.StatusCode, want)
+		}
+	}
+	resp, err := client.Post(origin+"/admin/login", "application/x-www-form-urlencoded", strings.NewReader("password=pw"))
+	check(http.StatusFound, resp, err)
+	resp, err = client.Post(origin+"/admin/api/security/reauth", "application/json", strings.NewReader(`{"password":"pw"}`))
+	check(http.StatusOK, resp, err)
+	resp, err = client.Get(origin + "/cookie-check")
+	check(http.StatusNoContent, resp, err)
+	resp, err = client.Get(sibling + "/cookie-check")
+	check(http.StatusNotFound, resp, err)
+}
+
 func TestSensitiveSecurityMutationRequiresFreshAdminReauth(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", AdminPassword: "pw", OAuthClientSecret: "oauth-secret", PublicOrigin: "https://hub.example"})
 	request := func(method, path, token, cookie, body string) *httptest.ResponseRecorder {
@@ -176,6 +224,10 @@ func TestSensitiveSecurityMutationRequiresFreshAdminReauth(t *testing.T) {
 	if reauthCookies := reauth.Result().Cookies(); len(reauthCookies) == 0 {
 		t.Fatalf("password reauth did not set a reauth cookie: %s", reauth.Body.String())
 	} else {
+		fresh := reauthCookies[0]
+		if !strings.HasPrefix(fresh.Name, "__Host-") || !fresh.Secure || !fresh.HttpOnly || fresh.Path != "/" || fresh.Domain != "" {
+			t.Fatal("HTTPS reauthentication must be bound to the issuing host")
+		}
 		cookie += "; " + reauthCookies[0].Name + "=" + reauthCookies[0].Value
 	}
 	if changed := request(http.MethodPut, "/admin/api/security/preset", "", cookie, `{"preset":"private_access"}`); changed.Code != http.StatusOK {

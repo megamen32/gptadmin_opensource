@@ -5,6 +5,8 @@ import http.server
 import json
 import os
 from pathlib import Path
+import select
+import shlex
 import shutil
 import subprocess
 import sys
@@ -64,6 +66,237 @@ def test_hub_update_selects_explicit_hub_archive_before_stopping(tmp_path):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+MAC_DRIVER = 'import runpy,sys,urllib.request;sys.platform="darwin";sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name="__main__")'
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='isolated systemd fixture')
+@pytest.mark.parametrize('other', ['disable', 'replaced', 'update', 'auto-update', 'rotate', 'launchd', 'systemd'])
+def test_update_excludes_concurrent_install_changes(tmp_path, other):
+    entered, release = threading.Event(), threading.Event()
+
+    class HeldSchema(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            entered.set()
+            release.wait(8)
+            self.send_error(503)
+
+        def log_message(self, *_args):
+            pass
+
+    commands = tmp_path / 'commands'
+    commands.mkdir()
+    ctl = commands / 'systemctl'
+    ctl.write_text('#!/bin/sh\nexit 0\n')
+    ctl.chmod(0o700)
+    config = tmp_path / 'config'
+    config.mkdir()
+    settings = config / 'gptadmin.env'
+    env = dict(HOME=str(tmp_path), PATH=f'{commands}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
+               GPTADMIN_HOME=str(tmp_path / 'install'), GPTADMIN_CONFIG_DIR=str(config),
+               GPTADMIN_INSTALL_MODE='user', NO_PROXY='*')
+    package = tmp_path / 'full.tar.gz'
+    package.write_bytes(b'candidate')
+    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+        'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
+                                             'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
+    cli = [sys.executable, str(CLI), '--user']
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), HeldSchema) as server:
+        # Disable the online version hint for the tunnel command.
+        auto = 'true' if other not in ('update', 'auto-update', 'launchd', 'systemd') else 'false'
+        settings.write_text(f'INSTALL_HUB=true\nINSTALL_SHELLMCP=false\nGPTADMIN_AUTO_UPDATE={auto}\n'
+                            'FRP_ENABLE=true\nFRP_READER=1\nTUNNEL_MODE=frp\n'
+                            f'TENANT_ORIGIN=http://127.0.0.1:{server.server_port}\n')
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with subprocess.Popen(cli + ['update', '--force', '--pkg-hub', str(package)], env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as first:
+            try:
+                assert entered.wait(5), 'first updater did not reach the preflight'
+                if other == 'rotate':
+                    # An independent settings writer may commit while admission is pending.
+                    settings.write_text(settings.read_text() + 'QA_ACCEPTED=updated\n')
+                args = {'disable': ['tunnel', 'disable'], 'replaced': ['tunnel', 'disable'],
+                        'rotate': ['rotate', 'shellmcp'], 'update': ['update', '--force', '--pkg-hub', str(package)],
+                        'launchd': ['update', '--auto'], 'systemd': ['update', '--auto'],
+                        'auto-update': ['auto-update', 'run']}[other]
+                command = [sys.executable, '-c', MAC_DRIVER, str(CLI), '--user'] if other == 'launchd' else cli
+                second = subprocess.Popen(command + args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if other in ('disable', 'replaced', 'launchd', 'systemd'):
+                    assert select.select([second.stdout], [], [], 5)[0], 'no contention notice'
+                    assert b'Waiting for the current installation change' in second.stdout.readline()
+                    assert second.poll() is None
+                    assert 'FRP_ENABLE=true' in settings.read_text().splitlines()
+                    if other == 'replaced':
+                        # Replace the installation while disable is waiting on the old one.
+                        config.rename(tmp_path / 'old')
+                        config.mkdir()
+                        replacement = b'FRP_ENABLE=true\nHUB_PORT=17173\n# replacement installation\n'
+                        settings.write_bytes(replacement)
+                else:
+                    second.wait(timeout=5)
+            finally:
+                release.set()
+                server.shutdown()
+            output = first.communicate(timeout=10)[0]
+            assert first.returncode != 0 and b'candidate gate:' in output
+            if other == 'rotate':
+                assert 'QA_ACCEPTED=updated' in settings.read_text().splitlines()
+            output = second.communicate(timeout=10)[0]
+            if other == 'disable':
+                assert second.returncode == 0 and b'Tunnel disabled.' in output
+                assert 'FRP_ENABLE=false' in settings.read_text().splitlines()
+            elif other == 'replaced':
+                assert second.returncode != 0 and b'installation changed' in output.lower()
+                assert settings.read_bytes() == replacement
+            elif other in ('launchd', 'systemd'):
+                assert second.returncode == 0 and b'skipping automatic update' in output
+            else:
+                assert second.returncode != 0 and b'busy' in output.lower()
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='systemd fixture')
+@pytest.mark.parametrize('trigger', ['timer', 'timer-replaced', 'server', 'node-disabled'])
+def test_queued_systemd_update_respects_global_disable(tmp_path, trigger):
+    import fcntl
+
+    units = tmp_path / '.config/systemd/user'
+    units.mkdir(parents=True)
+    (units / 'shellmcp.service').touch()
+    settings = tmp_path / 'gptadmin.env'
+    settings.write_text('INSTALL_HUB=false\nINSTALL_SHELLMCP=true\nGPTADMIN_AUTO_UPDATE=true\n')
+    ctl = tmp_path / 'systemctl'
+    ctl.write_text('''#!/bin/sh
+case "$*" in
+    *"disable --now shellmcp.service") echo stopping; read -r resume ;;
+esac
+''')
+    ctl.chmod(0o700)
+    env = dict(HOME=str(tmp_path), PATH=f'{tmp_path}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
+               GPTADMIN_CONFIG_DIR=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'install'))
+    cli = [sys.executable, str(CLI), '--user']
+    package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
+    with tarfile.open(package, 'w:gz') as archive:
+        archive.add('/bin/true', 'bin/shellmcp')
+    artifact = dict(file=package.name, size=package.stat().st_size, sha256=hashlib.sha256(package.read_bytes()).hexdigest())
+    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps(dict(build_version=1247, artifacts=[artifact])))
+    install = tmp_path / 'install'
+    install.mkdir()
+    (install / 'gptadmin_installed_build.json').write_text(json.dumps(dict(build_version=1247, **artifact)))
+    subprocess.run(cli + ['auto-update', 'enable'], env=env, check=True, timeout=8)
+    def directive(unit, key):
+        return next(line.split('=', 1)[1] for line in (units / unit).read_text().splitlines()
+                    if line.startswith(key + '='))
+    def command(unit):
+        args = shlex.split(directive(unit, 'ExecStart'))
+        return [sys.executable, str(CLI), *args[1:], '--pkg-shellmcp', str(package)]
+    manual_update = command('gptadmin-auto-update.service')
+    timer_update = command(directive('gptadmin-auto-update.timer', 'Unit'))
+    state = install / 'update_state.json'
+    running = {'current': {'status': 'running'}, 'last_result': {'started_at': 123}}
+    state.write_text(json.dumps(running))
+    if trigger == 'timer-replaced':
+        timer = units / 'gptadmin-auto-update.timer'
+        lock = os.open(tmp_path, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            queued = subprocess.Popen(timer_update, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            assert select.select([queued.stdout], [], [], 5)[0]
+            assert b'Waiting for the current installation change' in queued.stdout.readline()
+            contents = timer.read_bytes()
+            timer.unlink()
+            timer.write_bytes(contents)
+        finally:
+            os.close(lock)
+        output = queued.communicate(timeout=8)[0]
+        assert queued.returncode == 0 and b'skipping automatic update' in output
+        assert b'already up to date' not in output
+        assert json.loads(state.read_text()) == running
+        return
+    update = timer_update if trigger == 'timer' else manual_update
+    with subprocess.Popen(cli + ['disable'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as disable:
+        try:
+            assert select.select([disable.stdout], [], [], 5)[0] and disable.stdout.readline() == b'stopping\n'
+            queued = subprocess.Popen(update, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            assert select.select([queued.stdout], [], [], 5)[0]
+            assert b'Waiting for the current installation change' in queued.stdout.readline()
+            if trigger != 'timer':
+                # A second server request cannot replace this queued one.
+                with (install / 'update.lock').open('a') as lock, pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if trigger == 'node-disabled':
+                settings.write_text(settings.read_text().replace('GPTADMIN_AUTO_UPDATE=true', 'GPTADMIN_AUTO_UPDATE=false'))
+        finally:
+            disable.communicate(b'continue\n', timeout=8)
+    assert disable.returncode == 0 and not (units / 'gptadmin-auto-update.timer').exists()
+    output = queued.communicate(timeout=8)[0]
+    if trigger == 'node-disabled':
+        assert b'already up to date' not in output and b'disabled' in output, output
+        finished = json.loads(state.read_text())
+        assert finished['current']['status'] == 'idle' and finished['last_result']['status'] == 'error'
+        assert 'disabled' in finished['last_result']['message']
+        return
+    assert queued.returncode == 0, output
+    if trigger == 'timer':
+        assert b'skipping automatic update' in output, output
+        assert json.loads(state.read_text()) == running
+    else:
+        assert b'already up to date' in output and b'latest build_version=1247' in output, output
+        finished = json.loads(state.read_text())
+        assert finished['current']['status'] == 'idle' and finished['last_result']['status'] == 'done'
+        assert finished['last_result']['started_at'] == 123
+    assert 'GPTADMIN_AUTO_UPDATE=true' in settings.read_text()  # enable restores the user's preference
+
+    # After start (not enable) the Hub's manual button must still work.
+    subprocess.run(cli + ['start'], env=env, check=True, timeout=8)
+    manual = subprocess.run(manual_update, env=env, capture_output=True, timeout=8, check=True)
+    assert b'already up to date' in manual.stdout and b'latest build_version=1247' in manual.stdout
+    state.write_text(json.dumps(running))
+    package.unlink()
+    (tmp_path / 'gptadmin-release-matrix.json').unlink()
+    failed = subprocess.run(manual_update, env=env, capture_output=True, timeout=8)
+    assert failed.returncode != 0
+    finished = json.loads(state.read_text())
+    assert finished['current']['status'] == 'idle' and finished['last_result']['status'] == 'error'
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='isolated launchctl adapter fixture')
+@pytest.mark.parametrize('action', [['auto-update', 'enable'], ['enable']])
+@pytest.mark.parametrize('outcome', ['started', 'timeout', 'error'])
+def test_macos_immediate_update_dispatch_protects_installation(tmp_path, action, outcome):
+    config = tmp_path / 'config'
+    config.mkdir()
+    (config / 'gptadmin.env').write_text('GPTADMIN_AUTO_UPDATE=true\n')
+    launchctl = tmp_path / 'launchctl'
+    launchctl.write_text(f'''#!{sys.executable}
+import fcntl, os, sys, time
+from pathlib import Path
+if sys.argv[1] == 'kickstart' and 'update' in sys.argv[-1]:
+    fd = os.open(os.environ['GPTADMIN_CONFIG_DIR'], os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass
+    else:
+        sys.exit('installation can be replaced before launchd gets the request')
+    with (Path.home() / 'started').open('a') as out:
+        out.write('started\\n')
+    if os.environ['QA_KICKSTART'] == 'timeout':
+        time.sleep(5)
+    if os.environ['QA_KICKSTART'] == 'error':
+        sys.exit(17)
+''')
+    launchctl.chmod(0o700)
+    env = dict(HOME=str(tmp_path), PATH=f'{tmp_path}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
+               GPTADMIN_HOME=str(tmp_path / 'install'), GPTADMIN_CONFIG_DIR=str(config),
+               GPTADMIN_INSTALL_MODE='user', GPTADMIN_LAUNCHCTL_KICKSTART_TIMEOUT='1', QA_KICKSTART=outcome)
+    result = subprocess.run([sys.executable, '-c', MAC_DRIVER, str(CLI), '--user', *action], env=env,
+                            capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / 'started').read_text() == 'started\n'
+    assert 'GPTADMIN_AUTO_UPDATE=true' in (config / 'gptadmin.env').read_text().splitlines()
+    assert (b'immediate update not confirmed' in result.stderr) == (outcome != 'started')
+    assert b'Traceback' not in result.stderr
 
 
 def test_update_reports_unresolvable_client_origin_before_stopping_hub(tmp_path):

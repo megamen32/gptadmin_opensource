@@ -1,0 +1,16 @@
+bindAddr = "127.0.0.1"
+bindPort = 26470
+proxyBindAddr = "127.0.0.1"
+vhostHTTPPort = 26471
+subDomainHost = "t.became.bezrabotnyi.com"
+maxPortsPerClient = 1
+log.to = "/dev/null"
+log.level = "error"
+transport.tcpMux = false
+transport.maxPoolCount = 1
+
+[[httpPlugins]]
+name = "reader-gate"
+addr = "127.0.0.1:26472"
+path = "/"
+ops = ["Login", "NewProxy"]

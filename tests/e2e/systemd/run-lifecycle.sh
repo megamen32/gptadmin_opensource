@@ -73,15 +73,28 @@ cleanup(){
 trap cleanup EXIT
 
 docker buildx build --builder "${GPTADMIN_LIFECYCLE_BUILDER:-default}" --load -q -t "$image" "$repo/tests/e2e/systemd" >/dev/null
-docker run -d --name "$name" --privileged --cgroupns=host \
-  -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-  -v "$repo:/work:ro" \
-  "$image" >/dev/null
+start_fixture(){
+  docker run -d --name "$name" --privileged --cgroupns=host \
+    -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+    -v "$repo:/work:ro" \
+    "$image" >/dev/null
 
-for _ in $(seq 1 30); do
-  docker exec "$name" systemctl is-system-running >/dev/null 2>&1 && break
-  sleep .5
-done
+  for _ in $(seq 1 30); do
+    docker exec "$name" systemctl is-system-running >/dev/null 2>&1 && break
+    sleep .5
+  done
+}
+
+# Only the CI candidate carries both the standalone Server and the Full binary.
+if [[ "$package_name" == gptadmin-ci-full.tar.gz ]]; then
+  start_fixture
+  docker exec "$name" touch /run/reader-qa
+  docker exec "$name" python3 -B /work/tests/e2e/reader_rollback_guest.py \
+    --systemd-candidate "/work/${package#$repo/}"
+  docker rm -f "$name" >/dev/null
+fi
+
+start_fixture
 
 docker exec "$name" env \
   CLI_URL=file:///work/cli.py \

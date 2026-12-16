@@ -2397,7 +2397,11 @@ func withCORS(next http.Handler) http.HandlerFunc {
 }
 
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
-	info := map[string]any{"ok": true, "name": "gptadmin-go-hub", "build_version": BuildVersion, "git_commit": GitCommit, "capabilities": []string{quorumControlCapability}}
+	capabilities := []string{quorumControlCapability}
+	if envDirectoryLock {
+		capabilities = append(capabilities, "env-directory-lock-v1")
+	}
+	info := map[string]any{"ok": true, "name": "gptadmin-go-hub", "build_version": BuildVersion, "git_commit": GitCommit, "capabilities": capabilities}
 	if s.quorumNode != nil {
 		info["quorum_mode"] = s.quorumMode
 	}
@@ -7992,17 +7996,21 @@ func (s *Server) adminTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check if an update is already running.
-	st, _ := ReadUpdateState(s.updateStatePath)
-	st = EnsureDefaultUpdateState(st)
-	if st.Current.Status == "running" || (s.updateLauncher != nil && s.updateLauncher.CheckUpdateRunning()) {
+	// Serialize the decision through supervisor handoff. The worker takes
+	// this same lock before reading the accepted request and publishing its result.
+	lock, err := AcquireUpdateLock(s.updateLockPath)
+	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"detail": "update already running"})
 		return
 	}
-
-	// Try to acquire lock.
-	lock, err := AcquireUpdateLock(s.updateLockPath)
+	defer ReleaseUpdateLock(lock)
+	st, err := ReadUpdateState(s.updateStatePath)
 	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "failed to read update state"})
+		return
+	}
+	st = EnsureDefaultUpdateState(st)
+	if st.Current.Status == "running" || (s.updateLauncher != nil && s.updateLauncher.CheckUpdateRunning()) {
 		writeJSON(w, http.StatusConflict, map[string]any{"detail": "update already running"})
 		return
 	}
@@ -8016,11 +8024,9 @@ func (s *Server) adminTriggerUpdate(w http.ResponseWriter, r *http.Request) {
 		st.LastResult = &UpdateResult{StartedAt: now}
 	}
 	if err := WriteUpdateState(s.updateStatePath, st); err != nil {
-		ReleaseUpdateLock(lock)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "failed to write state"})
 		return
 	}
-	ReleaseUpdateLock(lock) // release — the external supervisor holds its own lifecycle
 
 	// Launch via external supervisor.
 	if s.updateLauncher == nil {
@@ -8511,7 +8517,10 @@ func (s *Server) adminRotateOAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secret := hex.EncodeToString(secretBytes)
-	if err := replaceEnvValue(s.cfg.EnvFile, "OAUTH_CLIENT_SECRET", secret); err != nil {
+	if err := replaceEnvValue(s.cfg.EnvFile, "OAUTH_CLIENT_SECRET", secret); errors.Is(err, errEnvWriterBusy) {
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "failed to persist OAuth secret"})
 		return
 	}
@@ -8587,7 +8596,10 @@ func (s *Server) adminSecurityHeartbeat(w http.ResponseWriter, r *http.Request) 
 	if *req.Enabled {
 		value = "1"
 	}
-	if err := replaceEnvValue(s.cfg.EnvFile, "SHELLMCP_HEARTBEAT", value); err != nil {
+	if err := replaceEnvValue(s.cfg.EnvFile, "SHELLMCP_HEARTBEAT", value); errors.Is(err, errEnvWriterBusy) {
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
+		return
+	} else if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "failed to persist heartbeat setting"})
 		return
 	}
@@ -8605,7 +8617,16 @@ func sensitiveEnvKey(key string) bool {
 	return false
 }
 
+var errEnvWriterBusy = errors.New("installation settings busy; retry after the current operation")
+
 func replaceEnvValue(filename, key, value string) error {
+	if err := os.MkdirAll(filepath.Dir(filename), 0o750); err != nil {
+		return err
+	}
+	return withEnvWriter(filename, func() error { return replaceEnvValueLocked(filename, key, value) })
+}
+
+func replaceEnvValueLocked(filename, key, value string) error {
 	data, err := os.ReadFile(filename)
 	if err != nil && !os.IsNotExist(err) {
 		return err
@@ -8624,9 +8645,6 @@ func replaceEnvValue(filename, key, value string) error {
 	}
 	if !replaced {
 		lines = append(lines, prefix+value)
-	}
-	if err := os.MkdirAll(filepath.Dir(filename), 0o750); err != nil {
-		return err
 	}
 	tmp := filename + ".tmp-" + newID()
 	if err := os.WriteFile(tmp, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {

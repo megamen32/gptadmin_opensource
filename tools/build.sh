@@ -738,6 +738,7 @@ emit_release_bundle() {
   mkdir -p "$tmp/bin"
   cp -f "$shell" "$tmp/bin/shellmcp$suffix"
   if [[ "$goos" != android ]]; then
+    CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go -C bezhook build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$tmp/bin/bezhook$suffix" ./cmd/bezhook
     CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go -C computer-use-adapter build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/computer-use-adapter$suffix" .
   fi
   if [[ "$goos" == linux ]]; then
