@@ -3,6 +3,10 @@ language: ru-RU
 tone_instructions: "Пиши кратко и предметно. Сначала указывай реальный риск и доказательство, затем исправление. Не придирайся к стилю, если это не влияет на корректность, безопасность или сопровождение."
 reviews:
   profile: chill
+  # Fix comments finishing touch: the bot pushes fix commits itself.
+  finishing_touches:
+    autofix:
+      enabled: true
   auto_approvals:
     enabled: true
     min_blocking_severity: major

@@ -126,6 +126,8 @@ class IngressTransitions(unittest.TestCase):
                 result = controller.step(config, self.state, lambda value: self.saved.append(dict(value)))
             self.assertEqual(result['phase'], 'blocked')
             self.assertEqual(result['last_error'], code)
+            # a fresh checkout has no .tmp
+            (ROOT / '.tmp').mkdir(exist_ok=True)
             with tempfile.TemporaryDirectory(dir=ROOT / '.tmp', prefix='ingress-conflict-') as directory:
                 path = Path(directory) / 'state.json'
                 controller.save_state(path, result)
@@ -137,6 +139,7 @@ class IngressTransitions(unittest.TestCase):
 
 class ConfigAndPersistence(unittest.TestCase):
     def setUp(self):
+        (ROOT / '.tmp').mkdir(exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.tmp', prefix='ingress-unit-')
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)

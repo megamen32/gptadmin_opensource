@@ -844,10 +844,13 @@ def test_packaged_hook_on_user_path(tmp_path, existing, colocated):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2('/bin/true', target)
     elif existing == 'foreign':
+        foreign = tmp_path / 'foreign-bezhook'
+        foreign.write_text('#!/bin/sh\necho "$@"\n')  # runs under any name, unlike uutils /bin/echo on CI runners
+        foreign.chmod(0o755)
         if colocated:
-            shutil.copy2('/bin/echo', commands / 'bezhook')
+            shutil.copy2(foreign, commands / 'bezhook')
         else:
-            (commands / 'bezhook').symlink_to('/bin/echo')
+            (commands / 'bezhook').symlink_to(foreign)
     package = tmp_path / 'full.tar.gz'
     installed = commands / 'gptadmin'
     shutil.copyfile(CLI, installed)
