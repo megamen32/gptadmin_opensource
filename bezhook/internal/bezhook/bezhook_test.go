@@ -216,8 +216,6 @@ func TestBuildClientConfig(t *testing.T) {
 	}
 }
 
-
-
 func TestParseProviders(t *testing.T) {
 	got, err := ParseProviders("cloudflared, ngrok,cloudflared")
 	if err != nil || len(got) != 2 || got[0] != "cloudflared" || got[1] != "ngrok" {

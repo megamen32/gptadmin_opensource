@@ -74,9 +74,9 @@ var DefaultEndpoints = []Gateway{
 	// points at relay02 (port 7000 closed there) and the wildcard home entry on
 	// port 7000 is not always forwarded — external clients simply keep this
 	// edge retrying in the background while relay02/relay01 carry the tunnel.
-	{Addr: "became.bezrabotnyi.com", Port: 7000}, // node-100 (home edge, best-effort)
-	{Addr: "relay02.bezrabotnyi.com", Port: 27000},    // relay02 (always-on)
-	{Addr: "relay01.bezrabotnyi.com", Port: 27001},    // relay01 (always-on)
+	{Addr: "became.bezrabotnyi.com", Port: 7000},   // node-100 (home edge, best-effort)
+	{Addr: "relay02.bezrabotnyi.com", Port: 27000}, // relay02 (always-on)
+	{Addr: "relay01.bezrabotnyi.com", Port: 27001}, // relay01 (always-on)
 }
 
 // fileConfig mirrors ~/.bezhook.toml (all fields optional).

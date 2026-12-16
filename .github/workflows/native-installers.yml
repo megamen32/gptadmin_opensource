@@ -2,7 +2,7 @@ name: Native Reader installer QA
 
 on:
   push:
-    branches: ['qa/native-installers-reader-1216']
+    branches: ['qa/native-installers-reader-1216', 'qa/system-activation-1216']
   workflow_dispatch:
 
 permissions:
@@ -246,6 +246,56 @@ jobs:
             $fixtureKeyRemains = Test-Path (Join-Path $base 'fixture-ca.key')
             if ($created) { Remove-LocalUser -Name $name -ErrorAction Continue }
             if ($fixtureKeyRemains) { throw 'Fixture user key cleanup failed' }
+          }
+      - name: Run Reader activation as the real SYSTEM principal
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'
+          Copy-Item ./deploy/install_win.ps1 (Join-Path $out 'install_win.ps1') -Force
+          $taskName = 'readerqa-system'
+          $wrapper = Join-Path $out 'system-run.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          $out = Split-Path -Parent $PSCommandPath
+          $env:QA_NODE = Join-Path $out 'node.exe'
+          $env:QA_IDENTITY = Join-Path $out 'identity.exe'
+          $env:QA_HOOK = Join-Path $out 'bezhook.exe'
+          $env:QA_GATE = Join-Path $out 'gate.exe'
+          $env:QA_FRPS = Join-Path $out 'frps.exe'
+          $env:QA_INSTALLER = Join-Path $out 'install_win.ps1'
+          $env:QA_EVIDENCE = Join-Path $out 'evidence'
+          $env:QA_CA_CERT = Join-Path $out 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $out 'fixture-ca.key'
+          $env:QA_WINDOWS_SYSTEM = '1'
+          $env:QA_SYSTEM_DIR = Join-Path $out 'system-install'
+          $proc = Start-Process -FilePath (Join-Path $out 'reader.test.exe') -ArgumentList @('-test.v','-test.run=^TestWindowsReaderSystemNative$','-test.timeout=8m') -WorkingDirectory $out -RedirectStandardOutput (Join-Path $env:QA_EVIDENCE 'system-activation.stdout.log') -RedirectStandardError (Join-Path $env:QA_EVIDENCE 'system-activation.stderr.log') -Wait -PassThru
+          [IO.File]::WriteAllText((Join-Path $out 'system.exit'), [string]$proc.ExitCode)
+          exit $proc.ExitCode
+          '@ | Set-Content -LiteralPath $wrapper -Encoding UTF8
+          $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+          $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $wrapper) -WorkingDirectory $out
+          Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+          try {
+            Start-ScheduledTask -TaskName $taskName
+            $exitFile = Join-Path $out 'system.exit'
+            $until = (Get-Date).AddMinutes(9)
+            while (-not (Test-Path $exitFile)) {
+              if ((Get-Date) -gt $until) {
+                Write-Host 'SYSTEM_ACTIVATION_STDOUT:'; Get-Content (Join-Path $evidence 'system-activation.stdout.log') -ErrorAction Continue
+                Write-Host 'SYSTEM_ACTIVATION_STDERR:'; Get-Content (Join-Path $evidence 'system-activation.stderr.log') -ErrorAction Continue
+                throw 'SYSTEM activation test timed out after 9m'
+              }
+              Start-Sleep -Seconds 5
+            }
+            Write-Host 'SYSTEM_ACTIVATION_STDOUT:'; Get-Content (Join-Path $evidence 'system-activation.stdout.log') -ErrorAction Continue
+            Write-Host 'SYSTEM_ACTIVATION_STDERR:'; Get-Content (Join-Path $evidence 'system-activation.stderr.log') -ErrorAction Continue
+            $code = [int](Get-Content -Raw $exitFile)
+            if ($code -ne 0) { throw "SYSTEM activation test failed with exit code $code" }
+          } finally {
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
           }
       - name: Remove the ephemeral fixture CA
         if: always()
