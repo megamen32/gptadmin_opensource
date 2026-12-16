@@ -125,12 +125,23 @@ func TestCodeModeTasksIdempotencyIsPreserved(t *testing.T) {
 	script := "return await mcp.tasks.start('shell:fixture','shell_exec',{cmd:'printf once'},{idempotency_key:'code-mode-native-task-once'});"
 	one, st1 := codeModeRun(t, s, r, map[string]any{"code": script})
 	two, st2 := codeModeRun(t, s, r, map[string]any{"code": script})
-	if st1 != http.StatusOK || st2 != http.StatusOK || firstString(mapValue(one["result"]), "taskId") != firstString(mapValue(two["result"]), "taskId") {
+	if st1 != http.StatusOK || st2 != http.StatusOK {
 		t.Fatalf("idempotency: %v / %v", one, two)
+	}
+	// The Hub does not deduplicate. Every delivery carries the same operation
+	// to the executor, which runs it once and answers each delivery.
+	for _, out := range []map[string]any{one, two} {
+		if firstString(mapValue(out["result"]), "idempotency_key") != "code-mode-native-task-once" {
+			t.Fatalf("operation key not returned: %v", out)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.shellJobs) != 1 {
-		t.Fatalf("idempotent start replayed: %d", len(s.shellJobs))
+	operations := map[string]bool{}
+	for _, job := range s.shellJobs {
+		operations[job.RequestKey] = true
+	}
+	if len(s.shellJobs) != 2 || len(operations) != 1 {
+		t.Fatalf("two deliveries of one operation: jobs=%d operations=%d", len(s.shellJobs), len(operations))
 	}
 }

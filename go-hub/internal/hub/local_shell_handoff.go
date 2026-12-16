@@ -225,6 +225,8 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 	return oversized
 }
 
+type clientOperationKey struct{}
+
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
 	if !fileTransferMachineMatches(job.ToolName, job.MachineID, s.taskMachineIdentityLocked("shell:"+job.Server)) {
 		return nil, errShellQueueMachineChanged
@@ -256,6 +258,9 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		payload["receipt_redaction"] = policy
 	}
 	payload["execution_origin"] = executionOriginForCaller(job.Caller)
+	if job.ClientKey != "" {
+		payload["idempotency_key"] = job.ClientKey
+	}
 	if job.RequestKey != "" {
 		payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
 		if r.URL.Query().Get("durable_accept") == "1" {

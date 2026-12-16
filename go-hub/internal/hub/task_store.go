@@ -182,6 +182,10 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 			return fmt.Errorf("seal original receipt redaction: %w", err)
 		}
 		safe := *j
+		if j.ClientOperation {
+			// Retain the caller's receipt, never the executor's retry key.
+			safe.RequestKey = ""
+		}
 		safe.Result, err = mask.value(j.Result)
 		if err != nil {
 			return err

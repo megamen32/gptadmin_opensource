@@ -164,7 +164,7 @@ func (s *Server) seedTaskQuorumBaseline(ctx context.Context) error {
 	for {
 		page := make([]quorum.Mutation, 0, 32)
 		err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-			rows, err := tx.Query(`SELECT r.kind,r.key,r.updated,r.done,r.payload,r.revision,COALESCE(v.revision,1)
+			rows, err := tx.Query(`SELECT r.kind,r.key,r.updated,r.done,`+quorumTaskPayload+`,r.revision,COALESCE(v.revision,1)
 FROM task_records AS r LEFT JOIN task_quorum_revisions AS v
 ON v.namespace='task_records/'||r.kind AND v.row_key=r.key
 WHERE r.kind>? OR (r.kind=? AND r.key>?) ORDER BY r.kind,r.key LIMIT 32`, lastKind, lastKind, lastKey)

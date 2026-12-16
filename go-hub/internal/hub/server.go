@@ -526,6 +526,8 @@ type shellControl struct {
 }
 
 type shellJob struct {
+	ClientKey                   string          `json:"-"`
+	ClientOperation             bool            `json:"-"`
 	VaultUse                    *vaultUseRecord `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
@@ -6265,7 +6267,18 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		return s.waitRelay(jobID, timeout), http.StatusOK
 	}
-	key = strings.TrimSpace(key)
+	clientOperation := hasShellTarget && r != nil && r.URL.Path == "/mcp"
+	serverKey := false
+	if clientOperation {
+		if isReadOnlyTool(target, toolName) {
+			key = ""
+			r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
+		} else if key == "" {
+			key, serverKey = newID(), true
+		}
+	} else {
+		key = strings.TrimSpace(key)
+	}
 	if key == "" {
 		response, status := operation()
 		if taskResponseStatus(response) != http.StatusOK {
@@ -6296,7 +6309,8 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		sub, client := firstString(claims, "sub"), firstString(claims, "client_id")
 		if sub != "" && client != "" {
 			connection := firstString(claims, "connection_id", "jti")
-			if connection == "" {
+			// OAuth refresh preserves connection_id; a new connection starts a separate scope.
+			if connection == "" && !serverKey {
 				return map[string]any{"status": "failed", "error": "keyed retry requires an OAuth authorization with a stable connection identity; refresh the connection first", "executed": false}, http.StatusPreconditionRequired
 			}
 			identity, _ := json.Marshal([]string{"operation-v1", sub, client, connection, target, toolName})
@@ -6304,6 +6318,18 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 	}
 	entryKey := scope + ":" + key
+	if clientOperation {
+		// Only the executor owns replay. Keep a distinct response handle per delivery.
+		durableRequestKey = entryKey
+		r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
+		response, status := operation()
+		if code := taskResponseStatus(response); code != http.StatusOK {
+			status = code
+		}
+		s.auditToolDecision(r, target, toolName, args, "allow", "", response, status)
+		response["idempotency_key"] = key
+		return response, status
+	}
 	if offlineShellMCP(r) {
 		return s.replayOfflineSharedShell(r, entryKey, fingerprint, target, background)
 	}
@@ -7423,6 +7449,9 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	}
 	if len(requestKeys) > 0 {
 		job.RequestKey = requestKeys[0]
+	}
+	if r != nil {
+		job.ClientKey, job.ClientOperation = r.Context().Value(clientOperationKey{}).(string)
 	}
 	s.mu.Lock()
 	attach := r != nil && r.Context().Value(adminMCPAttachKey{}) != nil

@@ -44,6 +44,7 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--secret-handoff", action="store_true", help="verify follower ingress, leader browser entry and use on an enrolled executor")
 mode.add_argument("--immediate-auth", action="store_true")
 mode.add_argument("--legacy-shared-probe", action="store_true")
+mode.add_argument("--command-isolation", action="store_true", help="check replicated voters for queued executable input")
 mode.add_argument("--owner-local-receipt-probe", action="store_true")
 mode.add_argument("--case", choices=("outages", "fencing", "storage", "dispatch-capacity"),
                   help="run one part of the default voter matrix")
@@ -61,7 +62,7 @@ if options.legacy_executor_binary and not (options.secret_receipt_fixture and op
     parser.error("legacy executor verification requires both the member and secret receipt fixtures")
 if (options.additional_member_fixture or options.secret_receipt_fixture or options.freeze_owner) and not options.owner_local_receipt_probe:
     parser.error("optional receipt fixtures require the owner-local receipt probe")
-member_matrix = not (options.secret_handoff or options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
+member_matrix = not (options.command_isolation or options.secret_handoff or options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
 BINARY = options.node_binary.resolve(strict=True)
 BASE = options.private_tmp.resolve()
 BASE.mkdir(parents=True, exist_ok=True)
@@ -257,6 +258,67 @@ def oauth_client(callback, resource, name, *, bind_profile=False):
     return basic, oauth
 
 
+def command_isolation():
+    ctl = nodes[0]["env"]["CTL_TOKEN"]
+    relay = nodes[0]["env"]["MCP_RELAY_AGENT_TOKEN"]
+    status, _, _ = request(0, "/mcp-relay/register", {"agent_id": "demo", "name": "Demo",
+                            "capabilities": ["tools/list", "tools/call"]}, relay)
+    assert status == 200, f"relay registration HTTP {status}"
+    marker = secrets.token_hex(16)
+    cmd = f"printf {marker} > isolation-proof"
+    jobs = {}
+    # Keep one executor from consuming the offer until the other voter applies it.
+    nodes[1]["proc"].send_signal(signal.SIGSTOP)
+    try:
+        # A long poll opened before SIGSTOP can still receive one response.
+        status, warmup, _ = request(0, "/mcp-relay/shell_exec", {
+            "target": "shell:node1", "cmd": "true", "background": True}, ctl)
+        assert status == 200 and warmup.get("job_id"), f"warmup HTTP {status}"
+        for path, body in [
+            ("/mcp-relay/shell_exec", {"target": "shell:node1", "cmd": cmd}),
+            ("/mcp-relay/call", {"target": "shell:node1", "tool": "shell_exec", "args": {"cmd": cmd}}),
+            ("/mcp-relay/call", {"target": "file:node1", "tool": "system_inspect",
+                                 "args": {"action": "list_directory", "path": marker}}),
+            ("/mcp-relay/call", {"target": "control:node1", "tool": "mcp_tools", "args": {"ref": marker}}),
+            ("/mcp-relay/call_mcp_tool", {"target": "demo", "tool": "ping", "args": {"query": marker}}),
+        ]:
+            body["background"] = True
+            status, reply, _ = request(0, path, body, ctl)
+            if status == 428 and reply.get("executed") is False and reply.get("context"):
+                body["context"] = reply["context"]
+                status, reply, _ = request(0, path, body, ctl)
+            assert status == 200 and reply.get("job_id"), (path, status, str(reply)[:180])
+            jobs[path + " → " + body["target"]] = reply["job_id"]
+        path = "/server/shell-node1/mcp"
+        params = {"name": "shell_exec", "arguments": {"cmd": cmd}, "_meta": {
+            "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}}
+        status, reply, _ = request(0, path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, ctl)
+        task = (reply or {}).get("result", {})
+        assert status == 200 and task.get("taskId"), (path, status, str(reply)[:180])
+        jobs[path] = task["taskId"]
+        with sqlite3.connect(f"file:{nodes[2]['dir']}/tasks_state.sqlite?mode=ro", uri=True) as db:
+            def rows():
+                records = {key: json.loads(raw) for key, raw in db.execute(
+                    "SELECT key,payload FROM task_records WHERE key IN (" + ",".join("?" for _ in jobs) + ")", tuple(jobs.values()))}
+                return records if len(records) == len(jobs) else None
+            records = wait_for("follower task metadata", rows, 10)
+        leaked = []
+        for path, key in jobs.items():
+            row = records[key]
+            assert row["status"] == "queued", (path, row["status"])
+            sealed = bool(row.get("sealed_pending"))
+            print(path, "follower queued metadata; sealed_pending=", sealed, flush=True)
+            if sealed or marker in json.dumps(row):
+                leaked.append(path)
+    finally:
+        nodes[1]["proc"].send_signal(signal.SIGCONT)
+    status, offer, _ = request(0, "/mcp-relay/poll/demo?timeout=1", token=relay)
+    assert status == 200 and marker in json.dumps(offer), "relay lost original arguments"
+    proof = nodes[1]["dir"] / "isolation-proof"
+    wait_for("original executor received command", lambda: proof.exists() and proof.read_text() == marker)
+    assert not leaked, f"command input replicated: {leaked}"
+
+
 def main(services):
     edge_port = port()
     issuer = f"https://localhost:{edge_port}" if (member_matrix or options.secret_handoff) else "https://quorum-test.invalid"
@@ -450,6 +512,9 @@ def main(services):
             approval["context"] = response["context"]
             status, response, _ = request(0, "/mcp-relay/call", approval, nodes[0]["env"]["CTL_TOKEN"])
         assert status == 200 and response and not response.get("error"), f"approval failed for {target}: HTTP {status}"
+    if options.command_isolation:
+        command_isolation()
+        return
     if options.secret_handoff:
         import secret_handoff
         secret_handoff.verify(nodes, rpc, request, ca_path, oauth["access_token"])

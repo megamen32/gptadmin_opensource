@@ -1730,7 +1730,7 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 				payload.Result = map[string]any{"error": err.Error()}
 			}
 			return payload
-		}, record)
+		}, record, nil)
 	} else {
 		payload.Result = map[string]any{"error": err.Error()}
 		record(payload)
@@ -1764,10 +1764,12 @@ func (s *Server) shellCallback(jobID string, req shell.Request, origin ...map[st
 }
 
 func (s *Server) operationShellCallback(op, jobID string, req shell.Request, origin ...map[string]any) func(context.Context) {
+	// The durable claim stays with this dispatch; the last function seals a
+	// stored result for another job that repeats the same operation.
 	return func(ctx context.Context) {
 		input := req
 		input.TraceID, input.TraceParent, input.SpillDir = "", "", ""
-		s.performOperationContext(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
+		s.performObservedOperation(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
 			if op != "" {
 				if err := s.claimOperationDispatch(jobID); err != nil {
 					return dispatchClaimFailure(hub.TaskResult{ID: jobID}, err)
@@ -1777,6 +1779,8 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 				return operationFailure(hub.TaskResult{ID: jobID}, "cancelled")
 			}
 			return s.runCallbackJob(withExecutionTask(ctx, jobID, req.TraceID, origin...), jobID, req)
+		}, nil, func(plain hub.TaskResult) (hub.TaskResult, error) {
+			return resealShellReceipt(req.OutputKey, jobID, plain)
 		})
 	}
 }
@@ -1838,6 +1842,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 				Streams map[string][]byte `json:"protected_streams"`
 			}{res, res.ProtectedStreams}
 		}
+		out.Portable = payload
 		sealed, err := receiptredaction.SealOutput(req.OutputKey, jobID, payload)
 		out.Result = nil
 		if err != nil {

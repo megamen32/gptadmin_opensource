@@ -113,6 +113,18 @@ func (s *Server) snapshotTaskQuorumState(sequence uint64) (io.ReadCloser, int64,
 	}); err != nil {
 		return nil, 0, err
 	}
+	// Rebuild the private copy so even free pages cannot carry old commands.
+	copyDB, err := sql.Open("sqlite", destinationPath)
+	if err != nil {
+		return nil, 0, err
+	}
+	if _, err := copyDB.Exec(`PRAGMA journal_mode=DELETE; UPDATE task_records SET payload=` + quorumTaskPayload + ` WHERE kind IN ('shell','relay') AND json_type(payload,'$.sealed_pending') IS NOT NULL; VACUUM`); err != nil {
+		copyDB.Close()
+		return nil, 0, err
+	}
+	if err := copyDB.Close(); err != nil {
+		return nil, 0, err
+	}
 	if info, err := os.Stat(destinationPath); err != nil {
 		return nil, 0, err
 	} else if info.Size() <= 0 || info.Size() > s.quorumSnapshotMaxBytes {

@@ -266,6 +266,8 @@ type FilesystemACLCheck struct {
 }
 
 type TaskResult struct {
+	// Portable carries the not yet sealed result inside the executor process only.
+	Portable         any            `json:"-"`
 	SealedOutput     []byte         `json:"sealed_output,omitempty"`
 	OperationID      string         `json:"operation_id,omitempty"`
 	Process          *LaunchProcess `json:"process,omitempty"`
