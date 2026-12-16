@@ -1,0 +1,235 @@
+name: Candidate Windows QA (site installer)
+
+# Test-only lane: installs the 1.2.4.8 candidate package with the live
+# reader-facing site script as an ordinary local Windows user, and keeps the
+# evidence as an artifact. No product changes, no publishing.
+# actions:read is the minimum extra scope the cross-run artifact download
+# below needs from github.token; nothing here writes.
+
+on:
+  push:
+    branches: ['qa/candidate-1248-windows']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows-candidate:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Download the candidate artifact shard
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49884151828
+          github-token: ${{ github.token }}
+          pattern: gptadmin-full-windows_amd64-*
+          path: .tmp/shard
+          merge-multiple: false
+
+      - name: Verify the live site script and the candidate package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'candidate-qa'
+          $evidence = Join-Path $out 'evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $sitePath = Join-Path $evidence 'install_win.ps1'
+          Invoke-WebRequest -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 -OutFile $sitePath
+          $siteHash = (Get-FileHash $sitePath -Algorithm SHA256).Hash.ToLower()
+          Write-Host "SITE_SCRIPT_SHA256=$siteHash"
+          Set-Content (Join-Path $evidence 'site-script-sha256.txt') $siteHash
+          if (-not $siteHash.StartsWith('f03ad6d5c2a3d1fc')) { throw "Live site script changed: sha256 $siteHash. Stopping; report the new hash." }
+          $shard = Join-Path $env:GITHUB_WORKSPACE '.tmp/shard'
+          $zip = Get-ChildItem $shard -Recurse -Filter 'gptadmin-windows-x64-full.zip' | Select-Object -First 1
+          $checksums = Get-ChildItem $shard -Recurse -Filter 'gptadmin-checksums.txt' | Select-Object -First 1
+          $matrixFile = Get-ChildItem $shard -Recurse -Filter 'gptadmin-release-matrix.json' | Select-Object -First 1
+          if (-not $zip -or -not $checksums -or -not $matrixFile) { throw 'Candidate shard is missing the full zip, checksums or release matrix' }
+          $expected = Get-Content $checksums.FullName | Where-Object { $_ -match 'gptadmin-windows-x64-full\.zip' } | ForEach-Object { ($_ -split '\s+')[0] } | Select-Object -First 1
+          $actual = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host "PACKAGE_SHA256=$actual"
+          Set-Content (Join-Path $evidence 'package-sha256.txt') $actual
+          if (-not $expected -or $actual -cne $expected.ToLower()) { throw "Full zip sha256 mismatch: expected $expected actual $actual" }
+          $matrix = Get-Content -Raw $matrixFile.FullName | ConvertFrom-Json
+          if ([string]$matrix.build_version -cne '1248' -or [string]$matrix.git_commit -cne 'f80cbbd6d2106e10446eaea73cc965865aebb9ba') { throw "Matrix identity mismatch: build_version=$($matrix.build_version) git_commit=$($matrix.git_commit)" }
+          $matrixLine = "MATRIX_BUILD_VERSION=$($matrix.build_version) MATRIX_GIT_COMMIT=$($matrix.git_commit)"
+          Write-Host $matrixLine
+          Set-Content (Join-Path $evidence 'matrix-identity.txt') $matrixLine
+
+      - name: Install the candidate as an ordinary local user with the site script
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'candidate-qa'
+          $evidence = Join-Path $out 'evidence'
+          $zip = Get-ChildItem (Join-Path $env:GITHUB_WORKSPACE '.tmp/shard') -Recurse -Filter 'gptadmin-windows-x64-full.zip' | Select-Object -First 1
+          $name = 'candqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'QA user already exists' }
+          $base = Join-Path $env:SystemDrive ('cand-qa-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force $base | Out-Null
+          Set-Content (Join-Path $out 'user-name.txt') $name
+          Set-Content (Join-Path $out 'base-path.txt') $base
+          $created = $false
+          try {
+            $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $password = ConvertTo-SecureString (([Convert]::ToBase64String($bytes)) + 'aA1!') -AsPlainText -Force
+            New-LocalUser -Name $name -Password $password -PasswordNeverExpires | Out-Null
+            $created = $true
+            if (-not (Get-LocalGroupMember -Group 'Users' | Where-Object { $_.Name -eq "$env:COMPUTERNAME\$name" })) { Add-LocalGroupMember -Group 'Users' -Member $name -ErrorAction Stop }
+            Copy-Item $zip.FullName $base
+            Copy-Item (Join-Path $evidence 'install_win.ps1') $base
+            New-Item -ItemType Directory -Force (Join-Path $base 'evidence') | Out-Null
+            $userSid = (Get-LocalUser -Name $name -ErrorAction Stop).SID.Value
+            $grant = "*$userSid`:(OI)(CI)F"
+            $aclProc = Start-Process icacls.exe -ArgumentList @($base, '/grant', $grant, '/T', '/C') -RedirectStandardOutput (Join-Path $evidence 'acl-grant.log') -RedirectStandardError (Join-Path $evidence 'acl-grant.err.log') -Wait -PassThru
+            if ($aclProc.ExitCode -ne 0) { Get-Content (Join-Path $evidence 'acl-grant.err.log') | Write-Host; throw "ACL grant failed with exit $($aclProc.ExitCode)" }
+            @'
+            $ErrorActionPreference='Stop'
+            try {
+              $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+              $principal=New-Object Security.Principal.WindowsPrincipal($identity)
+              if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}
+              @{sid=$identity.User.Value;user=$identity.Name;profile=[Environment]::GetFolderPath('UserProfile');local=[Environment]::GetFolderPath('LocalApplicationData');os=[Environment]::OSVersion.VersionString} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'profile.json') -Encoding UTF8
+            } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath (Join-Path $base 'profile.ps1') -Encoding UTF8
+            @'
+            $ErrorActionPreference = 'Stop'
+            $base = Split-Path -Parent $PSCommandPath
+            $ev = Join-Path $base 'evidence'
+            $env:TEMP = Join-Path $base 'temp'; $env:TMP = $env:TEMP
+            New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+            $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            "USER=$($identity.Name) SID=$($identity.User.Value) IS_ADMIN=$isAdmin OS=$([Environment]::OSVersion.VersionString)" | Set-Content (Join-Path $ev 'who.txt')
+            if ($isAdmin) { throw 'QA user is elevated; an ordinary user was required' }
+            $zip = Join-Path $base 'gptadmin-windows-x64-full.zip'
+            $site = Join-Path $base 'install_win.ps1'
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$site`" -PackageUrl `"$zip`"" | Set-Content (Join-Path $ev 'installer-command.txt')
+            $installer = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $site),'-PackageUrl',('"{0}"' -f $zip)) -RedirectStandardOutput (Join-Path $ev 'installer-stdout.log') -RedirectStandardError (Join-Path $ev 'installer-stderr.log') -PassThru -Wait
+            $installExit = $installer.ExitCode
+            [IO.File]::WriteAllText((Join-Path $base 'install.exit'), [string]$installExit)
+            if ($installExit -ne 0) { exit $installExit }
+            $installDir = Join-Path $env:LOCALAPPDATA 'gptadmin'
+            Get-ChildItem $installDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } | Set-Content (Join-Path $ev 'installed-files.txt')
+            $startup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\gptadmin-node.cmd'
+            if (Test-Path $startup) {
+              [IO.File]::WriteAllText((Join-Path $ev 'startup-launcher.txt'), "STARTUP_LAUNCHER=$startup" + [Environment]::NewLine + '---' + [Environment]::NewLine + (Get-Content -Raw $startup))
+            } else {
+              [IO.File]::WriteAllText((Join-Path $ev 'startup-launcher.txt'), 'STARTUP_LAUNCHER=MISSING')
+            }
+            $nodeEnv = @{}
+            if (Test-Path (Join-Path $installDir 'node.env')) { Get-Content (Join-Path $installDir 'node.env') | ForEach-Object { $kv = $_ -split '=', 2; if ($kv.Length -eq 2) { $nodeEnv[$kv[0]] = $kv[1] } } }
+            $hubPort = $nodeEnv['GPTADMIN_HUB_PORT']
+            $hubUrl = $nodeEnv['PUBLIC_ORIGIN']
+            "HUB_PORT=$hubPort HUB_URL=$hubUrl TASK_NAME=$($nodeEnv['SHELLMCP_SERVICE_NAME'])" | Set-Content (Join-Path $ev 'hub-info.txt')
+            $credFile = Join-Path $installDir 'ADMIN-CREDENTIALS.txt'
+            if (Test-Path $credFile) { Get-Content $credFile | Where-Object { $_ -notmatch '^AdminPassword:' } | Set-Content (Join-Path $ev 'hub-url.txt') }
+            Get-Process gptadmin-node -ErrorAction SilentlyContinue | ForEach-Object { "RUNNING pid=$($_.Id) path=$($_.Path)" } | Set-Content (Join-Path $ev 'process.txt')
+            if (-not $hubPort) { throw 'node.env did not record the Hub port' }
+            $hubBase = "http://127.0.0.1:$hubPort"
+            $health = $null
+            for ($i = 0; $i -lt 30; $i++) {
+              try { $health = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri "$hubBase/healthz"; break } catch { Start-Sleep -Seconds 1 }
+            }
+            if (-not $health) { throw "Hub did not answer healthz at $hubBase/healthz" }
+            [string]$health.StatusCode | Set-Content (Join-Path $ev 'healthz.txt')
+            $version = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 -Uri "$hubBase/version"
+            [IO.File]::WriteAllText((Join-Path $ev 'version.json'), [string]$version.Content)
+            exit 0
+          '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
+            $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+            function Invoke-QaUserProbe([string]$script, [string]$tag) {
+              $stdout = Join-Path $evidence "$tag.stdout.log"; $stderr = Join-Path $evidence "$tag.stderr.log"
+              $proc = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $script)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+              if (-not $proc.WaitForExit(45000)) { try { $proc.Kill() } catch { }; throw "User probe $tag timed out after 45s" }
+              Write-Host "PROBE_${tag}: exit=$($proc.ExitCode)"
+              Get-Content $stdout -ErrorAction SilentlyContinue | Write-Host
+              Get-Content $stderr -ErrorAction SilentlyContinue | Write-Host
+              if ($proc.ExitCode -ne 0) { throw "User probe $tag failed with exit $($proc.ExitCode)" }
+            }
+            Invoke-QaUserProbe (Join-Path $base 'profile.ps1') 'profile'
+            $profile = Get-Content -Raw (Join-Path $base 'profile.json') | ConvertFrom-Json
+            if ($profile.sid -ne $userSid) { throw 'The profile probe ran under the wrong principal' }
+            $expectedProfile = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
+            if (-not [IO.Path]::GetFullPath([string]$profile.profile).Equals($expectedProfile, [StringComparison]::OrdinalIgnoreCase)) { throw 'The QA user profile is not in its isolated expected location' }
+            Write-Host "QA_USER=$($profile.user) OS=$($profile.os)"
+            Set-Content (Join-Path $evidence 'os.txt') "QA_USER=$($profile.user) SID=$($profile.sid) IS_ADMIN=False OS=$($profile.os)"
+            $installRun = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $evidence 'install-run.stdout.log') -RedirectStandardError (Join-Path $evidence 'install-run.stderr.log') -PassThru
+            if (-not $installRun.WaitForExit(600000)) { try { $installRun.Kill() } catch { }; throw 'Ordinary-user install timed out after 10m' }
+            Write-Host "INSTALL_RUN_EXIT=$($installRun.ExitCode)"
+            Get-Content (Join-Path $evidence 'installer-stdout.log') -ErrorAction SilentlyContinue | Write-Host
+            Get-Content (Join-Path $evidence 'installer-stderr.log') -ErrorAction SilentlyContinue | Write-Host
+            if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') $evidence -Force -ErrorAction SilentlyContinue }
+            foreach ($file in @('install.exit', 'profile.json')) {
+              if (Test-Path (Join-Path $base $file)) { Copy-Item (Join-Path $base $file) $evidence -Force -ErrorAction SilentlyContinue }
+            }
+            if (-not (Test-Path (Join-Path $base 'install.exit'))) { throw 'Installer did not report its exit status' }
+            $installExit = [int](Get-Content -Raw (Join-Path $base 'install.exit'))
+            Write-Host "INSTALLER_EXIT_CODE=$installExit"
+            if ($installExit -ne 0) { throw "Installer failed with exit code $installExit" }
+            $stdoutText = Get-Content -Raw (Join-Path $evidence 'installer-stdout.log')
+            if (-not $stdoutText) { throw 'Installer stdout log is empty or missing' }
+            foreach ($needle in @('Installing local package', 'Installed GPT Admin role node', 'HubUrl: ')) {
+              if (-not $stdoutText.Contains($needle)) { throw "Installer stdout is missing '$needle'" }
+            }
+            $healthz = (Get-Content -Raw (Join-Path $evidence 'healthz.txt')).Trim()
+            Write-Host "HEALTHZ_STATUS=$healthz"
+            if ($healthz -ne '200') { throw "healthz status was $healthz" }
+            $version = Get-Content -Raw (Join-Path $evidence 'version.json') | ConvertFrom-Json
+            Write-Host "HUB_BUILD_VERSION=$($version.build_version) HUB_GIT_COMMIT=$($version.git_commit)"
+            if ([string]$version.build_version -cne '1248') { throw "Hub build_version is $($version.build_version), expected 1248" }
+            if ([string]$version.git_commit -notlike 'f80cbbd6*') { throw "Hub git_commit is $($version.git_commit), expected the candidate commit f80cbbd6..." }
+            $launcher = Get-Content -Raw (Join-Path $evidence 'startup-launcher.txt')
+            if ($launcher -match 'STARTUP_LAUNCHER=MISSING') { throw 'User-mode Startup launcher was not created' }
+            Write-Host ((Get-Content (Join-Path $evidence 'startup-launcher.txt'))[0])
+            if (-not (Get-Content (Join-Path $evidence 'process.txt') -ErrorAction SilentlyContinue)) { throw 'gptadmin-node did not remain running after install' }
+            Write-Host 'RESULT=PASS'
+          } finally {
+            if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') $evidence -Force -ErrorAction SilentlyContinue }
+            foreach ($file in @('install.exit', 'profile.json')) {
+              if (Test-Path (Join-Path $base $file)) { Copy-Item (Join-Path $base $file) $evidence -Force -ErrorAction SilentlyContinue }
+            }
+          }
+
+      - name: Stop the install and remove the QA user
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'candidate-qa'
+          $evidence = Join-Path $out 'evidence'
+          $name = $null; $base = $null
+          try { $name = (Get-Content -Raw (Join-Path $out 'user-name.txt')).Trim() } catch { }
+          try { $base = (Get-Content -Raw (Join-Path $out 'base-path.txt')).Trim() } catch { }
+          if ($name) {
+            $profileRoot = Join-Path $env:SystemDrive "Users\$name"
+            Get-Process gptadmin-node,shellmcp,gptadmin-hub -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($profileRoot, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object {
+              Write-Host "STOP pid=$($_.Id) path=$($_.Path)"
+              & taskkill.exe /F /PID $_.Id | Out-Null
+            }
+            Remove-LocalUser -Name $name -ErrorAction Continue
+            Remove-Item $profileRoot -Recurse -Force -ErrorAction SilentlyContinue
+            $remains = if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { 'yes' } else { 'no' }
+            Write-Host "USER_REMOVED=$name REMAINS=$remains"
+          }
+          if ($base -and (Test-Path $base)) { Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue }
+          $baseRemoved = if ($base -and -not (Test-Path $base)) { 'yes' } else { 'no/unknown' }
+          "CLEANUP_DONE user=$name user_remains=$(if ($name -and (Get-LocalUser -Name $name -ErrorAction SilentlyContinue)) { 'yes' } else { 'no' }) base_removed=$baseRemoved" | Set-Content (Join-Path $evidence 'cleanup.txt')
+
+      - name: Retain candidate QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-windows-qa-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate-qa/evidence
+          if-no-files-found: warn
+          retention-days: 14
