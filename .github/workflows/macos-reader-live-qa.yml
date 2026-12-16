@@ -1,0 +1,174 @@
+name: macOS Reader live install QA
+
+# Test-only QA lane on the disposable hosted macOS runner. It runs the
+# published Unix reader command unmodified (in the installer's documented
+# unattended mode), verifies real launchd operation of the installed
+# services, reads back the issued FRP HTTPS reader address with a harmless
+# OAuth discovery document request, proves the installed BezHook works
+# concurrently with a benign tunnel call, then withdraws the route and
+# asserts cleanup (route 404, no launchd jobs, no processes). CLI evidence
+# only: no GUI and no notarization claims are made here.
+
+on:
+  push:
+    branches: ['qa/reader-macos-live-1216']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-reader-live:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Record runner OS identity
+        run: |
+          sw_vers
+          uname -a
+          id
+          python3 --version
+
+      - name: Download the unchanged published Unix reader command and record SHA-256
+        run: |
+          curl -qfsSL --proto '=https' https://became.bezrabotnyi.com/install.sh -o "$RUNNER_TEMP/install.sh"
+          shasum -a 256 "$RUNNER_TEMP/install.sh" | tee "$RUNNER_TEMP/install-sha256.txt"
+
+      - name: Run the published command unmodified (documented unattended mode)
+        env:
+          GPTADMIN_INSTALL_SILENT: '1'
+        run: |
+          set -o pipefail
+          bash "$RUNNER_TEMP/install.sh" 2>&1 | tee "$RUNNER_TEMP/install-run.log"
+
+      - name: Verify real launchd operation (launchctl print, PIDs)
+        run: |
+          uid=$(id -u)
+          ev="$RUNNER_TEMP/evidence"
+          mkdir -p "$ev"
+          settings="$HOME/.config/gptadmin/gptadmin.env"
+          test -f "$settings" || { echo 'settings file missing after install'; exit 1; }
+          grep -E '^(TUNNEL_MODE|FRP_ENABLE|FRP_READER|FRP_DOMAIN|FRP_SUBDOMAIN|HUB_PUBLIC_URL)=' "$settings" | tee "$ev/settings-reader-keys.txt"
+          for label in com.gptadmin.hub com.gptadmin.tunnel-frpc; do
+            launchctl print "gui/$uid/$label" > "$ev/launchctl-$label.txt" || { echo "launchctl print failed for $label"; exit 1; }
+            grep -q 'state = running' "$ev/launchctl-$label.txt" || { echo "launchd job not running: $label"; exit 1; }
+            grep -E '(^|[[:space:]])(pid|state) =' "$ev/launchctl-$label.txt"
+          done
+          { pgrep -fl gptadmin_hub; pgrep -fl 'frpc'; ps -axo pid,command | grep -E 'gptadmin_hub|frpc' | grep -v grep; } | tee "$ev/pids.txt"
+
+      - name: Read back the issued FRP HTTPS reader address (OAuth discovery document)
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          url=$(sed -n 's/^HUB_PUBLIC_URL=//p' "$HOME/.config/gptadmin/gptadmin.env")
+          echo "$url" | grep -qE '^https://u-[a-f0-9]{32}\.t\.became\.bezrabotnyi\.com$' || { echo "unexpected public URL: $url"; exit 1; }
+          echo "READER_URL=$url" | tee "$ev/reader-url.txt"
+          ok=0
+          for i in 1 2 3 4 5; do
+            if curl -qfs --max-time 20 "$url/.well-known/oauth-authorization-server" -o "$ev/oauth-discovery.json"; then ok=1; break; fi
+            sleep 5
+          done
+          [ "$ok" = 1 ] || { echo 'discovery document did not answer on the issued address'; exit 1; }
+          python3 - "$ev/oauth-discovery.json" "$url" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d.get('issuer') == sys.argv[2], f"issuer mismatch: {d.get('issuer')}"
+          PY
+
+      - name: Verify the installed BezHook works concurrently (benign call)
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          hook="$HOME/.local/bin/bezhook"
+          test -x "$hook" || { echo 'bezhook binary missing after install'; exit 1; }
+          mkdir -p "$RUNNER_TEMP/bh"
+          printf 'qa benign call\n' > "$RUNNER_TEMP/bh/qa.txt"
+          cd "$RUNNER_TEMP/bh"
+          python3 -m http.server 18080 --bind 127.0.0.1 > /dev/null 2>&1 &
+          server=$!
+          sleep 1
+          "$hook" 18080 > "$ev/bezhook-run.log" 2>&1 &
+          hookpid=$!
+          burl=
+          for i in $(seq 1 24); do
+            burl=$(grep -oE 'https://[A-Za-z0-9.-]+\.t\.became\.bezrabotnyi\.com' "$ev/bezhook-run.log" | head -1)
+            [ -n "$burl" ] && break
+            sleep 5
+          done
+          if [ -z "$burl" ]; then
+            kill "$hookpid" "$server" 2>/dev/null
+            echo 'bezhook did not report a public URL'
+            exit 1
+          fi
+          echo "BEZHOOK_URL=$burl" | tee "$ev/bezhook-url.txt"
+          ok=0
+          for i in $(seq 1 12); do
+            if [ "$(curl -qfs --max-time 15 "$burl/qa.txt" 2>/dev/null)" = 'qa benign call' ]; then ok=1; break; fi
+            sleep 5
+          done
+          kill "$hookpid" "$server" 2>/dev/null
+          [ "$ok" = 1 ] || { echo 'benign concurrent BezHook call failed'; exit 1; }
+          echo 'Benign concurrent BezHook call passed.'
+
+      - name: Explicit withdrawal and cleanup
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          cli="$HOME/.local/bin/gptadmin"
+          test -x "$cli" || { echo 'gptadmin CLI missing'; exit 1; }
+          "$cli" tunnel disable 2>&1 | tee "$ev/tunnel-disable.log"
+          "$cli" disable 2>&1 | tee "$ev/disable-all.log"
+          # The CLI keeps the auto-update agent registered on purpose
+          # (manual-kickstart mode, schedule removed). On a disposable QA
+          # runner the lane removes it explicitly so no launchd job survives.
+          uid=$(id -u)
+          launchctl bootout "gui/$uid/com.gptadmin.auto-update" 2>/dev/null || true
+          launchctl remove com.gptadmin.auto-update 2>/dev/null || true
+
+      - name: Assert withdrawal took effect (route 404, launchd jobs removed)
+        run: |
+          uid=$(id -u)
+          ev="$RUNNER_TEMP/evidence"
+          url=$(sed -n 's/^READER_URL=//p' "$ev/reader-url.txt")
+          code=000
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url/.well-known/oauth-authorization-server")
+            [ "$code" = 404 ] && break
+            sleep 5
+          done
+          echo "route HTTP code after withdrawal: $code" | tee "$ev/after-route-code.txt"
+          [ "$code" = 404 ] || { echo 'route still answering after withdrawal'; exit 1; }
+          for label in com.gptadmin.hub com.gptadmin.tunnel-frpc com.gptadmin.auto-update; do
+            if launchctl print "gui/$uid/$label" > "$ev/after-$label.txt" 2>&1; then
+              echo "launchd job still present: $label"
+              exit 1
+            fi
+          done
+          if pgrep -f 'gptadmin_hub|frpc' > /dev/null; then
+            echo 'installed service processes still running'
+            pgrep -fl 'gptadmin_hub|frpc'
+            exit 1
+          fi
+          echo 'Withdrawal verified: route 404, no launchd jobs, no service processes.'
+
+      - name: Guard collected evidence against secrets
+        if: always()
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          [ -d "$ev" ] || exit 0
+          keyfile="$HOME/.config/gptadmin/reader.key"
+          if [ -f "$keyfile" ] && grep -rFlF "$(cat "$keyfile")" "$ev"; then
+            echo 'reader key found in evidence'
+            exit 1
+          fi
+          if grep -rEn '(FRP_TOKEN|API_TOKEN|PASSWORD|SECRET|BEGIN (RSA|OPENSSH))' "$ev"; then
+            echo 'secret-like entry in evidence'
+            exit 1
+          fi
+          echo 'Evidence guard clean.'
+
+      - name: Retain macOS QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-reader-live-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
