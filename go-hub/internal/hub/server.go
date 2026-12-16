@@ -7506,13 +7506,13 @@ func hubTools() []map[string]any {
 			"outputSchema": resourceReceiptOutputSchema(),
 			"annotations":  map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
 		},
-		{"name": "pending", "description": "List devices waiting for approval (server_id, name, OS, fingerprint). Approve one with approve_pending_server.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "pending", "description": "List devices waiting for approval (server_id, name, OS, fingerprint). Approve one with approve_pending_server.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "approve_pending_server", "description": "Approve a device waiting for enrollment; server_id is the exact shell:<name> from pending. Only on the user's explicit request.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"server_id": map[string]any{"type": "string", "description": "Exact shell:<name> returned by pending"}}, "required": []string{"server_id"}, "additionalProperties": false}},
 		{"name": "fleetExec", "description": "Run one shell command across multiple ShellMCP targets; returns one parent task. Use approval_ids for per-target approvals.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"servers": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "cmd": map[string]any{"type": "string"}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}}, "approval_ids": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "idempotency_key": map[string]any{"type": "string", "minLength": 1, "maxLength": idempotencyKeyMax}}, "required": []string{"cmd"}, "additionalProperties": false}},
 		fleetTransferToolDefinition(),
 		fileShareToolDefinition(),
 		exposeToolDefinition(),
-		{"name": "status", "description": "Return Hub status and where its logs are (journal namespace command)", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+		{"name": "status", "description": "Return Hub status and where its logs are (journal namespace command)", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_schema", "description": "Describe the unified typed Hub settings registry", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_get", "description": "Read persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 		{"name": "settings_set", "description": "Update one or more persisted Hub settings", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"settings": map[string]any{"type": "object", "additionalProperties": true}, "expected_revision": map[string]any{"type": "integer", "minimum": 0}}, "required": []string{"settings"}, "additionalProperties": false}},
@@ -13108,8 +13108,12 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		if (id != firstString(claims, "client_id") && (!registered || parent.Revoked || !exists || client.RegistrationID != firstString(claims, "client_id"))) || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded) {
+		fullOwner := exists && oauthHasFullOwnerShape(client)
+		if (id != firstString(claims, "client_id") && (!registered || parent.Revoked || !exists || client.RegistrationID != firstString(claims, "client_id"))) || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded && !fullOwner) {
 			return nil, errors.New("OAuth connection is unavailable or revoked")
+		}
+		if fullOwner {
+			delete(claims, "oauth_onboarded")
 		}
 	}
 	profile := s.effectiveBearerSecurityProfile()

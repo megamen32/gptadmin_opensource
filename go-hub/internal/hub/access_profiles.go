@@ -1354,6 +1354,9 @@ func (s *Server) accessProfileBinding(claims map[string]any) (AccessProfile, str
 		profileID = record.ProfileID
 	}
 	oauthClient, registered := s.oauthClients[clientID]
+	if !managed && registered && oauthHasOwnerRole(oauthClient) {
+		return AccessProfile{}, "", false
+	}
 	if profileID == "" && clientID != "" {
 		profileID = oauthClient.ProfileID
 	}

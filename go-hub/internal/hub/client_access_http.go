@@ -258,14 +258,13 @@ func clientAccessCapabilities(bundle authSnapshot, id string, owner, writer, can
 		return cap
 	}
 	token, managed := bundle.Tokens.Tokens[id]
-	client := bundle.Clients.Clients[id]
 	if managed && token.ProfileVersion != 0 {
 		cap.RequiresReconnect = true
 		cap.UnavailableReasons["change"] = "delegated_profile_revision_is_pinned"
 		return cap
 	}
 	cap.AllowedLevels = []string{"owner", "worker", "readonly", "custom"}
-	if !managed && client.Onboarded {
+	if !managed && bundle.Clients.Clients[id].Onboarded && !canInspect {
 		cap.AllowedLevels = []string{"worker", "readonly", "custom"}
 		cap.UnavailableReasons["owner"] = "owner_confirmed_reconnect_required"
 	}

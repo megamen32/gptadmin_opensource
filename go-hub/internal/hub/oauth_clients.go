@@ -44,6 +44,14 @@ type oauthClientsState struct {
 	Clients map[string]oauthClientMetadata `json:"clients"`
 }
 
+func oauthHasOwnerRole(client oauthClientMetadata) bool {
+	return !client.Revoked && client.Role == "owner"
+}
+
+func oauthHasFullOwnerShape(client oauthClientMetadata) bool {
+	return oauthHasOwnerRole(client) && client.ProfileID == "" && !client.Onboarded && client.Delegate == nil
+}
+
 func (s *Server) oauthClientsStatePath() string {
 	if s.cfg.ConfigDir == "" {
 		return ""

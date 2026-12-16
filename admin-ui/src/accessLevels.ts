@@ -26,7 +26,7 @@ export function accessLevelForConnection(
   profiles: readonly AccessProfile[] = [],
 ): AccessLevel {
   const profile = profiles.find((item) => item.id === connection.profile_id);
-  if (connection.role === "owner" && connection.profile_id === "owner-superuser" && (!profile || profile.access_mode === "full")) return "owner";
+  if (connection.role === "owner" && (!connection.profile_id || (connection.profile_id === "owner-superuser" && (!profile || profile.access_mode === "full")))) return "owner";
   if (connection.role === "client" && connection.profile_id === "preset-worker" && (!profile || profile.access_mode === "full")) return "worker";
   if (connection.role === "client" && connection.profile_id === "preset-readonly" && (!profile || profile.access_mode === "readonly")) return "readonly";
   return "custom";

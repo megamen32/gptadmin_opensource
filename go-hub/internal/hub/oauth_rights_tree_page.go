@@ -416,7 +416,7 @@ func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessPr
 		return `<tr><td>` + html.EscapeString(name) + `</td><td>` + html.EscapeString(value) + `</td></tr>`
 	}
 	table := func(rows string) string { return `<table class="rights">` + rows + `</table>` }
-	if client.ProfileID == "" {
+	if client.ProfileID == "" || oauthHasOwnerRole(client) {
 		manage := "не управляет"
 		role := ""
 		if client.Role == "owner" {
@@ -425,7 +425,7 @@ func oauthCurrentRights(client oauthClientMetadata, profiles map[string]AccessPr
 		if client.Role == "owner" || client.Role == "admin" {
 			manage = "управляет"
 		}
-		p := AccessProfile{AccessMode: accessModeFull, InspectAllFiles: client.Role == "owner" && !client.Onboarded}
+		p := AccessProfile{AccessMode: accessModeFull, InspectAllFiles: oauthHasOwnerRole(client)}
 		return table(role + row("Другие подключения", manage) + row("Машины", "все, включая новые") +
 			row("Команды", "запускать") + row("Файлы", "читать и изменять") + row("Просмотр файлов", oauthInspectionScope(p)) + oauthInspectionWarnings(p, agents) + row("Передача файлов", "только папки, разрешённые на машине"))
 	}

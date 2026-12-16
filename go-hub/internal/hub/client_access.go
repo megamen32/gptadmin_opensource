@@ -426,7 +426,7 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 			next.ProfileVersion = desired.Version
 			profile = &desired
 		}
-		if !managed && client.Onboarded && next.Role != "client" {
+		if !managed && client.Onboarded && next.Role != "client" && (!canInspect || req.Level != "owner") {
 			return clientAccessDecision{}, accessChangeError(409, "reconnect_required", "an onboarded OAuth connection cannot receive a legacy owner role; use the owner-confirmed reconnect flow")
 		}
 		if managed && token.AccessMode == accessModeReadonly && (profile == nil || profile.AccessMode != accessModeReadonly || next.Role != "client") {
@@ -439,8 +439,29 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 			token.Role = next.Role
 			token.ProfileID = next.ProfileID
 		} else {
+			wasFullOwner := oauthHasFullOwnerShape(client)
 			client.Role = next.Role
 			client.ProfileID = next.ProfileID
+			if wasFullOwner && next.Role == "client" && client.RegistrationID != "" && client.ProfileID != "" {
+				client.Onboarded = true
+			}
+			if next.Role == "owner" && req.Level == "owner" && canInspect {
+				client.ProfileID, client.Delegate, client.ConsentProfileID, client.ConsentRevision = "", nil, "", ""
+				client.Onboarded = false
+				if client.RegistrationID == "" {
+					for childID, child := range after.Clients.Clients {
+						if child.RegistrationID == id && !child.Revoked {
+							if child.BindingRevision == math.MaxUint64 {
+								return clientAccessDecision{}, accessChangeError(409, "revision_exhausted", "authority revision exhausted")
+							}
+							child.Role, child.ProfileID, child.Delegate = "owner", "", nil
+							child.Onboarded, child.ConsentProfileID, child.ConsentRevision = false, "", ""
+							child.BindingRevision++
+							after.Clients.Clients[childID] = child
+						}
+					}
+				}
+			}
 		}
 	}
 	next.BindingRevision = current.BindingRevision + 1

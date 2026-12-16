@@ -72,3 +72,63 @@ def test_unknown_write_outcome_is_never_replayed():
     probe.write()
     assert probe.recovery.calls == 1
     assert probe.write_failures == 1
+
+
+def test_transport_level_drain_refusal_is_retried_with_the_same_nonce(monkeypatch):
+    class Failure(Exception):
+        def __init__(self, receipt):
+            super().__init__('native MCP HTTP 503')
+            self.receipt = receipt
+
+    class Recovery:
+        transport_error = Failure
+
+        def __init__(self):
+            self.nonces = []
+
+        def start(self, phase, nonce=None):
+            self.nonces.append(nonce)
+            if len(self.nonces) == 1:
+                raise Failure({'http_status': 503, 'retryable': True,
+                               'detail': 'node is draining; retry after drain completes'})
+            return nonce
+
+        def receipt(self, task, phase, read_task=None):
+            return read_task
+
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    probe = object.__new__(module.UpgradeProber)
+    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
+    probe.writes = probe.write_failures = 0
+    probe.write_gap, probe.error = [None, None], None
+    probe.task_id = 'task'
+    probe.read_failures = 0
+    probe.read_failures_detail = []
+    probe.healthy_at = None
+    probe.write()
+    assert probe.recovery.nonces[0] == probe.recovery.nonces[1]
+    assert probe.write_failures == 0
+
+
+def test_bodyless_transport_503_stays_unknown(monkeypatch):
+    class Failure(Exception):
+        receipt = None
+
+    class Recovery:
+        transport_error = Failure
+
+        def __init__(self):
+            self.calls = 0
+
+        def start(self, phase, nonce):
+            self.calls += 1
+            raise Failure('native MCP HTTP 503')
+
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    probe = object.__new__(module.UpgradeProber)
+    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
+    probe.writes = probe.write_failures = 0
+    probe.write_gap, probe.error = [None, None], None
+    probe.write()
+    assert probe.recovery.calls == 1
+    assert probe.write_failures == 1

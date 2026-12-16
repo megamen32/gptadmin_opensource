@@ -214,6 +214,13 @@ class UpgradeProber:
                     if not upgrade_retry_allowed('write', receipt, time.monotonic(), self.started_at, self.healthy_at):
                         raise
                     time.sleep(0.2)
+                except self.recovery.transport_error as error:
+                    # A transport-level 503 is an explicit not-executed answer only when its
+                    # body is the structured drain refusal; a body-less 503 stays unknown.
+                    if not upgrade_retry_allowed('write', getattr(error, 'receipt', None), time.monotonic(),
+                                                self.started_at, self.healthy_at):
+                        raise
+                    time.sleep(0.2)
             self.recovery.receipt(task, 'probe', read_task=self.retry_read)
             self.write_gap[1] = None
         except Exception as error:  # noqa: BLE001 - recorded, judged at the end

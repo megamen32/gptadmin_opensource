@@ -36,7 +36,7 @@ func (s *Server) requestHasAdminRole(r *http.Request) bool {
 	}
 	if role == "" {
 		client := s.oauthClients[oauthConnectionID(claims)]
-		if client.Onboarded || client.Revoked {
+		if client.Revoked || (client.Onboarded && !oauthHasOwnerRole(client)) {
 			return false
 		}
 		role = client.Role

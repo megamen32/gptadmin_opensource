@@ -65,6 +65,7 @@ def test_oauth_browser_contract_blocks_node_publication():
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
     for script, required in [('ordered_mesh.py', '--client-access'),
                              ('oauth_onboarding_run.py', 'run_consent\n'),
+                             ('oauth_onboarding_run.py', 'run_consent --reconnect-app-owner'),
                              ('client_access_run.py', 'run_consent --issuance-only')]:
         step = next(s for s in steps[:upload] if script in s.get('run', '') and required in s['run'])
         assert step['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"

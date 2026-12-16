@@ -53,7 +53,6 @@ func TestClientAccessPureTransitionGuards(t *testing.T) {
 		{"revoked", "revoked", func(r *clientAccessRequest) {}, 409, "connection_inactive"},
 		{"delegated", "delegated", func(r *clientAccessRequest) {}, 409, "reconnect_required"},
 		{"readonly-ceiling", "restricted", func(r *clientAccessRequest) {}, 409, "reconnect_required"},
-		{"modern-owner", "modern", func(r *clientAccessRequest) {}, 409, "reconnect_required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := clientAccessPureFixture()
@@ -69,6 +68,39 @@ func TestClientAccessPureTransitionGuards(t *testing.T) {
 				t.Fatal("decision mutated its input")
 			}
 		})
+	}
+}
+
+func TestClientAccessOnboardedOwnerRequiresControl(t *testing.T) {
+	before := clientAccessPureFixture()
+	request := clientAccessPureRequest()
+	if _, failure := decideClientAccess(before, "modern", "managed:owner", request, nil, false, time.Unix(1000, 0)); failure == nil || failure.Code != "reconnect_required" {
+		t.Fatalf("non-control owner grant accepted: %v", failure)
+	}
+	decision, failure := decideClientAccess(before, "modern", "control", request, nil, true, time.Unix(1000, 0))
+	if failure != nil || !oauthHasFullOwnerShape(decision.Bundle.Clients.Clients["modern"]) || decision.Receipt.After.BindingRevision != 8 {
+		t.Fatalf("control owner grant: %+v %v", decision, failure)
+	}
+	if slices.Contains(clientAccessCapabilities(before, "modern", true, true, false, 1000).AllowedLevels, "owner") {
+		t.Fatal("non-control actor offered owner")
+	}
+}
+
+func TestClientAccessRegistrationOwnerPreservesRevocation(t *testing.T) {
+	before := clientAccessPureFixture()
+	before.Clients.Clients["oauth"] = oauthClientMetadata{Role: "client", CreatedAt: 1, BindingRevision: 7}
+	before.Clients.Clients["connection"] = oauthClientMetadata{Role: "client", CreatedAt: 1, BindingRevision: 4, RegistrationID: "oauth", Onboarded: true, ProfileID: "preset-readonly", ConsentProfileID: "preset-readonly"}
+	before.Clients.Clients["revoked-connection"] = oauthClientMetadata{Role: "client", CreatedAt: 1, BindingRevision: 3, RegistrationID: "oauth", Revoked: true}
+	decision, failure := decideClientAccess(before, "oauth", "control", clientAccessPureRequest(), nil, true, time.Unix(1000, 0))
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	child := decision.Bundle.Clients.Clients["connection"]
+	if !oauthHasFullOwnerShape(child) || child.ConsentProfileID != "" || child.BindingRevision != 5 {
+		t.Fatalf("child was not promoted: %+v", child)
+	}
+	if got := decision.Bundle.Clients.Clients["revoked-connection"]; !reflect.DeepEqual(got, before.Clients.Clients["revoked-connection"]) {
+		t.Fatalf("revoked child changed: %+v", got)
 	}
 }
 func TestClientAccessPureReplayAndUndo(t *testing.T) {
@@ -162,7 +194,7 @@ func TestClientAccessPureRevocationAndCapabilities(t *testing.T) {
 	}{
 		{"managed", true, true, "owner", true, "this_credential"},
 		{"oauth", true, true, "owner", true, "connection_access_and_refresh_credentials"},
-		{"modern", true, true, "owner", false, "connection_access_and_refresh_credentials"},
+		{"modern", true, true, "owner", true, "connection_access_and_refresh_credentials"},
 		{"restricted", true, true, "worker", false, "this_credential"},
 		{"delegated", true, true, "custom", false, "this_credential"},
 		{"managed", false, true, "owner", false, ""},

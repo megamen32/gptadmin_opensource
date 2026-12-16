@@ -32,6 +32,7 @@ const machines: AccessMachine[] = [
 describe("access levels", () => {
   it.each([
     ["owner", "owner-superuser", "owner"],
+    ["owner", null, "owner"],
     ["client", "preset-worker", "worker"],
     ["client", "preset-readonly", "readonly"],
     ["client", "custom-profile", "custom"],

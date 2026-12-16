@@ -22,7 +22,21 @@ MAX_RESPONSE = 256 * 1024
 
 
 class CanaryFailure(Exception):
-    pass
+    # receipt: the structured refusal body of a non-200 answer when it is a
+    # JSON object (for example the drain refusal); None when no body was read.
+    def __init__(self, message, receipt=None):
+        super().__init__(message)
+        self.receipt = receipt
+
+
+def _refusal_receipt(code, body):
+    if code != 503 or not body:
+        return None
+    try:
+        value = json.loads(body)
+    except (json.JSONDecodeError, UnicodeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def endpoint_for(origin: str, target: str) -> str:
@@ -76,7 +90,12 @@ def native_rpc(url: str, bearer: str, method: str, params: dict, request_id: int
                 raise CanaryFailure("native MCP HTTP " + str(response.status))
             raw = response.read(MAX_RESPONSE + 1)
     except urllib.error.HTTPError as exc:
-        raise CanaryFailure("native MCP HTTP " + str(exc.code)) from None
+        try:
+            body = exc.read(MAX_RESPONSE + 1)
+        except Exception:  # noqa: BLE001 - the status alone is enough when no body can be read
+            body = b""
+        raise CanaryFailure("native MCP HTTP " + str(exc.code),
+                            _refusal_receipt(exc.code, body)) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise CanaryFailure("native MCP transport " + type(exc).__name__) from None
     if len(raw) > MAX_RESPONSE:
@@ -89,7 +108,8 @@ def native_rpc(url: str, bearer: str, method: str, params: dict, request_id: int
         raise CanaryFailure("invalid native MCP response identity")
     if rpc.get("error"):
         code = rpc["error"].get("code") if isinstance(rpc["error"], dict) else None
-        raise CanaryFailure("native MCP RPC failure " + str(code))
+        data = rpc["error"].get("data") if isinstance(rpc["error"], dict) else None
+        raise CanaryFailure("native MCP RPC failure " + str(code), data if isinstance(data, dict) else None)
     if not isinstance(rpc.get("result"), dict):
         raise CanaryFailure("native MCP result missing")
     return rpc["result"]

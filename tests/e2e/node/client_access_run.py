@@ -185,7 +185,7 @@ def main(node, executor):
 
         # OAuth credentials are issued by the real PKCE flow and browser owner
         # consent. A legacy registration is a pre-existing store fixture only.
-        def oauth(id=None):
+        def oauth(id=None, full_owner=False):
             if id is None:
                 registered = guest.request.post(hub.origin + "/register", data={"redirect_uris": [callback]})
                 assert registered.status == 201
@@ -201,7 +201,12 @@ def main(node, executor):
                 location = response.headers["location"]
             else:
                 page.goto(hub.origin + "/oauth/authorize?" + urlencode(query))
-                page.locator('[name=first_choice][value=custom]').check()
+                if full_owner:
+                    page.locator('[name=first_choice][value=profile]').check()
+                    page.locator('[name=existing_profile]').select_option('owner-full')
+                    page.locator('[name=existing_fleet_ack]').check()
+                else:
+                    page.locator('[name=first_choice][value=custom]').check()
                 page.get_by_role("button", name="Подтвердить и подключить", exact=True).click()
                 page.wait_for_url(callback + "?*")
                 location = page.url
@@ -211,6 +216,52 @@ def main(node, executor):
             assert response.status == 200, ("token exchange", response.status)
             return id, response.json()
 
+        def mcp(token, name, arguments):
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+            status, value = hub.request("/mcp", call, token)
+            assert status == 200 and "result" in value, (name, status, value)
+            result = value["result"]
+            if result.get("isError") and result.get("structuredContent", {}).get("error", {}).get("code") == "instructions_required":
+                arguments["context"] = result["structuredContent"]["context"]
+                status, value = hub.request("/mcp", call, token)
+                assert status == 200 and "result" in value, (name, status, value)
+                result = value["result"]
+            return result
+
+        def identity(token):
+            result = mcp(token, "exec", {"code": "return await mcp.call('hub','access_clients',{action:'whoami'});"})
+            return result.get("structuredContent", {}).get("result", {})
+
+        def owner_tools(token):
+            result = mcp(token, "schema", {"target": "hub", "detail": "full"})
+            assert not result.get("isError"), result
+            tools = result.get("structuredContent", {}).get("response", {}).get("tools", [])
+            assert tools, result
+            return {tool["name"]: tool for tool in tools}
+
+        def validate_owner_tools(token, tools):
+            for name, tool in tools.items():
+                if name in ("ro", "exec"):
+                    result = mcp(token, name, {"code": {}})
+                    error = result.get("structuredContent", {}).get("error", {})
+                    assert error.get("code") == "invalid_arguments", (name, result)
+                    continue
+                schema = tool.get("inputSchema", {})
+                properties = schema.get("properties", {})
+                field = next(iter(properties), "__invalid_argument")
+                invalid = {field: [] if properties.get(field, {}).get("type") == "object" else {"__invalid": True}}
+                code = ("try { await mcp.call('hub', " + json.dumps(name) + ", " + json.dumps(invalid) + "); "
+                        "return {error:'accepted'}; } catch (e) { return {error:e.code || String(e)}; }")
+                result = mcp(token, "exec", {"code": code})
+                value = result.get("structuredContent", {}).get("result", {})
+                assert value.get("error") == "invalid_arguments", (name, value, result)
+
+        reference = owner_tools(hub.owner)
+        _, consent_tokens = oauth(full_owner=True)
+        assert identity(consent_tokens["access_token"]).get("admin") is True
+        assert owner_tools(consent_tokens["access_token"]).keys() == reference.keys()
+        validate_owner_tools(consent_tokens["access_token"], reference)
+        print("First consent: owner identity, complete owner schema and per-tool validation passed", flush=True)
         registration, first_tokens = oauth()
         first = json.loads(base64.urlsafe_b64decode(first_tokens['access_token'].split('.')[1] + '=='))['oauth_binding_id']
         second, second_tokens = oauth()
@@ -245,13 +296,41 @@ def main(node, executor):
         assert not {r["id"] for r in next_page["clients"]} & {r["id"] for r in first_page["clients"]}
         open_connection(first)
         modern = hub.api("/admin/api/client-access/" + first)
-        assert modern["access"]["profile_id"] and "owner" not in modern["capabilities"]["allowed_levels"]
-        denied = update(first, {"level": "owner", "profile_id": "owner-superuser", "profile_version": 1,
+        assert modern["access"]["profile_id"]
+        granted = update(first, {"level": "owner", "profile_id": "owner-superuser", "profile_version": 1,
                                 "binding_revision": modern["access"]["binding_revision"],
-                                "request_key": "native-modern-owner-denied", "confirm": True}, status=409)
-        assert denied["error"] == "reconnect_required"
-        assert current(first)["binding_revision"] == modern["access"]["binding_revision"]
-        expect(page.locator('input[type=radio][value=owner]')).to_be_disabled()
+                                "request_key": "native-modern-owner-granted", "confirm": True})
+        assert granted["access"]["role"] == "owner"
+        assert current(first)["binding_revision"] == modern["access"]["binding_revision"] + 1
+        assert identity(first_tokens["access_token"]).get("admin") is True, "existing OAuth token did not acquire owner access"
+        assert owner_tools(first_tokens["access_token"]).keys() == reference.keys()
+        validate_owner_tools(first_tokens["access_token"], reference)
+        print("Admin raise: pre-existing token has owner identity, complete owner schema and per-tool validation", flush=True)
+        page.reload()
+        expect(page.locator('input[type=radio][value=owner]')).to_be_checked()
+        assert "owner" in hub.api("/admin/api/client-access/" + first)["capabilities"]["allowed_levels"]
+
+        second_binding = json.loads(base64.urlsafe_b64decode(second_tokens["access_token"].split(".")[1] + "=="))["oauth_binding_id"]
+        open_connection(second_binding)
+        expect(page.locator('input[type=radio][value=owner]')).to_be_enabled()
+        ui_grant = expect_atomic(lambda: page.locator('input[type=radio][value=owner]').click(), id=second_binding)
+        assert ui_grant["access"]["role"] == "owner"
+        assert identity(second_tokens["access_token"]).get("admin") is True
+        update(second_binding, {"level": "custom", "profile_id": source["id"], "profile_version": source["version"],
+                                "binding_revision": current(second_binding)["binding_revision"], "request_key": "native-modern-restrict", "confirm": True})
+        initialize(second_tokens, 200)
+        assert hub.request("/admin/api/clients", token=second_tokens["access_token"])[0] == 403
+        open_connection(first)
+
+        parent, parent_tokens = oauth()
+        parent_binding = json.loads(base64.urlsafe_b64decode(parent_tokens["access_token"].split(".")[1] + "=="))["oauth_binding_id"]
+        parent_before = current(parent)
+        child_before = current(parent_binding)
+        update(parent, {"level": "owner", "profile_id": "owner-superuser", "profile_version": 1,
+                        "binding_revision": parent_before["binding_revision"], "request_key": "native-registration-owner", "confirm": True})
+        assert current(parent_binding)["binding_revision"] == child_before["binding_revision"] + 1
+        assert identity(parent_tokens["access_token"]).get("admin") is True
+        open_connection(first)
         with page.expect_response(lambda r: "view=credentials" in r.url) as history:
             page.get_by_role("button", name="История credentials", exact=False).click()
         assert history.value.status == 200 and history.value.json()["total"] >= 1
