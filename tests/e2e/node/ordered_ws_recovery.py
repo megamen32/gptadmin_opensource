@@ -126,8 +126,17 @@ class UpgradeHandler(socketserver.BaseRequestHandler):
 def upgrade_retry_allowed(kind, receipt, now, started, healthy):
     if now >= started + 195 or (healthy is not None and now >= healthy + 30):
         return False
-    if not isinstance(receipt, dict) or receipt.get('outcome') == 'unknown':
+    if not isinstance(receipt, dict):
         return False
+    if receipt.get('outcome') == 'unknown':
+        # The Hub's node-connection fail-closed answer says the write MAY have
+        # reached the owner and points the caller at the owner itself with the
+        # same idempotency key. Once the writer is healthy again that policy is
+        # an explicit same-key retry instruction; before that, and for any
+        # unknown without it, the outcome stays unknown and fails closed.
+        return (kind == 'write'
+                and 'retry the same idempotency_key at owner' in str(receipt.get('retry_policy'))
+                and healthy is not None and now >= healthy)
     if kind == 'read':
         return receipt.get('code') == 'owner_unavailable' and receipt.get('retryable') is True
     if kind != 'write' or receipt.get('http_status') != 503 or receipt.get('retryable') is not True:
