@@ -1,9 +1,13 @@
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
- && apt-get install -y --no-install-recommends \
-      ca-certificates curl gzip python3 python3-requests sudo tar util-linux \
+RUN for attempt in 1 2 3; do \
+      apt-get update \
+      && apt-get install -y --no-install-recommends \
+           ca-certificates curl gzip python3 python3-requests sudo tar util-linux \
+      && break; \
+      echo "apt attempt $attempt failed"; sleep 15; [ "$attempt" -lt 3 ]; \
+    done \
  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /bin/bash app \

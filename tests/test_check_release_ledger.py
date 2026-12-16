@@ -70,7 +70,7 @@ def test_e4_evidence_without_any_version(tmp_path):
 
 def test_e5_reference_to_missing_key(tmp_path):
     ledger = HEADER + "| real-key | VERIFIED | run 1234567890 | |\n" \
-        + "| ghost-ref | TODO | | → ghost-key |\n"
+        + "| ghost-ref | TODO | | см. ghost-key |\n"
     run = run_ledger(tmp_path, ledger)
     assert run.returncode == 1
     assert "ghost-ref:" in run.stderr
@@ -78,7 +78,7 @@ def test_e5_reference_to_missing_key(tmp_path):
 
 
 def test_wildcard_reference_matching_a_key_passes(tmp_path):
-    ledger = HEADER + "| tg-commentator | TODO | run 1234567891 | → tg-harvest-* |\n" \
+    ledger = HEADER + "| tg-commentator | TODO | run 1234567891 | см. tg-harvest-* |\n" \
         + "| tg-harvest-avatar | VERIFIED | run 1234567890 | |\n"
     run = run_ledger(tmp_path, ledger)
     assert run.returncode == 0, run.stderr
@@ -86,7 +86,7 @@ def test_wildcard_reference_matching_a_key_passes(tmp_path):
 
 
 def test_wildcard_reference_matching_nothing_fails(tmp_path):
-    ledger = HEADER + "| alone-key | TODO | | → no-such-* |\n"
+    ledger = HEADER + "| alone-key | TODO | | см. no-such-* |\n"
     run = run_ledger(tmp_path, ledger)
     assert run.returncode == 1
     assert "alone-key:" in run.stderr
@@ -105,7 +105,7 @@ def test_implicit_evidence_is_not_a_reference(tmp_path, evidence):
     run = run_ledger(tmp_path, HEADER + f"| test-key | VERIFIED | {evidence} | |\n")
     assert run.returncode == 0, run.stderr
 
-@pytest.mark.parametrize("step", ["ci-nope: read the run", "→ ci-nope"])
+@pytest.mark.parametrize("step", ["ci-nope: read the run", "см. ci-nope"])
 def test_explicit_missing_reference_fails(tmp_path, step):
     run = run_ledger(tmp_path, HEADER + f"| test-key | VERIFIED | run 1234567890 | {step} |\n")
     assert run.returncode == 1
@@ -165,3 +165,10 @@ def test_missing_ledger_file(tmp_path):
     run = run_now(tmp_path / "absent.md")
     assert run.returncode == 2
     assert "absent.md" in run.stderr
+
+
+def test_arrow_in_prose_is_not_a_reference(tmp_path):
+    # "→" is prose ("then …"), not a pointer to a ledger key; only "см. ", "see " and "key:" are.
+    ledger = HEADER + "| rollout | RUNNING ses_x 12-16 19:00 UTC — rollout → node-44 | run 1234567890 | затем node-100 |\n"
+    run = run_ledger(tmp_path, ledger)
+    assert run.returncode == 0, run.stderr

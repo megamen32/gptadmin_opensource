@@ -13,7 +13,8 @@ KEY = re.compile(r'^[a-z0-9][a-z0-9-]*[a-z0-9]$')
 TOKEN = re.compile(r'[a-z0-9][a-z0-9-]*')
 CELL_SPLIT = re.compile(r'(?<!\\)\|')
 SEPARATOR = re.compile(r'^[|:\s-]+$')
-MARKERS = ('→ ', 'см. ', 'see ')
+# Pointers are "см. ", "see " and a first word with a colon; "→" is prose.
+MARKERS = ('см. ', 'see ')
 TIMESTAMP = re.compile(r'(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC')
 ONLY_DASHES = re.compile(r'^[-\s]*$')
 VERSIONED = (re.compile(r'\b\d+\.\d+\.\d+(?:\.\d+)?'), re.compile(r'\bv\d+\b'),

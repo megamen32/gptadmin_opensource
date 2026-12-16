@@ -14,8 +14,12 @@ COPY tests/e2e/failover/fake-frpc.c /src/fake-frpc.c
 RUN cc -Wall -Wextra -Werror -O2 /src/fake-frpc.c -o /out/fake-frpc
 
 FROM python:3.12-slim-bookworm
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl haproxy jq openssl \
+RUN for attempt in 1 2 3; do \
+      apt-get update \
+      && apt-get install -y --no-install-recommends ca-certificates curl haproxy jq openssl \
+      && break; \
+      echo "apt attempt $attempt failed"; sleep 15; [ "$attempt" -lt 3 ]; \
+    done \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir mcp==1.28.1
 COPY --from=build /out/gptadmin_hub /usr/local/bin/gptadmin_hub
