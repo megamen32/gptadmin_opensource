@@ -2,6 +2,8 @@ package readeridentity
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +15,11 @@ import (
 
 // VerifyIssuer accepts only the identity-derived HTTPS issuer with system TLS trust.
 func VerifyIssuer(ctx context.Context, label string) error {
+	return VerifyIssuerWithAnchor(ctx, label, nil)
+}
+
+// VerifyIssuerWithAnchor accepts only the identity-derived HTTPS issuer, trusting system roots plus the optional anchor.
+func VerifyIssuerWithAnchor(ctx context.Context, label string, anchor *x509.CertPool) error {
 	if len(label) != 34 || !strings.HasPrefix(label, "u-") || strings.ToLower(label) != label {
 		return errors.New("invalid Reader label")
 	}
@@ -20,7 +27,7 @@ func VerifyIssuer(ctx context.Context, label string) error {
 		return errors.New("invalid Reader label")
 	}
 	origin := "https://" + label + ".t.became.bezrabotnyi.com"
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: anchor}}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/.well-known/oauth-authorization-server", nil)
 	if err != nil {
 		return err

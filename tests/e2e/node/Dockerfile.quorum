@@ -5,6 +5,7 @@ WORKDIR /src/go-hub
 COPY go-hub/go.mod go-hub/go.sum ./
 COPY go-shellmcp/go.mod ../go-shellmcp/
 COPY go-hub/third_party/qjs/go.mod ./third_party/qjs/
+COPY bezhook/go.mod bezhook/go.sum ../bezhook/
 COPY tests/e2e/node/quorum_log_read.go /src/quorum_log_read.go
 RUN CGO_ENABLED=0 GOMAXPROCS=2 go build -o /out/quorum-log-read /src/quorum_log_read.go
 

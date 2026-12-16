@@ -3,9 +3,11 @@ WORKDIR /src/go-hub
 COPY go-hub/go.mod go-hub/go.sum ./
 COPY go-shellmcp/go.mod go-shellmcp/go.sum ../go-shellmcp/
 COPY go-hub/third_party/qjs/go.mod go-hub/third_party/qjs/go.sum ./third_party/qjs/
+COPY bezhook/go.mod bezhook/go.sum ../bezhook/
 RUN go mod download
 COPY go-hub/ ./
 COPY go-shellmcp/ ../go-shellmcp/
+COPY bezhook/ ../bezhook/
 ENV CGO_ENABLED=0 GOMAXPROCS=2
 RUN go build -o /out/gptadmin_hub ./cmd/gptadmin-hub \
  && go build -o /out/gptadmin-node ./cmd/gptadmin-node
