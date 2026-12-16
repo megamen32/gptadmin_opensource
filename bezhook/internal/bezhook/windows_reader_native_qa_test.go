@@ -479,8 +479,12 @@ func qaNativeScenario(t *testing.T, mode string) {
 	if !strings.EqualFold(resolved, filepath.Join(install, "bin", "bezhook.exe")) {
 		t.Fatal("fresh PowerShell did not resolve installed BezHook")
 	}
+	qaLog(t, mode+" FRESH_PS_RESOLUTION=bezhook.exe")
+	qaLog(t, mode+" FRESH_PS_SOURCE="+resolved)
 	version := qaCommand(t, resolved, "--version")
 	qaLog(t, mode+" BEZHOOK_VERSION="+version)
+	qaLog(t, mode+" FRESH_PS_VERSION="+version)
+	qaLog(t, mode+" FRESH_PS_PATH="+qaPS(t, `$env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User'); [Console]::Write($env:Path)`))
 	if mode == "confirm" {
 		child = launch()
 		if err := qaWait(t, child, 115*time.Second, "rerun"); err != nil {
