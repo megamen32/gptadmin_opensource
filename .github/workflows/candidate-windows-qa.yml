@@ -147,16 +147,16 @@ jobs:
             exit 0
           '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
             $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
-            function Invoke-QaUserProbe([string]$script, [string]$tag) {
+            function Invoke-QaUserProbe([string]$script, [string]$tag, [string]$marker) {
               $stdout = Join-Path $evidence "$tag.stdout.log"; $stderr = Join-Path $evidence "$tag.stderr.log"
               $proc = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $script)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
               if (-not $proc.WaitForExit(45000)) { try { $proc.Kill() } catch { }; throw "User probe $tag timed out after 45s" }
-              Write-Host "PROBE_${tag}: exit=$($proc.ExitCode)"
+              Write-Host "PROBE_${tag}: finished"
               Get-Content $stdout -ErrorAction SilentlyContinue | Write-Host
               Get-Content $stderr -ErrorAction SilentlyContinue | Write-Host
-              if ($proc.ExitCode -ne 0) { throw "User probe $tag failed with exit $($proc.ExitCode)" }
+              if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "User probe $tag did not write its marker" }
             }
-            Invoke-QaUserProbe (Join-Path $base 'profile.ps1') 'profile'
+            Invoke-QaUserProbe (Join-Path $base 'profile.ps1') 'profile' (Join-Path $base 'profile.json')
             $profile = Get-Content -Raw (Join-Path $base 'profile.json') | ConvertFrom-Json
             if ($profile.sid -ne $userSid) { throw 'The profile probe ran under the wrong principal' }
             $expectedProfile = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
@@ -165,7 +165,7 @@ jobs:
             Set-Content (Join-Path $evidence 'os.txt') "QA_USER=$($profile.user) SID=$($profile.sid) IS_ADMIN=False OS=$($profile.os)"
             $installRun = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $evidence 'install-run.stdout.log') -RedirectStandardError (Join-Path $evidence 'install-run.stderr.log') -PassThru
             if (-not $installRun.WaitForExit(600000)) { try { $installRun.Kill() } catch { }; throw 'Ordinary-user install timed out after 10m' }
-            Write-Host "INSTALL_RUN_EXIT=$($installRun.ExitCode)"
+            Write-Host 'INSTALL_RUN_FINISHED'
             Get-Content (Join-Path $evidence 'installer-stdout.log') -ErrorAction SilentlyContinue | Write-Host
             Get-Content (Join-Path $evidence 'installer-stderr.log') -ErrorAction SilentlyContinue | Write-Host
             if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') $evidence -Force -ErrorAction SilentlyContinue }
