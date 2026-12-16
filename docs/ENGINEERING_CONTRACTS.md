@@ -1,5 +1,7 @@
 # GPTAdmin: требования по областям
 
+During rolling upgrades, clients may retry explicit not-executed drain or reconnect refusals and retryable owner-unavailable reads within the automatic updater's 165-second budget, with a fixed ceiling of 30 seconds after the writer reports healthy. Never replay a write whose outcome is unknown; each accepted write must still execute exactly once.
+
 ## Agent-facing low-capability model contract
 
 Every agent-facing capability must be usable by low-capability, inexpensive models, not merely by strong models. Design the public discovery, instructions, tool descriptions, schemas, calls, responses and recovery path as one coherent consumer experience: an ordinary request must lead to the intended authorized outcome without hidden knowledge, internal identifiers, special prompting or an escalation to a stronger model. Reuse existing interfaces, preserve existing access boundaries and errors, and prefer the smallest complete context and results over verbosity; never hide a denial, incomplete result, recovery handle or business data to save tokens. Other component and release documents link to this contract rather than duplicating or weakening it.

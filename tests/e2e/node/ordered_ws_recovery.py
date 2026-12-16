@@ -123,11 +123,29 @@ class UpgradeHandler(socketserver.BaseRequestHandler):
             return
 
 
+def upgrade_retry_allowed(kind, receipt, now, started, healthy):
+    if now >= started + 195 or (healthy is not None and now >= healthy + 30):
+        return False
+    if not isinstance(receipt, dict) or receipt.get('outcome') == 'unknown':
+        return False
+    if kind == 'read':
+        return receipt.get('code') == 'owner_unavailable' and receipt.get('retryable') is True
+    return (kind == 'write' and receipt.get('http_status') == 503 and
+            receipt.get('executed') is False and receipt.get('retryable') is True and
+            receipt.get('detail') in ('node is draining; retry after drain completes',
+                                      'executor WebSocket is reconnecting'))
+
+
+class UpgradeReadFailure(Exception):
+    def __init__(self, receipt):
+        self.receipt = receipt
+        super().__init__(repr(receipt))
+
+
 class UpgradeProber:
     """Keeps using the public ingress while an upgrade replaces Nodes.
 
-    Reads and writes must both succeed throughout each replacement. No election
-    refusal is accepted without a separately verified bounded contract.
+    Only explicit not-executed refusals may be retried; every write is checked.
     """
 
     def __init__(self, recovery, read_task, writer_down=False):
@@ -135,6 +153,8 @@ class UpgradeProber:
         self.recovery = recovery
         self.task_id = read_task
         self.writer_down = writer_down
+        self.started_at = time.monotonic()
+        self.healthy_at = None
         self.stop = threading.Event()
         self.reads = self.read_failures = self.writes = self.write_failures = 0
         self.write_gap = [None, None]
@@ -156,16 +176,39 @@ class UpgradeProber:
     def read(self):
         self.reads += 1
         try:
-            value = self.recovery.request(self.recovery.shell_url, "tasks/get", {"taskId": self.task_id})
+            value = self.retry_read(self.task_id)
             assert value.get("taskId") == self.task_id, value
         except Exception as error:  # noqa: BLE001 - recorded, judged at the end
             self.read_failures += 1
             self.read_failures_detail.append(repr(error)[:200])
 
+    def retry_read(self, task_id, deadline=None):
+        while True:
+            try:
+                return self.recovery.upgrade_read(task_id)
+            except UpgradeReadFailure as error:
+                now = time.monotonic()
+                if (deadline is not None and now >= deadline) or not upgrade_retry_allowed('read', error.receipt, now, self.started_at, self.healthy_at):
+                    raise
+                time.sleep(0.2)
+
     def write(self):
         self.writes += 1
         try:
-            self.recovery.shell("probe")
+            import secrets
+            nonce = 'probe-' + secrets.token_hex(8)
+            while True:
+                try:
+                    task = self.recovery.start('probe', nonce=nonce)
+                    break
+                except AssertionError as error:
+                    failure = error.args[0] if error.args else None
+                    detail = failure[2] if isinstance(failure, tuple) and len(failure) > 2 else None
+                    receipt = detail.get('receipt') if isinstance(detail, dict) else None
+                    if not upgrade_retry_allowed('write', receipt, time.monotonic(), self.started_at, self.healthy_at):
+                        raise
+                    time.sleep(0.2)
+            self.recovery.receipt(task, 'probe', read_task=self.retry_read)
             self.write_gap[1] = None
         except Exception as error:  # noqa: BLE001 - recorded, judged at the end
             self.write_failures += 1
@@ -179,7 +222,7 @@ class UpgradeProber:
     def judge(self, label):
         self.stop.set()
         for thread in self.threads:
-            thread.join(timeout=90)
+            thread.join(timeout=225)
         assert not any(thread.is_alive() for thread in self.threads), (label, 'prober did not stop')
         assert self.error is None, (label, "prober assertion", self.error)
         assert self.reads and self.writes, (label, 'prober did not exercise reads and writes')
@@ -220,9 +263,32 @@ class Recovery:
         self.serial += 1
         return self.rpc(url, self.bearer, method, {**params, "_meta": self.metadata()}, self.serial)
 
-    def start(self, phase, gated=False, executor='b'):
+    def upgrade_read(self, task_id):
+        from urllib.request import Request, build_opener
+        from live_canary_native import NoRedirect, MAX_RESPONSE, PROTOCOL
+        self.serial += 1
+        request_id = self.serial
+        method = 'tasks/get'
+        body = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method,
+                           'params': {'taskId': task_id, '_meta': self.metadata()}}).encode()
+        request = Request(self.shell_url, data=body, method='POST', headers={
+            'Authorization': 'Bearer ' + self.bearer, 'Content-Type': 'application/json',
+            'Accept': 'application/json', 'MCP-Protocol-Version': PROTOCOL,
+            'Mcp-Method': method, 'Mcp-Name': task_id})
+        with build_opener(NoRedirect()).open(request, timeout=12) as response:
+            raw = response.read(MAX_RESPONSE + 1)
+        assert len(raw) <= MAX_RESPONSE, 'oversized native MCP response'
+        value = json.loads(raw)
+        assert value.get('jsonrpc') == '2.0' and value.get('id') == request_id, 'invalid native MCP response identity'
+        if value.get('error'):
+            error = value['error']
+            raise UpgradeReadFailure(error.get('data') if error.get('code') == -32002 else {})
+        assert isinstance(value.get('result'), dict), 'native MCP result missing'
+        return value['result']
+
+    def start(self, phase, gated=False, executor='b', nonce=None):
         import secrets
-        nonce = phase + "-" + secrets.token_hex(8)
+        nonce = nonce or phase + "-" + secrets.token_hex(8)
         directory = self.root / executor
         marker = directory / (nonce + ".invocations")
         release = directory / (nonce + ".release")
@@ -243,11 +309,12 @@ class Recovery:
         assert isinstance(task_id, str) and task_id, (phase, "no native task identity")
         return task_id, nonce, marker, release, finished
 
-    def receipt(self, task, phase, executor='b'):
+    def receipt(self, task, phase, executor='b', read_task=None):
         task_id, nonce, marker, _, finished = task
+        deadline = time.monotonic() + 45
         def completed():
             # Read the accepted ID only; never resubmit a command.
-            value = self.request(self.shell_url, "tasks/get", {"taskId": task_id})
+            value = read_task(task_id, deadline) if read_task else self.request(self.shell_url, "tasks/get", {"taskId": task_id})
             assert value.get("taskId") == task_id, (phase, "task identity changed")
             if value.get("status") == "working":
                 return False

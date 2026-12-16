@@ -1,4 +1,12 @@
 # Roadmap
+- [ ] 1228→current rolling-upgrade path (deferred: owner deferred old-installation upgrades).
+- [ ] relay02 naming incompatibility.
+
+## #305 follow-ups (16 Dec 2026)
+
+- [ ] Upgrade installations that still have an old active standby; legacy standby upgrade is not implemented (`frp39` acceptance remains RED). This is a separate follow-up, not a blocker to merging #305.
+- [ ] Prove rollback on a real systemd installation when the late issuer check fails, then verify retry and restored installed state. The existing real-systemd `frp41` run covers normal install/failure-retry cases but not this issuer-boundary failure; do not publish that candidate to readers until this proof passes.
+- [x] Review-thread follow-up: all 43 #305 threads are resolved. The last-round comment requested real service/HTTP and installed BezHook checks ([thread](https://github.com/megamen32/gptadmin/pull/305#discussion_r4942585683)); `frp41` supplied those checks. No unresolved review remarks remain.
 
 Priority order: top first.
 

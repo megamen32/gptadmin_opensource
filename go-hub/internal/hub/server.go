@@ -526,7 +526,7 @@ type shellControl struct {
 }
 
 type shellJob struct {
-	VaultUse                    *vaultUseRecord             `json:"-"`
+	VaultUse                    *vaultUseRecord `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
 	offlineShell                bool
@@ -708,6 +708,7 @@ type Server struct {
 	relayJobs                     map[string]*relayJob
 	shellQueues                   map[string][]string
 	localExecutors                map[string]map[string]string
+	memberPollRemoteNext          map[string]bool
 	localExecutorTokens           map[string]string
 	shellExecutorRebinds          map[string]shellExecutorRebind
 	nodePeers                     map[string]nodePeerRoute
@@ -4303,18 +4304,18 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		desired = intFromAny(BuildVersion)
 	}
 	return map[string]any{
-		"queue_long_poll_seconds":     int(s.shellQueuePollMaxLocked() / time.Second),
-		"file_transfer_chunk_bytes": s.hubSettingIntLocked("file_transfer_chunk_bytes"),
-		"file_transfer_concurrency": s.hubSettingIntLocked("file_transfer_concurrency"),
+		"queue_long_poll_seconds":      int(s.shellQueuePollMaxLocked() / time.Second),
+		"file_transfer_chunk_bytes":    s.hubSettingIntLocked("file_transfer_chunk_bytes"),
+		"file_transfer_concurrency":    s.hubSettingIntLocked("file_transfer_concurrency"),
 		"file_transfer_expiry_seconds": s.hubSettingIntLocked("file_transfer_expiry_seconds"),
-		"queue_retry_seconds":         s.hubSettingIntLocked("shell_queue_retry_seconds"),
-		"spool_retention_hours":       s.hubSettingIntLocked("shell_spool_retention_hours"),
-		"storage_max_mb":              s.hubSettingIntLocked("shell_storage_max_mb"),
-		"outbox_backoff_base_seconds": s.hubSettingIntLocked("shell_outbox_backoff_base_seconds"),
-		"outbox_backoff_cap_seconds":  s.hubSettingIntLocked("shell_outbox_backoff_cap_seconds"),
-		"self_repair_enabled":         s.hubSettingBoolLocked("fleet_auto_update_enabled"),
-		"desired_build_version":       desired,
-		"release_repo":                "megamen32/gptadmin_opensource",
+		"queue_retry_seconds":          s.hubSettingIntLocked("shell_queue_retry_seconds"),
+		"spool_retention_hours":        s.hubSettingIntLocked("shell_spool_retention_hours"),
+		"storage_max_mb":               s.hubSettingIntLocked("shell_storage_max_mb"),
+		"outbox_backoff_base_seconds":  s.hubSettingIntLocked("shell_outbox_backoff_base_seconds"),
+		"outbox_backoff_cap_seconds":   s.hubSettingIntLocked("shell_outbox_backoff_cap_seconds"),
+		"self_repair_enabled":          s.hubSettingBoolLocked("fleet_auto_update_enabled"),
+		"desired_build_version":        desired,
+		"release_repo":                 "megamen32/gptadmin_opensource",
 	}
 }
 
@@ -4424,6 +4425,21 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			})
 			return
 		}
+		if memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
+			s.memberPollRemoteNext[name] = false
+			s.mu.Unlock()
+			func() {
+				defer s.mu.Lock()
+				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+				defer cancel()
+				remote := r.Clone(ctx)
+				query := remote.URL.Query()
+				query.Set("timeout", "1")
+				remote.URL.RawQuery = query.Encode()
+				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
+			}()
+			return
+		}
 		if q := s.shellQueues[name]; len(q) > 0 {
 			var readError error
 			choice, err := chooseShellQueueEnvelope(q, shellQueueResponseLimit(r), func(id string) ([]byte, bool, error) {
@@ -4492,6 +4508,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 					writeJSON(w, http.StatusServiceUnavailable, unavailableExecutorQueue(err.Error()))
 					return
 				}
+			}
+			if fallbackOrigin != "" && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
+				if s.memberPollRemoteNext == nil {
+					s.memberPollRemoteNext = make(map[string]bool)
+				}
+				s.memberPollRemoteNext[name] = true
 			}
 			if job.RequestKey != "" && r.URL.Query().Get("durable_accept") == "1" {
 				writeShellQueueEnvelope(w, choice.Payload)

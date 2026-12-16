@@ -61,7 +61,7 @@ CLI	cli.py	tunnel enable	operator; installation scoped	--user --system	cmd_tunne
 CLI	cli.py	tunnel logs	operator; installation scoped	--user --system	cmd_tunnel_logs	no verified counterpart
 CLI	cli.py	tunnel status	operator; installation scoped	--user --system	cmd_tunnel_status	no verified counterpart
 CLI	cli.py	uninstall	operator; installation scoped	--user --system	cmd_uninstall	no verified counterpart
-CLI	cli.py	update	operator; installation scoped	--user --system --pkg-all --pkg-hub --pkg-shellmcp --force --hub --shellmcp --no-hub --no-shellmcp --grepmesh --no-grepmesh --auto	cmd_update	partial: legacy launcher
+CLI	cli.py	update	operator; installation scoped	--user --system --pkg-all --pkg-hub --pkg-shellmcp --force --hub --shellmcp --no-hub --no-shellmcp --grepmesh --no-grepmesh --auto --trigger=timer|server	cmd_update	partial: legacy launcher
 CLI	cli.py	urls	operator; installation scoped	--user --system --json --all	cmd_urls	no verified counterpart
 CLI	cli.py	version	operator; installation scoped	--user --system	cmd_version	related: build identity
 CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
@@ -145,7 +145,7 @@ HTTP	go-hub/internal/hub	* /mcp-relay/job/	s.requireCtl(s.mcpRelayJob))	server.g
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery
 HTTP	go-hub/internal/hub	* /mcp-relay/servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery; published: GET /mcp-relay/servers
-HTTP	go-hub/internal/hub	* /version	s.version)	server.go:version	b30185d982732505	related: build identity
+HTTP	go-hub/internal/hub	* /version	s.version)	server.go:version	502d25f7ea18bbed	related: build identity
 HTTP	go-hub/internal/hub	* /{$}	func(w http.ResponseWriter, r *http.Request)	server.go:inline	8a29dc88cee75de7	no verified counterpart
 HTTP	go-hub/internal/hub	DELETE /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	DELETE /admin/api/client-bindings/	s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))	access_profiles.go:adminClientBinding	7e7ce968ad6e316c	pair: unbind client
@@ -239,7 +239,7 @@ HTTP	go-hub/internal/hub	OPTIONS /server/	s.serverMCPEndpoint)	server.go:serverM
 HTTP	go-hub/internal/hub	POST /admin/api/access-profile-trees/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))	access_profile_tree.go:adminAccessProfileTree	ef85c41d730e5b9b	pair: plan profile tree
 HTTP	go-hub/internal/hub	POST /admin/api/approvals/	s.requireCtl(s.adminApproval))	server.go:adminApproval	628ce65e8d9b0d8f	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/auth-snapshot/	s.authSnapshotHTTP)	auth_snapshot.go:authSnapshotHTTP	dc9295a99478b83c	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/auth/rotate-oauth	s.requireCtl(s.adminRotateOAuth))	server.go:adminRotateOAuth	6311b9ce8359a054	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/auth/rotate-oauth	s.requireCtl(s.adminRotateOAuth))	server.go:adminRotateOAuth	bcfe97a1d43973aa	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/clients/revoke-all	s.requireCtl(s.adminClientsRevokeAll))	server.go:adminClientsRevokeAll	f2776bde54d825b0	no verified counterpart
@@ -269,19 +269,19 @@ HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/probe	s.requireCtl(s.adminP
 HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/reconcile	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/registry-maintenance	s.requireCtl(s.adminRegistryMaintenance))	server.go:adminRegistryMaintenance	c4b2b334137b3ff5	related: cleanup
 HTTP	go-hub/internal/hub	POST /admin/api/secrets	s.adminSecrets)	admin_secrets.go:adminSecrets	ba7f544995f24200	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/security/heartbeat	s.requireCtl(s.adminSecurityHeartbeat))	server.go:adminSecurityHeartbeat	4a662c92cae7f68d	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/security/heartbeat	s.requireCtl(s.adminSecurityHeartbeat))	server.go:adminSecurityHeartbeat	5b7dfe5977873d80	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/enroll	s.requireCtl(s.adminTOTPEnroll))	security_settings.go:adminTOTPEnroll	14946e5b40f4b0a3	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/verify	s.requireCtl(s.adminTOTPVerify))	security_settings.go:adminTOTPVerify	936991660148971c	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/webauthn/login/begin	s.requireWebAuthnBrowser(s.adminWebAuthnLoginBegin))	webauthn.go:adminWebAuthnLoginBegin	ae3aad05faefe89a	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/webauthn/login/finish	s.requireWebAuthnBrowser(s.adminWebAuthnLoginFinish))	webauthn.go:adminWebAuthnLoginFinish	c679fe6db2d0fc67	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/webauthn/register/begin	s.requireCtl(s.adminWebAuthnRegisterBegin))	webauthn.go:adminWebAuthnRegisterBegin	eb75cdd3fb131691	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/webauthn/register/finish	s.requireCtl(s.adminWebAuthnRegisterFinish))	webauthn.go:adminWebAuthnRegisterFinish	5d0571f725fb29ba	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/security/reauth	s.requireCtl(s.adminSecurityReauth))	security_settings.go:adminSecurityReauth	7d172450ea6063b0	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/security/reauth	s.requireCtl(s.adminSecurityReauth))	security_settings.go:adminSecurityReauth	a8b38690a1afc34f	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/servers/resources	s.requireCtl(s.adminServerResources))	admin_server_resources.go:adminServerResources	5643048fa8ab19bf	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/settings	s.requireCtl(s.adminSettings))	server.go:adminSettings	d5720715252b79b9	related: settings write
 HTTP	go-hub/internal/hub	POST /admin/api/settings/rollback	s.requireCtl(s.adminSettingsRollback))	server.go:adminSettingsRollback	bbb6cb24e1575cf2	related: settings rollback
 HTTP	go-hub/internal/hub	POST /admin/api/telemetry/event	s.requireCtl(s.adminTelemetry))	telemetry.go:adminTelemetry	7fcf4ed19d94f83e	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/update	s.requireCtl(s.adminTriggerUpdate))	server.go:adminTriggerUpdate	63d2f27c7418b69a	partial: legacy launcher
+HTTP	go-hub/internal/hub	POST /admin/api/update	s.requireCtl(s.adminTriggerUpdate))	server.go:adminTriggerUpdate	a7287cecfec44135	partial: legacy launcher
 HTTP	go-hub/internal/hub	POST /admin/inbox/	s.requireCtl(s.adminInbox))	approval_inbox.go:adminInbox	06fa7720b3a05c5e	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/login	s.adminLogin)	server.go:adminLogin	ee72bb3878d01248	no verified counterpart
 HTTP	go-hub/internal/hub	POST /agent/	s.agentMCPEndpoint)	server.go:agentMCPEndpoint	9b81ae6f977bec0f	no verified counterpart

@@ -228,6 +228,10 @@ func memberFallbackPollWindows(timeout time.Duration) (local time.Duration, remo
 	return local, remoteSeconds
 }
 
+func memberFairRemoteTurn(queued, remoteNext, hasWriter, coordinator, embedded bool) bool {
+	return queued && remoteNext && hasWriter && !coordinator && embedded
+}
+
 // A queue poll and its receipt must follow the same physical writer route
 // as member heartbeats. A public origin can resolve to the reader itself.
 // Never apply the writer's TCP pin to another quorum voter or arbitrary peer.

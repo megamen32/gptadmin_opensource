@@ -219,3 +219,64 @@ their credentials or their instruction files.
   even if a client constructs the call manually.
 - Failover Hubs observe the same committed profile version before accepting a
   write.
+
+## Full owner / admin false / access profile denies — выдать полный доступ (runbook)
+
+Symptoms: `whoami` reports `admin false`, a call answers `access profile denies
+this facade / this target or tool`, `secret_request` is missing (`unknown tool:
+secret_request`), and the Hub tool list shrinks to `discover`, `schema`, `ro`, `exec`,
+`job`, `access_clients`. Work top to bottom; the last step is the fix when the admin
+API refuses the record.
+
+### Права читаются из хранилища при каждом запросе / rights resolve live, not from the token
+
+- The Hub resolves rights on every request from its live store, not from the
+  token issued earlier: `accessProfileBinding` (go-hub/internal/hub/access_profiles.go:1346-1383)
+  binds the profile, `requestHasAdminRole` (go-hub/internal/hub/access_admin_roles.go:23-45)
+  decides admin. Fixing the store fixes every client without re-issuing tokens.
+
+### Форма записи полного доступа / full-owner record shape
+
+- Connection record (oauth_reconnect.go:612-614): `"role": "owner"`, no
+  `profile_id`, no `delegate`, `"onboarded": false`, no `consent_profile_id`.
+- Token record: `"role": "owner"` with `profile_id` `"owner-superuser"`.
+
+### Почему admin false после повышения / why admin false after an admin raise
+
+`requestHasAdminRole` returns false whenever the record it reads is `onboarded`
+or revoked. So `admin false` after a raise means one of:
+
+- the raise touched a different record than the one the request reads — a
+  registration entry instead of the `oauth-connection-…` record (or the reverse);
+- the `oauth-connection-…` record itself is still `onboarded` — an onboarded
+  connection can never read admin.
+
+### Какие админ-операции есть и что они отклоняют / admin operations and refusals
+
+- `PUT /admin/api/client-access/{id}` — levels `owner | worker | readonly | custom`;
+  requires `binding_revision` + `confirm` + `request_key` (go-hub/internal/hub/client_access.go:405-435).
+  Refuses an onboarded OAuth connection with `409 reconnect_required`.
+- `PUT /admin/api/client-roles/{id}` / `PUT /admin/api/client-bindings/{id}` — role and
+  binding changes for records that are not refused. The owner-confirmed reconnect flow is
+  the sanctioned path that rewrites an onboarded connection record into the full-owner shape.
+- Readback: `GET /admin/api/client-access/{id}` and
+  `GET /admin/api/clients?view=connections` (go-hub/internal/hub/server.go:2134-2190).
+
+### Как найти авторитетное хранилище auth-continuity / find the authoritative store
+
+- Read `auth-continuity/state.json`: fields `writer_id`, `read_only`, `generation`, `slot`.
+- The live store is the writer's `auth-continuity/slot-N/oauth_clients_state.json` + `mcp_tokens_state.json`.
+- A reader replica is overwritten by replication and does not count; the top-level
+  `oauth_clients_state.json` next to `state.json` may be a stale projection. Editing a
+  replica or the top-level copy loses the change.
+
+### Прямая правка хранилища auth-continuity / direct store change
+
+1. Take a root-only backup of the whole `auth-continuity/` directory (plus top-level auth JSONs) with checksums.
+2. Edit only access fields atomically (`role`, `profile_id`, `delegate`, `onboarded`, `consent_profile_id`,
+   revoked/status), keeping token digests and non-access fields byte-identical; create no records.
+3. Restart the writer Node normally: `systemctl restart gptadmin-node@<instance>`.
+4. Check `/healthz` returns 200 and reader replicas advance `generation` on their own.
+5. Read back: `whoami` reports `admin true` with empty `profile_id`, and the Hub
+   tool list includes `secret_request`.
+6. If anything reads wrong, roll back from the backup atomically and restart again.

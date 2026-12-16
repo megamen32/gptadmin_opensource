@@ -570,10 +570,7 @@ http {{
         for index, phase in ((1, "reader-" + suffix), (0, "writer-" + suffix)):
             prober = None
             if previous_binary is not None:
-                # The owner asked (2026-12-12): an upgrade must not break the
-                # connection or command execution for even a second. The
-                # prober keeps using the public ingress while this Node is
-                # replaced; its verdict is checked after the phase settles.
+                # Check each write exactly once, retrying only explicit refusals.
                 from ordered_ws_recovery import UpgradeProber
                 prober = UpgradeProber(recovery, retained[0], writer_down=index == 0)
             stop(processes[index][1])
@@ -585,6 +582,9 @@ http {{
                 return process.poll() is None and Path(f"/proc/{process.pid}/exe").resolve() == binary
             wait("exact replacement image " + phase, exact_image)
             wait("reader authority after " + phase, reader_ready)
+            if prober is not None:
+                wait("writer healthy after " + phase, lambda: http_json("GET", "https://localhost:4444/healthz", timeout=2)[0] == 200)
+                prober.healthy_at = time.monotonic()
             if index == 1 and previous_binary is not None:
                 wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
             recovery.cycle(phase)

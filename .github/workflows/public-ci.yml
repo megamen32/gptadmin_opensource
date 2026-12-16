@@ -248,7 +248,7 @@ jobs:
         PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
-    - name: Gate publication on rolling upgrade from exact public 1228
+    - name: Gate publication on rolling upgrade from exact public 1247
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 10
       run: |
@@ -256,10 +256,10 @@ jobs:
         old="$(mktemp -d)"
         trap 'rm -rf -- "$fixture" "$old"' EXIT
         curl --fail --location --retry 2 --max-time 120 \
-          https://github.com/megamen32/gptadmin_opensource/releases/download/node-v1228-54761033ad31/gptadmin-node-linux-amd64.tar.gz \
-          --output "$old/1228.tar.gz"
-        printf '%s  %s\n' 543221a83e7189742365ee29a37b7328aa9863ba8ba071ba985a3025e8c496ca "$old/1228.tar.gz" | sha256sum --check
-        tar -xzf "$old/1228.tar.gz" -C "$old" bin/gptadmin-node
+          https://github.com/megamen32/gptadmin_opensource/releases/download/node-v1247-b9d187da6f5a/gptadmin-node-linux-amd64.tar.gz \
+          --output "$old/1247.tar.gz"
+        printf '%s  %s\n' 270e1461f40114113c05d1bafadbce290c4eabfe5214c0034ac1f4ed7cca1daf "$old/1247.tar.gz" | sha256sum --check
+        tar -xzf "$old/1247.tar.gz" -C "$old" bin/gptadmin-node
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery \
