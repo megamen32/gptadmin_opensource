@@ -12,6 +12,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/signal"
 	"strconv"
@@ -19,8 +21,9 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/megamen32/gptadmin/bezhook/internal/bezhook"
 	frplog "github.com/fatedier/frp/pkg/util/log"
+	goliblog "github.com/fatedier/golib/log"
+	"github.com/megamen32/gptadmin/bezhook/internal/bezhook"
 )
 
 var version = "0.2.0"
@@ -124,7 +127,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	fleetToken, fleetDomain, tlsName, fleetEndpoints, err := bezhook.FleetSettings(fc, bezhook.Env(osEnvironCompact()))
+	env := bezhook.Env(osEnvironCompact())
+	reader := useFRP && !bezhook.HasFleetSettings(fc, env) && *token == "" && *domain == "" && *endpoints == "" && *sub == ""
+	if reader {
+		frplog.Logger = frplog.Logger.WithOptions(goliblog.WithOutput(io.Discard))
+	}
+	fleetToken, fleetDomain, tlsName, fleetEndpoints, err := bezhook.FleetSettings(fc, env)
 	if err != nil {
 		fatal(err)
 	}
@@ -148,7 +156,19 @@ func main() {
 	}
 
 	subdomain := *sub
-	if subdomain == "" {
+	readerKey := ""
+	if reader {
+		ip := net.ParseIP(*host)
+		if ip == nil || !ip.IsLoopback() {
+			fatal(fmt.Errorf("reader local host must be a loopback IP"))
+		}
+		readerKey, subdomain, err = bezhook.ReaderIdentity()
+		if err != nil {
+			fatal(err)
+		}
+		fleetToken, fleetDomain, tlsName = "", "t.became.bezrabotnyi.com", "became.bezrabotnyi.com"
+		fleetEndpoints = []bezhook.Gateway{{Addr: tlsName, Port: 443}}
+	} else if subdomain == "" {
 		if subdomain, err = bezhook.RandomSubdomain(); err != nil {
 			fatal(err)
 		}
@@ -158,6 +178,7 @@ func main() {
 	}
 
 	opts := bezhook.Options{
+		ReaderKey:     readerKey,
 		LocalHost:     *host,
 		LocalPort:     *port,
 		Subdomain:     subdomain,
@@ -175,9 +196,9 @@ func main() {
 	}
 	if !*quiet {
 		fmt.Printf("bezhook v%v\n", version)
-		if url != "" {
+		if url != "" && !reader {
 			fmt.Printf("  URL:      %v\n", url)
-		} else {
+		} else if !reader {
 			fmt.Printf("  URL:      (выдаст %s — случайный адрес)\n", strings.Join(providers, "+"))
 		}
 		fmt.Printf("  local:    %v:%v\n", opts.LocalHost, opts.LocalPort)
@@ -190,7 +211,7 @@ func main() {
 		} else {
 			fmt.Printf("  ttl:      unlimited\n")
 		}
-	} else if url != "" {
+	} else if url != "" && !reader {
 		fmt.Println(url)
 	}
 
@@ -210,6 +231,7 @@ func main() {
 
 	var printedMu sync.Mutex
 	printed := map[string]bool{}
+	var urlOnce sync.Once
 	printOnce := func(key, mark, line string) {
 		if *quiet {
 			return
@@ -231,8 +253,17 @@ func main() {
 		go func() {
 			defer wg.Done()
 			if err := bezhook.RunFanout(ctx, opts, func(st bezhook.GatewayState) {
+				if reader && st.Online {
+					urlOnce.Do(func() {
+						if *quiet {
+							fmt.Println(url)
+						} else {
+							fmt.Printf("  URL:      %s\n", url)
+						}
+					})
+				}
 				mark, line := "!!", st.Phase
-				if st.Err != "" {
+				if st.Err != "" && !reader {
 					line += ": " + st.Err
 				}
 				if st.Online {
@@ -243,7 +274,11 @@ func main() {
 				}
 				printOnce(st.Gateway.String(), mark, line)
 			}); err != nil {
-				fmt.Fprintln(os.Stderr, "bezhook: frp: "+err.Error())
+				if reader {
+					fmt.Fprintln(os.Stderr, "bezhook: reader tunnel failed")
+				} else {
+					fmt.Fprintln(os.Stderr, "bezhook: frp: "+err.Error())
+				}
 			}
 		}()
 	}

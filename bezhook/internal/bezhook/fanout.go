@@ -7,8 +7,9 @@ import (
 	"time"
 
 	"github.com/fatedier/frp/client"
-	v1 "github.com/fatedier/frp/pkg/config/v1"
 	"github.com/fatedier/frp/client/proxy"
+	"github.com/fatedier/frp/pkg/config/source"
+	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
 
 // ProxyName is the frp proxy name used on every gateway for this tunnel.
@@ -27,13 +28,19 @@ func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
 		},
 	}
 	proxyCfg.Name = ProxyName(opts.Subdomain)
+	if opts.ReaderKey != "" {
+		proxyCfg.Name = "reader-" + opts.Subdomain
+	}
 	proxyCfg.Type = "http"
 	proxyCfg.Transport.UseEncryption = true
 	proxyCfg.Transport.UseCompression = true
 	proxyCfg.LocalIP = opts.LocalHost
 	proxyCfg.LocalPort = opts.LocalPort
+	if opts.ManagedReader {
+		proxyCfg.Plugin.Type = "bezhands-managed-reader"
+	}
 
-	return &v1.ClientConfig{
+	cfg := &v1.ClientConfig{
 		ClientCommonConfig: v1.ClientCommonConfig{
 			Auth: v1.AuthClientConfig{
 				Method: "token",
@@ -45,8 +52,8 @@ func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
 			Log:           v1.LogConfig{Level: "warn"},
 			Transport: v1.ClientTransportConfig{
 				TLS: v1.TLSClientConfig{
-					Enable:     &tlsEnable,
-					TLSConfig:  v1.TLSConfig{ServerName: opts.TLSServerName},
+					Enable:    &tlsEnable,
+					TLSConfig: v1.TLSConfig{ServerName: opts.TLSServerName},
 				},
 			},
 		},
@@ -54,6 +61,13 @@ func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
 			{Type: "http", ProxyConfigurer: proxyCfg},
 		},
 	}
+	if opts.ReaderKey != "" {
+		cfg.Metadatas = map[string]string{"reader_key": opts.ReaderKey}
+		cfg.Transport.Protocol = "wss"
+		noMux := false
+		cfg.Transport.TCPMux = &noMux
+	}
+	return cfg
 }
 
 // GatewayState is reported to the Status callback on every change.
@@ -74,7 +88,10 @@ func RunFanout(ctx context.Context, opts Options, cb func(GatewayState)) error {
 	if len(opts.Endpoints) == 0 {
 		return fmt.Errorf("no gateways configured")
 	}
-	if opts.LocalPort < 1 || opts.LocalPort > 65535 {
+	if opts.ManagedReader && (opts.ReaderKey == "" || opts.LocalHost != "" || opts.LocalPort != 0) {
+		return fmt.Errorf("managed Reader requires an identity and no local socket")
+	}
+	if !opts.ManagedReader && (opts.LocalPort < 1 || opts.LocalPort > 65535) {
 		return fmt.Errorf("bad local port %d", opts.LocalPort)
 	}
 
@@ -97,12 +114,27 @@ func RunFanout(ctx context.Context, opts Options, cb func(GatewayState)) error {
 // returning, which happens on ctx cancel or a fatal construction error.
 func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(GatewayState)) {
 	name := ProxyName(opts.Subdomain)
+	if opts.ReaderKey != "" {
+		name = "reader-" + opts.Subdomain
+	}
 	for {
 		cfg := BuildClientConfig(gw, opts)
-		svc, err := client.NewService(client.ServiceOptions{
-			Common:    &cfg.ClientCommonConfig,
-			ProxyCfgs: []v1.ProxyConfigurer{cfg.Proxies[0].ProxyConfigurer},
-		})
+		configSource := source.NewConfigSource()
+		if err := configSource.ReplaceAll([]v1.ProxyConfigurer{cfg.Proxies[0].ProxyConfigurer}, nil); err != nil {
+			cb(GatewayState{Gateway: gw, Online: false, Phase: "init error", Err: err.Error()})
+			if !sleepCtx(ctx, 5*time.Second) {
+				return
+			}
+			continue
+		}
+		serviceOpts := client.ServiceOptions{
+			Common:                 &cfg.ClientCommonConfig,
+			ConfigSourceAggregator: source.NewAggregator(configSource),
+		}
+		if opts.ReaderKey != "" {
+			serviceOpts.ConnectorCreator = newReaderConnector
+		}
+		svc, err := client.NewService(serviceOpts)
 		if err != nil {
 			cb(GatewayState{Gateway: gw, Online: false, Phase: "init error", Err: err.Error()})
 			if !sleepCtx(ctx, 5*time.Second) {
@@ -120,14 +152,12 @@ func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(Gatew
 		select {
 		case err := <-runErr:
 			if ctx.Err() != nil {
-				svc.Close()
 				cb(GatewayState{Gateway: gw, Online: false, Phase: "stopped"})
 				return
 			}
 			cb(GatewayState{Gateway: gw, Online: false, Phase: "service exited", Err: errString(err)})
 			svc.Close()
 		case <-ctx.Done():
-			svc.GracefulClose(3 * time.Second)
 			<-runErr
 			cb(GatewayState{Gateway: gw, Online: false, Phase: "stopped"})
 			return

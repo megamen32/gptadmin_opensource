@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub"
 	"github.com/megamen32/gptadmin/go-hub/internal/node"
@@ -20,6 +21,23 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if mode := os.Getenv("BEZHANDS_READER_PROVISIONAL"); mode != "" {
+		if mode != "1" || os.Getenv("BEZHANDS_MANAGED_READER_IDENTITY_DIR") == "" || !provisionalPipes(os.Stdin, os.Stdout) {
+			log.Fatal("invalid provisional Reader configuration")
+		}
+		input, output := os.Stdin, os.Stdout
+		os.Stdout = os.Stderr
+		ignoreProvisionalSIGPIPE()
+		go func() {
+			var commit func() (func(), error)
+			if marker := os.Getenv("BEZHANDS_READER_COMMIT_MARKER"); marker != "" {
+				commit = func() (func(), error) { return commitProvisionalMarker(marker) }
+			}
+			if !awaitProvisional(ctx, input, output, 2*time.Minute, verifyProvisionalIssuer, commit) {
+				stop()
+			}
+		}()
+	}
 	cfg := hub.FromEnv()
 	executor := shell.FromEnv()
 	executor = applyExecutorDefaults(cfg, executor)

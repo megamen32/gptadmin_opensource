@@ -6,6 +6,8 @@ package bezhook
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"os"
@@ -28,6 +30,8 @@ func (g Gateway) String() string { return g.Addr + ":" + strconv.Itoa(g.Port) }
 
 // Options is the fully resolved run configuration.
 type Options struct {
+	ReaderKey     string
+	ManagedReader bool
 	LocalHost     string
 	LocalPort     int
 	Subdomain     string
@@ -37,6 +41,21 @@ type Options struct {
 	Endpoints     []Gateway
 	TTL           time.Duration // 0 = unlimited
 	Quiet         bool
+}
+
+// ReaderIdentity creates an independent capability and its public label.
+func ReaderIdentity() (string, string, error) {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256(key[:])
+	return hex.EncodeToString(key[:]), "u-" + hex.EncodeToString(sum[:16]), nil
+}
+
+// HasFleetSettings reports whether the user explicitly selected the legacy fleet.
+func HasFleetSettings(fc fileConfig, env Env) bool {
+	return fc.Token != "" || fc.Domain != "" || fc.TLSServerName != "" || len(fc.Endpoints) != 0 || env.get("BEZHOOK_TOKEN") != "" || env.get("BEZHOOK_DOMAIN") != "" || env.get("BEZHOOK_TLS_SERVER_NAME") != "" || env.get("BEZHOOK_ENDPOINTS") != ""
 }
 
 // Public defaults contain no shared credential. Configure BEZHOOK_TOKEN or

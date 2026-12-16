@@ -76,6 +76,11 @@ function Test-Admin {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Test-SystemPrincipal {
+    try { return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -eq 'S-1-5-18' }
+    catch { return $false }
+}
+
 function New-RandomToken {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -105,6 +110,7 @@ function Stop-OwnedRuntime([string]$Name, [string]$Path) {
 }
 
 $IsAdmin = Test-Admin
+$IsSystemPrincipal = Test-SystemPrincipal
 $UserMode = $User -or ((-not $System) -and (-not $IsAdmin))
 
 # Isolated is an initial side-by-side installation, never an upgrade/uninstall.
@@ -184,6 +190,12 @@ function Read-InstallEnv {
     return $values
 }
 
+$readerPending = Join-Path $InstallDir 'config\reader.pending'
+$readerConfirmed = Join-Path $InstallDir 'config\reader.confirmed'
+$readerBackup = Join-Path $InstallDir 'config\reader.previous.env'
+if ((Test-Path -LiteralPath $readerPending) -and -not (Test-Path -LiteralPath $readerConfirmed) -and (Test-Path -LiteralPath $readerBackup)) {
+    Copy-Item -LiteralPath $readerBackup -Destination (Join-Path $InstallDir 'node.env') -Force
+}
 $previousNode = Read-InstallEnv (Join-Path $InstallDir 'node.env')
 $previousHub = Read-InstallEnv (Join-Path $InstallDir 'hub.env')
 $previousAgent = Read-InstallEnv (Join-Path $InstallDir 'shellmcp.env')
@@ -258,13 +270,13 @@ $BatchScript = Join-Path $InstallDir "run_$runtimeBase.cmd"
 $CredentialsFile = Join-Path $InstallDir 'ADMIN-CREDENTIALS.txt'
 $HubPublicKeyFile = Join-Path $InstallDir 'hub_ed25519.pub'
 $CurrentExe = Join-Path $BinDir "$runtimeName.exe"
-$StartupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
+$StartupDir = if ($UserMode -or $env:APPDATA) { Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup' } else { $InstallDir }
 $startupName = if ($LocalHub) { 'gptadmin-node' } else { 'gptadmin-shellmcp' }
 if ($TaskName -ne "$startupName-$env:USERNAME" -and $TaskName -ne $startupName) { $startupName = $TaskName }
 $StartupScript = Join-Path $StartupDir "$startupName.cmd"
 
 function Require-Admin {
-    if (-not $IsAdmin) {
+    if (-not $IsAdmin -and -not $IsSystemPrincipal) {
         throw 'Run PowerShell as Administrator, or use -User for per-user install.'
     }
 }
@@ -380,6 +392,30 @@ function Assert-WindowsPackage([string]$Path, $Expected) {
     }
 }
 
+function Add-BezHookPath([string]$PathValue, [string]$Bin) {
+    foreach ($part in ($PathValue -split ';')) {
+        if ($part.TrimEnd('\') -ieq $Bin.TrimEnd('\')) { return $PathValue }
+    }
+    if (-not $PathValue) { return $Bin }
+    return "$PathValue;$Bin"
+}
+
+function Install-PackagedBezHook([string]$PackageRoot, [string]$Bin) {
+    $source = Join-Path $PackageRoot 'bin/bezhook.exe'
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { return $false }
+    $target = Join-Path $Bin 'bezhook.exe'
+    $marker = Join-Path $Bin '.bezhook.sha256'
+    if (Test-Path -LiteralPath $target) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            (Get-Content -LiteralPath $marker -Raw).Trim() -ne (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash) {
+            throw "Not replacing an unowned BezHook executable: $target"
+        }
+    }
+    Copy-Item -LiteralPath $source -Destination $target -Force
+    Set-Content -LiteralPath $marker -Value (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -Encoding ASCII
+    return $true
+}
+
 function Download-And-InstallArtifact {
     $expectedPackage = $null
     if (-not $PackageUrl) {
@@ -420,6 +456,32 @@ function Download-And-InstallArtifact {
         }
         if (Test-Path -LiteralPath $CurrentExe) { Copy-Item -LiteralPath $CurrentExe -Destination "$CurrentExe.bak" -Force }
         Copy-Item -LiteralPath $exe.FullName -Destination $CurrentExe -Force
+        $identitySource = Join-Path $tmp 'bin\gptadmin-reader-identity.exe'
+        if ($LocalHub -and ($UserMode -or $IsSystemPrincipal) -and (-not $installedRole -or (Test-Path -LiteralPath (Join-Path $ConfigDir 'reader\reader.key'))) -and -not $saved.BEZHANDS_MANAGED_READER_IDENTITY_DIR -and -not $Isolated -and
+            (-not $saved.PUBLIC_ORIGIN -or (Test-LoopbackUrl $saved.PUBLIC_ORIGIN)) -and -not $saved.MCP_RESOURCE -and -not $saved.GPTADMIN_NODE_PUBLIC_URL -and
+            -not $env:PUBLIC_ORIGIN -and -not $env:MCP_RESOURCE -and -not $env:GPTADMIN_NODE_PUBLIC_URL -and
+            (Test-Path -LiteralPath $identitySource -PathType Leaf)) {
+            $ReaderIdentityHelper = Join-Path $BinDir 'gptadmin-reader-identity.exe'
+            if (Test-Path -LiteralPath $ReaderIdentityHelper) {
+                if ((Get-FileHash -LiteralPath $ReaderIdentityHelper -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $identitySource -Algorithm SHA256).Hash) { throw 'Reader identity helper already exists; refusing to replace it.' }
+            } else { Copy-Item -LiteralPath $identitySource -Destination $ReaderIdentityHelper }
+            $ReaderIdentityDir = Join-Path $ConfigDir 'reader'
+            $readerLabel = & $ReaderIdentityHelper prepare $ReaderIdentityDir
+            if ($LASTEXITCODE -ne 0 -or $readerLabel -cnotmatch '^u-[0-9a-f]{32}$') { throw 'Reader identity preparation failed; no public address was activated.' }
+            $script:PreparedReaderLabel = $readerLabel
+            $script:PreparedReaderDir = $ReaderIdentityDir
+            $script:PreparedReaderHelper = $ReaderIdentityHelper
+            Write-Host 'Reader identity prepared; public address is not yet activated.'
+        }
+        if ($LocalHub -and -not $installedRole -and -not $Isolated -and -not $env:PUBLIC_ORIGIN -and -not $env:MCP_RESOURCE -and -not $env:GPTADMIN_NODE_PUBLIC_URL) {
+            if (-not $UserMode -and -not $IsSystemPrincipal) { Write-Warning 'Reader identity was not prepared for the system service; run the installer as SYSTEM to activate it.' }
+            elseif (-not (Test-Path -LiteralPath $identitySource -PathType Leaf)) { Write-Warning 'This package has no Reader identity helper; no public address was activated.' }
+        }
+        if ($LocalHub -and (Install-PackagedBezHook $tmp $BinDir)) {
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $newPath = Add-BezHookPath $userPath $BinDir
+            if ($newPath -cne $userPath) { [Environment]::SetEnvironmentVariable('Path', $newPath, 'User') }
+        }
         if ($UserMode -and -not $IsAdmin -and -not $installedRole -and -not $Isolated -and -not $NoComputerUse) {
             $adapter = Join-Path $tmp 'bin\computer-use-adapter.exe'
             if (Test-Path -LiteralPath $adapter -PathType Leaf) {
@@ -519,6 +581,12 @@ function Write-Config {
     }
     # Preserve explicit peer, profile and transport options set by the operator.
     $merged = @{} + $saved
+    if ($LocalHub) {
+        foreach ($key in @('MCP_RESOURCE', 'GPTADMIN_NODE_PUBLIC_URL')) {
+            $value = [Environment]::GetEnvironmentVariable($key, 'Process')
+            if (-not $merged.ContainsKey($key) -and $value) { $merged[$key] = $value }
+        }
+    }
     if (-not $Isolated) {
         $choices = @{ BROWSER_USE=$NoBrowserUse; COMPUTER_USE=$NoComputerUse; SECRETS=$NoSecrets }
         foreach ($slot in $choices.Keys) {
@@ -544,6 +612,10 @@ function Write-Config {
         $kv = $line -split '=', 2
         $merged[$kv[0]] = $kv[1]
     }
+    if ($LocalHub) {
+        if ($saved.PUBLIC_ORIGIN) { $merged.PUBLIC_ORIGIN = $saved.PUBLIC_ORIGIN }
+        elseif ($env:PUBLIC_ORIGIN) { $merged.PUBLIC_ORIGIN = $env:PUBLIC_ORIGIN }
+    }
     if (-not $LocalHub) {
         foreach ($key in @('ADMIN_PASSWORD', 'CTL_TOKEN', 'OAUTH_CLIENT_SECRET', 'MCP_RELAY_ENROLLMENT_PASSWORD', 'GPTADMIN_MCP_RELAY_ENROLLMENT_PASSWORD')) { $merged.Remove($key) }
     }
@@ -562,6 +634,7 @@ exit /b %errorlevel%
 
     @'
 $ErrorActionPreference = 'Stop'
+if ((Test-Path -LiteralPath (Join-Path $PSScriptRoot 'config\reader.pending')) -and -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'config\reader.confirmed'))) { exit 1 }
 $base = ([IO.Path]::GetFileNameWithoutExtension($PSCommandPath)).Substring(4)
 Get-Content -LiteralPath (Join-Path $PSScriptRoot "$base.env") | ForEach-Object {
     $parts = $_ -split '=', 2
@@ -622,6 +695,62 @@ function Wait-HubHealth {
     return $false
 }
 
+function Start-VerifiedReader {
+    $origin = "https://$script:PreparedReaderLabel.t.became.bezrabotnyi.com"
+    Copy-Item -LiteralPath $EnvFile -Destination $readerBackup -Force
+    Set-Content -LiteralPath $readerPending -Value 'pending' -Encoding ASCII
+    $lines = @(Get-Content -LiteralPath $EnvFile | Where-Object { $_ -notmatch '^(PUBLIC_ORIGIN|MCP_RESOURCE|GPTADMIN_NODE_PUBLIC_URL|BEZHANDS_MANAGED_READER_IDENTITY_DIR)=' })
+    $lines += @("PUBLIC_ORIGIN=$origin", "MCP_RESOURCE=$origin", "GPTADMIN_NODE_PUBLIC_URL=$origin", "BEZHANDS_MANAGED_READER_IDENTITY_DIR=$script:PreparedReaderDir")
+    $lines | Set-Content -LiteralPath $EnvFile -Encoding UTF8
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $CurrentExe
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.CreateNoWindow = $true
+    foreach ($line in $lines) {
+        $parts = $line -split '=', 2
+        if ($parts.Length -eq 2 -and $parts[0]) { $info.EnvironmentVariables[$parts[0]] = $parts[1] }
+    }
+    $info.EnvironmentVariables['BEZHANDS_READER_PROVISIONAL'] = '1'
+    $info.EnvironmentVariables['BEZHANDS_READER_COMMIT_MARKER'] = $readerConfirmed
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Could not start provisional Reader.' }
+        $started = $true
+        $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        $verified = $false
+        while ([DateTime]::UtcNow -lt $deadline -and -not $process.HasExited) {
+            $oldPreference = $ErrorActionPreference
+            try { $ErrorActionPreference = 'Continue'; & $script:PreparedReaderHelper verify $script:PreparedReaderDir 2>$null | Out-Null; $verified = $LASTEXITCODE -eq 0 }
+            finally { $ErrorActionPreference = $oldPreference }
+            if ($verified) { break }
+            Start-Sleep -Seconds 1
+        }
+        if (-not $verified) { throw 'Reader issuer could not be verified; publication was withdrawn.' }
+        $process.StandardInput.Write("CONFIRM`n")
+        $process.StandardInput.Flush()
+        $acknowledged = $false
+        $ackDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        for ($count = 0; $count -lt 1000 -and [DateTime]::UtcNow -lt $ackDeadline; $count++) {
+            $ack = $process.StandardOutput.ReadLineAsync()
+            $remaining = [Math]::Max(1, [int]($ackDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+            if (-not $ack.Wait($remaining) -or $null -eq $ack.Result) { break }
+            if ($ack.Result -ceq 'READER_CONFIRMED') { $acknowledged = $true; break }
+        }
+        if (-not $acknowledged -or -not (Test-Path -LiteralPath $readerConfirmed)) { throw 'Reader confirmation failed; publication was withdrawn.' }
+        $process.StandardInput.Close()
+        return $process
+    } catch {
+        if ($started -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
+        Remove-Item -LiteralPath $readerConfirmed -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath $readerBackup -Destination $EnvFile -Force
+        throw
+    }
+}
+
 function Get-LegacyLaunchers {
     if (-not $LocalHub -or -not $previousHub.Count) { return }
     $oldShellName = $previousAgent.SHELLMCP_SERVICE_NAME
@@ -662,6 +791,37 @@ if ($Uninstall) {
 }
 
 $script:SlotAdapterInstalled = $false
+$script:PreparedReaderLabel = $null
+$script:PreparedReaderDir = $null
+$script:PreparedReaderHelper = $null
+if ($LocalHub -and $saved.BEZHANDS_MANAGED_READER_IDENTITY_DIR) {
+    if (-not $UserMode -and -not $IsSystemPrincipal) { throw 'Cannot safely verify the existing SYSTEM Reader identity from this installer principal; the existing service was not changed.' }
+    $ReaderIdentityHelper = Join-Path $BinDir 'gptadmin-reader-identity.exe'
+    if (-not (Test-Path -LiteralPath $ReaderIdentityHelper -PathType Leaf)) { throw 'Configured Reader identity helper is missing; the existing service was not changed.' }
+    $ReaderIdentityDir = $saved.BEZHANDS_MANAGED_READER_IDENTITY_DIR
+    $readerLabel = & $ReaderIdentityHelper inspect $ReaderIdentityDir
+    if ($LASTEXITCODE -ne 0 -or $readerLabel -cnotmatch '^u-[0-9a-f]{32}$') { throw 'Configured Reader identity is unavailable; the existing service was not changed.' }
+    $readerOrigin = "https://$readerLabel.t.became.bezrabotnyi.com"
+    if ($saved.PUBLIC_ORIGIN -cne $readerOrigin -or ($saved.MCP_RESOURCE -and $saved.MCP_RESOURCE -cne $readerOrigin) -or ($saved.GPTADMIN_NODE_PUBLIC_URL -and $saved.GPTADMIN_NODE_PUBLIC_URL -cne $readerOrigin)) { throw 'Configured Reader origin conflicts with its identity; the existing service was not changed.' }
+}
+$priorTaskXml = $null
+$priorTaskRunning = $false
+$priorSystemEnv = $null
+$priorSystemExe = $false
+if (-not $UserMode -and $IsSystemPrincipal -and $LocalHub) {
+    $priorTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($priorTask -and ([string]$priorTask.Actions.Arguments).Contains(('"{0}"' -f $RunScript))) {
+        $priorTaskXml = Export-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $priorTaskRunning = [string]$priorTask.State -eq 'Running'
+    }
+    if (Test-Path -LiteralPath $EnvFile -PathType Leaf) { $priorSystemEnv = [IO.File]::ReadAllBytes($EnvFile) }
+    $priorSystemExe = Test-Path -LiteralPath $CurrentExe -PathType Leaf
+    if ($priorTaskRunning -and ($saved.BEZHANDS_MANAGED_READER_IDENTITY_DIR -or
+        ((Test-Path -LiteralPath (Join-Path $ConfigDir 'reader\reader.key')) -and (-not $saved.PUBLIC_ORIGIN -or (Test-LoopbackUrl $saved.PUBLIC_ORIGIN)) -and -not $saved.MCP_RESOURCE -and -not $saved.GPTADMIN_NODE_PUBLIC_URL))) {
+        Write-Warning 'The existing SYSTEM service was left running and unchanged; Reader activation was not attempted.'
+        return
+    }
+}
 Assert-IsolatedTarget
 Download-And-InstallArtifact
 Write-Config
@@ -675,10 +835,13 @@ if ($legacyLaunchers.Count) {
         Stop-OwnedRuntime -Name $oldName -Path (Join-Path $BinDir "$oldName.exe")
     }
 }
+$priorStartup = if ($UserMode -and $script:PreparedReaderLabel -and (Test-Path -LiteralPath $StartupScript -PathType Leaf)) { [IO.File]::ReadAllBytes($StartupScript) } else { $null }
+$readerProcess = $null
 try {
     $backend = Install-Task -Name $TaskName -Run $RunScript -Batch $BatchScript -Startup $StartupScript
     if (-not $NoStart) {
-        if ($backend -eq 'task') { Start-ScheduledTask -TaskName $TaskName }
+        if ($script:PreparedReaderLabel) { $readerProcess = Start-VerifiedReader }
+        elseif ($backend -eq 'task') { Start-ScheduledTask -TaskName $TaskName }
         else { Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $RunScript)) }
         if ($LocalHub -and -not (Wait-HubHealth)) { throw "GPTAdmin Node did not become healthy at $HubUrl/healthz." }
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -689,8 +852,28 @@ try {
         if (@(Get-OwnedProcess -Name $runtimeName -Path $CurrentExe).Count -lt 1) {
             throw "$runtimeName did not remain running after install. Check $LogDir\$runtimeBase.task.log"
         }
+        if ($readerProcess) { Remove-Item -LiteralPath $readerPending, $readerBackup -Force -ErrorAction SilentlyContinue }
     }
 } catch {
+    if ($script:PreparedReaderLabel -and -not $NoStart) {
+        if ($readerProcess -and -not $readerProcess.HasExited) { $readerProcess.Kill(); $readerProcess.WaitForExit() }
+        Remove-Item -LiteralPath $readerConfirmed -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $readerBackup) { Copy-Item -LiteralPath $readerBackup -Destination $EnvFile -Force }
+        if ($UserMode) {
+            if ($null -ne $priorStartup) { [IO.File]::WriteAllBytes($StartupScript, [byte[]]$priorStartup) }
+            else { Remove-Item -LiteralPath $StartupScript -Force -ErrorAction SilentlyContinue }
+        } else {
+            if ($priorSystemExe -and (Test-Path -LiteralPath "$CurrentExe.bak" -PathType Leaf)) { Copy-Item -LiteralPath "$CurrentExe.bak" -Destination $CurrentExe -Force }
+            if ($null -ne $priorSystemEnv) { [IO.File]::WriteAllBytes($EnvFile, [byte[]]$priorSystemEnv) }
+            if ($priorTaskXml) {
+                Register-ScheduledTask -TaskName $TaskName -Xml $priorTaskXml -Force -ErrorAction Stop | Out-Null
+                if ($priorTaskRunning) { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop }
+            } else {
+                Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+            }
+        }
+        Remove-Item -LiteralPath $readerPending, $readerBackup -Force -ErrorAction SilentlyContinue
+    }
     if ($legacyLaunchers.Count) {
         if ($UserMode) { Remove-Item -LiteralPath $StartupScript -Force -ErrorAction SilentlyContinue }
         else { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue }

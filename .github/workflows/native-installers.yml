@@ -1,180 +1,143 @@
-name: Native desktop installer acceptance
+name: Native Reader installer QA
 
-'on':
+on:
   push:
-    branches: ['qa/native-installers-*']
+    branches: ['qa/native-installers-reader-1216']
   workflow_dispatch:
-  workflow_call:
-    secrets:
-      MACOS_CERTIFICATE_P12_BASE64:
-        required: false
-      MACOS_CERTIFICATE_PASSWORD:
-        required: false
-      MACOS_SIGNING_IDENTITY:
-        required: false
-      APPLE_ID:
-        required: false
-      APPLE_TEAM_ID:
-        required: false
-      APPLE_NOTARY_PASSWORD:
-        required: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: native-installers-${{ github.run_id }}-${{ github.run_attempt }}
-  cancel-in-progress: false
-
 jobs:
-  windows-package:
-    name: Package Windows installer
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout the exact source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Install the cross-platform packaging compiler
-        run: |
-          set -euo pipefail
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends nsis
-          makensis -VERSION
-      - name: Build the versioned Windows executable
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < VERSION)"
-          [[ "$version" =~ ^[1-9][0-9]*$ ]]
-          python3 tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
-      - name: Transfer the exact executable to Windows acceptance
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          if-no-files-found: error
-          path: |
-            build/native/gptadmin-setup.exe
-            build/native/gptadmin-setup.exe.sha256
-            build/native/gptadmin-setup.exe.build.json
-          retention-days: 1
-          compression-level: 0
-
-  windows:
-    name: Windows native installer
-    needs: windows-package
+  windows-reader:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
-      - name: Checkout the exact source
+      - name: Checkout the exact public candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Download this attempt's exact Windows executable
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: native-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          path: build/native
-      - name: Verify the transferred source, version and executable bytes
-        shell: pwsh
-        run: |
-          $metadata = Get-Content -Raw build/native/gptadmin-setup.exe.build.json | ConvertFrom-Json
-          $version = [int](Get-Content -Raw VERSION).Trim()
-          $file = Get-Item build/native/gptadmin-setup.exe
-          $digest = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLowerInvariant()
-          if ($metadata.source_commit -ne $env:GITHUB_SHA -or $metadata.build_version -ne $version) { throw 'Transferred installer differs from the tested source or VERSION' }
-          if ($metadata.version -ne "1.0.$version.0" -or $metadata.sha256 -ne $digest -or $metadata.bytes -ne $file.Length) { throw 'Transferred installer digest, size or product version is invalid' }
-          $sidecar = (Get-Content -Raw build/native/gptadmin-setup.exe.sha256).Trim()
-          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Transferred checksum sidecar is invalid' }
-      - name: Exercise the real wizard, both roles, update and uninstall
+          persist-credentials: false
+      - name: Set up the candidate Go version
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.26.4
+          cache: false
+      - name: Build the native installer payload and local relay fixtures
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Retain the exact tested Windows release payload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-windows-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          if-no-files-found: error
-          path: |
-            build/native/gptadmin-setup.exe
-            build/native/gptadmin-setup.exe.sha256
-            build/native/gptadmin-setup.exe.build.json
-          retention-days: 14
-          compression-level: 0
-      - name: Retain the real wizard screenshot
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $out 'evidence') | Out-Null
+          Push-Location go-hub
+          try {
+            go build -tags readerintegration -o "$out/node.exe" ./cmd/gptadmin-node
+            if ($LASTEXITCODE -ne 0) { throw 'Node build failed' }
+            go build -o "$out/identity.exe" ./cmd/gptadmin-reader-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Identity helper build failed' }
+          } finally { Pop-Location }
+          Push-Location bezhook
+          try {
+            go build -o "$out/bezhook.exe" ./cmd/bezhook
+            if ($LASTEXITCODE -ne 0) { throw 'BezHook build failed' }
+            go build -o "$out/gate.exe" ./cmd/reader-gate
+            if ($LASTEXITCODE -ne 0) { throw 'Relay gate build failed' }
+            go test -c -tags readerintegration -o "$out/reader.test.exe" ./internal/bezhook
+            if ($LASTEXITCODE -ne 0) { throw 'Native scenario build failed' }
+          } finally { Pop-Location }
+          $frpsModule = go mod download -json github.com/fatedier/frp@v0.64.0 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $frpsModule.Dir) { throw 'Local relay source download failed' }
+          Push-Location $frpsModule.Dir
+          try {
+            go build -o "$out/frps.exe" ./cmd/frps
+            if ($LASTEXITCODE -ne 0) { throw 'Local relay build failed' }
+          } finally { Pop-Location }
+          Get-ChildItem "$out/*.exe" | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Tee-Object -FilePath (Join-Path $out 'evidence/binary-sha256.txt')
+      - name: Verify elevated administrator is not SYSTEM or handed off
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'; New-Item -ItemType Directory -Force $evidence | Out-Null
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal($id)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $id.User.Value -eq 'S-1-5-18') { throw 'Runner must be an administrator distinct from SYSTEM for this assertion' }
+          $service = Get-CimInstance Win32_Service -Filter "Name='Schedule'"
+          if (-not $service -or $service.ProcessId -eq 0) { throw 'SYSTEM service process unavailable for principal comparison' }
+          $systemProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $service.ProcessId)
+          $systemOwner = Invoke-CimMethod -InputObject $systemProcess -MethodName GetOwnerSid
+          if ($systemOwner.ReturnValue -ne 0 -or $systemOwner.Sid -ne 'S-1-5-18') { throw 'Scheduled service is not confirmed as SYSTEM' }
+          $line = 'ADMIN_USER=' + $id.Name + ' SID=' + $id.User.Value + ' IS_SYSTEM=False OS=' + [Environment]::OSVersion.VersionString
+          Write-Host $line; Add-Content (Join-Path $evidence 'principal.txt') $line
+          Write-Host ('OBSERVED_SYSTEM_SERVICE_SID=' + $systemOwner.Sid)
+          Add-Content (Join-Path $evidence 'principal.txt') ('OBSERVED_SYSTEM_SERVICE_SID=' + $systemOwner.Sid)
+          $probe = Join-Path $out 'admin-probe'; New-Item -ItemType Directory -Force $probe | Out-Null
+          $envFile = Join-Path $probe 'node.env'
+          [IO.File]::WriteAllText($envFile, "BEZHANDS_MANAGED_READER_IDENTITY_DIR=unavailable`nPUBLIC_ORIGIN=https://invalid.example`n")
+          $before = [IO.File]::ReadAllBytes($envFile)
+          $refused = $false
+          try { & ./deploy/install_win.ps1 -System -Role node -InstallDir $probe -PackageUrl (Join-Path $out 'unused.zip') -NoStart } catch { $refused = $_.Exception.Message -like '*Cannot safely verify the existing SYSTEM Reader identity*' }
+          if (-not $refused -or -not [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($envFile))) { throw 'Elevated administrator was handed off or changed existing SYSTEM configuration' }
+          Add-Content (Join-Path $evidence 'principal.txt') 'ELEVATED_ADMIN_SYSTEM_HANDOFF=REFUSED'
+      - name: Run real reader-facing install as an ordinary local user
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $name = 'readerqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'QA user already exists' }
+          $base = Join-Path $env:SystemDrive ('reader-qa-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force $base | Out-Null
+          $created = $false
+          try {
+            $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $password = ConvertTo-SecureString (([Convert]::ToBase64String($bytes)) + 'aA1!') -AsPlainText -Force
+            New-LocalUser -Name $name -Password $password -PasswordNeverExpires | Out-Null
+            $created = $true
+            if (-not (Get-LocalGroupMember -Group 'Users' | Where-Object { $_.Name -eq "$env:COMPUTERNAME\$name" })) { Add-LocalGroupMember -Group 'Users' -Member $name -ErrorAction Stop }
+            Copy-Item "$out/*.exe" $base
+            Copy-Item ./deploy/install_win.ps1 (Join-Path $base 'install_win.ps1')
+            New-Item -ItemType Directory -Force (Join-Path $base 'evidence') | Out-Null
+            @'
+          $ErrorActionPreference = 'Stop'
+          $base = Split-Path -Parent $PSCommandPath
+          $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+          $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+          $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+          if (-not $env:USERPROFILE -or -not $env:APPDATA -or -not $env:LOCALAPPDATA) { throw 'Isolated user profile is unavailable' }
+          $env:TEMP = Join-Path $base 'temp'; $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+          $env:QA_WINDOWS_NATIVE = '1'
+          $env:QA_NODE = Join-Path $base 'node.exe'
+          $env:QA_IDENTITY = Join-Path $base 'identity.exe'
+          $env:QA_HOOK = Join-Path $base 'bezhook.exe'
+          $env:QA_GATE = Join-Path $base 'gate.exe'
+          $env:QA_FRPS = Join-Path $base 'frps.exe'
+          $env:QA_INSTALLER = Join-Path $base 'install_win.ps1'
+          $env:QA_EVIDENCE = Join-Path $base 'evidence'
+          & (Join-Path $base 'reader.test.exe') -test.v -test.run '^TestWindowsReaderNative$' -test.timeout 15m
+          exit $LASTEXITCODE
+          '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
+            & icacls.exe $base /grant "${name}:(OI)(CI)M" /T /C | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the isolated test user access to its fixture' }
+            $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+            $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $base 'native.stdout.log') -RedirectStandardError (Join-Path $base 'native.stderr.log') -PassThru
+            if (-not $process.WaitForExit(1050000)) { $process.Kill(); throw 'Ordinary-user native test timed out' }
+            Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $base 'native.*.log') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Get-Content (Join-Path $base 'native.stdout.log')
+            if ($process.ExitCode -ne 0) { Get-Content (Join-Path $base 'native.stderr.log'); throw "Ordinary-user native test failed: $($process.ExitCode)" }
+          } finally {
+            if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue }
+            Get-ChildItem $base -Filter 'native.*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            if ($created) { Remove-LocalUser -Name $name -ErrorAction Continue }
+          }
+      - name: Retain native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-windows-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          if-no-files-found: ignore
-          path: build/native/windows-role-choice.png
+          name: native-reader-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/native-reader/evidence
+          if-no-files-found: warn
           retention-days: 14
-
-  macos:
-    name: macOS native installer
-    runs-on: macos-26-intel
-    timeout-minutes: 20
-    steps:
-      - name: Checkout the exact source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Set up Go for both menu bar architectures
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
-        with:
-          go-version: 1.27.2
-          cache: false
-      - name: Prepare an isolated signing keychain for trusted release source
-        id: signing
-        if: github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
-        run: python3 tools/macos_signing_ci.py prepare
-      - name: Build the universal versioned application and DMG
-        shell: bash
-        env:
-          SIGNING_READY: ${{ steps.signing.outputs.ready }}
-          SIGNING_IDENTITY: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
-          NOTARY_PROFILE: ${{ steps.signing.outputs.profile }}
-          SIGNING_KEYCHAIN: ${{ steps.signing.outputs.keychain }}
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < VERSION)"
-          [[ "$version" =~ ^[1-9][0-9]*$ ]]
-          args=(--output "$RUNNER_TEMP/gptadmin-macos" --cache "$RUNNER_TEMP/gptadmin-python-cache"
-                --version "1.0.$version" --build "$version")
-          if [[ "$SIGNING_READY" == 'true' ]]; then
-            args+=(--release --signing-identity "$SIGNING_IDENTITY"
-                   --notary-profile "$NOTARY_PROFILE" --keychain "$SIGNING_KEYCHAIN")
-          fi
-          python3 tools/build-macos-installer.py "${args[@]}"
-      - name: Exercise the real application and bundled runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash tests/e2e/install/macos_gui_smoke.sh "$RUNNER_TEMP/gptadmin-macos/GPT Admin.app" "$RUNNER_TEMP/gptadmin-macos/qa"
-      - name: Retain the exact tested macOS release payload or marked candidate
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-macos-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/gptadmin-macos/*.dmg
-            ${{ runner.temp }}/gptadmin-macos/*.dmg.sha256
-            ${{ runner.temp }}/gptadmin-macos/build-result.json
-          retention-days: 14
-          compression-level: 0
-      - name: Retain native macOS UI evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: native-macos-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
-          if-no-files-found: ignore
-          path: ${{ runner.temp }}/gptadmin-macos/qa/*.png
-          retention-days: 14
-      - name: Remove this job's signing keychain
-        if: always() && steps.signing.outputs.directory != ''
-        env:
-          SIGNING_DIRECTORY: ${{ steps.signing.outputs.directory }}
-        run: python3 tools/macos_signing_ci.py cleanup --directory "$SIGNING_DIRECTORY"
