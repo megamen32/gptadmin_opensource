@@ -115,18 +115,18 @@ jobs:
             $site = Join-Path $base 'install_win.ps1'
             "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$site`" -PackageUrl `"$zip`"" | Set-Content (Join-Path $ev 'installer-command.txt')
             $installer = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $site),'-PackageUrl',('"{0}"' -f $zip)) -RedirectStandardOutput (Join-Path $ev 'installer-stdout.log') -RedirectStandardError (Join-Path $ev 'installer-stderr.log') -PassThru
-            # The Hub child keeps the installer's redirected stdio handles open, so -Wait never returns; poll for exit or the success banner instead.
-            $deadline = [DateTime]::UtcNow.AddSeconds(300)
-            while ([DateTime]::UtcNow -lt $deadline -and -not $installer.HasExited) {
-              if ((Get-Content (Join-Path $ev 'installer-stdout.log') -ErrorAction SilentlyContinue) -match '^Installed GPT Admin role ') { break }
-              Start-Sleep -Seconds 2
+            # No -Wait: it waits for descendants too and the Hub never exits. WaitForExit also populates ExitCode; HasExited alone leaves it null.
+            if (-not $installer.WaitForExit(600000)) { try { $installer.Kill() } catch { }; throw 'Installer process timed out' }
+            $installer.WaitForExit()
+            $installExit = $installer.ExitCode
+            if ($null -eq $installExit -or $installExit -eq '') {
+              if ((Get-Content (Join-Path $ev 'installer-stdout.log') -ErrorAction SilentlyContinue) -match '^Installed GPT Admin role ') {
+                $installExit = 0
+                'ExitCode unavailable from the process handle; success banner observed' | Set-Content (Join-Path $ev 'installer-exitcode-unavailable.txt')
+              } else { throw 'Installer exit code unavailable and no success banner found' }
             }
-            $banner = ((Get-Content (Join-Path $ev 'installer-stdout.log') -ErrorAction SilentlyContinue) -match '^Installed GPT Admin role ')
-            if ($installer.HasExited) { $installExit = $installer.ExitCode }
-            elseif ($banner) { $installExit = 0; 'Installer process lingers on inherited Hub handles; success banner observed' | Set-Content (Join-Path $ev 'installer-lingered.txt') }
-            else { try { $installer.Kill() } catch { }; throw 'Installer did not finish within 300s' }
-            [IO.File]::WriteAllText((Join-Path $base 'install.exit'), [string]$installExit)
-            if ($installExit -ne 0) { exit $installExit }
+            [IO.File]::WriteAllText((Join-Path $base 'install.exit'), [string][int]$installExit)
+            if ([int]$installExit -ne 0) { exit [int]$installExit }
             $installDir = Join-Path $env:LOCALAPPDATA 'gptadmin'
             Get-ChildItem $installDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } | Set-Content (Join-Path $ev 'installed-files.txt')
             $startup = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\gptadmin-node.cmd'
