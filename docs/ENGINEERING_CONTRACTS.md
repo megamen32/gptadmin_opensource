@@ -1,6 +1,6 @@
 # GPTAdmin: требования по областям
 
-During rolling upgrades, clients may retry explicit not-executed drain or reconnect refusals and retryable owner-unavailable reads within the automatic updater's 165-second budget, with a fixed ceiling of 30 seconds after the writer reports healthy. Never replay a write whose outcome is unknown; each accepted write must still execute exactly once.
+During rolling upgrades, clients may retry explicit not-executed drain or reconnect refusals and retryable owner-unavailable reads within the automatic updater's 165-second budget, with a fixed ceiling of 30 seconds after the writer reports healthy. A draining base older than the `executed` marker (before build 1248) omits it; its two fence details are produced only before dispatch, so such a refusal counts as not executed. Never replay a write whose outcome is unknown; each accepted write must still execute exactly once.
 
 ## Agent-facing low-capability model contract
 

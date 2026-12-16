@@ -130,10 +130,16 @@ def upgrade_retry_allowed(kind, receipt, now, started, healthy):
         return False
     if kind == 'read':
         return receipt.get('code') == 'owner_unavailable' and receipt.get('retryable') is True
-    return (kind == 'write' and receipt.get('http_status') == 503 and
-            receipt.get('executed') is False and receipt.get('retryable') is True and
-            receipt.get('detail') in ('node is draining; retry after drain completes',
-                                      'executor WebSocket is reconnecting'))
+    if kind != 'write' or receipt.get('http_status') != 503 or receipt.get('retryable') is not True:
+        return False
+    if receipt.get('executed') not in (False, None):
+        return False
+    # Both fence details are produced only before dispatch (drain admission and the
+    # outbound-WebSocket fence). A base older than the executed marker omits it; such
+    # a write was never handed to an executor, so a replay with the same nonce cannot
+    # duplicate it.
+    return receipt.get('detail') in ('node is draining; retry after drain completes',
+                                     'executor WebSocket is reconnecting')
 
 
 class UpgradeReadFailure(Exception):

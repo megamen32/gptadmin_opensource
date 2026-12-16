@@ -13,6 +13,13 @@ def test_only_explicit_unexecuted_refusals_are_retried():
     assert decide('write', receipt, 10, 0, None)
     assert decide('write', {**receipt, 'detail': 'node is draining; retry after drain completes'}, 10, 0, None)
     assert not decide('write', {**receipt, 'executed': True}, 10, 0, None)
+    # A pre-#314 base (1247) refuses before dispatch with the same fence detail and
+    # retryable:true but no executed marker; it was never handed to an executor.
+    legacy = {k: v for k, v in receipt.items() if k != 'executed'}
+    assert decide('write', legacy, 10, 0, None)
+    assert decide('write', {**legacy, 'detail': 'node is draining; retry after drain completes'}, 10, 0, None)
+    assert not decide('write', {**legacy, 'retryable': False}, 10, 0, None)
+    assert not decide('write', {**legacy, 'http_status': 500}, 10, 0, None)
     assert not decide('write', {**receipt, 'outcome': 'unknown'}, 10, 0, None)
     assert not decide('write', {**receipt, 'detail': 'other'}, 10, 0, None)
     assert not decide('write', {}, 10, 0, None)
