@@ -183,7 +183,7 @@ jobs:
         run: |
           set -euo pipefail
           ev="$RUNNER_TEMP/evidence"
-          open -a "GPT Admin"
+          open "/Applications/GPT Admin.app"
           pid=
           for i in $(seq 1 30); do
             pid="$(pgrep -f 'GPTAdminInstaller' | head -1 || true)"
@@ -196,6 +196,12 @@ jobs:
           log show --last 3m --style compact --predicate 'process == "GPTAdminInstaller"' > "$ev/app-unified-log.txt" 2>&1 || true
           osascript -e 'tell application "GPT Admin" to quit' || true
           for i in $(seq 1 15); do pgrep -f 'GPTAdminInstaller' >/dev/null 2>&1 || break; sleep 2; done
+          # LaunchServices may never learn the app name on a headless runner,
+          # so the quit Apple event can be a no-op; finish with a plain SIGTERM.
+          if pgrep -f 'GPTAdminInstaller' >/dev/null 2>&1; then
+            kill -TERM "$(pgrep -f 'GPTAdminInstaller' | head -1)" 2>/dev/null || true
+            sleep 5
+          fi
           if pgrep -f 'GPTAdminInstaller' >/dev/null 2>&1; then echo 'application did not quit'; exit 1; fi
           echo "PRODUCT_STARTED=yes pid=$pid (process alive for 15s; wizard rendering self-check follows)"
       - name: Render the real wizard through its interface (self-checked screenshots)
@@ -203,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           ev="$RUNNER_TEMP/evidence"
-          open -a "GPT Admin" --args --ui-smoke "$ev/installer-window.png"
+          open "/Applications/GPT Admin.app" --args --ui-smoke "$ev/installer-window.png"
           ok=0
           for i in $(seq 1 60); do
             [ -f "$ev/installer-window.executor.png" ] && { ok=1; break; }
