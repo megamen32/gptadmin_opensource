@@ -497,8 +497,13 @@ def normalize_bundled_shellmcp_hub_url(env: dict, install_hub: bool, install_she
     the durable transport used by ShellMCP. A bundled Hub+ShellMCP install must
     never poll its own public failover URL: during a Hub handover that can point
     at standby and strand jobs created on the restarted primary.
+
+    A node role is exempt: the node runtime serves its local queue through its own
+    embedded executor, so a standalone executor on that host keeps its own Hub.
     """
     if not (install_hub and install_shellmcp):
+        return
+    if env.get('GPTADMIN_INSTALL_ROLE') == 'node':
         return
     local_hub = f"http://127.0.0.1:{env.get('HUB_PORT') or '9001'}"
     env['HUB_URL'] = local_hub

@@ -434,6 +434,28 @@ def test_bundled_shellmcp_normalizes_legacy_public_hub_url_to_loopback():
     assert env["MCP_RESOURCE"] == "https://u-example.t.became.bezrabotnyi.com"
 
 
+def test_node_role_install_keeps_standalone_executor_hub_url():
+    """A role-node update must not re-point a standalone executor to the local Hub.
+
+    The node runtime serves its local queue through its own embedded executor, so
+    a pre-existing standalone executor on that host keeps polling its own Hub;
+    against the local Hub its credential 401s and it cannot self-enroll.
+    """
+    env = {
+        "HUB_PORT": "9001",
+        "HUB_URL": "https://fleet.example",
+        "QUEUE_URL": "https://fleet.example/queue",
+        "SHELLMCP_TRANSPORT": "polling",
+        "SHELLMCP_QUEUE": "1",
+        "GPTADMIN_INSTALL_ROLE": "node",
+    }
+
+    cli.normalize_bundled_shellmcp_hub_url(env, True, True)
+
+    assert env["HUB_URL"] == "https://fleet.example"
+    assert env["QUEUE_URL"] == "https://fleet.example/queue"
+
+
 def test_shell_only_install_keeps_remote_hub_url():
     env = {
         "HUB_URL": "https://remote-hub.example",
