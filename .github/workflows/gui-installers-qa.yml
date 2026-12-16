@@ -21,8 +21,40 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  windows-package:
+    name: Package Windows installer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Install the cross-platform packaging compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install --yes --no-install-recommends nsis
+          makensis -VERSION
+      - name: Build the versioned Windows executable
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          python3 tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
+      - name: Transfer the exact executable to Windows acceptance
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gui-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: |
+            build/native/gptadmin-setup.exe
+            build/native/gptadmin-setup.exe.sha256
+            build/native/gptadmin-setup.exe.build.json
+          retention-days: 1
+          compression-level: 0
+
   windows-gui:
     name: Windows GUI installer
+    needs: windows-package
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -33,28 +65,28 @@ jobs:
           Write-Host "PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
       - name: Checkout the exact source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Set up Go for the bundled tray status executable
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      - name: Download this attempt's exact Windows executable
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          go-version: 1.27.2
-          cache: false
-      - name: Build the setup.exe exactly as the release lane does
-        shell: powershell
+          name: gui-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: build/native
+      - name: Verify the transferred source, version and executable bytes
+        shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $version = (Get-Content -Raw VERSION).Trim()
-          if ($version -notmatch '^[1-9][0-9]*$') { throw "VERSION must be a plain positive integer, got: $version" }
-          python tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify built bytes and always report the Authenticode state
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
+          $metadata = Get-Content -Raw build/native/gptadmin-setup.exe.build.json | ConvertFrom-Json
+          $version = [int](Get-Content -Raw VERSION).Trim()
           $file = Get-Item build/native/gptadmin-setup.exe
           $digest = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLowerInvariant()
+          if ($metadata.source_commit -ne $env:GITHUB_SHA -or $metadata.build_version -ne $version) { throw 'Transferred installer differs from the tested source or VERSION' }
+          if ($metadata.version -ne "1.0.$version.0" -or $metadata.sha256 -ne $digest -or $metadata.bytes -ne $file.Length) { throw 'Transferred installer digest, size or product version is invalid' }
           $sidecar = (Get-Content -Raw build/native/gptadmin-setup.exe.sha256).Trim()
-          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Built installer checksum sidecar mismatch' }
-          $sig = Get-AuthenticodeSignature $file.FullName
+          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Transferred checksum sidecar is invalid' }
+      - name: Always report the Authenticode state of the installer
+        shell: powershell
+        run: |
+          $file = Resolve-Path build/native/gptadmin-setup.exe
+          $digest = (Get-FileHash -Algorithm SHA256 $file.Path).Hash.ToLowerInvariant()
+          $sig = Get-AuthenticodeSignature $file.Path
           Write-Host ("AUTHENTICODE_STATUS=" + $sig.Status)
           Write-Host ("SIGNATURE=" + $sig.Status)
           @("commit=$env:GITHUB_SHA",
@@ -122,15 +154,23 @@ jobs:
       - name: Verify the bundle signature and report Gatekeeper (always)
         shell: bash
         run: |
-          set -uo pipefail
           ev="$RUNNER_TEMP/evidence"
           app="/Applications/GPT Admin.app"
-          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tee "$ev/codesign-verify.txt"
-          codesign_rc=${PIPESTATUS[0]}
-          [ "$codesign_rc" -eq 0 ] || { echo 'codesign verification of the built application failed'; exit 1; }
-          spctl_out="$(/usr/bin/spctl --assess --type execute "$app" 2>&1)"; spctl_rc=$?
-          echo "$spctl_out" | tee "$ev/spctl-assess.txt"
-          echo "SIGNATURE=unsigned (ad-hoc QA candidate; codesign verify rc=$codesign_rc; spctl rc=$spctl_rc, Gatekeeper rejection expected without Developer ID)"
+          if /usr/bin/codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tee "$ev/codesign-verify.txt"; then
+            codesign_rc=0
+          else
+            codesign_rc=${PIPESTATUS[0]}
+            echo "codesign verification of the built application failed (rc=$codesign_rc)"
+            exit "$codesign_rc"
+          fi
+          if command -v spctl >/dev/null 2>&1; then
+            if spctl_out="$(/usr/bin/spctl --assess --type execute "$app" 2>&1)"; then spctl_rc=0; else spctl_rc=$?; fi
+            printf '%s\n' "$spctl_out" | tee "$ev/spctl-assess.txt"
+          else
+            spctl_rc=no-tool
+            echo 'spctl: command not present on this macOS runner; Gatekeeper assessment skipped' | tee "$ev/spctl-assess.txt"
+          fi
+          echo "SIGNATURE=unsigned (ad-hoc QA candidate; codesign verify rc=$codesign_rc; spctl rc=$spctl_rc; Gatekeeper rejection expected without Developer ID)"
       - name: Notarization state
         shell: bash
         run: |
@@ -146,7 +186,7 @@ jobs:
           open -a "GPT Admin"
           pid=
           for i in $(seq 1 30); do
-            pid="$(pgrep -f 'GPTAdminInstaller' | head -1)"
+            pid="$(pgrep -f 'GPTAdminInstaller' | head -1 || true)"
             [ -n "$pid" ] && break
             sleep 2
           done
