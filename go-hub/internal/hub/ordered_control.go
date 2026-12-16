@@ -50,9 +50,16 @@ type meshRoleView struct {
 // Without a reachable daemon the last fresh view applies; a stale file has no
 // authority, because the node that recorded it no longer observes the mesh.
 func (o *orderedControl) view() meshRoleView {
+	return o.viewContext(context.Background())
+}
+
+// viewContext reads the observer's current view under ctx; a read that runs
+// out of time falls back to the last fresh status file like an unreachable
+// daemon does.
+func (o *orderedControl) viewContext(ctx context.Context) meshRoleView {
 	var view meshRoleView
 	if o.mesh != nil {
-		if status, err := o.mesh.Status(context.Background()); err == nil && status != nil {
+		if status, err := o.mesh.Status(ctx); err == nil && status != nil {
 			_ = json.Unmarshal(status["owners"], &view.Roles)
 			_ = json.Unmarshal(status["alive_table"], &view.Candidates)
 			return view

@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -165,35 +166,196 @@ func (s *Server) orderedIngress(w http.ResponseWriter, r *http.Request) {
 // ingressDecision is the resolver's answer: the agreed writer, or the reason it
 // refused. Operators read the reason to tell a restarting, unreachable, fenced
 // or superseded writer from a reader that is merely ahead of it.
+// ingressDecision asks every signed roster member. The peer= parameter of the
+// former single-peer resolver is accepted and ignored, so the live vhost keeps
+// answering during rollout.
 func (s *Server) ingressDecision(r *http.Request) (string, string) {
-	peer := r.URL.Query().Get("peer")
+	if peer := r.URL.Query().Get("peer"); peer != "" && s.ordered != nil && s.ordered.mesh != nil {
+		log.Printf("ordered ingress peer parameter ignored peer=%s", peer)
+	}
+	return s.rosterIngressDecision(r)
+}
+
+// The resolver answers inside nginx's proxy_read_timeout (3s).
+const (
+	orderedIngressBudget  = 2500 * time.Millisecond
+	orderedWitnessTimeout = 2 * time.Second
+)
+
+func (s *Server) ingressWriter(r *http.Request) string {
+	writer, _ := s.rosterIngressDecision(r)
+	return writer
+}
+
+// rosterIngressDecision is the roster resolver's answer: the agreed writer,
+// or the reason it refused. One deadline covers admission, the roster read,
+// the witness requests and the live-writer re-check, so the answer stays
+// inside nginx's proxy_read_timeout.
+func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	if s.ordered == nil || s.ordered.mesh == nil {
 		return "", "observer_unavailable"
 	}
-	if peer == "" || peer == s.ordered.id {
-		return "", "peer_not_configured"
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), orderedIngressBudget)
 	defer cancel()
 	local, reason := s.localAdmission(ctx)
 	if reason != "" {
 		return "", reason
 	}
-	raw, err := s.ordered.mesh.Send(ctx, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
-	var remote orderedObservation
-	if err != nil || json.Unmarshal(raw, &remote) != nil {
+	roster := s.ordered.rosterContext(ctx)
+	remotes := s.rosterObservations(ctx, local, roster)
+	writer := agreeRosterWriter(local, remotes, roster)
+	if writer == "" {
 		return "", "peer_unanswered"
 	}
-	if remote.Node != peer {
-		return "", "peer_identity_mismatch"
+	// The writer must not lag the local authority or carry a different one at
+	// the local generation, whichever pair agreed on it.
+	if !rosterWriterAgreed(local, remotes, writer) {
+		return "", "writer_behind"
 	}
-	if reason = agreementRefusal(local, remote); reason != "" {
-		return "", reason
-	}
-	if s.ordered.liveWriter(ctx) != local.Writer {
+	if s.ordered.liveWriter(ctx) != writer {
 		return "", "coordinator_changed"
 	}
-	return local.Writer, ""
+	return writer, ""
+}
+
+// writerObservation is the named writer as its witnesses described it; the
+// local node is its own witness.
+func writerObservation(local orderedObservation, remotes []orderedObservation, writer string) orderedObservation {
+	if local.Node == writer {
+		return local
+	}
+	for _, remote := range remotes {
+		if remote.Node == writer {
+			return remote
+		}
+	}
+	return orderedObservation{}
+}
+
+// roster lists the signed mesh NodeIds the observer verified. Its alive table
+// is keyed by roster member, never by transport peer.
+func (o *orderedControl) roster() []string {
+	return o.rosterContext(context.Background())
+}
+
+func (o *orderedControl) rosterContext(ctx context.Context) []string {
+	ids := make([]string, 0)
+	for id := range o.viewContext(ctx).Candidates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// agreeRosterWriter names the writer two distinct roster members agree on, or
+// "" when no pair agrees, two pairs name different writers or the local node
+// is not a roster member.
+func agreeRosterWriter(local orderedObservation, remotes []orderedObservation, roster []string) string {
+	member := make(map[string]bool, len(roster))
+	for _, id := range roster {
+		member[id] = true
+	}
+	if !member[local.Node] {
+		return ""
+	}
+	observations := []orderedObservation{local}
+	for _, remote := range remotes {
+		if member[remote.Node] && remote.Node != local.Node {
+			observations = append(observations, remote)
+		}
+	}
+	var writer string
+	for i, a := range observations {
+		for _, b := range observations[i+1:] {
+			if agreed := agreedWriter(a, b); agreed != "" {
+				if writer != "" && writer != agreed {
+					return ""
+				}
+				writer = agreed
+			}
+		}
+	}
+	return writer
+}
+
+// rosterSettled reports whether the answers so far already decide writer: the
+// local node and every answering member name it and at most one member is
+// still silent, so no later answer can add a second agreed writer.
+func rosterSettled(writer string, local orderedObservation, remotes []orderedObservation, silent int) bool {
+	if writer == "" || silent > 1 || local.Writer != writer {
+		return false
+	}
+	// A member still to answer may name another writer, so every answering
+	// member must name this one. A reader ahead of the writer would be caught
+	// by the final writer check, so a remote writer is settled only once
+	// every member answered; the local writer is its own authority and needs
+	// one agreeing witness.
+	for _, remote := range remotes {
+		if remote.Node != "" && remote.Writer != writer {
+			return false
+		}
+	}
+	return silent == 0 || local.Node == writer
+}
+
+// rosterWriterAgreed is the final writer check, applied to every answer the
+// resolver collected. A remote writer must not lag the local authority or
+// carry a different one at the local generation, and no answering reader may
+// be ahead of it: such a reader saw a newer authority. Readers are compared
+// with the writer only, so two readers of different generations both agree
+// with a newer writer. The local writer is its own authority; readers ahead
+// of it are compared with it the same way.
+func rosterWriterAgreed(local orderedObservation, remotes []orderedObservation, writer string) bool {
+	writerView := writerObservation(local, remotes, writer)
+	if writerView.Node == "" {
+		return false
+	}
+	if local.Node != writer && agreementRefusal(local, writerView) != "" {
+		return false
+	}
+	for _, remote := range remotes {
+		if remote.Node != "" && !remote.Writable && remote.Node != writer && remote.Writer == writer && agreementRefusal(remote, writerView) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// rosterObservations asks every other roster member at once and stops once the
+// silent members cannot change the decision: one down member must not delay
+// every public request by its timeout.
+func (s *Server) rosterObservations(ctx context.Context, local orderedObservation, roster []string) []orderedObservation {
+	replies := make(chan orderedObservation, len(roster))
+	peers := 0
+	for _, peer := range roster {
+		if peer == local.Node {
+			continue
+		}
+		peers++
+		go func() {
+			ask, cancel := context.WithTimeout(ctx, orderedWitnessTimeout)
+			defer cancel()
+			raw, err := s.ordered.mesh.Send(ask, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
+			var remote orderedObservation
+			if err != nil || json.Unmarshal(raw, &remote) != nil || remote.Node != peer {
+				remote = orderedObservation{}
+			}
+			replies <- remote
+		}()
+	}
+	var remotes []orderedObservation
+	for silent := peers; silent > 0; silent-- {
+		select {
+		case remote := <-replies:
+			remotes = append(remotes, remote)
+		case <-ctx.Done():
+			return remotes
+		}
+		if rosterSettled(agreeRosterWriter(local, remotes, roster), local, remotes, silent-1) {
+			break
+		}
+	}
+	return remotes
 }
 
 // Restrict dispatch before the ordinary snapshot, bearer and tool gates.

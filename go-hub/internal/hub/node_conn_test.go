@@ -423,9 +423,7 @@ func TestNodeConnStreamsFileShareOverOutboundConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	go owner.nodeConnServeLoop(ctx, ws, func(ctx context.Context, ticket string) {
-		owner.attachFileShareStream(ctx, web.URL, key, web.Client(), ticket)
-	})
+	go owner.nodeConnServeLoop(ctx, ws, owner.nodeConnAttach(web.URL, key, web.Client()))
 	waitForNodeConn(t, writer, member.Name)
 	_, token, err := writer.fileShares.issue(fileShareGrant{Target: "file:edge", Name: "source.bin", Size: size, Upstream: upstream, Expires: now.Add(time.Minute).Unix()}, now)
 	if err != nil {

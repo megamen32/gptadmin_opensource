@@ -265,6 +265,19 @@ func (st *exposeStore) view() (exposeState, error) {
 	return state, nil
 }
 
+// live reports whether a grant may still serve: present, not revoked and not
+// expired. An unreadable store answers false.
+func (st *exposeStore) live(id string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	state, err := st.read()
+	if err != nil {
+		return false
+	}
+	g, ok := state.Grants[id]
+	return ok && !g.Revoked && g.Expires > now.Unix()
+}
+
 type exposeRun struct {
 	transport *http.Transport
 	ctx       context.Context
@@ -291,7 +304,7 @@ func exposeToolDefinition() map[string]any {
 			"action":      map[string]any{"type": "string", "enum": []string{"create", "list", "revoke"}},
 			"target":      map[string]any{"type": "string", "description": "Fleet host, e.g. node-100 or shell:node-100."},
 			"port":        map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
-			"host":        map[string]any{"type": "string", "description": "Address on that host; default 127.0.0.1."},
+			"host":        map[string]any{"type": "string", "description": "Loopback address on that host where the service listens; default 127.0.0.1. Only the host's own loopback addresses are allowed (127.0.0.0/8, ::1, localhost)."},
 			"private":     map[string]any{"type": "boolean", "description": "Default true: require Hub admin login once per browser. false: open to everyone."},
 			"name":        map[string]any{"type": "string"},
 			"id":          map[string]any{"type": "string"},
@@ -355,15 +368,18 @@ func (s *Server) exposeForRequest(r *http.Request, args map[string]any) (map[str
 		if req.ID == "" {
 			return fileShareFailure("id is required", http.StatusBadRequest)
 		}
+		// Only a grant this caller owns is revoked, and only its run is
+		// stopped: another owner's id answers "not found" and changes nothing.
+		revoked := false
 		err := s.exposures.update(func(st *exposeState) error {
-			if g, ok := st.Grants[req.ID]; ok && g.Owner == owner {
-				g.Revoked = true
-				st.Grants[req.ID] = g
-			}
+			revoked = exposeRevoke(st, req.ID, owner)
 			return nil
 		})
 		if err != nil {
 			return fileShareFailure("expose storage unavailable", http.StatusServiceUnavailable)
+		}
+		if !revoked {
+			return fileShareFailure("exposure not found", http.StatusNotFound)
 		}
 		s.stopExposeRun(req.ID)
 		s.exposeAudit("expose_service.revoke", map[string]any{"id": req.ID, "owner": owner})
@@ -399,6 +415,9 @@ func (s *Server) exposeForRequest(r *http.Request, args map[string]any) (map[str
 	}
 	if strings.ContainsAny(host, "/\\@? #") {
 		return fileShareFailure("invalid host", http.StatusBadRequest)
+	}
+	if refusal := exposeDestinationRefusal(host); refusal != "" {
+		return fileShareFailure(refusal, http.StatusForbidden)
 	}
 	if req.TTL == 0 {
 		req.TTL = exposeDefaultTTL
@@ -467,6 +486,33 @@ func (s *Server) stopExposeRun(id string) {
 		run.cancel()
 		run.transport.CloseIdleConnections()
 	}
+}
+
+// exposeRevoke marks the caller's own grant revoked. Another owner's grant or
+// an unknown id leaves the state untouched.
+func exposeRevoke(st *exposeState, id, owner string) bool {
+	g, ok := st.Grants[id]
+	if !ok || g.Owner != owner {
+		return false
+	}
+	g.Revoked = true
+	st.Grants[id] = g
+	return true
+}
+
+// exposeDestinationRefusal is the authorization rule for the destination
+// address. A grant on one target covers only the services on that target's
+// own loopback: any other address would use the target as a pivot into its
+// network, which no target permission implies. The Hub cannot tell whether a
+// remote address belongs to the target, so it admits loopback only.
+func exposeDestinationRefusal(host string) string {
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return ""
+	}
+	return "host must be a loopback address of the target (127.0.0.0/8, ::1 or localhost); other destinations are not allowed"
 }
 
 // exposeHostID extracts the exposure id from <port>-<host>-<id>.<base>.
@@ -714,6 +760,11 @@ func (s *Server) exposeRunFor(g exposeGrant) *exposeRun {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	run.transport = &http.Transport{DisableCompression: true, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 16, IdleConnTimeout: 20 * time.Second,
 		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			// The router read this copy before the run existed. A revoke or an
+			// expiry since then must not open a stream from the old copy.
+			if !s.exposures.live(g.ID, s.now()) {
+				return nil, errors.New("exposure revoked, expired or unavailable")
+			}
 			s.mu.Lock()
 			local := s.localExecutors[g.Target] != nil
 			s.mu.Unlock()

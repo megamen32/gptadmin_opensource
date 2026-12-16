@@ -453,15 +453,23 @@ func (s *Server) nodeConnDialLoop() {
 		ws.SetReadLimit(nodeConnBodyLimit + (1 << 20))
 		backoff = nodeConnDialBackoffMin
 		log.Printf("node connection established writer=%s", writer)
-		s.nodeConnServeLoop(ctx, ws, func(ctx context.Context, ticket string) {
-			s.attachFileShareStream(ctx, writer, key, client, ticket)
-		})
+		s.nodeConnServeLoop(ctx, ws, s.nodeConnAttach(writer, key, client))
 		cancel()
 		ws.CloseNow()
 		if s.quorumPrivateTLS != nil {
 			client.CloseIdleConnections()
 		}
 		log.Printf("node connection closed writer=%s", writer)
+	}
+}
+
+// nodeConnAttach is the member's handler for the stream tickets the writer
+// forwards over its outbound connection: file-share tickets and exposure
+// tickets ("<ticket>@<host:port>"). Both ride the same connection, so the
+// ticket form decides which service is attached.
+func (s *Server) nodeConnAttach(writer, key string, client *http.Client) func(context.Context, string) {
+	return func(ctx context.Context, ticket string) {
+		s.attachNodeStream(ctx, writer, key, client, ticket)
 	}
 }
 

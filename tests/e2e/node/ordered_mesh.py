@@ -47,8 +47,12 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False):
-    assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False, expose_recovery=False):
+    try:
+        assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
+    except PermissionError:
+        import socket
+        assert {name for _, name in socket.if_nameindex()} == {"lo"}
     if previous_binary is not None:
         assert member_recovery and ws_recovery and previous_binary != binary
     if client_access:
@@ -161,7 +165,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
                        GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
-        if client_access:
+        if client_access or expose_recovery:
             env.update(ADMIN_PASSWORD=browser_password, GPTADMIN_PUBLIC_DIR=str(binary.parent.parent / 'public'))
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
@@ -223,6 +227,7 @@ http {{
   scgi_temp_path {root}/scgi;
   map $http_upgrade $connection_upgrade {{ default upgrade; '' close; }}
   proxy_http_version 1.1;
+  proxy_set_header Host $http_host;
   proxy_set_header Upgrade $http_upgrade;
   proxy_set_header Connection $connection_upgrade;
   log_format qa '$upstream_addr $upstream_status $uri $status $request_time $msec';
@@ -528,6 +533,10 @@ http {{
              lambda: auth_state(1)["generation"] == generation_before and reader_ready())
         from ordered_ws_recovery import wait_event
         wait_event("initial authenticated writer WebSocket", recovery.connected, 75)
+        if expose_recovery:
+            from expose_recovery import exercise
+            exercise(root, stack, namespaces, in_node, wait, stop, ingress, context, browser_password)
+            return
         # The old release may have the child delivery defect. Start one real
         # shell Task on it and preserve the accepted ID across both upgrades.
         retained = recovery.start("pre-restart-retained")
@@ -700,6 +709,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("mesh", type=Path)
     parser.add_argument("--member-recovery", action="store_true")
+    parser.add_argument("--expose-recovery", action="store_true")
     parser.add_argument("--ws-recovery", action="store_true")
     parser.add_argument('--reconnect-only', action='store_true', help='Exercise enrolled client redial without Node replacement or role changes')
     scenario = parser.add_mutually_exclusive_group()
@@ -727,6 +737,10 @@ if __name__ == "__main__":
         parser.error('--routing-writer requires only --member-recovery')
     if args.ws_recovery and not args.member_recovery:
         parser.error("--ws-recovery requires --member-recovery")
+    if args.expose_recovery and not args.ws_recovery:
+        parser.error("--expose-recovery requires --ws-recovery and --member-recovery")
+    if args.expose_recovery and (args.upgrade_from or args.writer_crash or args.commit_handoff or args.node_replacement or args.legacy_transition or args.legacy_lifecycle or args.reader_staged or args.reconnect_only or args.routing_writer or args.client_access):
+        parser.error("--expose-recovery cannot be combined with other scenario flags")
     if args.upgrade_from and not args.ws_recovery:
         parser.error("--upgrade-from requires --ws-recovery")
     if args.writer_crash and (not args.upgrade_from or not args.member_recovery or not args.ws_recovery or args.reconnect_only or args.routing_writer or args.client_access):
@@ -742,4 +756,4 @@ if __name__ == "__main__":
              client_access=args.client_access, routing_writer=args.routing_writer.resolve(strict=True) if args.routing_writer else None,
              reconnect_only=args.reconnect_only, writer_crash=args.writer_crash, commit_handoff=args.commit_handoff,
              node_replacement=args.node_replacement, legacy_transition=args.legacy_transition, legacy_lifecycle=args.legacy_lifecycle,
-             reader_staged=args.reader_staged)
+             reader_staged=args.reader_staged, expose_recovery=args.expose_recovery)
