@@ -1,6 +1,7 @@
 """Unit coverage for polling decisions; GitHub API and clock are injected."""
 from copy import deepcopy
 import math
+import re
 from pathlib import Path
 import subprocess
 
@@ -324,6 +325,15 @@ def test_early_preparation_keeps_every_tag_and_publication_after_success_gate():
     assert publish["run"].index("wait_ci_release.py success") < publish["run"].index("publish_node_release.py")
 
 
+def _full_tier_parallel(value):
+    # A tier expression "${{ <fast> && F || N }}" runs N runners on the full tier.
+    if isinstance(value, int):
+        return value
+    match = re.fullmatch(r"\$\{\{ \(github\.event_name == 'push' && startsWith\(github\.ref, 'refs/heads/release/'\)\) && \d+ \|\| (\d+) \}\}", value)
+    assert match, value
+    return int(match.group(1))
+
+
 def test_initial_ci_wave_leaves_capacity_for_early_publisher():
     jobs = yaml.safe_load((WORKFLOWS / "public-ci.yml").read_text())["jobs"]
     initial = {name: job for name, job in jobs.items() if not job.get("needs")}
@@ -334,7 +344,7 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
     for job in initial.values():
         matrix = job.get("strategy", {}).get("matrix", {})
         expanded = len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-        total += min(expanded, job.get("strategy", {}).get("max-parallel", expanded))
+        total += min(expanded, _full_tier_parallel(job.get("strategy", {}).get("max-parallel", expanded)))
     assert "public-app-binding" in jobs["failover-e2e"]["strategy"]["matrix"]["suite"]
     assert jobs["failover-e2e"]["strategy"]["max-parallel"] == 6
     assert total == 19
@@ -356,7 +366,8 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    assert expanded_jobs == 41
+    # 41 before the fast tier split the Linux Go (4->8) and Python (2->6) shards.
+    assert expanded_jobs == 49
     native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())["jobs"]
     assert native["windows"]["needs"] == "windows-package"
 

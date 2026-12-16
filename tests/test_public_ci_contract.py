@@ -46,16 +46,25 @@ def test_public_product_gate_requires_all_actual_product_jobs():
     assert set(gate['needs']) == expected
     assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate'}
     script = gate['steps'][0]['run']
-    def admitted(results):
-        env = dict(os.environ, RESULTS=json.dumps(results))
+    def admitted(results, full_tier='true'):
+        env = dict(os.environ, RESULTS=json.dumps(results), FULL_TIER=full_tier)
         return subprocess.run(['bash', '-c', script], env=env,
                               capture_output=True, timeout=5).returncode == 0
     results = {job: {'result': 'success'} for job in expected}
     assert admitted(results)
     assert not admitted({})
+    assert not admitted(results, full_tier='')
     for job in expected:
         for status in ('failure', 'cancelled', 'skipped'):
             assert not admitted({**results, job: {'result': status}})
+    # Fast tier (release/<VERSION> pushes): three source gates succeed, the rest are skipped.
+    fast = {'new-source-size', 'go-unit-tests-linux', 'public-python'}
+    fast_results = {job: {'result': 'success' if job in fast else 'skipped'} for job in expected}
+    assert admitted(fast_results, full_tier='false')
+    assert not admitted(fast_results)
+    for job in expected:
+        for status in ('failure', 'cancelled', 'success' if job not in fast else 'skipped'):
+            assert not admitted({**fast_results, job: {'result': status}}, full_tier='false')
 
 
 def test_oauth_browser_contract_blocks_node_publication():
@@ -70,7 +79,14 @@ def test_oauth_browser_contract_blocks_node_publication():
         step = next(s for s in steps[:upload] if script in s.get('run', '') and required in s['run'])
         assert step['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
         assert not step.get('continue-on-error')
-        assert 'playwright install' in step['run']
+        if script != 'ordered_mesh.py':
+            assert 'playwright install' in step['run']
+    ordered = next(s for s in steps[:upload] if 'ordered_mesh.py' in s.get('run', '') and '--client-access' in s['run'])
+    install = steps[steps.index(ordered) - 1]
+    assert install.get('name') == 'Install ordered recovery browser dependencies'
+    assert 'playwright install' in install['run']
+    assert install['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+    assert not install.get('continue-on-error')
 
 
 def test_public_checks_have_no_untrusted_secret_input_or_private_checkout():
@@ -139,8 +155,9 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
     cases = [(os, shard) for job in groups
              for os in job['strategy']['matrix']['os']
              for shard in job['strategy']['matrix']['shard']]
-    assert len(cases) == 8
-    assert set(cases) == {(os, shard) for os in ('ubuntu-latest', 'macos-26-intel') for shard in range(4)}
+    assert len(cases) == 12
+    assert set(cases) == ({('macos-26-intel', shard) for shard in range(4)}
+                          | {('ubuntu-latest', shard) for shard in range(8)})
     assert groups[0]['steps'] == groups[1]['steps']
     capture = tmp_path / 'arguments.json'
     shim_dir = tmp_path / 'bin'
@@ -152,7 +169,7 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
     for job in groups:
         matrix = job['strategy']['matrix']
         assert job['strategy']['fail-fast'] is False
-        assert matrix['shard'] == [0, 1, 2, 3]
+        assert matrix['shard'] == list(range({'macos-26-intel': 4, 'ubuntu-latest': 8}[matrix['os'][0]]))
         assert len(matrix['os']) == 1
         runner = {'ubuntu-latest': 'Linux', 'macos-26-intel': 'macOS'}[matrix['os'][0]]
         modules = ['go-hub', 'go-shellmcp']
@@ -160,9 +177,11 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
             modules += ['go-proxyrelay', 'bezhook']
         step = next(step for step in job['steps'] if step.get('name') == 'Run every test in its deterministic shard')
         assert step['env']['SHARD'] == '${{ matrix.shard }}'
+        assert step['env']['SHARD_COUNT'] == '${{ strategy.job-total }}'
         for index in matrix['shard']:
             env = dict(os.environ, PATH=str(shim_dir) + os.pathsep + os.environ['PATH'],
                        CI_CAPTURE=str(capture), RUNNER_OS=runner, SHARD=str(index),
+                       SHARD_COUNT=str(len(matrix['shard'])),
                        GITHUB_WORKSPACE=str(tmp_path))
             subprocess.run(['bash', '-e', '-c', step['run']], cwd=tmp_path, env=env,
                            check=True, capture_output=True, timeout=5)
@@ -218,8 +237,9 @@ def test_public_python_scope_flags_are_in_the_same_shell_command():
                           if line.startswith('uv run python tools/ci_test_shards.py pytest '))
     arguments = shlex.split(pytest_command)
     matrix = workflow['jobs']['public-python']['strategy']['matrix']
-    assert matrix['shard'] == [0, 1]
-    assert arguments[arguments.index('--count') + 1] == str(len(matrix['shard']))
+    assert matrix['shard'] == list(range(6))
+    assert arguments[arguments.index('--count') + 1] == '$SHARD_COUNT'
+    assert workflow['jobs']['public-python']['steps'][-1]['env']['SHARD_COUNT'] == '${{ strategy.job-total }}'
     assert arguments[arguments.index('--index') + 1] == '$SHARD'
     assert arguments[arguments.index('--') + 1] == 'tests/'
     assert '--ignore=tests/test_release_workflow_contract.py' in pytest_command

@@ -62,6 +62,24 @@ calls return 503 before execution. A token that requires online verification
 does not gain offline privileges. Install both upgraded Nodes before enabling
 the snippets. Never route a failed or uncertain upstream request a second time.
 
+A refusal names its cause. The resolver answers 403 with
+`X-GPTAdmin-Writer-Reason` and logs `ordered ingress refused reason=… peer=…`;
+the destination fence keeps `detail` and adds `reason`. `peer_unanswered` is a
+writer whose Hub restarts or cannot be reached, `coordinator_disagreement` and
+`coordinator_in_transition` are views that have not converged, `writer_behind`
+and `divergent_authority` are a returning owner behind this reader,
+`writer_not_writable` is the routed writer before its own authority is ready.
+Log `$gptadmin_writer_reason` beside the request to attribute a 503 window
+instead of guessing.
+
+With three members the resolver still names one fixed peer. While that peer
+is stopped, every public request is refused even when another member holds the
+coordinator and the nginx map has no route to it; the ingress returns once the
+peer is back and the mesh return delay has passed. `tests/e2e/node/ordered_writer_restart.py`
+measures three members through the production resolver: a Hub restarted within
+a second, a stop held past the mirror's freshness, and an isolated mesh where
+every member self-elects. Each must recover within 30 seconds and stay recovered.
+
 No shell mutation is retried by this path. A dropped reply after execution
 is not evidence of non-execution. Retriable effects require durable deduplication
 at the target with the same operation key across Hubs, recovery of pending

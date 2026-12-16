@@ -434,7 +434,7 @@ MCP	hub	instruction_sets list	target/profile/action filtered	action!,content,eta
 MCP	hub	instruction_sets update	target/profile/action filtered	action!,content,etag,id	ea7193cea6667fd0	partial: append vs replace; pair: default replacement; pair: named replacement
 MCP	hub	job	target/profile/action filtered	ack,detail{"enum": ["compact", "full"]},id!,owner_endpoint,owner_id,owner_target	653805eb2d196b7f	related: job receipt
 MCP	hub	operations	target/profile/action filtered	limit{"maximum": 200, "minimum": 1},offset{"minimum": 0}	bcac498fbebc2727	pair: operations
-MCP	hub	pending	target/profile/action filtered		9e2fcd061b033258	no verified counterpart
+MCP	hub	pending	target/profile/action filtered		fdca8d9bd184204b	no verified counterpart
 MCP	hub	publish_port	target/profile/action filtered	host!,port!	ce1b10109527aa25	no verified counterpart
 MCP	hub	resource_receipt	target/profile/action filtered	uri!{"minLength": 1}	514d4d4eb9a45e81	no verified counterpart
 MCP	hub	ro	target/profile/action filtered	call,code{"maxLength": 1048576, "minLength": 1},context,draft,draft_delete,draft_read,include_partial_results,max_calls{"maximum": 1000, "minimum": 1},max_output_bytes{"maximum": 1048576, "minimum": 256},query,reuse,timeout_ms{"minimum": 100},verbose	8a89a263046c040f	related: routed call
@@ -449,7 +449,7 @@ MCP	hub	settings_schema	target/profile/action filtered		fdca8d9bd184204b	related
 MCP	hub	settings_set	target/profile/action filtered	expected_revision{"minimum": 0},settings!	1a00763a1695b69d	related: settings write
 MCP	hub	stale_cleanup_preview	target/profile/action filtered		fdca8d9bd184204b	related: cleanup
 MCP	hub	stale_cleanup_run	target/profile/action filtered	agent_ids{"maxItems": 100, "minItems": 1}	0aaba54c24962ee5	related: cleanup
-MCP	hub	status	target/profile/action filtered		9e2fcd061b033258	related: local vs remote status
+MCP	hub	status	target/profile/action filtered		fdca8d9bd184204b	related: local vs remote status
 MCP	optional:network-proxy	network_access_disable	target/profile/action filtered	capability_id!,explicit_confirm!	969f5b01792959af	no verified counterpart
 MCP	optional:network-proxy	network_access_enable	target/profile/action filtered	capability_id!,explicit_confirm!	0b4dd63d17dd7971	no verified counterpart
 MCP	optional:network-proxy	network_access_plan	target/profile/action filtered	policy!	9e3659ecd0b0da3a	no verified counterpart

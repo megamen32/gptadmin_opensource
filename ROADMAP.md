@@ -2,6 +2,11 @@
 - [ ] 1228→current rolling-upgrade path (deferred: owner deferred old-installation upgrades).
 - [ ] relay02 naming incompatibility.
 
+## CI split follow-ups (16 Dec 2026)
+
+- [ ] Public CI contract test `test_oauth_browser_contract_blocks_node_publication`: also assert `timeout-minutes` 10 on "Install ordered recovery browser dependencies" and 8 on the ordered recovery step (review remark on #326).
+- [ ] The pre-push hook runs `scripts/check_changelog_entry.py` and `tools/publish_public_source.py` from the pushed working copy, so a topic merged locally that changes them runs on the operator machine. Run both from the installed hook copy or from the remote tip of the branch (review remark on #320, round 3).
+
 ## #305 follow-ups (16 Dec 2026)
 
 - [ ] Upgrade installations that still have an old active standby; legacy standby upgrade is not implemented (`frp39` acceptance remains RED). This is a separate follow-up, not a blocker to merging #305.

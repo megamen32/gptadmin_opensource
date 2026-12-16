@@ -114,7 +114,7 @@ func TestFairMemberPollDoesNotForwardWithoutWriterOrForStandalone(t *testing.T) 
 }
 
 // Polls go through the public HTTP handler; the remote server is a disposable writer.
-func TestFairMemberPollFailsClosedWhenWriterUnavailable(t *testing.T) {
+func TestFairMemberPollFallsBackWhenWriterUnavailable(t *testing.T) {
 	var stalled atomic.Bool
 	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if stalled.Load() {
@@ -167,32 +167,20 @@ func TestFairMemberPollFailsClosedWhenWriterUnavailable(t *testing.T) {
 	if code != http.StatusOK || first["id"] != "first" {
 		t.Fatalf("first poll: %d %v", code, first)
 	}
-	code, refused := poll()
-	if code != http.StatusServiceUnavailable || refused["id"] != nil {
-		t.Fatalf("failed writer leased work: %d %v", code, refused)
-	}
 	code, second := poll()
 	if code != http.StatusOK || second["id"] != "second" {
 		t.Fatalf("local recovery: %d %v", code, second)
 	}
 	stalled.Store(true)
 	started := time.Now()
-	code, refused = poll()
-	if code != http.StatusBadGateway || refused["id"] != nil || time.Since(started) > 3*time.Second {
-		t.Fatalf("stalled writer poll: %d %v", code, refused)
-	}
 	code, third := poll()
-	if code != http.StatusOK || third["id"] != "third" {
+	if code != http.StatusOK || third["id"] != "third" || time.Since(started) > 3*time.Second {
 		t.Fatalf("local recovery after stall: %d %v", code, third)
 	}
 	remote.Close()
 	started = time.Now()
-	code, refused = poll()
-	if code != http.StatusBadGateway || refused["id"] != nil || time.Since(started) > 3*time.Second {
-		t.Fatalf("unreachable writer poll: %d %v", code, refused)
-	}
 	code, fourth := poll()
-	if code != http.StatusOK || fourth["id"] != "fourth" {
+	if code != http.StatusOK || fourth["id"] != "fourth" || time.Since(started) > 3*time.Second {
 		t.Fatalf("local recovery after unreachable writer: %d %v", code, fourth)
 	}
 }

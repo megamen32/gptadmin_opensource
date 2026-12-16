@@ -4428,7 +4428,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		if memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
 			s.memberPollRemoteNext[name] = false
 			s.mu.Unlock()
-			func() {
+			// The writer's answer reaches the client without s.mu held; a 5xx
+			// falls through to the local queue instead of failing the poll.
+			served := func() bool {
 				defer s.mu.Lock()
 				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 				defer cancel()
@@ -4436,9 +4438,21 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				query := remote.URL.Query()
 				query.Set("timeout", "1")
 				remote.URL.RawQuery = query.Encode()
-				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
+				result := httptest.NewRecorder()
+				s.proxyMemberRequest(result, remote, fallbackOrigin, true)
+				if result.Code >= http.StatusInternalServerError {
+					return false
+				}
+				for key, values := range result.Header() {
+					w.Header()[key] = values
+				}
+				w.WriteHeader(result.Code)
+				_, _ = w.Write(result.Body.Bytes())
+				return true
 			}()
-			return
+			if served {
+				return
+			}
 		}
 		if q := s.shellQueues[name]; len(q) > 0 {
 			var readError error
