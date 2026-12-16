@@ -13,8 +13,7 @@ KEY = re.compile(r'^[a-z0-9][a-z0-9-]*[a-z0-9]$')
 TOKEN = re.compile(r'[a-z0-9][a-z0-9-]*')
 CELL_SPLIT = re.compile(r'(?<!\\)\|')
 SEPARATOR = re.compile(r'^[|:\s-]+$')
-MARKERS = ('→ ', '— ', 'см. ', 'see ')
-BACKTICKED = re.compile(r'`([^`]*)`')
+MARKERS = ('→ ', 'см. ', 'see ')
 TIMESTAMP = re.compile(r'(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC')
 ONLY_DASHES = re.compile(r'^[-\s]*$')
 VERSIONED = (re.compile(r'\b\d+\.\d+\.\d+(?:\.\d+)?'), re.compile(r'\bv\d+\b'),
@@ -48,10 +47,6 @@ def scan_tokens(text: str):
         yield start, token
 
 
-def whole_span_token(span: str) -> str | None:
-    """The token only when the entire code span is exactly that token."""
-    return next((token for position, token in scan_tokens(span)
-                 if position == 0 and position + len(token) == len(span)), None)
 
 
 def leading_token(cell: str) -> str | None:
@@ -60,7 +55,7 @@ def leading_token(cell: str) -> str | None:
 
 
 def cell_references(cell: str, first_word_counts: bool) -> list[str]:
-    refs = [token for quoted in BACKTICKED.findall(cell) if (token := whole_span_token(quoted))]
+    refs = []
     for marker in MARKERS:
         start = 0
         while (at := cell.find(marker, start)) >= 0:
@@ -69,7 +64,7 @@ def cell_references(cell: str, first_word_counts: bool) -> list[str]:
             if token:
                 refs.append(token)
             start = at + len(marker)
-    if first_word_counts and (token := leading_token(cell)):
+    if first_word_counts and (token := leading_token(cell)) and cell[len(token):].startswith(':'):
         refs.append(token)
     return refs
 
@@ -127,11 +122,11 @@ def check_rows(rows: list[list[str]], allowed_statuses: tuple[str, ...], now: da
             errors.append(f'{key}: status must start with one of ' + ' '.join(allowed_statuses))
         if ONLY_DASHES.match(row[2]):
             errors.append(f'{key}: evidence is empty')
-        elif not has_version(row[2]):
+        elif not has_version(row[2]) and not has_version(row[1]):
             errors.append(f'{key}: evidence has no version, build, commit, run id, PR, issue or link')
-        if status_word == 'RUNNING' and (warning := running_warning(key, row[2], now)):
+        if status_word == 'RUNNING' and (warning := running_warning(key, row[2] + ' ' + row[1], now)):
             warnings.append(warning)
-        for cell, first_word_counts in ((row[1], True), (row[2], False), (row[3], True)):
+        for cell, first_word_counts in ((row[0], False), (row[1], False), (row[2], False), (row[3], True)):
             for ref in cell_references(cell, first_word_counts):
                 if is_reference(ref) and not reference_is_known(ref, keys):
                     errors.append(f'{key}: refers to missing key {ref}')

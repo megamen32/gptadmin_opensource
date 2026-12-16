@@ -97,6 +97,28 @@ def test_hyphenated_token_in_evidence_without_marks_is_ignored(tmp_path):
     run = run_ledger(tmp_path, ledger)
     assert run.returncode == 0, run.stderr
     assert run.stderr == ""
+@pytest.mark.parametrize("evidence", [
+    "run 1234567890 `gptadmin-node` and `wip/primary-leftovers-20261216`",
+    "run 1234567890 — node-44",
+])
+def test_implicit_evidence_is_not_a_reference(tmp_path, evidence):
+    run = run_ledger(tmp_path, HEADER + f"| test-key | VERIFIED | {evidence} | |\n")
+    assert run.returncode == 0, run.stderr
+
+@pytest.mark.parametrize("step", ["ci-nope: read the run", "→ ci-nope"])
+def test_explicit_missing_reference_fails(tmp_path, step):
+    run = run_ledger(tmp_path, HEADER + f"| test-key | VERIFIED | run 1234567890 | {step} |\n")
+    assert run.returncode == 1
+    assert "refers to missing key ci-nope" in run.stderr
+
+def test_explicit_existing_reference_passes(tmp_path):
+    run = run_ledger(tmp_path, HEADER + "| ci-public-main | VERIFIED | run 1234567890 | |\n"
+                     "| test-key | VERIFIED | run 1234567890 см. ci-public-main | |\n")
+    assert run.returncode == 0, run.stderr
+
+def test_first_word_without_colon_is_not_reference(tmp_path):
+    run = run_ledger(tmp_path, HEADER + "| test-key | VERIFIED | run 1234567890 | ci-nope read the run |\n")
+    assert run.returncode == 0, run.stderr
 
 
 @pytest.mark.parametrize("evidence, warned", [
@@ -108,6 +130,16 @@ def test_running_row_age_is_only_a_warning(tmp_path, evidence, warned):
     run = run_ledger(tmp_path, HEADER + f"| stale-key | RUNNING | {evidence} | |\n")
     assert run.returncode == 0, run.stderr
     assert ("warning: stale-key:" in run.stderr) is warned
+@pytest.mark.parametrize("now, warned", [
+    ("2026-12-16 11:00", False),
+    ("2026-12-17 12:00", True),
+])
+def test_running_version_and_timestamp_in_status(tmp_path, now, warned):
+    row = "| status-data | RUNNING worker 12-16 10:00 UTC (версия: 1247) | work ongoing | |\n"
+    run = run_ledger(tmp_path, HEADER + row, now=now)
+    assert run.returncode == 0, run.stderr
+    assert ("RUNNING for more than a day" in run.stderr) is warned
+    assert ("warning:" in run.stderr) is warned
 
 
 @pytest.mark.parametrize("row", [
