@@ -3522,24 +3522,39 @@ class _MCPNodeClient:
         if data is not None:
             headers['Content-Type'] = 'application/json'
         request = urllib.request.Request(self.origin + path, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(request, timeout=15) as response:
-                raw = response.read(2 * 1024 * 1024 + 1)
-                if len(raw) > 2 * 1024 * 1024:
-                    die('Node response exceeds the CLI size limit')
-        except urllib.error.HTTPError as error:
-            status = error.code
-            error.close()
-            die(f'Node API returned HTTP {status}; no redirect or fallback was attempted')
-        except (OSError, urllib.error.URLError, ValueError):
-            die('Node API request failed; inspect child status before retrying a change')
-        try:
-            result = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
-            die('Node API returned invalid JSON')
-        if not isinstance(result, dict):
-            die('Node API returned an invalid response')
-        return result
+        # call() sets request_retryable_until around a KEYED mutation: the node's
+        # durable dedup executes it exactly once, so repeating the SAME request is
+        # safe across a mid-flight break and is how the client holds a receipt.
+        retryable_until = getattr(self, 'request_retryable_until', None)
+        while True:
+            try:
+                with self.opener.open(request, timeout=15) as response:
+                    raw = response.read(2 * 1024 * 1024 + 1)
+                    if len(raw) > 2 * 1024 * 1024:
+                        die('Node response exceeds the CLI size limit')
+            except urllib.error.HTTPError as error:
+                status = error.code
+                try:
+                    raw = error.read(2 * 1024 * 1024 + 1)
+                except Exception:  # noqa: BLE001 - the status alone drives the fail-closed path
+                    raw = b''
+                error.close()
+                if retryable_until is not None and status in (502, 503) and time.monotonic() < retryable_until:
+                    time.sleep(0.25)
+                    continue
+                die(f'Node API returned HTTP {status}; no redirect or fallback was attempted')
+            except (OSError, urllib.error.URLError, ValueError):
+                if retryable_until is not None and time.monotonic() < retryable_until:
+                    time.sleep(0.25)
+                    continue
+                die('Node API request failed; inspect child status before retrying a change')
+            try:
+                result = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                die('Node API returned invalid JSON')
+            if not isinstance(result, dict):
+                die('Node API returned an invalid response')
+            return result
 
     def call(self, tool, arguments):
         if self.context is None:
@@ -3559,9 +3574,18 @@ class _MCPNodeClient:
         payload = {'target': self.target, 'tool': tool, 'arguments': arguments, 'detail': 'full'}
         if self.context:
             payload['context'] = self.context
+        retryable_until = None
         if tool == 'mcp_manage' and arguments.get('action') not in ('list', 'config', 'status'):
             payload['idempotency_key'] = 'mcp-cli-' + secrets.token_hex(16)
-        response = self.request('POST', '/mcp-relay/call', payload)
+            # The durable dedup at the node executes a keyed mutation exactly once,
+            # so repeating the SAME key across a mid-flight break is safe and is how
+            # the client holds a receipt instead of "unknown, not executed".
+            retryable_until = time.monotonic() + 60
+        self.request_retryable_until = retryable_until
+        try:
+            response = self.request('POST', '/mcp-relay/call', payload)
+        finally:
+            self.request_retryable_until = None
         deadline = time.monotonic() + 20
         while response.get('status') in ('queued', 'running', 'pending'):
             job = response.get('job_id') or response.get('task_id')
