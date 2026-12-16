@@ -136,7 +136,7 @@ func qaSystemScenario(t *testing.T, install string) {
 		t.Fatalf("SYSTEM installer failed: %v", err)
 	}
 	qaLog(t, "SYSTEM INSTALLER_EXIT=0")
-	label := qaCommand(t, os.Getenv("QA_IDENTITY"), "inspect", install)
+	label := qaCommand(t, os.Getenv("QA_IDENTITY"), "inspect", filepath.Join(install, "config", "reader"))
 	if !qaSystemLabelPattern.MatchString(label) {
 		t.Fatalf("identity inspect did not report a Reader label: %q", label)
 	}
