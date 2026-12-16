@@ -6058,7 +6058,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	// idempotency reservation or job creation; receipt reads stay available.
 	releaseSubmission, admitted := s.beginPermittedNodeSubmission(target, toolName, permits...)
 	if !admitted {
-		return map[string]any{"detail": nodeDrainRetryDetail, "retryable": true, "owner_target": target}, http.StatusServiceUnavailable
+		return map[string]any{"detail": nodeDrainRetryDetail, "retryable": true, "executed": false, "owner_target": target}, http.StatusServiceUnavailable
 	}
 	defer releaseSubmission()
 	callArgs, approvalID := approvalArguments(args)
@@ -10804,7 +10804,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		}
 		permit, admitted := s.beginNodeSubmissionPermit(agent.AgentID, name)
 		if !admitted {
-			return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail, "data": map[string]any{"retryable": true, "owner_target": agent.AgentID}}, false
+			return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail, "data": map[string]any{"retryable": true, "executed": false, "owner_target": agent.AgentID}}, false
 		}
 		defer permit.close()
 		asTask := mcpTasksOptedIn(params)
@@ -11103,7 +11103,7 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 	}
 	releaseSubmission, admitted := s.beginPermittedNodeSubmission(agent.AgentID, name, permits...)
 	if !admitted {
-		return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail, "data": map[string]any{"retryable": true, "owner_target": agent.AgentID}}
+		return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail, "data": map[string]any{"retryable": true, "executed": false, "owner_target": agent.AgentID}}
 	}
 	defer releaseSubmission()
 	if agent.AgentID != "hub" {

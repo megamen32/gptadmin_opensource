@@ -18,6 +18,16 @@ class Recovery:
     shell_url = 'fixture'
     def __init__(self): self.writes = 0; self.reads = 0; self.release = threading.Event(); self.entered = threading.Event()
     def request(self, *_): self.reads += 1; return {'taskId': 'task'}
+    def upgrade_read(self, _): self.reads += 1; return {'taskId': 'task'}
+    def start(self, phase, gated=False, executor='b', nonce=None):
+        self.writes += 1
+        if sys.argv[1] == 'independent-read':
+            self.entered.set()
+            if not self.release.wait(5): raise TimeoutError('test did not release write')
+        if sys.argv[1] in ('reader-write-error', 'writer-write-error'): raise OSError('write failed')
+        return 'task', nonce, None, None, None
+    def receipt(self, task, phase, executor='b', read_task=None):
+        return read_task('task')
     def shell(self, _):
         self.writes += 1
         if sys.argv[1] == 'independent-read':

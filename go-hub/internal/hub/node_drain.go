@@ -240,7 +240,7 @@ func (s *Server) beginNodeSubmission(target, toolName string) (func(), bool) {
 // semantics. /mcp keeps the node peer failure envelope (-32000 with data);
 // every other consumer gets the plain retryable JSON body.
 func (s *Server) writeNodeDrainFailure(w http.ResponseWriter, endpoint string, body []byte, target, origin string) {
-	payload := map[string]any{"detail": nodeDrainRetryDetail, "retryable": true, "owner_target": target, "owner_endpoint": origin}
+	payload := map[string]any{"detail": nodeDrainRetryDetail, "retryable": true, "executed": false, "owner_target": target, "owner_endpoint": origin}
 	if endpoint == "/mcp" {
 		var envelope map[string]json.RawMessage
 		_ = json.Unmarshal(body, &envelope)

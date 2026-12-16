@@ -142,7 +142,7 @@ func TestNodeDrainDirectHTTPRejectsBeforeTaskPersistence(t *testing.T) {
 			if count := directDrainLedgerCount(t, s); count != 1 {
 				t.Fatalf("drained direct HTTP request persisted a new task: count=%d status=%d body=%s", count, during.Code, during.Body.String())
 			}
-			if !strings.Contains(during.Body.String(), nodeDrainRetryDetail) || !strings.Contains(during.Body.String(), `"retryable":true`) {
+			if !strings.Contains(during.Body.String(), nodeDrainRetryDetail) || !strings.Contains(during.Body.String(), `"retryable":true`) || !strings.Contains(during.Body.String(), `"executed":false`) {
 				t.Fatalf("missing explicit retryable drain refusal: %d %s", during.Code, during.Body.String())
 			}
 			s.mu.Lock()
