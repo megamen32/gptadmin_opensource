@@ -53,6 +53,30 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Local relay build failed' }
           } finally { Pop-Location }
           Get-ChildItem "$out/*.exe" | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Tee-Object -FilePath (Join-Path $out 'evidence/binary-sha256.txt')
+      - name: Prepare and trust the ephemeral fixture CA
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'
+          $env:QA_PREPARE_CA = '1'
+          $env:QA_CA_CERT = Join-Path $out 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $out 'fixture-ca.key'
+          $generator = Start-Process (Join-Path $out 'reader.test.exe') -ArgumentList @('-test.run=^TestCreateNativeFixtureCA$','-test.timeout=30s') -RedirectStandardOutput (Join-Path $evidence 'ca-generate.stdout.log') -RedirectStandardError (Join-Path $evidence 'ca-generate.stderr.log') -PassThru
+          if (-not $generator.WaitForExit(35000)) { $generator.Kill(); throw 'Fixture CA generation timed out after 35s' }
+          if (-not (Test-Path $env:QA_CA_CERT) -or -not (Test-Path $env:QA_CA_KEY) -or (Get-Content -Raw (Join-Path $evidence 'ca-generate.stdout.log')) -notmatch 'PASS') { throw 'Fixture CA generation failed' }
+          $env:QA_CA_DONE = Join-Path $out 'ca-import.done'
+          $importScript = Join-Path $env:RUNNER_TEMP 'reader-ca-import.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          Import-Certificate -FilePath $env:QA_CA_CERT -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+          [IO.File]::WriteAllText($env:QA_CA_DONE, 'ok')
+          '@ | Set-Content -LiteralPath $importScript -Encoding UTF8
+          $importer = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $importScript)) -RedirectStandardOutput (Join-Path $evidence 'ca-import.stdout.log') -RedirectStandardError (Join-Path $evidence 'ca-import.stderr.log') -PassThru
+          if (-not $importer.WaitForExit(30000)) { $importer.Kill(); throw 'Fixture CA import timed out after 30s' }
+          $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2($env:QA_CA_CERT)
+          if (-not (Test-Path $env:QA_CA_DONE) -or -not (Test-Path ('Cert:\LocalMachine\Root\' + $certificate.Thumbprint))) { Get-Content (Join-Path $evidence 'ca-import.stderr.log'); throw 'Fixture CA import failed' }
+          Write-Host 'Fixture CA trusted once in the disposable runner machine store'
       - name: Verify elevated administrator is not SYSTEM or handed off
         shell: powershell
         run: |
@@ -98,6 +122,7 @@ jobs:
             if (-not (Get-LocalGroupMember -Group 'Users' | Where-Object { $_.Name -eq "$env:COMPUTERNAME\$name" })) { Add-LocalGroupMember -Group 'Users' -Member $name -ErrorAction Stop }
             Copy-Item "$out/*.exe" $base
             Copy-Item ./deploy/install_win.ps1 (Join-Path $base 'install_win.ps1')
+            Copy-Item (Join-Path $out 'fixture-ca.cer'), (Join-Path $out 'fixture-ca.key') $base
             New-Item -ItemType Directory -Force (Join-Path $base 'evidence') | Out-Null
             @'
           $ErrorActionPreference = 'Stop'
@@ -116,16 +141,20 @@ jobs:
           $env:QA_FRPS = Join-Path $base 'frps.exe'
           $env:QA_INSTALLER = Join-Path $base 'install_win.ps1'
           $env:QA_EVIDENCE = Join-Path $base 'evidence'
-          & (Join-Path $base 'reader.test.exe') '-test.v' '-test.run=^TestWindowsReaderNative$' '-test.timeout=15m'
+          $env:QA_CA_CERT = Join-Path $base 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $base 'fixture-ca.key'
+          & (Join-Path $base 'reader.test.exe') '-test.v' '-test.run=^TestWindowsReaderNative$' '-test.timeout=8m'
           $nativeExit = $LASTEXITCODE
           [IO.File]::WriteAllText((Join-Path $base 'native.exit'), [string]$nativeExit)
           exit $nativeExit
           '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
-            & icacls.exe $base /grant "${name}:(OI)(CI)M" /T /C | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw 'Could not grant the isolated test user access to its fixture' }
+            $aclProcess = Start-Process icacls.exe -ArgumentList @(('"{0}"' -f $base), '/grant', "${name}:(OI)(CI)M", '/T', '/C') -RedirectStandardOutput (Join-Path $out 'evidence/acl.stdout.log') -RedirectStandardError (Join-Path $out 'evidence/acl.stderr.log') -PassThru
+            if (-not $aclProcess.WaitForExit(20000)) { $aclProcess.Kill(); throw 'Fixture ACL setup timed out after 20s' }
+            $aclProcess.Refresh()
+            if ($aclProcess.ExitCode -ne 0) { Get-Content (Join-Path $out 'evidence/acl.stderr.log'); throw 'Could not grant the isolated test user access to its fixture' }
             $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
             $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $base 'native.stdout.log') -RedirectStandardError (Join-Path $base 'native.stderr.log') -PassThru
-            if (-not $process.WaitForExit(1050000)) { $process.Kill(); throw 'Ordinary-user native test timed out' }
+            if (-not $process.WaitForExit(540000)) { $process.Kill(); throw 'Ordinary-user native test timed out after 9m' }
             Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
             Copy-Item (Join-Path $base 'native.*.log') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
             Get-Content (Join-Path $base 'native.stdout.log')
@@ -135,7 +164,38 @@ jobs:
           } finally {
             if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue }
             Get-ChildItem $base -Filter 'native.*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $base 'fixture-ca.key') -Force -ErrorAction SilentlyContinue
+            $fixtureKeyRemains = Test-Path (Join-Path $base 'fixture-ca.key')
             if ($created) { Remove-LocalUser -Name $name -ErrorAction Continue }
+            if ($fixtureKeyRemains) { throw 'Fixture user key cleanup failed' }
+          }
+      - name: Remove the ephemeral fixture CA
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $certFile = Join-Path $out 'fixture-ca.cer'
+          try {
+          if (Test-Path $certFile) {
+            $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2($certFile)
+            $env:QA_CA_THUMBPRINT = $certificate.Thumbprint
+            $env:QA_CA_REMOVED = Join-Path $out 'ca-remove.done'
+            $cleanupScript = Join-Path $env:RUNNER_TEMP 'reader-ca-remove.ps1'
+            @'
+          $ErrorActionPreference = 'Stop'
+          $path = 'Cert:\LocalMachine\Root\' + $env:QA_CA_THUMBPRINT
+          if (Test-Path $path) { Remove-Item -LiteralPath $path -Force -Confirm:$false -ErrorAction Stop }
+          if (Test-Path $path) { throw 'Fixture CA is still trusted' }
+          [IO.File]::WriteAllText($env:QA_CA_REMOVED, 'ok')
+          '@ | Set-Content -LiteralPath $cleanupScript -Encoding UTF8
+            $cleanup = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $cleanupScript)) -RedirectStandardOutput (Join-Path $out 'evidence/ca-remove.stdout.log') -RedirectStandardError (Join-Path $out 'evidence/ca-remove.stderr.log') -PassThru
+            if (-not $cleanup.WaitForExit(30000)) { $cleanup.Kill(); throw 'Fixture CA cleanup timed out after 30s' }
+            if (-not (Test-Path $env:QA_CA_REMOVED)) { Get-Content (Join-Path $out 'evidence/ca-remove.stderr.log'); throw 'Fixture CA cleanup failed' }
+          }
+          } finally {
+            Remove-Item -LiteralPath (Join-Path $out 'fixture-ca.key') -Force -ErrorAction SilentlyContinue
+            if (Test-Path (Join-Path $out 'fixture-ca.key')) { throw 'Fixture CA key cleanup failed' }
           }
       - name: Retain native evidence
         if: always()

@@ -5,14 +5,14 @@ package bezhook
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,40 +57,79 @@ func qaPorts(t *testing.T, count int) []int {
 
 func qaCommand(t *testing.T, name string, args ...string) string {
 	t.Helper()
-	out, err := exec.Command(name, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("%s timed out after 20s", name)
+	}
 	if err != nil {
 		t.Fatalf("%s failed: %v: %s", name, err, out)
 	}
 	return strings.TrimSpace(string(out))
 }
 
-func qaTrust(t *testing.T, cert []byte) {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "root.cer")
-	if err := os.WriteFile(path, cert, 0600); err != nil {
-		t.Fatal(err)
+func TestCreateNativeFixtureCA(t *testing.T) {
+	if os.Getenv("QA_PREPARE_CA") != "1" {
+		t.Skip("fixture CA preparation not selected")
 	}
-	qaCommand(t, "certutil.exe", "-f", "-user", "-addstore", "Root", path)
-	sum := sha1.Sum(cert)
-	t.Cleanup(func() {
-		_ = exec.Command("certutil.exe", "-user", "-delstore", "Root", hex.EncodeToString(sum[:])).Run()
-	})
-}
-
-func qaIssuer(t *testing.T, handler http.Handler) *httptest.Server {
-	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: []string{"*" + qaSuffix}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	root := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "Reader QA fixture root"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true}
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	qaTrust(t, der)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(os.Getenv("QA_CA_CERT"), der, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(os.Getenv("QA_CA_KEY"), keyDER, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func qaLeaf(t *testing.T, dns []string, ips []net.IP) tls.Certificate {
+	t.Helper()
+	rootDER, err := os.ReadFile(os.Getenv("QA_CA_CERT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := os.ReadFile(os.Getenv("QA_CA_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootKey, err := x509.ParsePKCS8PrivateKey(keyDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "Reader QA fixture server"}, DNSNames: dns, IPAddresses: ips, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(45 * time.Minute), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, root, &key.PublicKey, rootKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der, rootDER}, PrivateKey: key}
+}
+
+func qaIssuer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
 	s := httptest.NewUnstartedServer(handler)
-	s.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	s.TLS = &tls.Config{Certificates: []tls.Certificate{qaLeaf(t, []string{"*" + qaSuffix}, nil)}}
 	s.StartTLS()
 	t.Cleanup(s.Close)
 	return s
@@ -104,7 +143,7 @@ func qaProxy(t *testing.T, target string) *httptest.Server {
 			http.Error(w, "invalid target", http.StatusForbidden)
 			return
 		}
-		upstream, err := net.Dial("tcp", target)
+		upstream, err := net.DialTimeout("tcp", target, 5*time.Second)
 		if err != nil {
 			http.Error(w, "edge unavailable", http.StatusBadGateway)
 			return
@@ -124,12 +163,24 @@ func qaProxy(t *testing.T, target string) *httptest.Server {
 
 func qaStart(t *testing.T, executable string, args ...string) {
 	t.Helper()
-	cmd := exec.Command(executable, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	if err := cmd.Start(); err != nil {
+		cancel()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		cancel()
+		done := make(chan struct{})
+		go func() { _ = cmd.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("relay process did not stop within 5s")
+		}
+	})
 }
 
 func qaPackage(t *testing.T, root string) string {
@@ -164,13 +215,48 @@ func qaPackage(t *testing.T, root string) string {
 
 func qaPS(t *testing.T, script string, env ...string) string {
 	t.Helper()
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatal("PowerShell command timed out after 20s")
+	}
 	if err != nil {
 		t.Fatalf("PowerShell failed: %v: %s", err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func qaCleanupPS(t *testing.T, script string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	cmd.WaitDelay = 2 * time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("PowerShell cleanup failed or timed out: %v: %s", err, out)
+	}
+}
+
+type qaChild struct {
+	cmd    *exec.Cmd
+	done   chan error
+	cancel context.CancelFunc
+}
+
+func qaWait(t *testing.T, child *qaChild, limit time.Duration, operation string) error {
+	t.Helper()
+	select {
+	case err := <-child.done:
+		return err
+	case <-time.After(limit):
+		child.cancel()
+		t.Fatalf("%s timed out after %s", operation, limit)
+		return nil
+	}
 }
 
 func qaLog(t *testing.T, text string) {
@@ -225,9 +311,9 @@ func qaNativeScenario(t *testing.T, mode string) {
 	}
 	frpURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", frpsPort))
 	control := httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(frpURL))
+	control.TLS = &tls.Config{Certificates: []tls.Certificate{qaLeaf(t, nil, []net.IP{net.ParseIP("127.0.0.1")})}}
 	control.StartTLS()
 	t.Cleanup(control.Close)
-	qaTrust(t, control.Certificate().Raw)
 	publicURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", httpPort))
 	public := httputil.NewSingleHostReverseProxy(publicURL)
 	block := make(chan struct{})
@@ -252,42 +338,54 @@ func qaNativeScenario(t *testing.T, mode string) {
 	localScript := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, installer) }))
 	t.Cleanup(localScript.Close)
 	oldPath := qaPS(t, `[Console]::Write([Environment]::GetEnvironmentVariable('Path','User'))`)
-	t.Cleanup(func() {
-		_ = exec.Command("powershell.exe", "-NoProfile", "-Command", `[Environment]::SetEnvironmentVariable('Path',$env:QA_OLD_PATH,'User')`).Run()
-	})
+	t.Cleanup(func() { qaCleanupPS(t, `[Environment]::SetEnvironmentVariable('Path',$env:QA_OLD_PATH,'User')`) })
 	_ = os.Setenv("QA_OLD_PATH", oldPath)
 	cleanup := `Get-Process -Name gptadmin-node -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:QA_INSTALLED_NODE } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; $s=Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup\gptadmin-node.cmd'; if ((Test-Path $s) -and (Get-Content -Raw $s).Contains($env:QA_INSTALL_DIR)) { Remove-Item $s -Force }`
-	t.Cleanup(func() { _ = exec.Command("powershell.exe", "-NoProfile", "-Command", cleanup).Run() })
+	t.Cleanup(func() { qaCleanupPS(t, cleanup) })
 	_ = os.Setenv("QA_INSTALLED_NODE", filepath.Join(install, "bin", "gptadmin-node.exe"))
 	_ = os.Setenv("QA_INSTALL_DIR", install)
 	env := append(os.Environ(), "PACKAGE_URL="+archive, "GPTADMIN_DIR="+install, "GPTADMIN_INSTALL_ROLE=node", "GPTADMIN_HUB_PORT="+strconv.Itoa(hubPort), "SHELLMCP_PORT="+strconv.Itoa(shellPort), "SHELLMCP_BIND=127.0.0.1", "GPTADMIN_MESH_MODE=off", "GPTADMIN_AUTH_MODE=legacy", "BEZHANDS_READER_FIXTURE_TLS_PORT="+strconv.Itoa(control.Listener.Addr().(*net.TCPAddr).Port), "HTTPS_PROXY="+proxy.URL, "NO_PROXY=127.0.0.1,localhost", "PUBLIC_ORIGIN=", "MCP_RESOURCE=", "GPTADMIN_NODE_PUBLIC_URL=")
-	launch := func() (*exec.Cmd, *os.File) {
+	launch := func() *qaChild {
 		log, err := os.Create(filepath.Join(root, "installer-"+mode+"-"+strconv.FormatInt(time.Now().UnixNano(), 10)+".log"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = log.Close() })
-		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `iwr -UseBasicParsing $env:QA_INSTALL_URL | iex`)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `iwr -UseBasicParsing $env:QA_INSTALL_URL | iex`)
+		cmd.WaitDelay = 2 * time.Second
 		cmd.Env = append(env, "QA_INSTALL_URL="+localScript.URL+"/install_win.ps1")
 		cmd.Stdout, cmd.Stderr = log, log
 		if err := cmd.Start(); err != nil {
+			cancel()
 			t.Fatal(err)
 		}
-		return cmd, log
+		child := &qaChild{cmd: cmd, done: make(chan error, 1), cancel: cancel}
+		go func() { child.done <- cmd.Wait(); close(child.done) }()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-child.done:
+			case <-time.After(5 * time.Second):
+				t.Error("installer process did not stop within 5s")
+			}
+		})
+		return child
 	}
-	cmd, log := launch()
-	t.Cleanup(func() {
-		if cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-		_ = log.Close()
-	})
+	child := launch()
 	until := time.Now().Add(40 * time.Second)
 	label := ""
 	for time.Now().Before(until) {
 		if _, err := os.Stat(key); err == nil {
-			out, err := exec.Command(os.Getenv("QA_IDENTITY"), "inspect", filepath.Dir(key)).Output()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			inspect := exec.CommandContext(ctx, os.Getenv("QA_IDENTITY"), "inspect", filepath.Dir(key))
+			inspect.WaitDelay = 2 * time.Second
+			out, err := inspect.Output()
+			timedOut := ctx.Err() != nil
+			cancel()
+			if timedOut {
+				t.Fatal("identity inspection timed out after 5s")
+			}
 			if err == nil {
 				label = strings.TrimSpace(string(out))
 				break
@@ -323,20 +421,13 @@ func qaNativeScenario(t *testing.T, mode string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if mode == "abort" {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		_ = child.cmd.Process.Kill()
+		_ = qaWait(t, child, 5*time.Second, "interrupted installer shutdown")
 		release()
 	} else {
-		wait := make(chan error, 1)
-		go func() { wait <- cmd.Wait() }()
-		select {
-		case err := <-wait:
-			if (mode == "mismatch") == (err == nil) {
-				t.Fatalf("unexpected installer exit: %v", err)
-			}
-		case <-time.After(115 * time.Second):
-			_ = cmd.Process.Kill()
-			t.Fatal("installer did not finish")
+		err := qaWait(t, child, 115*time.Second, "installer")
+		if (mode == "mismatch") == (err == nil) {
+			t.Fatalf("unexpected installer exit: %v", err)
 		}
 	}
 	if mode != "confirm" {
@@ -361,17 +452,9 @@ func qaNativeScenario(t *testing.T, mode string) {
 			return
 		}
 		mode = "retry"
-		cmd, log = launch()
-		wait := make(chan error, 1)
-		go func() { wait <- cmd.Wait() }()
-		select {
-		case err := <-wait:
-			if err != nil {
-				t.Fatalf("retry failed: %v", err)
-			}
-		case <-time.After(115 * time.Second):
-			_ = cmd.Process.Kill()
-			t.Fatal("retry timed out")
+		child = launch()
+		if err := qaWait(t, child, 115*time.Second, "retry"); err != nil {
+			t.Fatalf("retry failed: %v", err)
 		}
 		until = time.Now().Add(15 * time.Second)
 		for !request() {
@@ -399,17 +482,9 @@ func qaNativeScenario(t *testing.T, mode string) {
 	version := qaCommand(t, resolved, "--version")
 	qaLog(t, mode+" BEZHOOK_VERSION="+version)
 	if mode == "confirm" {
-		cmd, log = launch()
-		wait := make(chan error, 1)
-		go func() { wait <- cmd.Wait() }()
-		select {
-		case err := <-wait:
-			if err != nil {
-				t.Fatalf("rerun failed: %v", err)
-			}
-		case <-time.After(115 * time.Second):
-			_ = cmd.Process.Kill()
-			t.Fatal("rerun timed out")
+		child = launch()
+		if err := qaWait(t, child, 115*time.Second, "rerun"); err != nil {
+			t.Fatalf("rerun failed: %v", err)
 		}
 		until = time.Now().Add(20 * time.Second)
 		for !request() {
@@ -429,7 +504,7 @@ func qaNativeScenario(t *testing.T, mode string) {
 		}{}
 		req, _ := http.NewRequest(http.MethodGet, publicURL.String()+"/.well-known/oauth-authorization-server", nil)
 		req.Host = label + qaSuffix
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
