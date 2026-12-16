@@ -1907,6 +1907,11 @@ func (s *Server) ServeContext(ctx context.Context, listener net.Listener) error 
 // ServeWithExecutor keeps the embedded queue available until admitted HTTP
 // calls finish, then stops the executor before closing the task store.
 func (s *Server) ServeWithExecutor(ctx context.Context, listener net.Listener, start func(http.Handler) func()) error {
+	return s.ServeWithReader(ctx, listener, start, nil)
+}
+
+// ServeWithReader binds an optional Reader transport to this Server's exact handler.
+func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, start func(http.Handler) func(), reader func(http.Handler) (func(), error)) error {
 	defer s.Close()
 	defer listener.Close()
 	if s.cfg.PollMaxTimeout < 0 {
@@ -1960,6 +1965,13 @@ func (s *Server) ServeWithExecutor(ctx context.Context, listener net.Listener, s
 	s.startMembershipLoops()
 	defer s.stopMembershipLoops()
 	handler := s.Handler()
+	if reader != nil {
+		stop, err := reader(handler)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	srv := &http.Server{Addr: s.cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	s.setNodeHandoffHTTPServer(srv)
 	defer srv.Close()

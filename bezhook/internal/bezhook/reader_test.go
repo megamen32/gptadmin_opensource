@@ -22,6 +22,7 @@ import (
 	"time"
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
+	"github.com/megamen32/gptadmin/bezhook/readeridentity"
 	"golang.org/x/net/websocket"
 )
 
@@ -41,6 +42,10 @@ func TestReaderIdentityAndWireConfig(t *testing.T) {
 	other, _, err := ReaderIdentity()
 	if err != nil || other == key {
 		t.Fatal("keys must differ")
+	}
+	managed, err := readeridentity.Prepare(filepath.Join(t.TempDir(), "identity"), true)
+	if err != nil || managed.Key == key || managed.Key == other {
+		t.Fatal("ordinary and managed identities must be independent")
 	}
 	cfg := BuildClientConfig(Gateway{"became.bezrabotnyi.com", 443}, Options{ReaderKey: key, Subdomain: label, LocalHost: "127.0.0.1", LocalPort: 3000, TLSServerName: "became.bezrabotnyi.com"})
 	p := cfg.Proxies[0].ProxyConfigurer.(*v1.HTTPProxyConfig)
