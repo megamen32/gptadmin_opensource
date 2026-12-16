@@ -148,11 +148,89 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $base 'native.exit'), [string]$nativeExit)
           exit $nativeExit
           '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
-            $aclProcess = Start-Process icacls.exe -ArgumentList @(('"{0}"' -f $base), '/grant', "${name}:(OI)(CI)M", '/T', '/C') -RedirectStandardOutput (Join-Path $out 'evidence/acl.stdout.log') -RedirectStandardError (Join-Path $out 'evidence/acl.stderr.log') -PassThru
-            if (-not $aclProcess.WaitForExit(20000)) { $aclProcess.Kill(); throw 'Fixture ACL setup timed out after 20s' }
-            $aclProcess.Refresh()
-            if ($aclProcess.ExitCode -ne 0) { Get-Content (Join-Path $out 'evidence/acl.stderr.log'); throw 'Could not grant the isolated test user access to its fixture' }
             $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+            $userSid = (Get-LocalUser -Name $name -ErrorAction Stop).SID.Value
+            $grant = '*{0}:(OI)(CI)F' -f $userSid
+            $aclScript = Join-Path $base 'acl.ps1'
+            @'
+          $ErrorActionPreference = 'Continue'
+          $arguments = @($env:QA_ACL_TARGET)
+          if ($env:QA_ACL_ACTION -eq 'inherit') { $arguments += '/inheritance:e' } else { $arguments += @('/grant', $env:QA_ACL_GRANT) }
+          if ($env:QA_ACL_RECURSE -eq '1') { $arguments += '/T' }
+          $arguments += '/C'
+          & (Join-Path $env:SystemRoot 'System32\icacls.exe') @arguments
+          $code = $LASTEXITCODE
+          [IO.File]::WriteAllText($env:QA_ACL_EXIT, [string]$code)
+          exit $code
+          '@ | Set-Content -LiteralPath $aclScript -Encoding UTF8
+            function Invoke-QaAcl([string]$target, [string]$action, [bool]$recursive, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "ACL target is not a plain directory: $target" }
+              $env:QA_ACL_TARGET = $target; $env:QA_ACL_ACTION = $action; $env:QA_ACL_GRANT = $grant
+              $env:QA_ACL_RECURSE = if ($recursive) { '1' } else { '0' }
+              $env:QA_ACL_EXIT = Join-Path $out "evidence/acl-$tag.exit"
+              $stdout = Join-Path $out "evidence/acl-$tag.stdout.log"; $stderr = Join-Path $out "evidence/acl-$tag.stderr.log"
+              $display = if ($action -eq 'inherit') { '/inheritance:e' } else { "/grant `"$grant`"" }
+              if ($recursive) { $display += ' /T' }
+              $aclExe = Join-Path $env:SystemRoot 'System32\icacls.exe'
+              Write-Host "ACL_COMMAND=`"$aclExe`" `"$target`" $display /C"
+              try { $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $aclScript)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru }
+              catch { Write-Host 'ACL_STDOUT:'; Write-Host ('ACL_STDERR=' + $_.Exception.Message); Write-Host 'ACL_EXIT_CODE=unavailable'; throw }
+              $finished = $proc.WaitForExit(20000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host 'ACL_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout -ErrorAction Continue }
+              Write-Host 'ACL_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr -ErrorAction Continue }
+              try { $code = if (Test-Path $env:QA_ACL_EXIT) { (Get-Content -Raw $env:QA_ACL_EXIT).Trim() } else { 'unavailable' } } catch { $code = 'unavailable' }
+              Write-Host "ACL_EXIT_CODE=$code"
+              if (-not $finished) { throw 'Fixture ACL setup timed out after 20s' }
+              if ($code -cne '0') { throw "Fixture ACL command failed with exit code $code" }
+            }
+            function Ensure-QaInheritance([string]$target, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Fixture path is not a plain directory: $target" }
+              $ancestor = $item.Parent
+              while ($ancestor) { if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Fixture path has a reparse ancestor: $($ancestor.FullName)" }; $ancestor = $ancestor.Parent }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { Invoke-QaAcl $target 'inherit' $false "${tag}-inherit" }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { throw "Fixture path has non-inherited ACL: $target" }
+            }
+            Ensure-QaInheritance $base 'base'
+            Invoke-QaAcl $base 'grant' $true 'base'
+            $profileScript = Join-Path $base 'profile.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $profile=[Environment]::GetFolderPath('UserProfile'); $roaming=[Environment]::GetFolderPath('ApplicationData'); $local=[Environment]::GetFolderPath('LocalApplicationData'); if(-not $profile -or -not $roaming -or -not $local){throw 'Isolated user profile is unavailable'}; @{sid=$identity.User.Value;profile=$profile;roaming=$roaming;local=$local} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'profile.json') -Encoding UTF8; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'profile.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $profileScript -Encoding UTF8
+            function Invoke-QaUserProbe([string]$script, [string]$marker, [string]$tag) {
+              $stdout = Join-Path $out "evidence/$tag.stdout.log"; $stderr = Join-Path $out "evidence/$tag.stderr.log"
+              $proc = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $script)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+              $finished = $proc.WaitForExit(45000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host "USER_PROBE=$tag"; Write-Host 'PROBE_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout }
+              Write-Host 'PROBE_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr }
+              if (-not $finished) { throw "User probe $tag timed out after 45s" }
+              if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "User probe $tag did not write its marker" }
+            }
+            Invoke-QaUserProbe $profileScript (Join-Path $base 'profile.marker') 'profile'
+            $profile = Get-Content -Raw (Join-Path $base 'profile.json') | ConvertFrom-Json
+            if ($profile.sid -ne $userSid) { throw 'The profile probe ran under the wrong principal' }
+            $expected = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
+            $actual = [IO.Path]::GetFullPath([string]$profile.profile)
+            if (-not $actual.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { throw 'The test user profile is not in its isolated expected location' }
+            $dirs = @([string]$profile.profile, [string]$profile.roaming, [string]$profile.local)
+            $n = 0
+            foreach ($dir in $dirs) {
+              $full = [IO.Path]::GetFullPath($dir)
+              if (-not $full.Equals($actual, [StringComparison]::OrdinalIgnoreCase) -and -not $full.StartsWith($actual + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'A profile directory is outside the isolated profile' }
+              New-Item -ItemType Directory -Force -Path $full | Out-Null
+              Ensure-QaInheritance $full "profile-$n"
+              Invoke-QaAcl $full 'grant' $false "profile-$n"
+              $n++
+            }
+            $smokeScript = Join-Path $base 'smoke.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $dirs=@($PSScriptRoot,[Environment]::GetFolderPath('UserProfile'),[Environment]::GetFolderPath('ApplicationData'),[Environment]::GetFolderPath('LocalApplicationData')); foreach($dir in $dirs){[IO.File]::WriteAllText((Join-Path $dir '.readerqa-probe'),'ok')}; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'smoke.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $smokeScript -Encoding UTF8
+            Invoke-QaUserProbe $smokeScript (Join-Path $base 'smoke.marker') 'write'
+            foreach ($dir in (@($base) + $dirs)) { Remove-Item -LiteralPath (Join-Path $dir '.readerqa-probe') -Force -ErrorAction Stop }
             $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $base 'native.stdout.log') -RedirectStandardError (Join-Path $base 'native.stderr.log') -PassThru
             if (-not $process.WaitForExit(540000)) { $process.Kill(); throw 'Ordinary-user native test timed out after 9m' }
             Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
