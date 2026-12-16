@@ -1,0 +1,193 @@
+name: GUI installer QA (test-only)
+
+# Test-only QA lane. It builds the two GUI installers exactly the way the
+# public release lane does, installs them through their real interfaces on
+# disposable hosted runners, starts the installed product and reads back
+# startup evidence, always reports the code signature state and notarization
+# availability, then removes everything. It adds no product code, publishes
+# nothing and never touches release signing: the Windows build is unsigned
+# and the macOS build is the ad-hoc signed candidate.
+
+'on':
+  push:
+    branches: ['qa/gui-installers-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gui-installers-qa-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  windows-gui:
+    name: Windows GUI installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Record runner OS identity
+        shell: powershell
+        run: |
+          Write-Host ([System.Environment]::OSVersion.VersionString)
+          Write-Host "PROCESSOR_ARCHITECTURE=$env:PROCESSOR_ARCHITECTURE"
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Go for the bundled tray status executable
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.27.2
+          cache: false
+      - name: Build the setup.exe exactly as the release lane does
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content -Raw VERSION).Trim()
+          if ($version -notmatch '^[1-9][0-9]*$') { throw "VERSION must be a plain positive integer, got: $version" }
+          python tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify built bytes and always report the Authenticode state
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = Get-Item build/native/gptadmin-setup.exe
+          $digest = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLowerInvariant()
+          $sidecar = (Get-Content -Raw build/native/gptadmin-setup.exe.sha256).Trim()
+          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Built installer checksum sidecar mismatch' }
+          $sig = Get-AuthenticodeSignature $file.FullName
+          Write-Host ("AUTHENTICODE_STATUS=" + $sig.Status)
+          Write-Host ("SIGNATURE=" + $sig.Status)
+          @("commit=$env:GITHUB_SHA",
+            "installer_sha256=$digest",
+            "authenticode=$($sig.Status)",
+            "signature_note=NotSigned is expected on this QA build and is not a failure") |
+            Set-Content -Encoding utf8 build/native/windows-gui-qa-summary.txt
+      - name: Exercise the real wizard, start the installed product, uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Encoding utf8 build/native/windows-gui-qa-summary.txt `
+            'product_started=yes: installed Node answered /servers online and executed the harmless relay command; uninstall verified'
+      - name: Retain GUI QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gui-windows-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: warn
+          path: |
+            build/native/windows-gui-qa-summary.txt
+            build/native/windows-role-choice.png
+          retention-days: 14
+
+  macos-gui:
+    name: macOS GUI installer
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    steps:
+      - name: Record runner OS identity
+        run: |
+          sw_vers
+          uname -a
+          id
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Go for both menu bar architectures
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.27.2
+          cache: false
+      - name: Build the unsigned candidate application and DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          python3 tools/build-macos-installer.py --output "$RUNNER_TEMP/gptadmin-macos" \
+            --cache "$RUNNER_TEMP/gptadmin-python-cache" --version "1.0.$version" --build "$version"
+      - name: Mount the DMG and install the application to /Applications
+        shell: bash
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"; mkdir -p "$ev"
+          dmg="$RUNNER_TEMP/gptadmin-macos/GPTAdmin-macOS-candidate.dmg"
+          shasum -a 256 "$dmg" | tee "$ev/dmg-sha256.txt"
+          mkdir -p "$RUNNER_TEMP/mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" "$dmg" | tee "$ev/hdiutil-attach.txt"
+          ls -la "$RUNNER_TEMP/mnt" | tee "$ev/dmg-contents.txt"
+          cp -R "$RUNNER_TEMP/mnt/GPT Admin.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/mnt"
+          echo "DMG_INSTALLED=/Applications/GPT Admin.app"
+      - name: Verify the bundle signature and report Gatekeeper (always)
+        shell: bash
+        run: |
+          set -uo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          app="/Applications/GPT Admin.app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app" 2>&1 | tee "$ev/codesign-verify.txt"
+          codesign_rc=${PIPESTATUS[0]}
+          [ "$codesign_rc" -eq 0 ] || { echo 'codesign verification of the built application failed'; exit 1; }
+          spctl_out="$(/usr/bin/spctl --assess --type execute "$app" 2>&1)"; spctl_rc=$?
+          echo "$spctl_out" | tee "$ev/spctl-assess.txt"
+          echo "SIGNATURE=unsigned (ad-hoc QA candidate; codesign verify rc=$codesign_rc; spctl rc=$spctl_rc, Gatekeeper rejection expected without Developer ID)"
+      - name: Notarization state
+        shell: bash
+        run: |
+          # The owner holds a free Apple ID only: without the paid Apple
+          # Developer Program notarization is unavailable, so this lane never
+          # attempts notarytool and never fails on it.
+          echo "NOTARIZATION=not available without the Apple Developer Program" | tee "$RUNNER_TEMP/evidence/notarization.txt"
+      - name: Open the installed application and verify it runs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          open -a "GPT Admin"
+          pid=
+          for i in $(seq 1 30); do
+            pid="$(pgrep -f 'GPTAdminInstaller' | head -1)"
+            [ -n "$pid" ] && break
+            sleep 2
+          done
+          [ -n "$pid" ] || { echo 'installed application process did not appear'; exit 1; }
+          sleep 15
+          ps -p "$pid" -o pid,etime,command | tee "$ev/app-process.txt"
+          log show --last 3m --style compact --predicate 'process == "GPTAdminInstaller"' > "$ev/app-unified-log.txt" 2>&1 || true
+          osascript -e 'tell application "GPT Admin" to quit' || true
+          for i in $(seq 1 15); do pgrep -f 'GPTAdminInstaller' >/dev/null 2>&1 || break; sleep 2; done
+          if pgrep -f 'GPTAdminInstaller' >/dev/null 2>&1; then echo 'application did not quit'; exit 1; fi
+          echo "PRODUCT_STARTED=yes pid=$pid (process alive for 15s; wizard rendering self-check follows)"
+      - name: Render the real wizard through its interface (self-checked screenshots)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          open -a "GPT Admin" --args --ui-smoke "$ev/installer-window.png"
+          ok=0
+          for i in $(seq 1 60); do
+            [ -f "$ev/installer-window.executor.png" ] && { ok=1; break; }
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { echo 'wizard screenshots did not appear; the app self-check did not complete'; exit 1; }
+          ls -la "$ev"/installer-window*.png | tee "$ev/wizard-screenshots.txt"
+          echo "WIZARD_UI=rendered (fresh, node and executor views asserted by the app itself)"
+      - name: Remove the application and clean up
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          pkill -f 'GPTAdminInstaller' 2>/dev/null || true
+          sleep 2
+          rm -rf "/Applications/GPT Admin.app"
+          hdiutil detach "$RUNNER_TEMP/mnt" 2>/dev/null || true
+          [ ! -e "/Applications/GPT Admin.app" ] || { echo 'application still present after removal'; exit 1; }
+          echo "CLEANUP=removed"
+      - name: Retain GUI QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gui-macos-evidence-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14
