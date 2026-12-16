@@ -323,3 +323,12 @@ def test_public_source_layout_allows_only_curated_marketplace(tmp_path):
     marketplace.write_text('{}')
     (tmp_path / 'private').mkdir()
     assert check() != 0
+
+
+def test_first_apt_step_prunes_the_microsoft_package_source():
+    # The runner image ships packages.microsoft.com, which at times answers 403 and fails apt-get update.
+    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+    for job in jobs.values():
+        apt = [s for s in job.get('steps', []) if 'apt-get' in s.get('run', '') or '--with-deps' in s.get('run', '')]
+        if apt:
+            assert 'microsoft' in apt[0]['run'], job.get('name')

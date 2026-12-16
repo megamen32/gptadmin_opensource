@@ -293,6 +293,67 @@ def test_update_restores_auth_material_if_package_install_rewrites_env(monkeypat
         assert after[key] == value
 
 
+def test_update_node_role_installs_node_binary_not_hub(monkeypatch, tmp_path):
+    """A node-role install updating Hub+ShellMCP must install the node binary."""
+    monkeypatch.setenv("GPTADMIN_UPDATE_SKIP_MANIFEST", "1")
+    env_file = tmp_path / "gptadmin.env"
+    env_file.write_text(
+        "\n".join([
+            "INSTALL_HUB=true",
+            "INSTALL_SHELLMCP=true",
+            "GPTADMIN_INSTALL_ROLE=node",
+        ]) + "\n"
+    )
+
+    monkeypatch.setattr(cli, "ENV_FILE", env_file)
+    monkeypatch.setattr(cli, "UNIT_PATH_HUB", tmp_path / "hub.unit")
+    monkeypatch.setattr(cli, "UNIT_PATH_SHELLMCP", tmp_path / "shell.unit")
+    monkeypatch.setattr(cli, "UNIT_PATH_GREPMESH", tmp_path / "grepmesh.unit")
+    monkeypatch.setattr(cli, "BIN_DIR", tmp_path / "bin")
+    monkeypatch.setattr(cli, "INSTALL_DIR", tmp_path / "install")
+    monkeypatch.setattr(cli, "CLI_PATH", tmp_path / "bin" / "gptadmin")
+    monkeypatch.setattr(cli, "need_root", lambda: None)
+    monkeypatch.setattr(cli, "download", lambda _url, path: path.write_bytes(b"package"))
+    installed = []
+    monkeypatch.setattr(cli, "install_component_from_pkg", lambda _pkg, component: installed.append(component))
+    monkeypatch.setattr(cli, "_remote_artifact_build_info", lambda _url: {})
+    monkeypatch.setattr(cli, "_installed_build_info", lambda _env, _hub: {})
+    monkeypatch.setattr(cli, "svc_stop_multi", lambda _pairs: None)
+    monkeypatch.setattr(cli, "_write_installed_build_marker", lambda _info, _pkg: None)
+    monkeypatch.setattr(cli, "_cleanup_obsolete_runtime_files", lambda: None)
+    monkeypatch.setattr(cli, "write_hub_unit", lambda *_args: None)
+    monkeypatch.setattr(cli, "write_shellmcp_unit", lambda *_args: None)
+    monkeypatch.setattr(cli, "write_grepmesh_unit", lambda *_args: None)
+    monkeypatch.setattr(cli, "svc_daemon_reload", lambda: None)
+    monkeypatch.setattr(cli, "svc_enable_start", lambda *_args: None)
+    monkeypatch.setattr(cli, "svc_restart", lambda *_args: None)
+    monkeypatch.setattr(cli, "svc_disable_stop", lambda *_args: None)
+    monkeypatch.setattr(cli, "wait_local_hub_health", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(cli, "svc_autoupdate_enable_start", lambda *_args: None)
+    monkeypatch.setattr(cli, "auto_configure_ai_mcp_clients", lambda *_args: None)
+    monkeypatch.setattr(cli, "maybe_autoapprove_local_shellmcp", lambda *_args: None)
+    monkeypatch.setattr(cli, "_require_real_local_shell_exec", lambda *_args, **_kwargs: {"target": "shell:test"})
+    monkeypatch.setattr(cli, "_require_reader_origin", lambda *_args: None)
+    monkeypatch.setattr(cli, "_require_coordinated_standby", lambda: None)
+    monkeypatch.setattr(cli, "_configure_builtin_grepmesh", lambda _env, _enabled: False)
+    monkeypatch.setattr(cli, "_run_hub_candidate_pre_restart_gate", lambda *_args, **_kwargs: {"status": "passed", "client_origin": "https://client.example", "target": "shell:test"})
+    monkeypatch.setattr(cli, "_update_runtime_paths", lambda: [])
+
+    cli.cmd_update(SimpleNamespace(
+        hub=False,
+        shellmcp=False,
+        no_hub=False,
+        no_shellmcp=False,
+        pkg_all="https://example.test/all.tgz",
+        pkg_hub="https://example.test/hub.tgz",
+        pkg_shellmcp=None,
+        force=True,
+        auto=False,
+    ))
+
+    assert installed == ["node", "shellmcp"]
+
+
 def test_update_prefers_explicit_component_flags_over_stale_files():
     text = CLI.read_text()
     assert "if 'INSTALL_HUB' in env else" in text

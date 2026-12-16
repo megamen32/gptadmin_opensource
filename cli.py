@@ -2965,6 +2965,59 @@ def _configure_slot_children(env, stage_only, fresh, explicit):
         env_set_many({'SHELLMCP_HEARTBEAT': '1', 'HB_INTERVAL_S': '30'})
 
 
+# ===== Linux user-mode linger =====
+
+def linger_enable_attempts(linger: str, user: str, is_root: bool) -> tuple:
+    """Ordered enable attempts for a Linger state; pure, no I/O."""
+    if linger == 'yes':
+        return ()
+    attempts = (('loginctl', 'enable-linger', user),)
+    return attempts if is_root else attempts + (('sudo', '-n', 'loginctl', 'enable-linger', user),)
+
+
+def _linger_query_user() -> str:
+    try:
+        if hasattr(os, 'geteuid') and os.geteuid() == 0:
+            sudo_user = os.environ.get('SUDO_USER')
+            if sudo_user and sudo_user != 'root':
+                return sudo_user
+        return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        return ''
+
+
+def ensure_user_linger() -> bool:
+    """Keep GPTAdmin user units alive with no open session (Linux, user mode); never raises."""
+    try:
+        if sys.platform != 'linux':
+            return False
+        if not (UNIT_PATH_HUB.exists() or UNIT_PATH_SHELLMCP.exists()):
+            return True  # no units installed -> nothing to keep alive
+        user = _linger_query_user()
+        if not user:
+            return False
+
+        def read_linger() -> str:
+            result = run(['loginctl', 'show-user', user, '--property=Linger', '--value'], check=False, capture=True, timeout=5)
+            return (result.stdout or '').strip()
+
+        attempts = linger_enable_attempts(read_linger(), user, hasattr(os, 'geteuid') and os.geteuid() == 0)
+        if not attempts:
+            return True
+        for attempt in attempts:
+            result = run(list(attempt), check=False, capture=True, timeout=5)
+            if result.returncode == 0:
+                break
+        enabled = read_linger() == 'yes'
+        if enabled:
+            print(f'Службы GPTAdmin работают и без открытой сессии (linger включён для {user}).')
+        else:
+            print(f'Без открытой сессии (ssh, терминал) службы пользователя останавливаются. Чтобы работали всегда: sudo loginctl enable-linger {user}')
+        return enabled
+    except Exception:
+        return False
+
+
 def setup_interactive(args):
     need_root()
     for c in REQUIRED_CMDS:
@@ -3310,6 +3363,8 @@ def setup_interactive(args):
         svc_enable_start(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
         maybe_import_and_install_mcp_from_desktop_clients()
     svc_autoupdate_enable_start(env_read())
+    if IS_USER_INSTALL and sys.platform == 'linux':
+        ensure_user_linger()
     maybe_autoapprove_local_shellmcp(env, install_hub, install_shellmcp)
     if role == 'node' or (install_hub and install_shellmcp):
         verified = _require_real_local_shell_exec(env_read(), timeout_s=90)
@@ -7457,6 +7512,11 @@ def _verify_resumed_reader(args):
     args._reader_verified = True
 
 
+def hub_component_for_role(role):
+    """A node-role install runs gptadmin-node, so its Hub-side binary is 'node'."""
+    return 'node' if role == 'node' else 'hub'
+
+
 @_transactional_update
 def cmd_update(args):
     """In-place upgrade for existing installs.
@@ -7579,7 +7639,7 @@ def cmd_update(args):
                     raise
                 print('  Platform package unavailable, using full package...')
                 download_release(PKG_ALL_URL_DEFAULT, pkg)
-            components = ('hub', 'shellmcp')
+            components = (hub_component_for_role(role), 'shellmcp')
         elif install_hub:
             print('[Update] downloading hub package...')
             pkg = tdp / 'hub.tgz'
@@ -7590,7 +7650,7 @@ def cmd_update(args):
                     raise
                 print('  Component package unavailable, using full package...')
                 download_release(pkg_all, pkg)
-            components = ('node',) if role == 'node' else ('hub',)
+            components = (hub_component_for_role(role),)
         elif install_shellmcp:
             print('[Update] downloading shellmcp package...')
             pkg = tdp / 'shellmcp.tgz'
@@ -7699,6 +7759,9 @@ def cmd_update(args):
         _require_reader_origin(env_read())
     auto_configure_ai_mcp_clients(env_read(), install_hub)
     _verify_resumed_reader(args)
+
+    if IS_USER_INSTALL and sys.platform == 'linux':
+        ensure_user_linger()
 
     env = env_read()
     print('GPTAdmin updated in-place.')
