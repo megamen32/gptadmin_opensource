@@ -104,7 +104,7 @@ func (m *ingressMesh) askedPeers() []string {
 
 func ingressServer(t *testing.T, mesh *ingressMesh, local string, generation uint64) *Server {
 	t.Helper()
-	directory := t.TempDir()
+	directory := shortSocketDir(t)
 	socket := filepath.Join(directory, "core.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
