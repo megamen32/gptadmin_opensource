@@ -48,9 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           ev="$RUNNER_TEMP/evidence"
-          mapfile -t shards < <(find .tmp/shard -maxdepth 1 -type d -name 'gptadmin-full-darwin_amd64-*')
-          [ "${#shards[@]}" = 1 ] || { echo "expected exactly one shard dir, got ${#shards[@]}"; exit 1; }
-          shard="${shards[0]}"
+          shard_count=$(find .tmp/shard -maxdepth 1 -type d -name 'gptadmin-full-darwin_amd64-*' | wc -l | tr -d ' ')
+          [ "$shard_count" = 1 ] || { echo "expected exactly one shard dir, got $shard_count"; exit 1; }
+          shard="$(find .tmp/shard -maxdepth 1 -type d -name 'gptadmin-full-darwin_amd64-*' | head -1)"
           echo "SHARD=$shard" | tee "$ev/shard-dir.txt"
           ls -la "$shard" | tee "$ev/shard-contents.txt"
           full="$shard/gptadmin-macos-x64-full.tar.gz"
