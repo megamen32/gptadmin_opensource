@@ -85,6 +85,7 @@ func (s *Server) listOwnedTasksForRequest(r *http.Request, limit int, encodedCur
 			return nil, errors.New("task owner profile mismatch")
 		}
 	}
+	startCursor := cursor
 	const pageSize = 40
 	const scanMax = 200
 	items := make([]map[string]any, 0, limit)
@@ -150,14 +151,5 @@ func (s *Server) listOwnedTasksForRequest(r *http.Request, limit int, encodedCur
 			break
 		}
 	}
-	out := map[string]any{"tasks": items, "complete": exhausted, "replay": false}
-	if !exhausted {
-		encoded, err := encodeTaskListCursor(*cursor)
-		if err != nil {
-			return nil, fmt.Errorf("task cursor unavailable: %w", err)
-		}
-		out["next_cursor"] = encoded
-		out["complete"] = false
-	}
-	return out, nil
+	return s.mergeClientHistory(r, items, startCursor, limit, exhausted)
 }

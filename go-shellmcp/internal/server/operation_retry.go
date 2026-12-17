@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -350,6 +351,11 @@ func (s *Server) performOperationContext(ctx context.Context, op string, to hub.
 
 func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind) {
 	report := func(out hub.TaskResult) hub.TaskResult {
+		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
+			if err := s.saveHistory(*row, out); err != nil {
+				log.Printf("executor history unavailable: %v", err)
+			}
+		}
 		if observe != nil {
 			observe(out)
 		}
@@ -467,6 +473,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 			plain, openErr := openPortableReceipt(aead, portable)
 			if sealed, err := rebind(plain); cipherErr == nil && openErr == nil && err == nil {
 				replay = sealed
+				replay.Portable = plain.Result
 			}
 		}
 		replay.OperationID = ""
@@ -544,8 +551,9 @@ func (s *Server) startOperationDispatch(ctx context.Context, op, id string, acce
 	return false, nil
 }
 
-func (s *Server) claimOperationDispatch(id string) error {
-	seen, err := s.updateDispatchWithRefusal(nil, id, time.Time{}, false, nil)
+func (s *Server) claimOperationDispatch(ctx context.Context, id string) error {
+	// An accepted callback waits for the journal, not the short maintenance timeout.
+	seen, err := s.updateDispatchWithRefusal(ctx, id, time.Time{}, false, nil)
 	if err != nil {
 		return err
 	}

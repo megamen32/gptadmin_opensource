@@ -66,8 +66,8 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 		t.Fatalf("keyed admission: id=%q status=%d", first, status)
 	}
 	again, status := run(r, "my-retry")
-	if status != http.StatusOK || again != first {
-		t.Fatalf("retry: id=%q status=%d want %q", again, status, first)
+	if status != http.StatusOK || again == "" || again == first || s.shellJobs[first].ClientKey != "my-retry" || s.shellJobs[first].RequestKey != s.shellJobs[again].RequestKey || s.shellJobs[anonymous].ClientKey == "" {
+		t.Fatalf("retry lost executor identity: id=%q status=%d", again, status)
 	}
 	stale := r.WithContext(context.WithValue(r.Context(), ownerAdmissionTermKey{}, term+1))
 	for _, target := range []string{"shell:standalone", "shell:server01"} {
@@ -80,16 +80,16 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 	if err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
 		var keys, jobs int
 		err := tx.QueryRow("SELECT (SELECT count(*) FROM task_requests), (SELECT count(*) FROM task_records WHERE kind='shell')").Scan(&keys, &jobs)
-		if err == nil && (keys != 1 || jobs != 2) {
-			t.Errorf("stored %d reservations for %d tasks, want 1 for 2", keys, jobs)
+		if err == nil && (keys != 0 || jobs != 0) {
+			t.Errorf("ADR 0005: stored %d reservations for %d tasks", keys, jobs)
 		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
 	digest := sha256Hex([]byte(sha256Hex(nil) + ":my-retry"))
-	if op, ok := n.LocalOperation(digest); !ok || op.JobID != first {
-		t.Fatalf("cluster reservation does not point to original job")
+	if _, ok := n.LocalOperation(digest); ok {
+		t.Fatal("cluster retained operation key")
 	}
 
 	t.Run("delivery after Raft stops", func(t *testing.T) {
@@ -109,7 +109,8 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 		}
 		a, b := submit(""), submit("")
 		keyed := submit("local-retry")
-		if a == b || a == keyed || b == keyed || submit("local-retry") != keyed {
+		retry := submit("local-retry")
+		if a == b || a == keyed || b == keyed || retry == keyed || s.shellJobs[retry].RequestKey != s.shellJobs[keyed].RequestKey || s.shellJobs[a].RequestKey == s.shellJobs[b].RequestKey {
 			t.Fatal("independent identical calls or explicit retry lost their identity")
 		}
 		defer func() {
@@ -144,13 +145,16 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 				t.Fatalf("unbound poll received HTTP %d", reply.Code)
 			}
 		}
-		for _, id := range []string{a, b, keyed, localJobID} {
+		for _, id := range []string{a, b, keyed, retry, localJobID} {
 			reply := poll(token, "review-fingerprint")
 			var envelope map[string]any
 			if reply.Code != http.StatusOK || json.Unmarshal(reply.Body.Bytes(), &envelope) != nil || firstString(envelope, "id") != id {
 				t.Fatalf("wrong delivery for %s: HTTP %d %s", id, reply.Code, reply.Body)
 			}
-			if id == keyed {
+			if firstString(envelope, "idempotency_key") != s.shellJobs[id].ClientKey {
+				t.Fatal("wrong key on delivery")
+			}
+			{
 				req := httptest.NewRequest(http.MethodPost, "/queue/review/accept?job_id="+id, strings.NewReader(`{"id":"`+id+`"}`))
 				req.Header.Set("Authorization", "Bearer "+token)
 				ack := httptest.NewRecorder()
@@ -177,7 +181,7 @@ func TestOwnerLocalAdmissionReservesOnlyClientKeys(t *testing.T) {
 			}
 		}
 		state, err := s.readTaskRecords(keyed)
-		if err != nil || firstString(mapValue(state.Shell[keyed].Result), "stdout") != "first" {
+		if err != nil || len(state.Shell) != 0 || firstString(mapValue(s.shellJobs[keyed].Result), "stdout") != "first" {
 			t.Fatalf("original result was replaced or lost: %v", err)
 		}
 	})

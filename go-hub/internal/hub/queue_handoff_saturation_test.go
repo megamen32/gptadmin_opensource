@@ -85,7 +85,7 @@ func TestPublicHubRestart301(t *testing.T) {
 		body, _ := json.Marshal(map[string]any{"target": "shell:host", "tool": "shell_exec", "detail": "full", "background": true, "args": map[string]any{"cmd": cmd, "cwd": dir}, "idempotency_key": key})
 		out := call("/mcp-relay/call", string(body))
 		id := firstString(out, "job_id", "task_id")
-		if id == "" {
+		if id == "" || firstString(out, "idempotency_key") != key {
 			t.Fatalf("accepted=%d missing job: %.300v", len(ids), out)
 		}
 		return id
@@ -111,13 +111,12 @@ func TestPublicHubRestart301(t *testing.T) {
 	read := func(id string) map[string]any { return call("/mcp-relay/job/"+id+"?detail=full", "") }
 	pending := map[string]bool{}
 	for key, id := range ids {
-		if pending[id] {
-			t.Fatal("distinct keys collapsed")
+		// ADR 0005: same operation, independent delivery. Check all 301 effects below.
+		got := submit(key, cmd(key))
+		if got == id || pending[got] {
+			t.Fatalf("retry %s reused delivery %s", key, got)
 		}
-		pending[id] = true
-		if got := submit(key, cmd(key)); got != id {
-			t.Fatalf("retry %s returned %s want %s", key, got, id)
-		}
+		pending[got] = true
 	}
 	large := submit("oversize", "touch oversized; #"+strings.Repeat("x", 17000))
 	counts := map[string]int{}
@@ -140,7 +139,7 @@ func TestPublicHubRestart301(t *testing.T) {
 	}
 	t.Logf("accepted=%d refused=%d terminal=%d unresolved=%d statuses=%v", len(ids), total-len(ids), total-len(pending), len(pending), counts)
 	if counts["completed"] != total {
-		t.Fatal("missing completed receipts")
+		t.Error("missing completed receipts")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "effects"))
 	lines := strings.Fields(string(data))

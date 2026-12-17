@@ -112,6 +112,9 @@ func (s *Server) outboxLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case now := <-cleanup.C:
+			if err := s.pruneHistory(now); err != nil {
+				log.Printf("executor history cleanup: %v", err)
+			}
 			if err := s.pruneOperations(byte(now.Unix()/15), now); err != nil {
 				log.Printf("executor operation cleanup: %v", err)
 			}

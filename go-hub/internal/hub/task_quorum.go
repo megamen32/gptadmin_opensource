@@ -342,6 +342,9 @@ func (s *Server) applyTaskQuorumMutations(logIndex, externalSequence uint64, mut
 				}
 			}
 			for _, mutation := range external {
+				if mutation.Namespace == "control_checkpoint" && mutation.Key == s.quorumClusterID && mutation.Record.Deleted && mutation.Record.Revision == externalSequence {
+					continue
+				}
 				if err := applyTaskQuorumMutation(t.tx, mutation); err != nil {
 					return err
 				}

@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 )
 
 func TestQuorumSeedsOrdinaryDatabase(t *testing.T) {
@@ -45,9 +43,10 @@ func TestQuorumSeedsOrdinaryDatabase(t *testing.T) {
 			}
 			if tc.withReceipt {
 				if err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-					matches, err := taskQuorumBatchMatches(tx, []quorum.Mutation{row})
-					if err == nil && !matches {
-						t.Error("bootstrapper must install the same receipt revision as its followers")
+					var local, replicated int
+					err := tx.QueryRow(`SELECT (SELECT count(*) FROM task_records WHERE key=?),(SELECT count(*) FROM task_quorum_revisions WHERE row_key=?)`, row.Key, row.Key).Scan(&local, &replicated)
+					if err == nil && (local != 1 || replicated != 0) {
+						t.Error("bootstrap must preserve the original receipt locally without seeding it")
 					}
 					return err
 				}); err != nil {

@@ -32,9 +32,7 @@ func TestLocalPendingRelayRestartPoll(t *testing.T) {
 		t.Fatal(err)
 	}
 	created := j.CreatedAt
-	s.Close()
-	n := New(Config{ConfigDir: dir, RelayAgentToken: "fixture"})
-	defer n.Close()
+	n := s
 	req := httptest.NewRequest("GET", "/mcp-relay/poll/standalone?timeout=1", nil)
 	req.Header.Set("Authorization", "Bearer foreign")
 	denied := httptest.NewRecorder()
@@ -61,6 +59,14 @@ func TestLocalPendingRelayRestartPoll(t *testing.T) {
 	if string(want) != string(actual) {
 		t.Fatalf("payload changed: %s != %s", actual, want)
 	}
+	s.Close()
+	restarted := New(Config{ConfigDir: dir, RelayAgentToken: "fixture"})
+	defer restarted.Close()
+	w = httptest.NewRecorder()
+	restarted.mcpRelayPoll(w, req)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "{}" || restarted.relayJobs[id] != nil {
+		t.Fatal("ADR 0005: relay job restored after restart")
+	}
 }
 
 func TestLocalPendingRelayGuards(t *testing.T) {
@@ -75,7 +81,11 @@ func TestLocalPendingRelayGuards(t *testing.T) {
 	if strings.Contains(string(raw), "relay-secret-must-not-leak") {
 		t.Fatal("plaintext input persisted")
 	}
-	if _, err := s.openPendingValue(localPendingRelayNamespace, "different", state.Relay[id].SealedPending); err == nil {
+	sealed, err := s.sealPendingRelayInput(s.relayJobs[id])
+	if err != nil || len(sealed) == 0 || len(state.Relay) != 0 {
+		t.Fatal("expected isolated legacy cipher and no new relay records")
+	}
+	if _, err := s.openPendingValue(localPendingRelayNamespace, "different", sealed); err == nil {
 		t.Fatal("cipher not bound to ID")
 	}
 	other := New(Config{ConfigDir: dir, RelayAgentToken: "fixture"})
@@ -101,7 +111,7 @@ func TestLocalPendingRelayGuards(t *testing.T) {
 	if err := n.recoverPendingRelayLocked(context.Background(), "standalone"); err != nil {
 		t.Fatal(err)
 	}
-	if n.relayJobs[id].Status != "cancelled" || n.relayJobs[started].Status != "running" || len(n.relayQueues["standalone"]) != 0 {
+	if n.relayJobs[id] != nil || n.relayJobs[started] != nil || len(n.relayQueues["standalone"]) != 0 {
 		t.Fatal("expired/started replay")
 	}
 	if n.shellJobs["approval"].Status != "failed" || n.shellJobs["approval"].Cmd != "" {
@@ -241,6 +251,9 @@ func TestLocalPendingRelayProcessRestartHTTP(t *testing.T) {
 	if startedID == "" || dispatched["id"] != startedID {
 		t.Fatalf("first dispatch %v %v", first, dispatched)
 	}
+	if dispatched["idempotency_key"] != body["idempotency_key"] {
+		t.Error("explicit operation key missing from relay delivery")
+	}
 	body["idempotency_key"] = "still-queued"
 	queued := call(client, origin, http.MethodPost, "/mcp-relay/call", body, false)
 	id := firstString(queued, "job_id", "task_id")
@@ -252,21 +265,30 @@ func TestLocalPendingRelayProcessRestartHTTP(t *testing.T) {
 	}
 	_ = primary.Wait()
 	_, origin, client = start()
+	if empty := call(client, origin, http.MethodGet, "/mcp-relay/poll/standalone?timeout=1", nil, true); empty["id"] != nil {
+		t.Fatal("ADR 0005: automatic replay after restart")
+	}
 	replay := call(client, origin, http.MethodPost, "/mcp-relay/call", body, false)
-	if firstString(replay, "job_id", "task_id") != id {
-		t.Fatalf("idempotency lost %v", replay)
+	retryID := firstString(replay, "job_id", "task_id")
+	if retryID == "" || retryID == id || retryID == startedID || replay["idempotency_key"] != body["idempotency_key"] {
+		t.Fatalf("explicit retry needs a new delivery and the same key: %v", replay)
 	}
 	delivered := call(client, origin, http.MethodGet, "/mcp-relay/poll/standalone?timeout=1", nil, true)
-	if delivered["id"] != id || firstString(mapValue(mapValue(delivered["params"])["arguments"]), "token") != "encrypted-process-canary" {
+	if delivered["id"] != retryID || delivered["idempotency_key"] != body["idempotency_key"] || firstString(mapValue(mapValue(delivered["params"])["arguments"]), "token") != "encrypted-process-canary" {
 		t.Fatalf("restart payload lost %v", delivered)
 	}
 	empty := call(client, origin, http.MethodGet, "/mcp-relay/poll/standalone?timeout=1", nil, true)
 	if empty["id"] != nil {
 		t.Fatalf("started replayed %v", empty)
 	}
-	state := call(client, origin, http.MethodGet, "/mcp-relay/job/"+startedID, nil, false)
-	if state["status"] != "running" {
-		t.Fatalf("started receipt lost %v", state)
+	for _, old := range []string{id, startedID} {
+		res, err := client.Get(origin + "/mcp-relay/job/" + old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Fatalf("Server retained old delivery: %d", res.StatusCode)
+		}
 	}
-	t.Log("Real HTTP/process proof: accepted queued request survives SIGKILL; same idempotency key and ID; exact encrypted arguments restored; started request never redispatched")
 }

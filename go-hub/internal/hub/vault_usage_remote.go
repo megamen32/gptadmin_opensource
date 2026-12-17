@@ -35,6 +35,26 @@ func (s *Server) snapshotVaultUse(r *http.Request) *vaultUseRecord {
 	return &vaultUseRecord{Remote: s.effectiveAuthMode() == "reader", IDs: append([]string(nil), u.ids...), Actor: u.actor, Destination: u.destination, Command: u.command, Method: u.method}
 }
 
+// Refuse before disclosing the offer. Acceptance rechecks capacity in its transaction.
+func (s *Server) offerAuditReadyLocked(w http.ResponseWriter, job *shellJob) bool {
+	if job.VaultUse == nil || !job.VaultUse.Remote {
+		return true
+	}
+	var count int
+	err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault_outbox')`).Scan(&exists); err != nil || !exists {
+			return err
+		}
+		return tx.QueryRow(`SELECT count(*) FROM vault_outbox`).Scan(&count)
+	})
+	if err != nil || count >= s.hubSettingIntLocked("vault_outbox_max_events") {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "secret audit backlog unavailable; retry polling", "retryable": true, "executed": false})
+		return false
+	}
+	return true
+}
+
 func (t *taskTransaction) enqueueVaultUse(p persistedShellTask) error {
 	if p.VaultUse == nil || p.StartedAt <= 0 {
 		return nil
@@ -204,6 +224,49 @@ func (s *Server) nodeVaultUseHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"accepted": true, "storage": "independent-v1"})
 }
+
+// After restart only the independent audit event remains. Match the authenticated
+// executor and hashed operation; never reconstruct a task or persist its output.
+func (s *Server) finishPendingVaultAudit(w http.ResponseWriter, r *http.Request, name, id string, raw []byte) bool {
+	if !strings.HasSuffix(id, historySuffix(name)) {
+		return false
+	}
+	var result struct {
+		Result any
+		Error  any
+	}
+	if json.Unmarshal(raw, &result) != nil || result.Result == nil && result.Error == nil {
+		return false
+	}
+	var event vaultUseRecord
+	digest := sha256Hex([]byte(id))
+	var payload []byte
+	err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
+		return tx.QueryRow(`SELECT payload FROM vault_outbox WHERE event_id=?`, sha256Hex([]byte(digest))).Scan(&payload)
+	})
+	if err != nil || json.Unmarshal(payload, &event) != nil || !event.Remote || event.Operation != digest || event.Destination != sha256Hex([]byte("shell:"+name)) {
+		return false
+	}
+	if event.Outcome == "running" {
+		status := "completed"
+		if result.Error != nil {
+			status = "failed"
+		}
+		err = s.withTaskDatabase(func(tx *taskTransaction) error {
+			return tx.enqueueVaultUse(persistedShellTask{ID: id, StartedAt: event.Started, VaultUse: &event, Status: status, Result: result.Result})
+		})
+		if err != nil {
+			writeJSON(w, 503, map[string]any{"detail": "audit unavailable"})
+			return true
+		}
+		s.mu.Lock()
+		s.forwardVaultUseLocked(r, &shellJob{ID: id, StartedAt: event.Started, VaultUse: &event, Status: status, Result: result.Result})
+		s.mu.Unlock()
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "id": id, "owner_id": s.localReadbackOwnerID()})
+	return true
+}
+
 func (s *Server) forwardVaultUseLocked(r *http.Request, j *shellJob) {
 	if j == nil || j.VaultUse == nil || s.nodeIdentity == nil || s.effectiveAuthMode() != "reader" {
 		return

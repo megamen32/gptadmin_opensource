@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +14,7 @@ func TestOAuthSiblingGrantRetryIsolation(t *testing.T) {
 	s := New(Config{ConfigDir: t.TempDir(), PublicOrigin: resource, MCPResource: resource, OAuthClientSecret: "fixture"})
 	defer s.Close()
 	registerOAuthFixture(s, url.Values{"client_id": {"same-client"}, "redirect_uri": {resource + "/cb"}})
+	deliveries := map[string]bool{}
 	submit := func(token string, want int) string {
 		t.Helper()
 		claims, err := s.verifyJWT(token)
@@ -25,7 +27,25 @@ func TestOAuthSiblingGrantRetryIsolation(t *testing.T) {
 		if status != want || (want == 200 && firstString(result, "job_id") == "") {
 			t.Fatal(status, result)
 		}
-		return firstString(result, "job_id")
+		if want != 200 {
+			return ""
+		}
+		// ADR 0005: refresh preserves the executor operation, not a delivery ID.
+		id := firstString(result, "job_id")
+		w := httptest.NewRecorder()
+		s.pollShellQueue(w, httptest.NewRequest("GET", "/queue/host?timeout=1&durable_accept=1&protected_output=1", nil), "host")
+		offer := decodeJSONObject(t, w.Body.String())
+		operation := firstString(offer, "operation_id")
+		if deliveries[id] || offer["id"] != id || offer["idempotency_key"] != "same-key" || operation == "" {
+			t.Fatalf("invalid delivery or operation identity: HTTP %d", w.Code)
+		}
+		ack := httptest.NewRecorder()
+		s.queue(ack, httptest.NewRequest("POST", "/queue/host/accept", strings.NewReader(`{"id":"`+id+`"}`)))
+		if ack.Code != 200 {
+			t.Fatalf("accept HTTP %d", ack.Code)
+		}
+		deliveries[id] = true
+		return operation
 	}
 	legacy, err := s.issueOAuthAccessToken("same-client", resource, "gptadmin.read gptadmin.exec")
 	if err != nil {
@@ -42,17 +62,17 @@ func TestOAuthSiblingGrantRetryIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		job := submit(access, 200)
-		if job == sibling {
-			t.Fatal("sibling reused job")
+		operation := submit(access, 200)
+		if operation == sibling {
+			t.Fatal("sibling reused executor operation")
 		}
-		sibling = job
+		sibling = operation
 		for range 2 {
 			form := url.Values{"grant_type": {"refresh_token"}, "client_id": {"same-client"}, "refresh_token": {refresh}, "resource": {resource}}
 			w := oauthInventoryRequestBody(t, s, "POST", "/oauth/token", "", form.Encode(), "application/x-www-form-urlencoded")
 			body := decodeJSONObject(t, w.Body.String())
 			refresh = firstString(body, "refresh_token")
-			if submit(firstString(body, "access_token"), 200) != job {
+			if submit(firstString(body, "access_token"), 200) != operation {
 				t.Fatal("rotation split grant")
 			}
 		}

@@ -65,13 +65,26 @@ func saveCompletedReceiptFixture(t *testing.T, dir string) (*Server, string, str
 		Caller: caller, CreatedAt: done - 1, StartedAt: done - 0.1, DoneAt: done,
 		Status: "completed", CachedAt: done, Result: map[string]any{"sentinel": "relay-safe-result"},
 	}
-	if err := s.saveTaskStateLocked(shellID, relayID); err != nil {
+	if err := seedLegacyRelay(s, s.relayJobs[relayID]); err != nil {
+		s.mu.Unlock()
+		_ = s.Close()
+		t.Fatal(err)
+	}
+	if err := s.saveTaskStateLocked(shellID); err != nil {
 		s.mu.Unlock()
 		_ = s.Close()
 		t.Fatal(err)
 	}
 	s.mu.Unlock()
 	return s, shellID, relayID, profile
+}
+
+// ADR 0005: seed a pre-upgrade relay receipt, never create it through new admission.
+func seedLegacyRelay(s *Server, j *relayJob) error {
+	legacy := persistedRelayTask{ID: j.ID, OwnerID: j.OwnerID, AgentID: j.AgentID, Method: j.Method, Caller: j.Caller, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, Result: j.Result}
+	return s.withTaskDatabase(func(tx *taskTransaction) error {
+		return tx.save(persistedTaskState{SavedAt: nowFloat(), Relay: map[string]persistedRelayTask{j.ID: legacy}})
+	})
 }
 
 func rehydrateCompletedReceiptFixture(t *testing.T, dir string, profile AccessProfile, ids ...string) *Server {
@@ -214,7 +227,11 @@ func TestLegacyPersistedTaskWithoutCallerRemainsFailClosed(t *testing.T) {
 	writer.mu.Lock()
 	writer.shellJobs[id] = &shellJob{ID: id, Server: "node-44", Status: "completed", CreatedAt: now - taskCacheSeconds - 10, DoneAt: now - taskCacheSeconds - 5, CachedAt: now - taskCacheSeconds - 5, Result: map[string]any{"sentinel": "legacy-result"}}
 	writer.relayJobs[relayID] = &relayJob{ID: relayID, AgentID: "file:node-44", Method: "tools/call", Status: "completed", CreatedAt: now - taskCacheSeconds - 10, DoneAt: now - taskCacheSeconds - 5, CachedAt: now - taskCacheSeconds - 5, Result: map[string]any{"sentinel": "legacy-relay-result"}}
-	if err := writer.saveTaskStateLocked(id, relayID); err != nil {
+	if err := seedLegacyRelay(writer, writer.relayJobs[relayID]); err != nil {
+		writer.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := writer.saveTaskStateLocked(id); err != nil {
 		writer.mu.Unlock()
 		t.Fatal(err)
 	}

@@ -94,8 +94,8 @@ func TestOwnerTaskIDSurvivesDelayedPollAndKeyedRetry(t *testing.T) {
 	}
 	id := submit(s)
 	state, err := s.readTaskRecords(id)
-	if err != nil || state.Shell[id].CreatedAt != float64(start.Unix()) {
-		t.Fatal("creation time was not persisted")
+	if err != nil || len(state.Shell) != 0 || s.shellJobs[id].CreatedAt != float64(start.Unix()) {
+		t.Fatal("ADR 0005: creation time belongs to the active delivery, not Server storage")
 	}
 	h, scoped, err := decodeOwnerHandle(id)
 	local := id
@@ -106,8 +106,9 @@ func TestOwnerTaskIDSurvivesDelayedPollAndKeyedRetry(t *testing.T) {
 		t.Fatal("stored ID was not dated at creation")
 	}
 	clock.Add(3600)
-	if submit(s) != id {
-		t.Fatal("retry reminted timestamp")
+	retry := submit(s)
+	if retry == id || s.shellJobs[retry].RequestKey != s.shellJobs[id].RequestKey || s.shellJobs[id].CreatedAt != float64(start.Unix()) {
+		t.Fatal("retry must preserve operation and original timestamp with a distinct delivery")
 	}
 	poll := httptest.NewRecorder()
 	s.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/phone?timeout=1&protected_output=1&durable_accept=1", nil), "phone")
@@ -128,7 +129,11 @@ func TestOwnerTaskIDSurvivesDelayedPollAndKeyedRetry(t *testing.T) {
 	}
 	reopened := New(cfg)
 	defer reopened.Close()
-	if submit(reopened) != id {
-		t.Fatal("restart reminted an already dispatched task")
+	if len(reopened.shellJobs) != 0 {
+		t.Fatal("Server recovered executable work")
+	}
+	last := submit(reopened)
+	if last == id || last == retry || firstString(wire, "idempotency_key") != "stable-request" || firstString(wire, "operation_id") != sha256Hex([]byte(reopened.shellJobs[last].RequestKey)) {
+		t.Fatal("restart must retain the executor operation identity across distinct deliveries")
 	}
 }

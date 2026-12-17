@@ -73,7 +73,7 @@ type quorumTaskRequestRow struct {
 }
 
 func (t *taskTransaction) captureQuorumRow(namespace, key string, value any, deleted bool) error {
-	if !t.quorumEnabled {
+	if !t.quorumEnabled || taskRecordNamespace(namespace) || namespace == "task_controls" || namespace == "task_requests" {
 		return nil
 	}
 	if t.quorumChanges == nil {
@@ -424,7 +424,11 @@ func (t *taskTransaction) save(state persistedTaskState) error {
 		if err := put("shell", key, persistedTaskUpdated(p.CreatedAt, p.StartedAt, p.DoneAt), p.DoneAt, p.Revision, p); err != nil {
 			return err
 		}
-		if changed["shell:"+key] { if err:=t.enqueueVaultUse(p);err!=nil{return err} }
+		if changed["shell:"+key] {
+			if err := t.enqueueVaultUse(p); err != nil {
+				return err
+			}
+		}
 		if p.Revision == 0 {
 			if err := t.linkRequestTask(p.RequestKey, p.ID); err != nil {
 				return err

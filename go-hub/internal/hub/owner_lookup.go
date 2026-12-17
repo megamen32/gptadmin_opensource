@@ -210,6 +210,13 @@ func (s *Server) lookupOwner(r *http.Request, q ownerRead) ownerReadReply {
 	if offlineShellMCP(r) && !q.Hint.matches(here) {
 		return s.offlineRemoteRead(r, q)
 	}
+	if q.kind() == "task" && clientHistoryID(q.ID) && len(s.historySources(r, q.ID)) > 0 {
+		reply := s.readAtOwner(r, q, here.id)
+		if reply.Failure == &readMissing && q.Hint == (ownerHint{}) {
+			reply.Failure = &readHistory
+		}
+		return reply
+	}
 	if q.Hint.matches(here) {
 		reply := s.readAtOwner(r, q, here.id)
 		if q.Hint == (ownerHint{}) && reply.Failure == &readMissing {

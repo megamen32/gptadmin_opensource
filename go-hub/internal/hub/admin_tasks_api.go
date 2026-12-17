@@ -32,6 +32,10 @@ func (s *Server) adminTaskReceipt(w http.ResponseWriter, r *http.Request) {
 	}
 	result, rpcErr := s.mcpTaskGetForRequest(r, taskID, "")
 	if rpcErr != nil {
+		if failure, ok := mapValue(rpcErr)["data"].(lookupFailure); ok && failure.Code == readOffline.Code {
+			writeJSON(w, http.StatusServiceUnavailable, failure)
+			return
+		}
 		// Never distinguish an inaccessible receipt from an absent one.
 		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "task unavailable"})
 		return

@@ -55,6 +55,9 @@ type terminalCopy struct {
 }
 
 func (s *Server) terminalCopyLocked(j *shellJob) *terminalCopy {
+	if strings.HasSuffix(j.ID, historySuffix(j.Server)) {
+		return nil
+	}
 	g := s.receiptCopyGeneration()
 	h, scoped, err := decodeOwnerHandle(j.ID)
 	if g == "" || err != nil || !scoped || h.Kind != "task" || h.OwnerID != s.quorumNode.Status().NodeID || !taskTerminal(j.Status) || j.DoneAt <= 0 || firstString(mapValue(j.Error), "code") == "orphaned_running_task" {

@@ -21,7 +21,11 @@ import (
 func TestStandaloneOutputProcess(t *testing.T) {
 	if url := os.Getenv("TEST_VAULT_POLL_URL"); url != "" {
 		dir := os.Getenv("TEST_VAULT_ROOT")
-		ex := shell.New(shell.Config{Name: "remote", Token: "shell", HubURL: url, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, ExecTimeout: 10, LogLimit: 128, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir})
+		name := os.Getenv("TEST_OPERATION_EXECUTOR")
+		if name == "" {
+			name = "remote"
+		}
+		ex := shell.New(shell.Config{Name: name, Token: "shell", HubURL: url, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, ExecTimeout: 10, LogLimit: 128, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir})
 		defer ex.Close()
 		if err := ex.ListenAndServeContext(context.Background()); err != nil {
 			t.Fatal(err)

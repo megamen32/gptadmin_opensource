@@ -73,7 +73,7 @@ func waitForDrainCondition(t *testing.T, s *Server, what string, cond func(NodeD
 // that reports an executor result must first take the job from the queue.
 func dispatchLocalJob(t *testing.T, s *Server, jobID string) {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet, "/queue/local?timeout=1&protected_output=1&local_filter=1&server_id=local-id&public_key=local-key&fingerprint=local-fingerprint", nil)
+	r := httptest.NewRequest(http.MethodGet, "/queue/local?timeout=1&durable_accept=1&protected_output=1&local_filter=1&server_id=local-id&public_key=local-key&fingerprint=local-fingerprint", nil)
 	r.Header.Set("Authorization", "Bearer "+strings.Repeat("l", 32))
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
@@ -83,6 +83,20 @@ func dispatchLocalJob(t *testing.T, s *Server, jobID string) {
 	var job map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &job); err != nil || firstString(job, "id") != jobID {
 		t.Fatalf("executor did not receive the queued job: %s", w.Body.String())
+	}
+	if job["durable_offer"] == true {
+		acceptFixtureJob(t, s, r, jobID)
+	}
+}
+
+func acceptFixtureJob(t *testing.T, s *Server, poll *http.Request, id string) {
+	t.Helper()
+	ack := httptest.NewRequest(http.MethodPost, poll.URL.Path+"/accept?job_id="+id, strings.NewReader(`{"id":"`+id+`"}`))
+	ack.Header = poll.Header.Clone()
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, ack)
+	if w.Code != 200 {
+		t.Fatalf("executor acceptance: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -131,12 +145,12 @@ func TestNodeDrainRejectsSubmissionsAndKeepsReads(t *testing.T) {
 		t.Fatal("local job was not enqueued")
 	}
 
-	if st := s.NodeDrainStatus(); st.Draining || st.ReadyToStop || st.Counters.UnfinishedExecutions != 0 {
+	if st := s.NodeDrainStatus(); st.Draining || st.ReadyToStop || st.Counters.UnfinishedExecutions != 1 {
 		t.Fatalf("unexpected pre-drain status: %+v", st)
 	}
 
 	s.EnableNodeDrain("planned update")
-	if st := s.NodeDrainStatus(); !st.Draining || st.Reason != "planned update" || !st.ReadyToStop {
+	if st := s.NodeDrainStatus(); !st.Draining || st.Reason != "planned update" || st.ReadyToStop {
 		t.Fatalf("drain not active after begin: %+v", st)
 	}
 
@@ -236,7 +250,7 @@ func TestNodeDrainCountersTrackRealLocalJob(t *testing.T) {
 	}
 	s.mu.Unlock()
 	st := waitForDrainCondition(t, s, "runtime callbacks", func(st NodeDrainStatus) bool {
-		return st.Counters.ActiveCallbacks == 2 && st.Counters.UnfinishedExecutions == 0
+		return st.Counters.ActiveCallbacks == 2 && st.Counters.UnfinishedExecutions == 1
 	})
 	if st.Counters.ActiveCallbacks != 2 || st.Counters.OutboxPending != 3 {
 		t.Fatalf("runtime counters missing from status: %+v", st)

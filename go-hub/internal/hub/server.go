@@ -528,6 +528,7 @@ type shellControl struct {
 type shellJob struct {
 	ClientKey                   string          `json:"-"`
 	ClientOperation             bool            `json:"-"`
+	ClientHistory               bool            `json:"-"`
 	VaultUse                    *vaultUseRecord `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
@@ -777,6 +778,7 @@ type Server struct {
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock
 	shellControls                 map[string][]shellControl
+	historyReads                  map[string]*historyRead
 	pendingShellRefreshes         map[string]*pendingShellRefresh
 	shellJobs                     map[string]*shellJob
 	taskOwner                     *taskOwner
@@ -1956,12 +1958,9 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 			return err
 		}
 		copyCtx, cancelCopies := context.WithCancel(ctx)
-		copiesStopped := make(chan struct{})
 		contentStopped := make(chan struct{})
 		go func() { defer close(contentStopped); s.catchUpContentCopies(copyCtx) }()
 		defer func() { cancelCopies(); <-contentStopped }()
-		go func() { defer close(copiesStopped); s.catchUpReceiptCopies(copyCtx) }()
-		defer func() { cancelCopies(); <-copiesStopped }()
 	}
 	go s.registryCleanupLoop()
 	s.startMembershipLoops()
@@ -4233,6 +4232,13 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"durable_accept": 1})
 		return
 	}
+	if len(parts) == 2 && parts[1] == "history" && r.Method == http.MethodPost {
+		if origin != "" && s.proxyMemberResult(w, r, name, origin) {
+			return
+		}
+		s.receiveHistory(w, r, name)
+		return
+	}
 	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
 		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
 		return
@@ -4411,6 +4417,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			writeJSON(w, http.StatusOK, map[string]any{"server_id": "shell:" + name, "status": "awaiting_approval"})
 			return
 		}
+		if r.URL.Query().Get("task_history") == "1" && s.offerHistoryLocked(w, name) {
+			return
+		}
 		controlID, err := s.nextDurableTaskControlLocked(name)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "task controls unavailable; retry"})
@@ -4544,6 +4553,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				s.memberPollRemoteNext[name] = true
 			}
 			if job.RequestKey != "" && r.URL.Query().Get("durable_accept") == "1" {
+				if !s.offerAuditReadyLocked(w, job) {
+					return
+				}
 				writeShellQueueEnvelope(w, choice.Payload)
 				return
 			}
@@ -4837,6 +4849,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			job.Status = "failed"
 			job.DoneAt = nowFloat()
 			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "operation exceeds durable handoff limit", "executed": false}
+			job.ClientHistory = false // Refused before the executor accepted the offer.
 			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
 			if err := change.commit(); err != nil {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "refusal persistence failed"})
@@ -5204,6 +5217,10 @@ func (s *Server) mcpRelayPoll(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			payload := map[string]any{"id": job.ID, "method": job.Method, "params": job.Params}
+			if _, key, ok := strings.Cut(job.RequestKey, ":"); ok && key != "" && job.Method == "tools/call" {
+				payload["idempotency_key"] = key
+				payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
+			}
 			if job.TraceID != "" {
 				payload["trace_id"] = job.TraceID
 			}
@@ -6267,7 +6284,8 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		return s.waitRelay(jobID, timeout), http.StatusOK
 	}
-	clientOperation := hasShellTarget && r != nil && r.URL.Path == "/mcp"
+	_, virtual := virtualMCPDefinitions[target]
+	clientOperation := r != nil && !offlineShellMCP(r) && target != "hub" && target != "control:hub" && !virtual
 	serverKey := false
 	if clientOperation {
 		if isReadOnlyTool(target, toolName) {
@@ -6304,7 +6322,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		authorization = r.Header.Get("Authorization")
 	}
 	scope := sha256Hex([]byte(authorization))
-	if r != nil && (strings.HasPrefix(target, "shell:") || strings.HasPrefix(target, "file:") || strings.HasPrefix(target, "control:") || strings.HasPrefix(target, "mcp:shell:")) {
+	if clientOperation || r != nil && offlineShellMCP(r) {
 		claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
 		sub, client := firstString(claims, "sub"), firstString(claims, "client_id")
 		if sub != "" && client != "" {
@@ -6318,7 +6336,10 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 	}
 	entryKey := scope + ":" + key
-	if clientOperation {
+	// Legacy standalone relays cannot deduplicate offers. Coalesce live requests
+	// on this process only; never reserve their keys in the Server database.
+	standaloneRelay := clientOperation && !hasShellTarget && !strings.HasPrefix(target, "control:") && !strings.HasPrefix(target, "file:") && !strings.HasPrefix(target, "mcp:shell:")
+	if clientOperation && !standaloneRelay {
 		// Only the executor owns replay. Keep a distinct response handle per delivery.
 		durableRequestKey = entryKey
 		r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
@@ -6334,7 +6355,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		return s.replayOfflineSharedShell(r, entryKey, fingerprint, target, background)
 	}
 	durableRequestKey = entryKey
-	if s.cfg.ConfigDir != "" {
+	if s.cfg.ConfigDir != "" && !standaloneRelay {
 		return s.executeDurableTaskRequest(entryKey, fingerprint, func() (map[string]any, int) {
 			response, status := operation()
 			if taskResponseStatus(response) != http.StatusOK {
@@ -6395,6 +6416,9 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 
 	response, status := operation()
 	s.auditToolDecision(r, target, toolName, args, "allow", "", response, status)
+	if standaloneRelay {
+		response["idempotency_key"] = key
+	}
 	s.mu.Lock()
 	entry.JobID = firstString(response, "job_id")
 	entry.Response = cloneMap(response)
@@ -6805,6 +6829,9 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 	}
 	relay := s.relayJobs[jobID]
 	shell := s.shellJobs[jobID]
+	if needsClientReceipt(r, shell) {
+		relay, shell = nil, nil
+	}
 	var relayCaller, shellCaller *taskCaller
 	var shellACL *filesystemACLPolicy
 	if relay != nil && relay.Caller != nil {
@@ -6882,6 +6909,17 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, resp)
 		writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
+		return
+	}
+	if clientHistoryID(jobID) && len(s.historySources(r, jobID)) > 0 {
+		if j, complete := s.clientHistoryTask(r, jobID, ""); j != nil {
+			result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, shellJobResponse(j))
+			writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
+		} else if complete {
+			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
+		} else {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "history unavailable", "code": "owner_unavailable"})
+		}
 		return
 	}
 	if s.forwardRememberedRemoteJob(w, r, jobID, outputDetail, ack) {
@@ -7429,6 +7467,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		}
 	}
 	id, createdAt := s.newOwnerTaskID(s.localReadbackOwnerID())
+	id = id[:len(id)-8] + historySuffix(server)
 	job := &shellJob{ID: id, Server: server, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
@@ -12234,6 +12273,15 @@ func (s *Server) mcpTaskGetForRequest(r *http.Request, taskID, owner string) (an
 			s.mu.Unlock()
 			return nil, map[string]any{"code": -32602, "message": "invalid taskId for this MCP server"}
 		}
+		if needsClientReceipt(r, j) {
+			s.mu.Unlock()
+			if stored, complete := s.clientHistoryTask(r, taskID, owner); stored != nil {
+				return s.detailedShellTask(stored), nil
+			} else if complete {
+				return nil, map[string]any{"code": -32602, "message": "unknown taskId"}
+			}
+			return nil, readOffline.rpc()
+		}
 		result, caller, acl := s.detailedShellTask(j), j.Caller, j.FilesystemACL
 		s.mu.Unlock()
 		if err := s.authorizeTaskReceipt(r, caller, acl); err != nil {
@@ -12266,6 +12314,11 @@ func (s *Server) mcpTaskGetForRequest(r *http.Request, taskID, owner string) (an
 		return result, nil
 	}
 	s.mu.Unlock()
+	if j, complete := s.clientHistoryTask(r, taskID, owner); j != nil {
+		return s.detailedShellTask(j), nil
+	} else if !complete {
+		return nil, readOffline.rpc()
+	}
 	return nil, map[string]any{"code": -32602, "message": "unknown taskId"}
 }
 

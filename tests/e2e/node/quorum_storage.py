@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 class Journal:
     begin: int
     end: int
-    keyed: object
+    keyed: list
     unkeyed: list
 
 
@@ -155,7 +155,8 @@ def inspect_snapshot(node, cipher, cluster, patterns, journal):
             raise RuntimeError("expected an owner-local Raft snapshot")
         length = struct.unpack(">Q", raw[8:16])[0]
         header = json.loads(raw[16:16 + length])
-        check_slots(header["image"].get("operations", {}), journal)
+        if header["image"].get("operations"):
+            raise RuntimeError(f"{location}: replicated operation slots in control snapshot")
         body = raw[16 + length:]
         if (header["image"].get("cluster_id") != cluster or len(body) != header["external_size"]
                 or not body.startswith(b"GPTCTRL1\n") or hashlib.sha256(body[:-32]).digest() != body[-32:]):
@@ -178,12 +179,6 @@ def inspect_snapshot(node, cipher, cluster, patterns, journal):
     if not sizes:
         raise RuntimeError("no Raft snapshot to inspect")
     return max(sizes)
-
-
-def check_slots(operations, journal):
-    jobs = [op.get("job_id") for op in operations.values()]
-    if jobs.count(journal.keyed.task_id) != 1 or any(cmd.task_id in jobs for cmd in journal.unkeyed):
-        raise RuntimeError("snapshot did not retain exactly one keyed slot and zero unkeyed slots")
 
 
 def inspect_log(node, cipher, cluster, patterns, samples, journal):
@@ -211,10 +206,10 @@ def inspect_log(node, cipher, cluster, patterns, samples, journal):
             command = json.loads(raw)
             if command.get("cluster_id") != cluster:
                 raise RuntimeError("unexpected cluster in voter log")
+            if command.get("operation"):
+                raise RuntimeError(f"{location}: replicated an executor operation")
             if journal.begin < index <= journal.end:
                 journal_entries += 1
-                if command.get("operation"):
-                    raise RuntimeError(f"{location}: unkeyed work or ordinary reads wrote to the compact journal")
             for mutation in command.get("mutations") or []:
                 record = mutation["record"]
                 if mutation.get("external") and not record.get("deleted"):
@@ -240,17 +235,15 @@ def inspect_log(node, cipher, cluster, patterns, samples, journal):
 
 
 def check_peer_task_rows(node, commands):
-    # A sealed queued payload can be invisible to a byte scan. Look up the exact
-    # operations as well, allowing the small ownership/deduplication metadata.
+    # ADR 0005: even the admitting Server must not retain an operation row.
     path = node["dir"] / "tasks_state.sqlite"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         for command in commands:
-            rows = db.execute("SELECT payload FROM task_records WHERE kind IN ('shell','relay') AND key=?",
-                              (command.task_id,))
-            for payload, in rows:
-                job = json.loads(payload)
-                if any(job.get(field) for field in ("arguments", "params", "sealed_pending", "result", "response")):
-                    raise RuntimeError(f"{node['dir'].name} retained a foreign task body")
+            if (db.execute("SELECT 1 FROM task_records WHERE kind IN ('shell','relay') AND key=?",
+                           (command.task_id,)).fetchone() or
+                    db.execute("SELECT 1 FROM task_requests WHERE job_id=? OR instr(key, ?)",
+                               (command.task_id, command.operation_key)).fetchone()):
+                raise RuntimeError(f"{node['dir'].name} retained an executor operation")
 
 
 def inspect(nodes, polling, history, storage_owner, content, samples, journal):
@@ -264,12 +257,12 @@ def inspect(nodes, polling, history, storage_owner, content, samples, journal):
     cluster = config["cluster_id"]
     for i, node in enumerate(nodes):
         foreign = (() if i == 0 else old_tags) + (() if i == storage_owner else new_tags)
-        check_peer_task_rows(node, ([] if i == 0 else [historical]) + ([] if i == storage_owner else current))
+        check_peer_task_rows(node, [historical, *current, *journal.keyed])
         count = inspect_files(node["dir"], foreign, cipher, cluster)
         sizes = inspect_log(node, cipher, cluster, all_tags, samples, journal)
         snapshot_size = inspect_snapshot(node, cipher, cluster, all_tags, journal)
         print(f"node{i}: {count} files scanned, decrypted Raft log; 3x64B / 3x48KiB stdout cost "
               f"{sizes[0]} / {sizes[1]} log bytes, snapshot {snapshot_size} bytes", flush=True)
-    print("ordinary reads and two unkeyed jobs: zero journal operations; one slot for the keyed replay", flush=True)
+    print("keyed retry and independent writes: zero Server operation rows or Raft slots", flush=True)
     count = inspect_files(polling.directory, all_tags, cipher, cluster)
     print(f"standalone: {count} files including logs and spool scanned for foreign bodies", flush=True)

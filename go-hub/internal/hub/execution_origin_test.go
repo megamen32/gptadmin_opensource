@@ -46,7 +46,8 @@ func TestLauncherProgressOwnershipAndOrdering(t *testing.T) {
 
 func TestLauncherSurvivesRemoval(t *testing.T) {
 	s, cfg := bootstrapTestServer(t)
-	cfg.CtlToken = "compact-admin"
+	s.cfg.CtlToken = "compact-admin"
+	defer s.Close()
 	for _, label := range []string{"First QA", "Second QA"} {
 		token, record, err := s.issueManagedMCPTokenWithMode(label, 1, cfg.PublicOrigin, cfg.MCPResource, "full", "sandbox")
 		if err != nil {
@@ -70,20 +71,16 @@ func TestLauncherSurvivesRemoval(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() {
-			view := New(cfg)
-			defer view.Close()
-			rows := compactJobItems(t, compactJobsHTTP(t, view, "task_id="+id))
-			if len(rows) != 1 {
-				t.Fatal("missing durable task")
-			}
-			caller := mapValue(mapValue(rows[0])["caller"])
-			if caller["connection_name"] != label || caller["connection_id"] != record.ID || caller["profile_name"] != "Sandbox" || caller["native_session_status"] != "not_supplied" {
-				t.Errorf("launch metadata missing: %v", caller)
-			}
-		})
+		// ADR 0005: inspect the live route after removing its launcher.
+		rows := compactJobItems(t, compactJobsHTTP(t, s, "task_id="+id))
+		if len(rows) != 1 {
+			t.Fatal("missing active task")
+		}
+		caller := mapValue(mapValue(rows[0])["caller"])
+		if caller["connection_name"] != label || caller["connection_id"] != record.ID || caller["profile_name"] != "Sandbox" || caller["native_session_status"] != "not_supplied" {
+			t.Errorf("launch metadata missing: %v", caller)
+		}
 	}
-	s.Close()
 }
 
 func originTestRequest() *http.Request {
@@ -187,29 +184,31 @@ func TestExecutionOriginPersistsAndQueueIgnoresForgedToolMetadata(t *testing.T) 
 		_ = s.Close()
 		t.Fatalf("real shell submission did not persist a job: %v", receipt)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
+	defer s.Close()
+	state, err := s.readTaskRecords(id)
+	if err != nil || len(state.Shell) != 0 {
+		t.Fatalf("ADR 0005: Server retained shell task: %v", err)
 	}
-	restored := New(Config{ConfigDir: dir})
-	defer restored.Close()
-	restored.mu.Lock()
-	err := restored.refreshTaskRecordsLocked(id)
-	job := restored.shellJobs[id]
-	restored.mu.Unlock()
-	if err != nil || job == nil || job.ID != id {
-		t.Fatalf("original task was not restored: %v", err)
+	job := s.shellJobs[id]
+	if job == nil || job.ID != id {
+		t.Fatal("missing original live task")
 	}
 	origin := originTestCallerJSON(t, job.Caller)
 	if origin["native_session_hint"] != originTestNativeSession || !sameTaskCaller(job.Caller, taskCallerFromRequest(r)) {
 		t.Fatal("restored task lost diagnostic origin or changed authorization")
 	}
 	w := httptest.NewRecorder()
-	restored.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/origin-worker?timeout=1&protected_output=1", nil), "origin-worker")
+	s.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/queue/origin-worker?timeout=1&protected_output=1&task_history=1", nil), "origin-worker")
 	var payload map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	actual, ok := payload["execution_origin"].(map[string]any)
+	var record struct{ Metadata shellJob }
+	b, _ := json.Marshal(payload["history_record"])
+	if json.Unmarshal(b, &record) != nil || record.Metadata.ID != id || !sameTaskCaller(record.Metadata.Caller, job.Caller) || originTestCallerJSON(t, record.Metadata.Caller)["native_session_hint"] != originTestNativeSession {
+		t.Fatal("executor history lost admission origin")
+	}
 	if !ok || actual["client_id"] != "origin-client" || actual["native_session_hint"] != originTestNativeSession {
 		t.Fatalf("queue did not overwrite authoritative origin from stored caller: %v", actual)
 	}

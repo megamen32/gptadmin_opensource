@@ -116,21 +116,42 @@ func testNonvoterExecutorQueue(t *testing.T, leader, replica *Server) {
 		return rpc.Result.TaskID
 	}
 	id := submit()
-	var completed persistedShellTask
-	for ctx.Err() == nil {
-		state, err := replica.readTaskRecords(id)
-		if err == nil && state.Shell[id].Status == "completed" {
-			completed = state.Shell[id]
-			break
+	read := func() []byte {
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": map[string]any{"taskId": id, "_meta": map[string]any{"io.modelcontextprotocol/clientCapabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}}}})
+		r, err := http.NewRequestWithContext(ctx, "POST", local.URL+"/server/"+slug+"/mcp", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		r.Header.Set("Authorization", "Bearer "+caller)
+		r.Header.Set("Content-Type", "application/json")
+		resp, err := local.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("read HTTP %d: %v", resp.StatusCode, err)
+		}
+		return raw
 	}
-	if completed.ID != id || completed.OwnerID == "" || completed.Server != "mac" || completed.Caller == nil {
-		t.Fatalf("follower receipt: status=%q server=%q owner=%t caller=%t", completed.Status, completed.Server, completed.OwnerID != "", completed.Caller != nil)
+	var completed []byte
+	opWait(t, "authorized client receipt", func() bool {
+		completed = read()
+		return bytes.Contains(completed, []byte(`"status":"completed"`)) && bytes.Contains(completed, []byte("done"))
+	})
+	for _, node := range []*Server{leader, replica} {
+		if state, err := node.readTaskRecords(id); err != nil || len(state.Shell) != 0 {
+			t.Fatal("durable Server receipt")
+		}
 	}
-	if submit() != id {
-		t.Fatal("retry at ordinary ingress created another task")
-	}
+	firstID := id
+	id = submit()
+	opWait(t, "executor returned original result on retry", func() bool {
+		reply := read()
+		return bytes.Contains(reply, []byte(`"status":"completed"`)) && bytes.Contains(reply, []byte("done"))
+	})
+	id = firstID
 	state, err := member.readTaskRecords(id)
 	if err != nil || state.Shell[id].ID != "" {
 		t.Fatal("cluster task was recorded in the nonvoter's independent history")
@@ -140,7 +161,7 @@ func testNonvoterExecutorQueue(t *testing.T, leader, replica *Server) {
 		t.Fatal("expected one physical command execution on the nonvoter")
 	}
 	// A delayed duplicate result with a different body cannot rewrite the
-	// first majority-committed terminal record.
+	// first executor-owned terminal record.
 	post, _ := http.NewRequest("POST", local.URL+"/queue/mac/result", strings.NewReader(`{"id":"`+id+`","result":"late duplicate"}`))
 	post.Header.Set("Authorization", "Bearer "+strings.Repeat("w", 32))
 	resp, err := local.Client().Do(post)
@@ -152,8 +173,7 @@ func testNonvoterExecutorQueue(t *testing.T, leader, replica *Server) {
 	if err != nil || resp.StatusCode != 200 || !bytes.Contains(answer, []byte(`"already_recorded":true`)) {
 		t.Fatal("duplicate outbox result was not acknowledged at its owner")
 	}
-	state, err = leader.readTaskRecords(id)
-	if err != nil || state.Shell[id].Revision != completed.Revision || state.Shell[id].DoneAt != completed.DoneAt {
-		t.Fatal("duplicate result changed the committed terminal receipt")
+	if after := read(); !bytes.Equal(after, completed) {
+		t.Fatal("duplicate result changed the Client receipt")
 	}
 }

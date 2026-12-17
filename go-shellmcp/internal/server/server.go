@@ -307,6 +307,7 @@ type Server struct {
 	healthWG              sync.WaitGroup
 	healthClosed          bool
 	callbackMu            sync.Mutex
+	historyCleanupMu      sync.Mutex
 	callbackWG            sync.WaitGroup
 	callbackClosed        bool
 	queueDraining         bool
@@ -1522,6 +1523,7 @@ func (s *Server) queueLoop(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
+	initialCleanup := true
 	for ctx.Err() == nil {
 		if !s.beginQueuePoll() {
 			select {
@@ -1547,6 +1549,12 @@ func (s *Server) queueLoop(ctx context.Context) {
 		if err == nil {
 			s.applyHubRuntimeSettings(q.RuntimeSettings)
 			s.cleanupSpoolByAge()
+			if initialCleanup {
+				initialCleanup = false
+				if err := s.pruneHistory(time.Now()); err != nil {
+					log.Printf("initial history cleanup: %v", err)
+				}
+			}
 		}
 		if err != nil {
 			s.endQueuePoll()
@@ -1564,6 +1572,11 @@ func (s *Server) queueLoop(ctx context.Context) {
 			continue
 		}
 		if ok {
+			if q.History != nil && q.ToolName == "__gptadmin_task_history" {
+				s.answerHistory(ctx, q)
+				s.endQueuePoll()
+				continue
+			}
 			if q.ToolName == "__gptadmin_cancel_task" {
 				taskID, _ := q.Arguments["task_id"].(string)
 				s.cancelCallbackJob(taskID)
@@ -1656,6 +1669,15 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 		s.applyDefaults(&req)
 		run = s.operationShellCallback(q.OperationID, q.ID, req, q.ExecutionOrigin)
 	}
+	if q.Record != nil {
+		execute := run
+		run = func(ctx context.Context) {
+			if err := s.startHistory(q.ID, *q.Record); err != nil {
+				log.Printf("executor active history unavailable: %v", err)
+			}
+			execute(context.WithValue(ctx, historyKey{}, q.Record))
+		}
+	}
 	for {
 		_, err := s.startOperationDispatch(ctx, q.OperationID, q.ID, true, run)
 		if !errors.Is(err, errDispatchBusy) || q.OperationID == "" {
@@ -1718,7 +1740,7 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 		}
 		s.performObservedOperation(runCtx, op, payload, []any{name, args, policy}, func() hub.TaskResult {
 			if op != "" {
-				if err := s.claimOperationDispatch(jobID); err != nil {
+				if err := s.claimOperationDispatch(runCtx, jobID); err != nil {
 					return dispatchClaimFailure(payload, err)
 				}
 			}
@@ -1771,7 +1793,7 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 		input.TraceID, input.TraceParent, input.SpillDir = "", "", ""
 		s.performObservedOperation(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
 			if op != "" {
-				if err := s.claimOperationDispatch(jobID); err != nil {
+				if err := s.claimOperationDispatch(ctx, jobID); err != nil {
 					return dispatchClaimFailure(hub.TaskResult{ID: jobID}, err)
 				}
 			}

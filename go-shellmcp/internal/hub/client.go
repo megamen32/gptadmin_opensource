@@ -220,6 +220,8 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	History           *HistoryQuery            `json:"history_query,omitempty"`
+	Record            *HistoryRow              `json:"history_record,omitempty"`
 	OutputKey         []byte                   `json:"output_key,omitempty"`
 	SealedStreamLimit int64                    `json:"sealed_stream_limit,omitempty"`
 	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
@@ -342,6 +344,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	q.Set("receipt_redaction", fmt.Sprint(receiptredaction.Version))
 	q.Set("protected_output", "1")
 	q.Set("sealed_output", "1")
+	q.Set("task_history", "1")
 	if c.LocalFilter && c.LocalReceipt != nil {
 		q.Set("local_filter", "1")
 	}

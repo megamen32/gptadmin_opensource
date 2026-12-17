@@ -57,13 +57,14 @@ func TestVaultUsageDelayed(t *testing.T) {
 	if out := vaultAdmin(t, s, map[string]any{"action": "history", "ref": ref}, 200); len(sliceValue(out["events"])) != 0 {
 		t.Fatal("queued request is not a use")
 	}
-	poll := httptest.NewRequest("GET", "https://hub.example/queue/test?timeout=1&receipt_redaction=1&protected_output=1", nil)
+	poll := httptest.NewRequest("GET", "https://hub.example/queue/test?timeout=1&durable_accept=1&receipt_redaction=1&protected_output=1", nil)
 	poll.Header.Set("Authorization", "Bearer shell")
 	pw := httptest.NewRecorder()
 	s.Handler().ServeHTTP(pw, poll)
 	if pw.Code != 200 || !strings.Contains(pw.Body.String(), id) {
 		t.Fatalf("dispatch failed: %d", pw.Code)
 	}
+	acceptFixtureJob(t, s, poll, id)
 	check("running")
 	post("/queue/test/result", "shell", `{"id":"`+id+`","result":{"returncode":0,"stdout":"<output withheld>","stderr":"<output withheld>"}}`)
 	check("completed")

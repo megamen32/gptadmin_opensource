@@ -174,15 +174,25 @@ func TestTaskMachineIdentityRecordedAtAdmissionAndNeverBackfilled(t *testing.T) 
 	}
 	s.mu.Unlock()
 	second := s.enqueueRelay("mcp:shell:one:tool", "tools/call", map[string]any{"name": "echo"})
+	before := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+first))[0])
+	after := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+second))[0])
+	if before["machine_id"] != oldID || firstString(after, "machine_id") == "" || after["machine_id"] == oldID {
+		t.Fatal("task identity was reconstructed from a renamed/reinstalled current route")
+	}
+	seedCompactTasks(t, s, &shellJob{ID: "legacy-recorded", Server: "one", MachineID: oldID, Status: "completed", CreatedAt: now - 4, DoneAt: now - 1})
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	s = New(Config{CtlToken: "compact-admin", ConfigDir: dir, RegistryStateFile: dir + "/registry.json"})
 	defer s.Close()
-	before := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+first))[0])
-	after := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+second))[0])
-	if before["machine_id"] != oldID || firstString(after, "machine_id") == "" || after["machine_id"] == oldID {
-		t.Fatal("task identity was reconstructed from a renamed/reinstalled current route")
+	// ADR 0005: neither undelivered route survives a Server restart.
+	for _, id := range []string{first, second} {
+		if len(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+id))) != 0 {
+			t.Fatal("Server retained an undelivered command")
+		}
+	}
+	if mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id=legacy-recorded"))[0])["machine_id"] != oldID {
+		t.Fatal("restart changed historical machine identity")
 	}
 	legacy := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id=legacy-no-machine"))[0])
 	if legacy["machine_id"] != nil || legacy["machine_identity_source"] != "not_recorded" {

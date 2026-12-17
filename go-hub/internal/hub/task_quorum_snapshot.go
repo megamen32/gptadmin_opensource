@@ -118,7 +118,15 @@ func (s *Server) snapshotTaskQuorumState(sequence uint64) (io.ReadCloser, int64,
 	if err != nil {
 		return nil, 0, err
 	}
-	if _, err := copyDB.Exec(`PRAGMA journal_mode=DELETE; UPDATE task_records SET payload=` + quorumTaskPayload + ` WHERE kind IN ('shell','relay') AND json_type(payload,'$.sealed_pending') IS NOT NULL; VACUUM`); err != nil {
+	if _, err := copyDB.Exec(`PRAGMA journal_mode=DELETE;
+DELETE FROM task_records;
+DELETE FROM task_controls;
+DELETE FROM task_requests;
+DROP TABLE IF EXISTS task_terminal_dispatch;
+DROP TABLE IF EXISTS task_terminal_copies;
+DROP TABLE IF EXISTS task_terminal_copy_source;
+DELETE FROM task_quorum_revisions WHERE namespace LIKE 'task_records/%' OR namespace IN ('task_requests','task_controls');
+VACUUM`); err != nil {
 		copyDB.Close()
 		return nil, 0, err
 	}
@@ -244,20 +252,16 @@ func (s *Server) restoreTaskQuorumState(sequence uint64, source io.Reader, size 
 	if currentCluster != "" && currentCluster != s.quorumClusterID {
 		return errors.New("local task database belongs to a different quorum cluster")
 	}
-	// A restored FSM snapshot can precede newer rows already committed to this
-	// local SQLite file. Replace the file's task image with the exact snapshot;
-	// Raft replays its retained log suffix before the node can pass admission.
-	for _, table := range []string{"task_records", "task_controls", "task_requests", "task_quorum_authority", "task_quorum_revisions", "task_quorum_meta", "task_quorum_chain"} {
+	// Restore only the control checkpoint. Older local receipts are not imported
+	// from another Server, nor erased by a control-state restore.
+	for _, table := range []string{"task_quorum_authority", "task_quorum_revisions", "task_quorum_meta", "task_quorum_chain"} {
 		if _, err := tx.Exec(`DELETE FROM ` + table); err != nil {
 			return fmt.Errorf("clear local %s before snapshot restore: %w", table, err)
 		}
 	}
 	for _, insert := range []string{
-		`INSERT INTO task_records(kind,key,updated,done,payload,revision) SELECT kind,key,updated,done,payload,revision FROM quorum_snapshot.task_records`,
-		`INSERT INTO task_controls(task_id,server,next_attempt) SELECT task_id,server,next_attempt FROM quorum_snapshot.task_controls`,
-		`INSERT INTO task_requests(key,fingerprint,owner,created,job_id,response,status) SELECT key,fingerprint,owner,created,job_id,response,status FROM quorum_snapshot.task_requests`,
 		`INSERT INTO task_quorum_authority(namespace,row_key,payload,revision) SELECT namespace,row_key,payload,revision FROM quorum_snapshot.task_quorum_authority`,
-		`INSERT INTO task_quorum_revisions(namespace,row_key,revision) SELECT namespace,row_key,revision FROM quorum_snapshot.task_quorum_revisions`,
+		`INSERT INTO task_quorum_revisions(namespace,row_key,revision) SELECT namespace,row_key,revision FROM quorum_snapshot.task_quorum_revisions WHERE namespace NOT LIKE 'task_records/%' AND namespace NOT IN ('task_requests','task_controls')`,
 		`INSERT INTO task_quorum_meta(id,cluster_id,applied_index,baseline_ready,authority_ready,authority_revision) SELECT id,cluster_id,applied_index,baseline_ready,authority_ready,authority_revision FROM quorum_snapshot.task_quorum_meta`,
 		`INSERT INTO task_quorum_chain(id,sequence,digest) SELECT id,sequence,digest FROM quorum_snapshot.task_quorum_chain`,
 	} {

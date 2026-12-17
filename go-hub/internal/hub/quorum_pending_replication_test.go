@@ -237,43 +237,15 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	if secondID == "" || secondID == job.ID {
 		t.Fatal("second task was not independently accepted")
 	}
-	var copied persistedShellTask
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr := servers[1].readTaskRecords(job.ID)
-		if readErr == nil {
-			copied = state.Shell[job.ID]
-			if copied.Status == "queued" {
-				break
-			}
+	assertNoHistory := func(node *Server) {
+		t.Helper()
+		state, err := node.readTaskRecords(nativeID, job.ID, secondID)
+		if err != nil || len(state.Shell) != 0 {
+			t.Fatalf("Server task copies=%d err=%v", len(state.Shell), err)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	if copied.Status != "queued" || len(copied.SealedPending) != 0 {
-		t.Fatal("expected only queued task metadata on follower")
-	}
-	deadline = time.Now().Add(10 * time.Second)
-	var secondCopied persistedShellTask
-	for time.Now().Before(deadline) {
-		state, readErr := servers[1].readTaskRecords(secondID)
-		if readErr == nil {
-			secondCopied = state.Shell[secondID]
-			if secondCopied.Status == "queued" {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if secondCopied.Status != "queued" || len(secondCopied.SealedPending) != 0 {
-		t.Fatal("expected only second task metadata on follower")
-	}
-	// The later replicated rows above fence this check on the follower.
-	for _, node := range servers[:2] {
-		state, err := node.readTaskRecords(nativeID)
-		row := state.Shell[nativeID]
-		if err != nil || row.ID != nativeID || row.RequestKey != "" || len(row.SealedPending) != 0 {
-			t.Fatalf("expected native metadata without command or key: rows=%d err=%v", len(state.Shell), err)
-		}
+	for _, node := range servers {
+		assertNoHistory(node)
 	}
 	dbBytes, err := os.ReadFile(servers[1].taskDatabasePath())
 	if err != nil {
@@ -293,17 +265,8 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 			}
 		}
 	}
-	local, err := leader.readTaskRecords(job.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := nodes[0].OpenExternalValue(quorumPendingShellNamespace, job.ID, 1, local.Shell[job.ID].SealedPending)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var input quorumPendingShellInput
-	if json.Unmarshal(plain, &input) != nil || input.Arguments["cmd"] != "replicated-secret-sentinel" {
-		t.Fatal("original writer could not authenticate its local input")
+	if job.Arguments["cmd"] != "replicated-secret-sentinel" || job.OwnerID == "" {
+		t.Fatal("original writer lost its transient delivery")
 	}
 	t.Run("follower catalog with former writer slot", func(t *testing.T) {
 		follower := servers[1]
@@ -412,8 +375,8 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	restored := leader.shellJobs[job.ID]
 	queued := len(leader.shellQueues["haos"])
 	leader.mu.Unlock()
-	if err != nil || restored == nil || restored.Status != "running" || len(restored.quorumPendingSealed) != 0 || queued != 0 {
-		t.Fatal("new leader must retain dispatch status without executable input")
+	if err != nil || restored != nil || queued != 0 {
+		t.Fatal("new leader recovered a prior writer's task")
 	}
 	leader.mu.Lock()
 	unreadyErr := leader.recoverQuorumPendingShellLocked(context.Background(), "haos")
@@ -444,22 +407,8 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &delivered) != nil || firstString(delivered, "id") != "" {
 		t.Fatalf("successor offered another writer's command: status=%d", first.Code)
 	}
-	claimed, claimErr := leader.readTaskRecords(secondID)
-	if claimErr != nil || claimed.Shell[secondID].Status != "queued" || len(claimed.Shell[secondID].SealedPending) != 0 {
-		t.Fatal("second task metadata must not contain command input")
-	}
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr := servers[3-next].readTaskRecords(job.ID)
-		if readErr == nil && state.Shell[job.ID].Status == "running" && len(state.Shell[job.ID].SealedPending) == 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	state, readErr := servers[3-next].readTaskRecords(job.ID)
-	if readErr != nil || state.Shell[job.ID].Status != "running" || len(state.Shell[job.ID].SealedPending) != 0 {
-		t.Fatal("durable dispatch and removal of replayable input did not replicate")
-	}
+	assertNoHistory(leader)
+	assertNoHistory(servers[3-next])
 	// Bring the first voter back so two voters can elect a new leader after
 	// the dispatching leader is lost. This exercises a second real election.
 	restarted := New(Config{ConfigDir: filepath.Join(root, peers[0].ID), QuorumConfigFile: "fixture"})
@@ -471,18 +420,9 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	}
 	restarted.quorumNode = restartedNode
 	servers[0], nodes[0] = restarted, restartedNode
-	deadline = time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr = restarted.readTaskRecords(job.ID)
-		if readErr == nil && state.Shell[job.ID].Status == "running" {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if readErr != nil || state.Shell[job.ID].Status != "running" {
-		_, applyErr := restartedNode.ExternalApplyError()
-		t.Fatalf("returning voter did not receive durable dispatch: status=%q read=%v node=%+v external=%d apply=%v", state.Shell[job.ID].Status, readErr, restartedNode.Status(), restartedNode.ExternalAppliedIndex(), applyErr)
-	}
+	index := nodes[next].ExternalAppliedIndex()
+	opWait(t, "returning voter applied control state", func() bool { return restartedNode.ExternalAppliedIndex() >= index })
+	assertNoHistory(restarted)
 	if err := servers[next].Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -527,10 +467,7 @@ func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	if lastAgain.Code != 200 || json.Unmarshal(lastAgain.Body.Bytes(), &again) != nil || firstString(again, "id") != "" {
 		t.Fatal("a started task was replayed after leader loss")
 	}
-	lastState, err := last.readTaskRecords(job.ID)
-	if err != nil || lastState.Shell[job.ID].Status != "running" {
-		t.Fatal("started task receipt was not preserved after second election")
-	}
+	assertNoHistory(last)
 	last.mu.Lock()
 	minorityOwner, err := last.ensureTaskOwnerLocked()
 	if err != nil {

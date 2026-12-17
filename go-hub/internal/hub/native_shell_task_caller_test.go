@@ -73,6 +73,17 @@ func TestNativeShellTaskReceiptKeepsSubmittingClient(t *testing.T) {
 	}
 	s.mu.Unlock()
 	check(s, "completed")
+	// ADR 0005: the new delivery must not survive as a Server copy. Exercise
+	// the legacy read contract separately with a pre-upgrade receipt.
+	state, err := s.readTaskRecords(id)
+	if err != nil || len(state.Shell) != 0 {
+		t.Fatal("Server retained native receipt")
+	}
+	if err := s.withTaskDatabase(func(tx *taskTransaction) error {
+		return tx.save(persistedTaskState{SavedAt: nowFloat(), Shell: map[string]persistedShellTask{id: {ID: id, Server: job.Server, OwnerID: job.OwnerID, ToolName: job.ToolName, Caller: job.Caller, CreatedAt: job.CreatedAt, DoneAt: job.DoneAt, Status: job.Status, Result: job.Result}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reopened := New(Config{ConfigDir: dir})
 	defer reopened.Close()
 	check(reopened, "completed")

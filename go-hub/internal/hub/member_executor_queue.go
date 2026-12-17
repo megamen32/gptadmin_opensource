@@ -205,7 +205,7 @@ func (s *Server) proxyMemberResult(w http.ResponseWriter, r *http.Request, name,
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	s.mu.Lock()
 	err = s.refreshTaskRecordsLocked(receipt.ID)
-	owned := s.shellJobs[receipt.ID] != nil
+	owned := s.shellJobs[receipt.ID] != nil || s.historyReads[receipt.ID] != nil
 	s.mu.Unlock()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "local receipt lookup unavailable"})
@@ -213,6 +213,9 @@ func (s *Server) proxyMemberResult(w http.ResponseWriter, r *http.Request, name,
 	}
 	if owned {
 		return false
+	}
+	if strings.HasSuffix(r.URL.Path, "/result") && s.finishPendingVaultAudit(w, r, name, receipt.ID, raw) {
+		return true
 	}
 	s.proxyMemberRequest(w, r, origin, true)
 	return true

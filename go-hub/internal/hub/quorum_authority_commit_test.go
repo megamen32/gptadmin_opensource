@@ -208,6 +208,14 @@ func authorityTestPutInstruction(s *Server, id, content, match string) int {
 	return response.Code
 }
 
+// ADR 0005: exercise the replicated SQLite transaction with a control row,
+// not a task reservation. The projection lock is intentionally held by this test.
+func commitControlProbe(s *Server, key string) error {
+	return s.withQuorumDatabase(func(tx *taskTransaction) error {
+		return s.stageQuorumAuthorityState(tx, "control-probe", key, true)
+	})
+}
+
 func TestQuorumConcurrentWritesDuringPromotion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
@@ -264,25 +272,25 @@ func TestQuorumConcurrentWritesDuringPromotion(t *testing.T) {
 		t.Fatal("promotion lost the committed named instructions")
 	}
 
-	// A task admitted on the leader still needs a majority during projection.
+	// A control write still needs a majority during projection.
 	before := next.quorumNode.ExternalAppliedIndex()
-	if _, err := next.reserveDurableTaskRequest("during-promotion", "receipt"); err != nil {
+	if err := commitControlProbe(next, "during-promotion"); err != nil {
 		t.Fatal(err)
 	}
 	if next.quorumNode.ExternalAppliedIndex() != before+1 {
-		t.Fatal("acknowledged task reservation did not advance the Raft sequence")
+		t.Fatal("acknowledged control write did not advance the Raft sequence")
 	}
 	requestCount := func(s *Server, key string) int {
 		t.Helper()
 		var count int
 		if err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-			return tx.QueryRow("SELECT count(*) FROM task_requests WHERE key=?", key).Scan(&count)
+			return tx.QueryRow("SELECT count(*) FROM task_quorum_authority WHERE namespace='authority/control-probe' AND row_key=?", key).Scan(&count)
 		}); err != nil {
 			t.Fatal(err)
 		}
 		return count
 	}
-	authorityTestWait(t, "task receipt on another voter", func() bool { return requestCount(peer, "during-promotion") == 1 })
+	authorityTestWait(t, "control write on another voter", func() bool { return requestCount(peer, "during-promotion") == 1 })
 	if code := authorityTestPutInstruction(next, defaultInstructionSetID, "unpublished", instructionSetETag(instructionSetVersion(initial))); code != http.StatusServiceUnavailable {
 		t.Fatalf("concurrent authority edit during promotion: HTTP %d", code)
 	}
@@ -294,7 +302,7 @@ func TestQuorumConcurrentWritesDuringPromotion(t *testing.T) {
 	if err := old.ensureQuorumAuthorityMaterialized(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := next.reserveDurableTaskRequest("former-leader", "receipt"); err == nil || requestCount(next, "former-leader") != 0 {
+	if err := commitControlProbe(next, "former-leader"); err == nil || requestCount(next, "former-leader") != 0 {
 		t.Fatal("former leader acknowledged or retained a new task")
 	}
 	if code := authorityTestPutInstruction(old, defaultInstructionSetID, updated, instructionSetETag(instructionSetVersion(initial))); code != http.StatusOK {
@@ -353,7 +361,7 @@ func TestQuorumConcurrentWritesDuringPromotion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := next.reserveDurableTaskRequest("minority", "receipt"); err == nil || requestCount(next, "minority") != 0 {
+	if err := commitControlProbe(next, "minority"); err == nil || requestCount(next, "minority") != 0 {
 		t.Fatal("isolated voter acknowledged or retained a task")
 	}
 	if err := saveAuth("minority"); err == nil {
@@ -402,13 +410,10 @@ func TestQuorumLocalTransactionDuringFollowerApply(t *testing.T) {
 	}
 	defer tx.Rollback()
 	local := &taskTransaction{tx: tx, quorumEnabled: true}
-	if _, err := tx.Exec("INSERT INTO task_controls(task_id,server) VALUES('local-control','test')"); err != nil {
+	if err := old.stageQuorumAuthorityState(local, "control-probe", "local-control", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := local.captureTaskControl("local-control"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.reserveDurableTaskRequest("replicated", "receipt"); err != nil {
+	if err := commitControlProbe(writer, "replicated"); err != nil {
 		t.Fatal(err)
 	}
 	authorityTestWait(t, "replica FSM waiting on SQLite", func() bool {
@@ -427,7 +432,7 @@ func TestQuorumLocalTransactionDuringFollowerApply(t *testing.T) {
 	authorityTestWait(t, "exactly the committed receipt on the former leader", func() bool {
 		var local, replicated int
 		err := old.withTaskReadDatabase(func(tx *sql.Tx) error {
-			return tx.QueryRow(`SELECT (SELECT count(*) FROM task_controls WHERE task_id='local-control'), (SELECT count(*) FROM task_requests WHERE key='replicated')`).Scan(&local, &replicated)
+			return tx.QueryRow(`SELECT count(*) FILTER(WHERE row_key='local-control'), count(*) FILTER(WHERE row_key='replicated') FROM task_quorum_authority WHERE namespace='authority/control-probe'`).Scan(&local, &replicated)
 		})
 		return err == nil && local == 0 && replicated == 1
 	})

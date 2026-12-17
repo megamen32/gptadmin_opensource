@@ -34,7 +34,7 @@ func TestOperationHubChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	const issuer = "https://operations.example"
-	s := New(Config{ConfigDir: dir, ShellToken: "shell", StandaloneAutoTrust: true, DefaultTimeout: 15 * time.Second, PollMaxTimeout: time.Second, PublicOrigin: issuer, MCPResource: issuer + "/mcp", OAuthClientSecret: strings.Repeat("q", 32)})
+	s := New(Config{ConfigDir: dir, CtlToken: "compact-admin", ShellToken: "shell", StandaloneAutoTrust: true, DefaultTimeout: 15 * time.Second, PollMaxTimeout: time.Second, PublicOrigin: issuer, MCPResource: issuer + "/mcp", OAuthClientSecret: strings.Repeat("q", 32)})
 	bearer, err := fixtureOAuthBearer(t, s)
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +97,7 @@ func opWait(t *testing.T, what string, ready func() bool) {
 
 // opOffer is what the real executor received from a real Hub queue response.
 type opOffer struct {
+	Tool      string `json:"tool_name"`
 	ID        string
 	Operation string `json:"operation_id"`
 	Key       string `json:"idempotency_key"`
@@ -106,9 +107,11 @@ type opOffer struct {
 // observes queue responses, can hold a result delivery, and can send the
 // executor's traffic to another Hub. It never creates a job or a result.
 type opRoute struct {
+	name    string
 	url     string
 	target  atomic.Pointer[url.URL]
 	polls   atomic.Int32
+	history atomic.Int32
 	offers  chan opOffer
 	hold    atomic.Bool
 	results chan string
@@ -116,13 +119,17 @@ type opRoute struct {
 }
 
 func observeOpQueue(t *testing.T, h opHub) *opRoute {
+	return observeNamedQueue(t, h, "remote")
+}
+
+func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 	t.Helper()
 	u, _ := url.Parse(h.addr)
-	r := &opRoute{offers: make(chan opOffer, 64), results: make(chan string, 16), release: make(chan struct{})}
+	r := &opRoute{name: name, offers: make(chan opOffer, 64), results: make(chan string, 16), release: make(chan struct{})}
 	r.target.Store(u)
 	p := &httputil.ReverseProxy{Rewrite: func(q *httputil.ProxyRequest) { q.SetURL(r.target.Load()) }}
 	p.ModifyResponse = func(res *http.Response) error {
-		if res.Request.Method != "GET" || res.Request.URL.Path != "/queue/remote" || res.StatusCode/100 != 2 {
+		if res.Request.Method != "GET" || res.Request.URL.Path != "/queue/"+name || res.StatusCode/100 != 2 {
 			return nil
 		}
 		data, err := io.ReadAll(res.Body)
@@ -133,7 +140,9 @@ func observeOpQueue(t *testing.T, h opHub) *opRoute {
 		res.Body = io.NopCloser(bytes.NewReader(data))
 		var o opOffer
 		_ = json.Unmarshal(data, &o)
-		if o.ID != "" {
+		if o.Tool == "__gptadmin_task_history" {
+			r.history.Add(1)
+		} else if o.ID != "" {
 			r.offers <- o
 		}
 		if res.Request.URL.Host == r.target.Load().Host {
@@ -175,15 +184,15 @@ func (r *opRoute) retarget(t *testing.T, addr string) {
 	opWait(t, "executor polls the next leader", func() bool { return r.polls.Load() > n })
 }
 
-func startOpExecutor(t *testing.T, r *opRoute, dir string) {
+func startOpExecutor(t *testing.T, r *opRoute, dir string) func() {
 	t.Helper()
 	c := exec.Command(os.Args[0], "-test.run=^TestStandaloneOutputProcess$")
-	c.Env = append(os.Environ(), "TEST_VAULT_POLL_URL="+r.url, "TEST_VAULT_ROOT="+dir)
+	c.Env = append(os.Environ(), "TEST_VAULT_POLL_URL="+r.url, "TEST_VAULT_ROOT="+dir, "TEST_OPERATION_EXECUTOR="+r.name)
 	if binary := os.Getenv("TEST_OPERATION_SHELLMCP"); binary != "" {
 		c = exec.Command(binary)
 		c.Dir = dir
 		c.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "HUB_URL=" + r.url,
-			"SHELL_NAME=remote", "SHELL_TOKEN=shell", "SHELL_DEFAULT_HOME=" + dir,
+			"SHELL_NAME=" + r.name, "SHELL_TOKEN=shell", "SHELL_DEFAULT_HOME=" + dir,
 			"SHELL_IDENTITY_DIR=" + filepath.Join(dir, "identity"), "SHELL_SPOOL_DIR=" + filepath.Join(dir, "spill"),
 			"SHELL_OUTBOX_DIR=" + filepath.Join(dir, "outbox"), "QUEUE_LONG_POLL_TIMEOUT_S=1", "POLL_INTERVAL_S=1"}
 	}
@@ -194,13 +203,15 @@ func startOpExecutor(t *testing.T, r *opRoute, dir string) {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
+	stop := func() {
 		if c.ProcessState == nil {
 			_ = c.Process.Kill()
 			_ = c.Wait()
 		}
-	})
+	}
+	t.Cleanup(stop)
 	opWait(t, "executor polls", func() bool { return r.polls.Load() > n })
+	return stop
 }
 
 func nextOffer(t *testing.T, r *opRoute) opOffer {
@@ -238,12 +249,16 @@ func opRPC(t *testing.T, h opHub, method string, params map[string]any) map[stri
 
 // opStart is the product's own call: /mcp tools/call exec, mcp.tasks.start.
 func opStart(t *testing.T, h opHub, cmd, key string) map[string]any {
+	return opStartOn(t, h, "remote", cmd, key)
+}
+
+func opStartOn(t *testing.T, h opHub, name, cmd, key string) map[string]any {
 	t.Helper()
 	opts := "{}"
 	if key != "" {
 		opts = fmt.Sprintf(`{idempotency_key:%q}`, key)
 	}
-	code := fmt.Sprintf(`return await mcp.tasks.start('shell:remote','shell_exec',{cmd:%q,timeout:20},%s);`, cmd, opts)
+	code := fmt.Sprintf(`return await mcp.tasks.start(%q,'shell_exec',{cmd:%q,timeout:20},%s);`, "shell:"+name, cmd, opts)
 	out := opRPC(t, h, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": code}})
 	task := mapValue(mapValue(out["structuredContent"])["result"])
 	if firstString(task, "taskId") == "" {
@@ -276,6 +291,174 @@ func opEffects(t *testing.T, marker string) int {
 	return bytes.Count(data, []byte("effect\n"))
 }
 
+func opList(t *testing.T, h opHub, cursor string) map[string]any {
+	t.Helper()
+	code := fmt.Sprintf(`return mcp.tasks.list({limit:1,cursor:%q});`, cursor)
+	out := opRPC(t, h, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": code}})
+	return mapValue(mapValue(out["structuredContent"])["result"])
+}
+
+func TestHistoryRetentionReal(t *testing.T) {
+	h := startOpHub(t, t.TempDir())
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "effect")
+	r := observeOpQueue(t, h)
+	stop := startOpExecutor(t, r, dir)
+	task := opStart(t, h, "echo effect >> "+marker+"; printf operation-done", "history-expire")
+	opReceipt(t, h, task)
+	stop()
+	id := firstString(task, "taskId")
+	base := filepath.Join(dir, "outbox", "history", id)
+	past := time.Now().Add(-100 * 24 * time.Hour)
+	orphan := base + "-orphan.result"
+	if err := os.WriteFile(orphan, []byte("unfinished publication"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(orphan, past, past); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".meta", ".result"} {
+		if err := os.Chtimes(base+ext, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startOpExecutor(t, r, dir)
+	page := opList(t, h, "")
+	if len(outputRows(page["tasks"])) != 0 {
+		t.Error("expired task listed")
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("expired orphan retained: %v", err)
+	}
+	for _, ext := range []string{".meta", ".result"} {
+		if _, err := os.Stat(base + ext); !os.IsNotExist(err) {
+			t.Errorf("expired %s retained: %v", ext, err)
+		}
+	}
+	req, _ := http.NewRequest("GET", h.addr+"/mcp-relay/job/"+id, nil)
+	req.Header.Set("Authorization", "Bearer compact-admin")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(res.Body)
+	if res.StatusCode != 503 || !bytes.Contains(data, []byte("owner_unavailable")) || bytes.Contains(data, []byte("operation-done")) || opEffects(t, marker) != 1 {
+		t.Errorf("retention read HTTP %d: %.150s", res.StatusCode, data)
+	}
+}
+
+func TestHistoryRunningAfterServerChangeReal(t *testing.T) {
+	dir := t.TempDir()
+	a, b := startOpHub(t, t.TempDir()), startOpHub(t, t.TempDir())
+	b.token = a.token
+	r := observeOpQueue(t, a)
+	startOpExecutor(t, r, dir)
+	marker, gate := filepath.Join(dir, "effect"), filepath.Join(dir, "release")
+	task := opStart(t, a, "echo effect >> "+marker+"; while [ ! -f "+gate+" ]; do sleep 0.1; done; printf operation-done", "active-change")
+	opWait(t, "executor started", func() bool { return opEffects(t, marker) == 1 })
+	a.stop()
+	r.retarget(t, b.addr)
+	id := firstString(task, "taskId")
+	page := opList(t, b, "")
+	items := outputRows(page["tasks"])
+	if len(items) != 1 || mapValue(items[0])["task_id"] != id || mapValue(items[0])["status"] != "working" {
+		t.Fatalf("running task absent: %v", page)
+	}
+	if v := opRPC(t, b, "tasks/get", map[string]any{"taskId": id}); v["status"] != "working" {
+		t.Fatalf("running lookup: %v", v)
+	}
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	opReceipt(t, b, task)
+	if opEffects(t, marker) != 1 {
+		t.Fatal("command reran")
+	}
+}
+
+func TestHistoryMultipleExecutorsReal(t *testing.T) {
+	h := startOpHub(t, t.TempDir())
+	a, b := observeNamedQueue(t, h, "alpha"), observeNamedQueue(t, h, "beta")
+	stop := startOpExecutor(t, a, t.TempDir())
+	startOpExecutor(t, b, t.TempDir())
+	first := opStartOn(t, h, a.name, "printf operation-done", "alpha-write")
+	opReceipt(t, h, first)
+	second := opStartOn(t, h, b.name, "printf operation-done", "beta-write")
+	opReceipt(t, h, second)
+	page := opList(t, h, "")
+	check := func(page, task map[string]any) {
+		t.Helper()
+		items := outputRows(page["tasks"])
+		if len(items) != 1 || mapValue(items[0])["task_id"] != task["taskId"] {
+			t.Fatalf("wrong history page: %v", page)
+		}
+	}
+	check(page, second)
+	if page["complete"] != false || firstString(page, "next_cursor") == "" {
+		t.Fatal("missing cursor")
+	}
+	check(opList(t, h, firstString(page, "next_cursor")), first)
+	stop()
+	page = opList(t, h, "")
+	check(page, second)
+	if page["complete"] != false || fmt.Sprint(page["unavailable_sources"]) != "[shell:alpha]" {
+		t.Fatalf("offline coverage: %v", page)
+	}
+}
+
+func TestHistoryOfflineReal(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	a := startOpHub(t, root)
+	route := observeOpQueue(t, a)
+	stop := startOpExecutor(t, route, dir)
+	marker := filepath.Join(dir, "effects")
+	task := opStart(t, a, "echo effect >> "+marker+"; printf operation-done", "offline-key")
+	opReceipt(t, a, task)
+	stop()
+	page := opList(t, a, "")
+	if page["complete"] != false || fmt.Sprint(page["unavailable_sources"]) != "[shell:remote]" {
+		t.Errorf("offline list: %v", page)
+	}
+	id := firstString(task, "taskId")
+	data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": map[string]any{"taskId": id, "_meta": map[string]any{"io.modelcontextprotocol/clientCapabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}}}})
+	req, _ := http.NewRequest("POST", a.addr+"/mcp", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if !bytes.Contains(raw, []byte("owner_unavailable")) || bytes.Contains(raw, []byte("operation-done")) {
+		t.Errorf("offline read: %.300s", raw)
+	}
+	for _, prefix := range []string{"/mcp-relay/job/", "/admin/api/tasks/"} {
+		req, _ := http.NewRequest("GET", a.addr+prefix+id, nil)
+		req.Header.Set("Authorization", "Bearer compact-admin")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 503 || !bytes.Contains(body, []byte("owner_unavailable")) || bytes.Contains(body, []byte("operation-done")) {
+			t.Errorf("offline %s: %d %.150s", prefix, res.StatusCode, body)
+		}
+	}
+	a.stop()
+	b := startOpHub(t, root)
+	b.token = a.token
+	u, _ := url.Parse(b.addr)
+	route.target.Store(u)
+	startOpExecutor(t, route, dir)
+	opReceipt(t, b, task)
+	if opEffects(t, marker) != 1 {
+		t.Fatal("history read replayed command")
+	}
+}
+
 func TestOperationHistoryAfterRestartReal(t *testing.T) {
 	dir, root := t.TempDir(), t.TempDir()
 	a := startOpHub(t, root)
@@ -284,10 +467,70 @@ func TestOperationHistoryAfterRestartReal(t *testing.T) {
 	marker := filepath.Join(dir, "effects")
 	task := opStart(t, a, "echo effect >> "+marker+"; printf operation-done", "history-key")
 	opReceipt(t, a, task)
+	id := firstString(task, "taskId")
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(root, "tasks_state.sqlite")+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var rows, receipts int
+	if err := db.QueryRow(`SELECT count(*), count(CASE WHEN instr(payload,'operation-done')>0 THEN 1 END) FROM task_records WHERE kind IN ('shell','relay')`).Scan(&rows, &receipts); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Errorf("durable Server history: rows=%d visible receipts=%d", rows, receipts)
+	}
 	a.stop()
 	restarted := startOpHub(t, root)
 	restarted.token = a.token
+	before := r.history.Load()
+	r.retarget(t, restarted.addr)
+	if r.history.Load() != before {
+		t.Error("background history read on reconnect")
+	}
 	opReceipt(t, restarted, task)
+	if r.history.Load() == before {
+		t.Error("tasks/get served after restart without contacting Client history")
+	}
+	for _, path := range []string{"/admin/api/jobs?view=compact&task_id=" + id, "/admin/api/tasks/" + id} {
+		reads := r.history.Load()
+		req, err := http.NewRequest("GET", restarted.addr+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer compact-admin")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		err = json.NewDecoder(res.Body).Decode(&body)
+		res.Body.Close()
+		if err != nil || res.StatusCode != 200 || r.history.Load() == reads {
+			t.Errorf("admin read %s: HTTP %d, err=%v, no Client reply=%t", path, res.StatusCode, err, r.history.Load() == reads)
+		}
+		if strings.Contains(path, "jobs?") {
+			items := compactJobItems(t, body)
+			if len(items) != 1 || mapValue(items[0])["task_id"] != id {
+				t.Errorf("admin missing %s", id)
+			}
+		} else if body["taskId"] != id {
+			t.Errorf("wrong admin task: %v", body["taskId"])
+		}
+	}
+	before = r.history.Load()
+	out := opRPC(t, restarted, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": "return mcp.tasks.list({limit:1});"}})
+	items := outputRows(mapValue(mapValue(out["structuredContent"])["result"])["tasks"])
+	if len(items) != 1 || firstString(mapValue(items[0]), "task_id") != id {
+		t.Errorf("history list missing task after restart: %.400v", out)
+	}
+	if r.history.Load() == before {
+		t.Error("tasks.list served after restart without contacting Client history")
+	}
+	other := startOpHub(t, t.TempDir())
+	other.token = a.token
+	r.retarget(t, other.addr)
+	opReceipt(t, other, task)
 	if opEffects(t, marker) != 1 {
 		t.Fatal("receipt lookup replayed the operation")
 	}
@@ -375,8 +618,8 @@ func TestSameKeyBreakReal(t *testing.T) {
 					if err := db.QueryRow(`SELECT count(*), count(CASE WHEN instr(payload, ?) > 0 OR json_type(payload,'$.request_key') IS NOT NULL THEN 1 END), count(json_type(payload,'$.sealed_pending')) FROM task_records WHERE kind='shell' AND key=?`, returned, o1.ID).Scan(&jobs, &keys, &commands); err != nil {
 						t.Fatal(err)
 					}
-					if jobs != 1 || keys != 0 || commands != 0 {
-						t.Errorf("expected only receipt metadata: jobs=%d keys=%d commands=%d", jobs, keys, commands)
+					if jobs != 0 || keys != 0 || commands != 0 {
+						t.Errorf("expected no Server history: jobs=%d keys=%d commands=%d", jobs, keys, commands)
 					}
 				}
 				checkLocal()

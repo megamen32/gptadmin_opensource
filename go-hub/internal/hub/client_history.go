@@ -1,0 +1,282 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+)
+
+// The suffix routes a lookup without a persistent Server index. It grants no access.
+// Keep the timed dispatch format understood by 1.2.4.7, with 96 random bits.
+func historySuffix(name string) string { return sha256Hex([]byte(name))[:8] }
+func clientHistoryID(id string) bool {
+	h, scoped, err := decodeOwnerHandle(id)
+	if err != nil {
+		return false
+	}
+	if scoped {
+		id = h.LocalID
+	}
+	return strings.HasPrefix(id, "t1_") && len(id) > 32
+}
+
+func historyScope(c *taskCaller) string {
+	if c == nil {
+		return ""
+	}
+	id := c.ConnectionID
+	if id == "" {
+		id = c.TokenID
+	}
+	raw, _ := json.Marshal([]any{c.ClientID, id, c.Subject, c.ProfileID, c.ProfileVersion, c.BrowserSubject, c.BrowserBinding})
+	return sha256Hex(raw)
+}
+
+func historyRecord(j *shellJob) map[string]any {
+	meta := shellJob{ID: j.ID, Server: j.Server, CreatedAt: j.CreatedAt, ToolName: j.ToolName, TraceID: j.TraceID, Caller: j.Caller, FilesystemACL: j.FilesystemACL, ReceiptTarget: j.ReceiptTarget, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID}
+	scope := historyScope(j.Caller)
+	if scope == "" {
+		scope = "operator"
+	}
+	return map[string]any{"ID": j.ID, "Created": j.CreatedAt, "Scope": scope, "Metadata": meta}
+}
+
+type historyRead struct {
+	name  string
+	offer map[string]any
+	reply chan historyReply
+}
+type historyReply struct {
+	ID     string
+	Failed bool
+	Rows   []struct {
+		ID       string
+		Done     float64
+		Metadata shellJob
+		Output   struct {
+			Sealed []byte `json:"sealed_output"`
+			Error  any    `json:"error"`
+		}
+	}
+}
+
+func (s *Server) offerHistoryLocked(w http.ResponseWriter, name string) bool {
+	for _, read := range s.historyReads {
+		if read.name == name && read.offer != nil {
+			writeJSON(w, http.StatusOK, read.offer)
+			read.offer = nil
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) receiveHistory(w http.ResponseWriter, r *http.Request, name string) {
+	var reply historyReply
+	if readJSON(r, &reply) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read := s.historyReads[reply.ID]
+	if read == nil || read.offer != nil || read.name != name || !s.executorOwnsQueueCredentialLocked(r, name) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	delete(s.historyReads, reply.ID)
+	read.reply <- reply
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) historySources(r *http.Request, id string) []string {
+	if r == nil || offlineShellMCP(r) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for target, a := range s.agents {
+		name, ok := strings.CutPrefix(target, "shell:")
+		if !ok || a == nil || id != "" && !strings.HasSuffix(id, historySuffix(name)) || !profileAllowsTarget(r, target) || !agentOwnerConnectionAllowed(r, *a) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskListCursor, limit int) ([]shellJob, bool) {
+	scope := historyScope(taskCallerFromRequest(r))
+	if _, bound := AccessProfileFromRequest(r); !bound && (s.requestHasAdminRole(r) || s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken)) {
+		scope = "*"
+	}
+	if scope == "" {
+		return nil, false
+	}
+	query := map[string]any{"ID": id, "Scope": scope, "Limit": limit}
+	if cursor != nil {
+		query["Before"], query["BeforeID"] = cursor.CreatedAt, cursor.TaskID
+	}
+	requestID := newID()
+	offer := map[string]any{"id": requestID, "tool_name": "__gptadmin_task_history", "history_query": query}
+	if id != "" {
+		key, err := s.receiptOutputKey(id)
+		if err != nil {
+			return nil, false
+		}
+		offer["output_key"] = key.PublicKey().Bytes()
+	}
+	read := &historyRead{name: name, offer: offer, reply: make(chan historyReply, 1)}
+	// The callback needs admission too; a pending authority update must be able to run.
+	releaseAuthAdmission(r)
+	s.mu.Lock()
+	if s.historyReads == nil {
+		s.historyReads = make(map[string]*historyRead)
+	}
+	s.historyReads[requestID] = read
+	s.cond.Broadcast()
+	timeout := s.shellQueuePollMaxLocked()
+	// An offline executor must not hold an interactive read for a full long poll.
+	if s.cfg.DefaultTimeout > 0 {
+		timeout = min(timeout, s.cfg.DefaultTimeout)
+	}
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.historyReads, requestID)
+		s.mu.Unlock()
+		return nil, false
+	case reply := <-read.reply:
+		if reply.Failed || len(reply.Rows) > limit {
+			return nil, false
+		}
+		var jobs []shellJob
+		for _, row := range reply.Rows {
+			j := row.Metadata
+			if j.ID != row.ID || j.Server != name || !strings.HasSuffix(j.ID, historySuffix(name)) || (id != "" && id != j.ID) || scope != "*" && historyScope(j.Caller) != scope || j.CreatedAt <= 0 || row.Done < 0 {
+				return nil, false
+			}
+			if j.ReceiptTarget != "" && !profileAllowsTarget(r, j.ReceiptTarget) || s.authorizeTaskReceipt(r, j.Caller, j.FilesystemACL) != nil {
+				continue
+			}
+			j.Result = nil
+			j.Error = row.Output.Error
+			j.DoneAt = row.Done
+			if row.Done == 0 {
+				if j.Error != nil || len(row.Output.Sealed) != 0 {
+					return nil, false
+				}
+				j.Status = "running"
+				jobs = append(jobs, j)
+				continue
+			}
+			j.Status = "completed"
+			if j.Error != nil {
+				j.Status = "failed"
+			}
+			if id != "" && len(row.Output.Sealed) > 0 {
+				v, err := s.openReceiptOutput(id, row.Output.Sealed, nil)
+				if err != nil {
+					return nil, false
+				}
+				j.Result = v
+			}
+			jobs = append(jobs, j)
+		}
+		return jobs, true
+	}
+}
+
+func needsClientReceipt(r *http.Request, j *shellJob) bool {
+	return r != nil && j != nil && j.ClientHistory && taskTerminal(j.Status) && j.Status != "cancelled" && !offlineShellMCP(r)
+}
+
+func (s *Server) clientHistoryTask(r *http.Request, id, owner string) (*shellJob, bool) {
+	if !clientHistoryID(id) {
+		return nil, true
+	}
+	complete := true
+	for _, name := range s.historySources(r, id) {
+		jobs, ok := s.requestHistory(r, name, id, nil, 1)
+		complete = complete && ok
+		if ok && len(jobs) == 1 && shellTaskOwnedBy(&jobs[0], owner) {
+			return &jobs[0], true
+		}
+	}
+	return nil, complete
+}
+
+func (s *Server) mergeClientHistory(r *http.Request, items []map[string]any, cursor *taskListCursor, limit int, exhausted bool) (map[string]any, error) {
+	var missing []string
+	for _, name := range s.historySources(r, "") {
+		jobs, ok := s.requestHistory(r, name, "", cursor, limit+1)
+		if !ok {
+			missing = append(missing, "shell:"+name)
+		}
+		seen := make(map[string]bool, len(jobs))
+		for _, j := range jobs {
+			seen[j.ID] = true
+		}
+		// An undispatched job has no executor record yet. Merge only live routes.
+		s.mu.Lock()
+		var active []shellJob
+		for id, j := range s.shellJobs {
+			if j == nil || j.Server != name || seen[id] || taskTerminal(j.Status) || !strings.HasSuffix(id, historySuffix(name)) {
+				continue
+			}
+			if cursor != nil && (j.CreatedAt > cursor.CreatedAt || j.CreatedAt == cursor.CreatedAt && id >= cursor.TaskID) {
+				continue
+			}
+			active = append(active, *j)
+		}
+		s.mu.Unlock()
+		for _, j := range active {
+			if (j.ReceiptTarget == "" || profileAllowsTarget(r, j.ReceiptTarget)) && s.authorizeTaskReceipt(r, j.Caller, j.FilesystemACL) == nil {
+				jobs = append(jobs, j)
+			}
+		}
+		for _, j := range jobs {
+			row := map[string]any{"task_id": j.ID, "status": mcpTaskStatus(j.Status), "target": "shell:" + name, "tool": j.ToolName, "created_at": j.CreatedAt, "get": fmt.Sprintf("mcp.tasks.get(%q)", j.ID), "receipt_path": "/admin/api/tasks/" + j.ID}
+			if j.TraceID != "" {
+				row["trace_id"] = j.TraceID
+			}
+			if j.ParentTaskID != "" {
+				row["parent_task_id"] = j.ParentTaskID
+			}
+			items = append(items, row)
+		}
+		sort.Slice(items, func(i, j int) bool {
+			a, b := items[i], items[j]
+			x, y := a["created_at"].(float64), b["created_at"].(float64)
+			return x > y || x == y && firstString(a, "task_id") > firstString(b, "task_id")
+		})
+		if len(items) > limit {
+			exhausted = false
+			items = items[:limit]
+		}
+	}
+	out := map[string]any{"tasks": items, "complete": exhausted && len(missing) == 0, "replay": false}
+	if len(missing) > 0 {
+		out["unavailable_sources"] = missing
+	}
+	if !exhausted && len(items) > 0 {
+		last, err := taskListCursorFromRow(items[len(items)-1])
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := encodeTaskListCursor(last)
+		if err != nil {
+			return nil, err
+		}
+		out["next_cursor"] = encoded
+	}
+	return out, nil
+}
