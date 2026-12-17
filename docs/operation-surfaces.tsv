@@ -90,6 +90,7 @@ CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	
 CLI	scripts/gptadmin_node_manage.py	node shellmcp rollback	operator; installation scoped	--to	cmd_shellmcp_rollback	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node shellmcp status	operator; installation scoped		cmd_shellmcp_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node shellmcp update	operator; installation scoped	--package!	cmd_shellmcp_update	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node site-upgrade	operator; installation scoped	--package! --target-revision! --wait-secs --writer-fence-secs --recovery-secs --operation-deadline-secs --dry-run	cmd_site_upgrade	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node socket-prepare	operator; installation scoped	--name	cmd_socket_prepare	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node status	operator; installation scoped	--name	cmd_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart

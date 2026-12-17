@@ -2,6 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import json
 import hashlib
+import re
 import pytest
 import subprocess
 import os
@@ -78,6 +79,34 @@ def test_legacy_update_resolves_numeric_full_release_before_manifest(monkeypatch
         pkg_shellmcp=base+'latest/download/gptadmin-ubuntu-x64-client.tar.gz', force=False, auto=False)
     cli.cmd_update(args)
     assert seen == [base+'download/v1246/'+artifact]
+
+
+@pytest.mark.parametrize(('entries', 'expected_version'), [
+    (((1248, 'Bez Hands v1248'), (1247, 'GPTAdmin v1247')), 1248),
+    (((1249, 'GPTAdmin v1249'), (1248, 'Bez Hands v1248')), 1249),
+    (((1247, 'GPTAdmin v1247'),), 1247),
+    (((1248, 'Bez Hands 1248'), (1247, 'GPTAdmin v1247')), 1247),
+])
+def test_published_full_release_accepts_bez_hands_title(monkeypatch, entries, expected_version):
+    """_published_full_release must accept "Bez Hands v<N>" titles next to "GPTAdmin v<N>", taking the highest."""
+    cli._published_full_release.cache_clear()
+    feed = '<feed xmlns="http://www.w3.org/2005/Atom">' + ''.join(
+        f'<entry><id>tag:github.com,2008:Repository/1/v{version}</id><title>{title}</title></entry>'
+        for version, title in entries) + '</feed>'
+
+    def metadata(url, limit):
+        if url.endswith('/releases.atom'):
+            return feed.encode()
+        if url.endswith('/gptadmin-release-matrix.json'):
+            version = int(re.search(r'/v(\d+)/', url).group(1))
+            return json.dumps({'schema': 'gptadmin.release-matrix/v2', 'build_version': version,
+                               'artifacts': [{'file': 'gptadmin-ubuntu-x64-full.tar.gz'}]}).encode()
+        raise AssertionError(url)
+
+    monkeypatch.setattr(cli, '_read_release_metadata', metadata)
+    version, assets = cli._published_full_release()
+    assert version == expected_version
+    assert assets == {'gptadmin-ubuntu-x64-full.tar.gz'}
 
 
 def test_local_hub_health_accepts_current_go_hub_version_contract(monkeypatch):

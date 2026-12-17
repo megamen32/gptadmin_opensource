@@ -1,0 +1,240 @@
+"""The update fence must be reachable for the article installation (role node, owner password, no
+CTL_TOKEN), a refused fence must never restart a service, and a reader of a REMOTE writer must be
+refused before anything is downloaded, started or stopped.
+
+The Hub here is a stand-in over real local HTTP; the same three cases were first observed on a real
+1247 article installation (see the task evidence): admin login + drain with the owner password works
+on the real node, and a fence refusal restarted the Hub through the rollback path.
+"""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+import cli
+
+
+@pytest.fixture(autouse=True)
+def _clear_update_fences():
+    getattr(cli, '_update_fences', []).clear()
+    yield
+    getattr(cli, '_update_fences', []).clear()
+
+
+class _Hub:
+    """Stand-in unified Hub: owner login, drain endpoint (CTL bearer or owner session), /healthz."""
+
+    def __init__(self, events, role='writer'):
+        self.events = events
+        hub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, status, payload=None, headers=()):
+                data = json.dumps(payload or {}).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == '/healthz':
+                    self._send(200, {'ok': True, 'role': hub.role, 'writer_id': 'writer-x' if hub.role == 'reader' else 'self'})
+                elif self.path == '/admin/logout':
+                    hub.events.append(('cookie', 'logout'))
+                    self._send(302, headers=[('Set-Cookie', 'gptadmin_session=; Path=/; Max-Age=0')])
+                else:
+                    self._send(404)
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', 0))
+                body = self.rfile.read(length)
+                if self.path == '/admin/login':
+                    ok = b'password=owner-secret' in body
+                    hub.events.append(('cookie' if ok else 'anonymous', 'login'))
+                    if not ok:
+                        self._send(401)
+                        return
+                    # The real Hub marks the session Secure whenever its configured origin is https (the reader
+                    # public URL), even for a loopback login: a browser cookie jar then never returns it over http.
+                    self._send(302, headers=[('Set-Cookie', 'gptadmin_session=ok; Path=/; HttpOnly; Secure; SameSite=Lax'), ('Location', '/')])
+                    return
+                if self.path != '/admin/api/node/drain':
+                    self._send(404)
+                    return
+                if self.headers.get('Authorization') == 'Bearer ctl-token':
+                    auth = 'ctl'
+                elif 'gptadmin_session=ok' in (self.headers.get('Cookie') or ''):
+                    auth = 'cookie'
+                else:
+                    auth = 'anonymous'
+                action = json.loads(body or b'{}').get('action')
+                hub.events.append((auth, action))
+                if auth == 'anonymous':
+                    self._send(401)
+                elif action == 'status':
+                    self._send(200, {'draining': hub.draining, 'ready_to_stop': hub.draining, 'reason': '', 'counters': {}})
+                elif action == 'begin':
+                    hub.draining = True
+                    self._send(200, {})
+                elif action == 'cancel':
+                    hub.draining = False
+                    self._send(200, {})
+                else:
+                    self._send(400)
+
+            def log_message(self, *_args):
+                pass
+
+        self.server = HTTPServer(('127.0.0.1', 0), Handler)
+        self.port = self.server.server_address[1]
+        self.role = role
+        self.draining = False
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+def _patch_update(monkeypatch, events, env_lines, port):
+    """Same isolation as tests/test_update_drain_guard.py, plus the HTTP clock."""
+    monkeypatch.setenv('GPTADMIN_UPDATE_SKIP_MANIFEST', '1')
+    env_file = _tmp(monkeypatch)
+    env_file.write_text('\n'.join(env_lines) + '\n')
+    monkeypatch.setattr(cli, 'ENV_FILE', env_file)
+    monkeypatch.setattr(cli, 'UNIT_PATH_HUB', env_file.parent / 'hub.unit')
+    monkeypatch.setattr(cli, 'UNIT_PATH_SHELLMCP', env_file.parent / 'shell.unit')
+    monkeypatch.setattr(cli, 'UNIT_PATH_GREPMESH', env_file.parent / 'grepmesh.unit')
+    monkeypatch.setattr(cli, 'BIN_DIR', env_file.parent / 'bin')
+    monkeypatch.setattr(cli, 'INSTALL_DIR', env_file.parent / 'install')
+    monkeypatch.setattr(cli, 'CLI_PATH', env_file.parent / 'bin' / 'gptadmin')
+    monkeypatch.setattr(cli, 'need_root', lambda: None)
+    monkeypatch.setattr(cli, 'download', lambda *_a, **_k: events.append('download'))
+    monkeypatch.setattr(cli, 'install_component_from_pkg', lambda *_a: None)
+    monkeypatch.setattr(cli, '_remote_artifact_build_info', lambda *_a: {})
+    monkeypatch.setattr(cli, '_installed_build_info', lambda *_a, **_k: {})
+    monkeypatch.setattr(cli, 'svc_stop_multi', lambda _pairs: events.append('stop'))
+    monkeypatch.setattr(cli, 'svc_enable_start', lambda *_a: events.append('start'))
+    monkeypatch.setattr(cli, 'svc_restart', lambda *_a: events.append('restart'))
+    monkeypatch.setattr(cli, 'svc_disable_stop', lambda *_a: events.append('disable'))
+    monkeypatch.setattr(cli, 'run', lambda *_a, **_k: 0)
+    monkeypatch.setattr(cli, '_write_installed_build_marker', lambda *_a: None)
+    monkeypatch.setattr(cli, '_cleanup_obsolete_runtime_files', lambda: None)
+    monkeypatch.setattr(cli, 'write_hub_unit', lambda *_a: None)
+    monkeypatch.setattr(cli, 'write_shellmcp_unit', lambda *_a: None)
+    monkeypatch.setattr(cli, 'write_grepmesh_unit', lambda *_a: None)
+    monkeypatch.setattr(cli, '_configure_builtin_grepmesh', lambda *_a: False)
+    monkeypatch.setattr(cli, 'svc_daemon_reload', lambda: None)
+    monkeypatch.setattr(cli, 'wait_local_hub_health', lambda *_a, **_k: True)
+    monkeypatch.setattr(cli, 'svc_autoupdate_enable_start', lambda *_a: None)
+    monkeypatch.setattr(cli, 'auto_configure_ai_mcp_clients', lambda *_a: None)
+    monkeypatch.setattr(cli, 'maybe_autoapprove_local_shellmcp', lambda *_a: None)
+    monkeypatch.setattr(cli, '_require_real_local_shell_exec', lambda *_a, **_k: {'target': 'shell:test'})
+    monkeypatch.setattr(cli, '_require_reader_origin', lambda *_a: None)
+    monkeypatch.setattr(cli, '_require_coordinated_standby', lambda: None)
+    monkeypatch.setattr(cli, '_run_hub_candidate_pre_restart_gate',
+                        lambda *_a, **_k: events.append('gate') or {'status': 'passed', 'client_origin': 'https://client.example', 'target': 'shell:test'})
+    monkeypatch.setattr(cli, '_update_runtime_paths', lambda: [])
+    monkeypatch.setattr(cli, '_restart_update_services_after_rollback', lambda: events.append('rollback-restart'))
+    monkeypatch.setattr(cli, '_local_unified_node_enabled', lambda: True)
+    monkeypatch.setattr(cli, '_reject_legacy_update_for_unified_node', lambda: None)
+    monkeypatch.setattr(cli, 'DRAIN_READY_TIMEOUT_S', 0.5)
+
+
+def _tmp(monkeypatch):
+    import tempfile
+    from pathlib import Path
+    directory = Path(tempfile.mkdtemp(prefix='fence-auth-'))
+    monkeypatch.setenv('FENCE_AUTH_TMP', str(directory))
+    return directory / 'gptadmin.env'
+
+
+def _args(auto=False):
+    return SimpleNamespace(hub=False, shellmcp=False, no_hub=False, no_shellmcp=False,
+                           pkg_all='https://example.test/all.tgz', pkg_hub='https://example.test/hub.tgz',
+                           pkg_shellmcp=None, force=True, auto=auto)
+
+
+def test_fence_uses_owner_admin_session_when_ctl_token_absent(monkeypatch):
+    """Article installation: no CTL_TOKEN, owner ADMIN_PASSWORD: login, fence, stop, start, cancel, logout."""
+    events: list = []
+    hub = _Hub(events, role='writer')
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'ADMIN_PASSWORD=owner-secret',
+            f'HUB_PORT={hub.port}',
+        ], hub.port)
+        cli.cmd_update(_args())
+    finally:
+        hub.stop()
+    assert ('cookie', 'login') in events
+    drain = [event for event in events if isinstance(event, tuple) and event[1] in ('status', 'begin', 'cancel')]
+    assert [event[1] for event in drain] == ['status', 'begin', 'status', 'cancel']
+    assert {event[0] for event in drain} == {'cookie'}, drain
+    assert ('anonymous', 'status') not in events
+    assert events.index(('cookie', 'begin')) < events.index('stop') < events.index(('cookie', 'cancel'))
+    assert ('cookie', 'logout') in events
+    assert cli._update_fences == []
+
+
+def test_fence_refusal_without_owner_credential_never_restarts(monkeypatch):
+    """No CTL_TOKEN and no ADMIN_PASSWORD: refuse before the stop and leave every service alone."""
+    events: list = []
+    hub = _Hub(events, role='writer')
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', f'HUB_PORT={hub.port}',
+        ], hub.port)
+        with pytest.raises(SystemExit) as stopped:
+            cli.cmd_update(_args())
+    finally:
+        hub.stop()
+    assert 'cannot fence' in str(stopped.value.code or '') or stopped.value.code != 0
+    assert 'stop' not in events and 'rollback-restart' not in events and 'restart' not in events
+    assert hub.draining is False
+    assert cli._update_fences == []
+
+
+def test_wrong_owner_password_refuses_without_restart(monkeypatch):
+    events: list = []
+    hub = _Hub(events, role='writer')
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'ADMIN_PASSWORD=not-the-password',
+            f'HUB_PORT={hub.port}',
+        ], hub.port)
+        with pytest.raises(SystemExit):
+            cli.cmd_update(_args())
+    finally:
+        hub.stop()
+    assert 'stop' not in events and 'rollback-restart' not in events
+    assert ('anonymous', 'begin') not in events and ('anonymous', 'status') not in events
+
+
+@pytest.mark.parametrize('auto', [False, True])
+def test_remote_writer_reader_is_refused_before_download_and_gate(monkeypatch, auto):
+    """/healthz role=reader: a local drain is no proof; refuse before any download, candidate or stop."""
+    events: list = []
+    hub = _Hub(events, role='reader')
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'ADMIN_PASSWORD=owner-secret',
+            f'HUB_PORT={hub.port}',
+        ], hub.port)
+        with pytest.raises(SystemExit) as stopped:
+            cli.cmd_update(_args(auto=auto))
+    finally:
+        hub.stop()
+    assert 'download' not in events and 'gate' not in events
+    assert 'stop' not in events and 'rollback-restart' not in events
+    assert not [event for event in events if isinstance(event, tuple)]
+    del stopped
