@@ -37,7 +37,7 @@ Env overrides:
 #>
 
 param(
-    [ValidateSet('node', 'executor')]
+    [ValidateSet('', 'node', 'executor')]
     [string]$Role = $env:GPTADMIN_INSTALL_ROLE,
     [string]$PackageUrl = $env:PACKAGE_URL,
     [string]$InstallDir = $env:GPTADMIN_DIR,
