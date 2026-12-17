@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
           echo "installed executable: ${binary/#$HOME/HOME}"
-          curl -qfsSL --proto '=https' https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-node-darwin-amd64.tar.gz -o "$RUNNER_TEMP/release.tar.gz"
+          curl -qfsSL --proto '=https' https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-macos-x64-full.tar.gz -o "$RUNNER_TEMP/release.tar.gz"
           python3 - "$binary" "$RUNNER_TEMP/release.tar.gz" <<'PY' | tee "$RUNNER_TEMP/evidence/version.txt"
           import hashlib, pathlib, subprocess, sys, tarfile, tempfile
           def unsigned_digest(data):
