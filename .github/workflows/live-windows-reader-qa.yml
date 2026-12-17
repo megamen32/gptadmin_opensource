@@ -37,3 +37,25 @@ jobs:
           Write-Host 'CLIENT_CONNECT_PAGE=200'
           $process = Get-Process -Name gptadmin-node -ErrorAction Stop
           Write-Host ('RUNNING_NODE_COUNT=' + @($process).Count)
+  diagnostic-explicit-role:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GPTADMIN_INSTALL_ROLE: node
+    steps:
+      - name: Run live command with explicit node role
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
+          Write-Host 'LIVE_INSTALL_COMMAND_RETURNED'
+      - name: Verify installed version and client discovery
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = Invoke-RestMethod 'http://127.0.0.1:9001/version' -TimeoutSec 10
+          Write-Host ('VERSION=' + ($version | ConvertTo-Json -Compress))
+          if (-not $version.ok -or [string]$version.build_version -notmatch '1248') { throw 'Running app is not v1248' }
+          $discovery = Invoke-RestMethod 'http://127.0.0.1:9001/.well-known/oauth-authorization-server' -TimeoutSec 10
+          if (-not $discovery.issuer -or -not $discovery.authorization_endpoint -or -not $discovery.token_endpoint) { throw 'OAuth client discovery is incomplete' }
+          Write-Host ('OAUTH_DISCOVERY=' + ($discovery | ConvertTo-Json -Compress -Depth 5))
