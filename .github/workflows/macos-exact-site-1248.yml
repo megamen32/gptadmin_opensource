@@ -37,12 +37,17 @@ jobs:
           echo "installed executable: ${binary/#$HOME/HOME}"
           curl -qfsSL --proto '=https' https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-node-darwin-amd64.tar.gz -o "$RUNNER_TEMP/release.tar.gz"
           python3 - "$binary" "$RUNNER_TEMP/release.tar.gz" <<'PY' | tee "$RUNNER_TEMP/evidence/version.txt"
-          import hashlib, pathlib, sys, tarfile
-          digest = hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
+          import hashlib, pathlib, subprocess, sys, tarfile, tempfile
+          def unsigned_digest(data):
+              with tempfile.NamedTemporaryFile() as f:
+                  f.write(data); f.flush()
+                  subprocess.run(['/usr/bin/codesign', '--remove-signature', f.name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                  return hashlib.sha256(pathlib.Path(f.name).read_bytes()).hexdigest()
+          digest = unsigned_digest(pathlib.Path(sys.argv[1]).read_bytes())
           with tarfile.open(sys.argv[2], 'r:gz') as archive:
-              matches = [m for m in archive.getmembers() if m.isfile() and hashlib.sha256(archive.extractfile(m).read()).hexdigest() == digest]
+              matches = [m for m in archive.getmembers() if m.isfile() and pathlib.PurePosixPath(m.name).name == 'gptadmin-node' and unsigned_digest(archive.extractfile(m).read()) == digest]
           assert matches, 'installed hub does not match v1248 release binary'
-          print('installed running hub matches published v1248 archive SHA-256:', digest)
+          print('installed node matches published v1248 archive after removal of macOS signatures; SHA-256:', digest)
           PY
       - name: Verify running application and consumer discovery
         shell: bash
