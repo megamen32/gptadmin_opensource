@@ -29,6 +29,9 @@ import (
 
 var version = "0.3.0"
 
+// Set at build time only for the isolated reader fixture.
+var readerPort = "443"
+
 func usage(fs *flag.FlagSet) {
 	fmt.Fprintf(os.Stderr, "bezhook v%s — expose a local port over HTTPS\n\n", version)
 	fmt.Fprintf(os.Stderr, "Usage: bezhook [flags] <local-port>\n\n")
@@ -187,7 +190,11 @@ func main() {
 			subdomain = derived
 		}
 		fleetToken, fleetDomain, tlsName = "", "t.became.bezrabotnyi.com", "became.bezrabotnyi.com"
-		fleetEndpoints = []bezhook.Gateway{{Addr: tlsName, Port: 443}}
+		gatewayPort, err := strconv.Atoi(readerPort)
+		if err != nil || gatewayPort < 1 || gatewayPort > 65535 {
+			fatal(fmt.Errorf("invalid reader gateway port"))
+		}
+		fleetEndpoints = []bezhook.Gateway{{Addr: tlsName, Port: gatewayPort}}
 	} else if subdomain == "" {
 		if subdomain, err = bezhook.RandomSubdomain(); err != nil {
 			fatal(err)

@@ -32,6 +32,9 @@ import (
 	"github.com/megamen32/gptadmin/bezhook/internal/readergate"
 )
 
+// Each fixture gets a new network namespace and binds this port first.
+const fixtureReaderPort = "18443"
+
 // The child and every process it starts share a network namespace with only
 // loopback, so even the CLI's hardcoded public defaults cannot reach the fleet.
 func TestFreshNamedReaderHTTPSLease(t *testing.T) {
@@ -46,7 +49,7 @@ func TestFreshNamedReaderHTTPSLease(t *testing.T) {
 		t.Fatal("network namespace fixture requires bwrap")
 	}
 	root := t.TempDir()
-	sandbox := []string{"--unshare-user", "--unshare-net", "--uid", "0", "--gid", "0", "--cap-add", "CAP_NET_BIND_SERVICE", "--ro-bind", "/", "/", "--dev", "/dev", "--bind", root, root}
+	sandbox := []string{"--unshare-user", "--unshare-net", "--uid", "0", "--gid", "0", "--cap-drop", "ALL", "--ro-bind", "/", "/", "--dev", "/dev", "--bind", root, root}
 	probe := exec.Command("bwrap", append(append([]string{}, sandbox...), "/bin/true")...)
 	if out, err := probe.CombinedOutput(); err != nil {
 		t.Fatalf("network namespace unavailable: %v: %s", err, out)
@@ -67,7 +70,7 @@ func TestFreshNamedReaderHTTPSLease(t *testing.T) {
 			t.Fatalf("fixture build: %v\n%s", err, out)
 		}
 	}
-	build("go", "build", "-o", cli, "./cmd/bezhook")
+	build("go", "build", "-ldflags", "-X main.readerPort="+fixtureReaderPort, "-o", cli, "./cmd/bezhook")
 	build("python3", "build_reader_frps.py", frps)
 	hosts := filepath.Join(root, "hosts")
 	if err := os.WriteFile(hosts, []byte("127.0.0.1 localhost became.bezrabotnyi.com\n"), 0600); err != nil {
@@ -99,6 +102,11 @@ type readerProcess struct {
 
 func withNamedReaderFixture(t *testing.T, exercise func(namedReaderFixture)) {
 	root := os.Getenv("FIXTURE_ROOT")
+	l, err := net.Listen("tcp", "127.0.0.1:"+fixtureReaderPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
 	listen := func() net.Listener {
 		t.Helper()
 		l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -215,16 +223,12 @@ func withNamedReaderFixture(t *testing.T, exercise func(namedReaderFixture)) {
 			public[gateway].ServeHTTP(w, r)
 		}
 	}), TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
-	l, err := net.Listen("tcp", "127.0.0.1:443")
-	if err != nil {
-		t.Fatal(err)
-	}
 	go edge.ServeTLS(l, "", "")
 	defer edge.Close()
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(certPEM)
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, "127.0.0.1:443")
+		return (&net.Dialer{Timeout: time.Second}).DialContext(ctx, network, l.Addr().String())
 	}}}
 	start := func(marker string, args ...string) *readerProcess {
 		t.Helper()

@@ -3448,7 +3448,27 @@ def cmd_ui_publish(args, layout: Layout, runner: Runner) -> None:
     print(json.dumps({'ok': True, 'command': 'ui-publish', **receipt}, sort_keys=True))
 
 
+def channel_update_script() -> Path:
+    for base in (Path(__file__).resolve().parent, HELPER_INSTALL_DIR):
+        candidate = base / 'gptadmin_node_autoupdate.py'
+        if candidate.is_file() and not candidate.is_symlink():
+            return candidate
+    raise PreflightError('the fleet updater script is not installed next to the node manager')
+
+
+def run_channel_update(args) -> None:
+    """Skip-the-wait: hand the run to the very code the update timer runs, so
+    the enrolled channel, its selection and every check are identical."""
+    if getattr(args, 'name', None):
+        raise UsageError('a channel update applies every enrolled instance; omit --name')
+    result = subprocess.run([sys.executable, str(channel_update_script())], check=False)
+    raise SystemExit(result.returncode)
+
+
 def cmd_update(args, layout: Layout, runner: Runner) -> None:
+    if getattr(args, 'package', None) is None:
+        run_channel_update(args)
+        return
     require_root()
     with lifecycle_lock(layout):
         with UpdateBudget(getattr(args, 'operation_deadline_secs', None)) as budget:
@@ -4444,7 +4464,8 @@ def build_parser() -> argparse.ArgumentParser:
     socket_prepare.set_defaults(func=cmd_socket_prepare)
 
     update = sub.add_parser('update', help='drain, switch to a new package, verify; auto-rollback on failure')
-    update.add_argument('--package', required=True, metavar='TAR.GZ')
+    update.add_argument('--package', default=None, metavar='TAR.GZ',
+                        help='exact portable package tarball; omit to apply the enrolled update channel now')
     update.add_argument('--expected-revision', default=None, metavar='SHA',
                         help='fail closed unless the installed commit still equals this full SHA')
     update.add_argument('--name', default=None, metavar='NAME')

@@ -152,7 +152,8 @@ def test_go_shard_bubblewrap_prerequisite_fails_closed(tmp_path):
     jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
     groups = [jobs[name]['steps'] for name in ('go-unit-tests', 'go-unit-tests-linux')]
     assert groups[0] == groups[1]
-    probe = 'bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind / / --dev /dev /bin/true'
+    probe = ('bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-drop ALL --ro-bind / / --dev /dev '
+             "python3 -c 'import socket; socket.socket().bind((\"127.0.0.1\", 18443))'")
     for steps in groups:
         prerequisites = [step for step in steps if step.get('name') == 'Install and verify bubblewrap']
         assert len(prerequisites) == 1
@@ -177,7 +178,7 @@ def test_go_shard_bubblewrap_prerequisite_fails_closed(tmp_path):
             result = subprocess.run(['bash', '-e', '-c', step['run']], env=env,
                                     capture_output=True, timeout=5)
             assert result.returncode == status
-            assert capture.read_text().strip() == probe.removeprefix('bwrap ')
+            assert capture.read_text().strip() == ' '.join(shlex.split(probe)[1:])
 
 
 def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
