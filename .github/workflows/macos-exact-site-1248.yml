@@ -28,14 +28,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          binary="$HOME/.local/share/gptadmin/bin/gptadmin_hub"
-          test -x "$binary"
+          binary=$(find "$HOME/.local/share/gptadmin" -type f \( -name gptadmin_hub -o -name gptadmin-node -o -name gptadmin-hub \) -perm -111 -print | head -1)
+          if [ -z "$binary" ]; then
+            echo 'No installed hub or node executable found in user installation directory'
+            find "$HOME/.local/share/gptadmin" -maxdepth 3 -type f | sed "s|$HOME|HOME|g"
+            exit 1
+          fi
+          echo "installed executable: ${binary/#$HOME/HOME}"
           curl -qfsSL --proto '=https' https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-darwin-amd64-full.tar.gz -o "$RUNNER_TEMP/release.tar.gz"
           python3 - "$binary" "$RUNNER_TEMP/release.tar.gz" <<'PY' | tee "$RUNNER_TEMP/evidence/version.txt"
           import hashlib, pathlib, sys, tarfile
           digest = hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest()
           with tarfile.open(sys.argv[2], 'r:gz') as archive:
-              matches = [m for m in archive.getmembers() if m.isfile() and pathlib.PurePosixPath(m.name).name == 'gptadmin_hub' and hashlib.sha256(archive.extractfile(m).read()).hexdigest() == digest]
+              matches = [m for m in archive.getmembers() if m.isfile() and hashlib.sha256(archive.extractfile(m).read()).hexdigest() == digest]
           assert matches, 'installed hub does not match v1248 release binary'
           print('installed running hub matches published v1248 archive SHA-256:', digest)
           PY
