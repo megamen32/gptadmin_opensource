@@ -1,0 +1,21 @@
+name: macOS reader binary provenance trace
+on:
+  push:
+    branches: ['qa/macos-binary-trace-1248']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Trace public reader install on isolated macOS
+        run: python3 tools/qa_macos_binary_trace.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: macos-binary-trace-evidence
+          path: ${{ runner.temp }}/trace-evidence
+          if-no-files-found: error
+          retention-days: 14
