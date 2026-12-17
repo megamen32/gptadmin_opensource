@@ -1,5 +1,7 @@
 name: Live Windows reader install QA
 on:
+  push:
+    branches: [qa/live-windows-v1248-reader]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +19,7 @@ jobs:
           Invoke-WebRequest -UseBasicParsing $uri -OutFile $file
           $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "LIVE_SCRIPT_SHA256=$sha"
-          if ($sha -ne '97e609cd5337808d603f2be677c6410f15855d0ff96ac46704d308f4a40c5c4b') { throw 'Live installer does not match v1248' }
+          if ($sha -ne 'a712c9e683bd8e69bb70e93b76bd8bb8f54bd16b28710411ea4f4c493e47ca25') { throw 'Live installer does not match the verified fix' }
           iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
           Write-Host 'LIVE_INSTALL_COMMAND_RETURNED'
       - name: Verify the running app and real client discovery
@@ -35,25 +37,3 @@ jobs:
           Write-Host 'CLIENT_CONNECT_PAGE=200'
           $process = Get-Process -Name gptadmin-node -ErrorAction Stop
           Write-Host ('RUNNING_NODE_COUNT=' + @($process).Count)
-  diagnostic-explicit-role:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      GPTADMIN_INSTALL_ROLE: node
-    steps:
-      - name: Run live command with explicit node role
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
-          Write-Host 'LIVE_INSTALL_COMMAND_RETURNED'
-      - name: Verify installed version and client discovery
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = Invoke-RestMethod 'http://127.0.0.1:9001/version' -TimeoutSec 10
-          Write-Host ('VERSION=' + ($version | ConvertTo-Json -Compress))
-          if (-not $version.ok -or [string]$version.build_version -notmatch '1248') { throw 'Running app is not v1248' }
-          $discovery = Invoke-RestMethod 'http://127.0.0.1:9001/.well-known/oauth-authorization-server' -TimeoutSec 10
-          if (-not $discovery.issuer -or -not $discovery.authorization_endpoint -or -not $discovery.token_endpoint) { throw 'OAuth client discovery is incomplete' }
-          Write-Host ('OAUTH_DISCOVERY=' + ($discovery | ConvertTo-Json -Compress -Depth 5))

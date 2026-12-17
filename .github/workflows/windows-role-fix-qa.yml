@@ -1,7 +1,6 @@
 name: Windows default role fix QA
 on:
-  push:
-    branches: [qa/live-windows-v1248-reader]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
