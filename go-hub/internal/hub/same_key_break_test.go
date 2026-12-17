@@ -107,15 +107,17 @@ type opOffer struct {
 // observes queue responses, can hold a result delivery, and can send the
 // executor's traffic to another Hub. It never creates a job or a result.
 type opRoute struct {
-	name    string
-	url     string
-	target  atomic.Pointer[url.URL]
-	polls   atomic.Int32
-	history atomic.Int32
-	offers  chan opOffer
-	hold    atomic.Bool
-	results chan string
-	release chan struct{}
+	name        string
+	url         string
+	target      atomic.Pointer[url.URL]
+	polls       atomic.Int32
+	history     atomic.Int32
+	offers      chan opOffer
+	hold        atomic.Bool
+	expired     atomic.Bool
+	longBackoff bool
+	results     chan string
+	release     chan struct{}
 }
 
 func observeOpQueue(t *testing.T, h opHub) *opRoute {
@@ -162,6 +164,7 @@ func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 			select {
 			case <-r.release:
 			case <-q.Context().Done():
+				r.expired.Store(true)
 				return
 			}
 			q.Body = io.NopCloser(bytes.NewReader(raw))
@@ -188,6 +191,9 @@ func startOpExecutor(t *testing.T, r *opRoute, dir string) func() {
 	t.Helper()
 	c := exec.Command(os.Args[0], "-test.run=^TestStandaloneOutputProcess$")
 	c.Env = append(os.Environ(), "TEST_VAULT_POLL_URL="+r.url, "TEST_VAULT_ROOT="+dir, "TEST_OPERATION_EXECUTOR="+r.name)
+	if r.longBackoff {
+		c.Env = append(c.Env, "TEST_LONG_BACKOFF=1")
+	}
 	if binary := os.Getenv("TEST_OPERATION_SHELLMCP"); binary != "" {
 		c = exec.Command(binary)
 		c.Dir = dir
@@ -696,11 +702,16 @@ func TestSameKeyBreakReal(t *testing.T) {
 				b := startOpHub(t, t.TempDir())
 				b.token = a.token
 				rb := observeOpQueue(t, b)
+				rb.longBackoff = true
 				startOpExecutor(t, rb, dir)
 				second := opStart(t, b, cmd, key)
 				o2 := nextOffer(t, rb)
 				opReceipt(t, b, second)
 				receipts++
+				if os.Getenv("TEST_OPERATION_SHELLMCP") == "" {
+					// B's refusal must not postpone A's retry after its first POST expires.
+					opWait(t, "held POST expired", ra.expired.Load)
+				}
 				close(ra.release)
 				opReceipt(t, a, first)
 				receipts++

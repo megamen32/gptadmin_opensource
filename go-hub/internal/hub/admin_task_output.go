@@ -107,7 +107,29 @@ func (s *Server) adminTaskOutput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"detail": "invalid output request"})
 		return
 	}
-	if _, failure := s.mcpTaskGetForRequest(r, id, ""); failure != nil {
+	var path, machineID string
+	var data []byte
+	var failure any
+	if clientHistoryID(id) && len(s.historySources(r, id)) > 0 {
+		s.protectedReadMu.Lock()
+		defer s.protectedReadMu.Unlock()
+		if job, complete := s.clientHistoryTask(r, id, ""); job != nil && job.ToolName == "shell_exec" {
+			path, machineID = taskOutputFile(job.Result, input.Stream), job.MachineID
+			data = job.historyStreams[input.Stream]
+			if strings.HasPrefix(path, protectedOutputPrefix) && data == nil {
+				failure = readOffline.rpc()
+			}
+		} else if !complete {
+			failure = readOffline.rpc()
+		}
+	} else if _, failure = s.mcpTaskGetForRequest(r, id, ""); failure == nil {
+		s.mu.Lock()
+		if job := s.shellJobs[id]; job != nil && job.ToolName == "shell_exec" {
+			path, machineID = taskOutputFile(job.Result, input.Stream), job.MachineID
+		}
+		s.mu.Unlock()
+	}
+	if failure != nil {
 		status := 503
 		if intFromAny(mapValue(failure)["code"]) == -32602 {
 			status = 404
@@ -115,14 +137,6 @@ func (s *Server) adminTaskOutput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"detail": "task output is unavailable"})
 		return
 	}
-	s.mu.Lock()
-	job := s.shellJobs[id]
-	path, machineID := "", ""
-	if job != nil && job.ToolName == "shell_exec" {
-		path = taskOutputFile(job.Result, input.Stream)
-		machineID = job.MachineID
-	}
-	s.mu.Unlock()
 	if path == "" {
 		writeJSON(w, 404, map[string]any{"detail": "this task has no stored file for the selected output"})
 		return
@@ -135,6 +149,10 @@ func (s *Server) adminTaskOutput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(path, protectedOutputPrefix) {
+		if data != nil {
+			writeProtectedChunk(w, input, strings.TrimPrefix(path, protectedOutputPrefix), data)
+			return
+		}
 		s.serveProtectedOutput(w, id, input, strings.TrimPrefix(path, protectedOutputPrefix))
 		return
 	}

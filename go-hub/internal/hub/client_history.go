@@ -53,10 +53,11 @@ type historyReply struct {
 	ID     string
 	Failed bool
 	Rows   []struct {
-		ID       string
-		Done     float64
-		Metadata shellJob
-		Output   struct {
+		Cancelled bool
+		ID        string
+		Done      float64
+		Metadata  shellJob
+		Output    struct {
 			Sealed []byte `json:"sealed_output"`
 			Error  any    `json:"error"`
 		}
@@ -92,6 +93,13 @@ func (s *Server) receiveHistory(w http.ResponseWriter, r *http.Request, name str
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func historyMachine(a *Agent) string {
+	if a == nil || !truthyAny(a.Meta["approved"]) {
+		return ""
+	}
+	return fullTargetIdentityFromAgents(a.AgentID, map[string]Agent{a.AgentID: *a})
+}
+
 func (s *Server) historySources(r *http.Request, id string) []string {
 	if r == nil || offlineShellMCP(r) {
 		return nil
@@ -99,6 +107,17 @@ func (s *Server) historySources(r *http.Request, id string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
+	// An executor can be renamed without changing its enrolled physical pin.
+	current := map[string]*Agent{}
+	for target, a := range s.agents {
+		if !strings.HasPrefix(target, "shell:") {
+			continue
+		}
+		if pin := historyMachine(a); pin != "" && (current[pin] == nil || a.LastSeen > current[pin].LastSeen) {
+			current[pin] = a
+		}
+	}
+	seen := map[string]bool{}
 	handle, scoped, _ := decodeOwnerHandle(id)
 	for target, a := range s.agents {
 		name, ok := strings.CutPrefix(target, "shell:")
@@ -110,7 +129,16 @@ func (s *Server) historySources(r *http.Request, id string) []string {
 		if route, routed := s.nodePeerRouteLocked(target); scoped && routed && route.NodeID == handle.OwnerID && s.localExecutors[target] == nil {
 			continue
 		}
-		names = append(names, name)
+		if live := current[historyMachine(a)]; live != nil && live != a {
+			if !profileAllowsTarget(r, live.AgentID) || !agentOwnerConnectionAllowed(r, *live) {
+				continue
+			}
+			name = strings.TrimPrefix(live.AgentID, "shell:")
+		}
+		if !seen[name] {
+			names = append(names, name)
+			seen[name] = true
+		}
 	}
 	sort.Strings(names)
 	return names
@@ -118,7 +146,8 @@ func (s *Server) historySources(r *http.Request, id string) []string {
 
 func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskListCursor, limit int) ([]shellJob, bool) {
 	scope := historyScope(taskCallerFromRequest(r))
-	if _, bound := AccessProfileFromRequest(r); !bound && (s.requestHasAdminRole(r) || s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken)) {
+	adminPage := scope == "" && strings.HasPrefix(r.URL.Path, "/admin/api/") && cookieAdminSessionPresent(r, s)
+	if _, bound := AccessProfileFromRequest(r); !bound && (adminPage || s.requestHasAdminRole(r) || s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken)) {
 		scope = "*"
 	}
 	if scope == "" {
@@ -167,8 +196,17 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 		var jobs []shellJob
 		for _, row := range reply.Rows {
 			j := row.Metadata
-			if j.ID != row.ID || j.Server != name || !strings.HasSuffix(j.ID, historySuffix(name)) || (id != "" && id != j.ID) || scope != "*" && historyScope(j.Caller) != scope || j.CreatedAt <= 0 || row.Done < 0 {
+			if j.ID != row.ID || !strings.HasSuffix(j.ID, historySuffix(j.Server)) || (id != "" && id != j.ID) || scope != "*" && historyScope(j.Caller) != scope || j.CreatedAt <= 0 || row.Done < 0 {
 				return nil, false
+			}
+			if j.Server != name {
+				s.mu.Lock()
+				original := s.agents["shell:"+j.Server]
+				allowed := j.MachineID != "" && historyMachine(original) == j.MachineID && historyMachine(s.agents["shell:"+name]) == j.MachineID && profileAllowsTarget(r, original.AgentID) && agentOwnerConnectionAllowed(r, *original)
+				s.mu.Unlock()
+				if !allowed {
+					continue
+				}
 			}
 			if j.ReceiptTarget != "" && !profileAllowsTarget(r, j.ReceiptTarget) || s.authorizeTaskReceipt(r, j.Caller, j.FilesystemACL) != nil {
 				continue
@@ -188,8 +226,12 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 			if j.Error != nil {
 				j.Status = "failed"
 			}
+			if row.Cancelled {
+				j.Status = "cancelled"
+			}
 			if id != "" && len(row.Output.Sealed) > 0 {
-				v, err := s.openReceiptOutput(id, row.Output.Sealed, nil)
+				j.historyStreams = make(map[string][]byte)
+				v, err := s.openReceiptOutput(id, row.Output.Sealed, nil, j.historyStreams)
 				if err != nil {
 					return nil, false
 				}

@@ -352,7 +352,9 @@ func (s *Server) performOperationContext(ctx context.Context, op string, to hub.
 func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind) {
 	report := func(out hub.TaskResult) hub.TaskResult {
 		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
-			if err := s.saveHistory(*row, out); err != nil {
+			completed := *row
+			completed.Cancelled = ctx.Err() == context.Canceled
+			if err := s.saveHistory(completed, out); err != nil {
 				log.Printf("executor history unavailable: %v", err)
 			}
 		}

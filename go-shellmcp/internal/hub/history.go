@@ -17,12 +17,13 @@ type HistoryQuery struct {
 }
 
 type HistoryRow struct {
-	ID       string
-	Created  float64
-	Done     float64
-	Scope    string
-	Metadata json.RawMessage
-	Output   TaskResult `json:",omitempty"`
+	Cancelled bool `json:",omitempty"`
+	ID        string
+	Created   float64
+	Done      float64
+	Scope     string
+	Metadata  json.RawMessage
+	Output    TaskResult `json:",omitempty"`
 }
 
 func (c *Client) PostHistory(ctx context.Context, name, id string, rows []HistoryRow, failed bool) error {

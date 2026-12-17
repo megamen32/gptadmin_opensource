@@ -202,6 +202,7 @@ func (s *Server) cancelTaskLocked(taskID string) {
 		j.Status = "cancelled"
 		j.DoneAt = nowFloat()
 		if wasRunning {
+			j.CancelPending = j.ClientHistory
 			s.shellControls[j.Server] = append(s.shellControls[j.Server], shellControl{TaskID: j.ID})
 		}
 	}

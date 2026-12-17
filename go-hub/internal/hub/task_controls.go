@@ -98,6 +98,9 @@ func (s *Server) acknowledgeTaskControlLocked(server, id string) error {
 			job.DoneAt, job.Revision = acknowledged.DoneAt, revision
 		}
 	}
+	if job := s.shellJobs[id]; job != nil && job.Server == server {
+		job.CancelPending = false
+	}
 	s.removeLocalTaskControlLocked(server, id)
 	return nil
 }

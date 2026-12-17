@@ -527,9 +527,11 @@ type shellControl struct {
 
 type shellJob struct {
 	drainOperation              string
-	ClientKey                   string          `json:"-"`
-	ClientOperation             bool            `json:"-"`
-	ClientHistory               bool            `json:"-"`
+	ClientKey                   string `json:"-"`
+	ClientOperation             bool   `json:"-"`
+	ClientHistory               bool   `json:"-"`
+	CancelPending               bool   `json:"-"`
+	historyStreams              map[string][]byte
 	VaultUse                    *vaultUseRecord `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
@@ -4954,7 +4956,11 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid protected receipt"})
 			return
 		}
-		res.Result, err = s.openReceiptOutput(job.ID, res.SealedOutput, secrets)
+		var streams map[string][]byte
+		if job.ClientHistory {
+			streams = make(map[string][]byte)
+		}
+		res.Result, err = s.openReceiptOutput(job.ID, res.SealedOutput, secrets, streams)
 		if err != nil {
 			s.mu.Unlock()
 			receiptUnavailable(w)

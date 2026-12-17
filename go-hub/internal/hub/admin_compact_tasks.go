@@ -39,6 +39,7 @@ type compactTaskMetadata struct {
 	ParentTaskID string      `json:"parent_task_id"`
 	TraceID      string      `json:"trace_id"`
 	Revision     int64
+	Source       string
 }
 
 func (q compactTaskQuery) fingerprint() string {
@@ -166,7 +167,7 @@ func (s *Server) compactRoutes() map[string]compactTaskMetadata {
 		}
 	}
 	for id, j := range s.shellJobs {
-		if j != nil && (s.cfg.ConfigDir == "" || strings.HasSuffix(id, historySuffix(j.Server)) && !taskTerminal(j.Status)) {
+		if j != nil && (s.cfg.ConfigDir == "" || strings.HasSuffix(id, historySuffix(j.Server)) && (!taskTerminal(j.Status) || j.CancelPending)) {
 			target := j.ReceiptTarget
 			if target == "" {
 				target = rows[id].Target
@@ -175,12 +176,15 @@ func (s *Server) compactRoutes() map[string]compactTaskMetadata {
 				target = "shell:" + j.Server
 			}
 			status := j.Status
+			if j.CancelPending {
+				status = "cancel_requested"
+			}
 			for _, c := range s.shellControls[j.Server] {
 				if c.TaskID == id {
 					status = "cancel_requested"
 				}
 			}
-			rows[id] = compactTaskMetadata{ID: id, Kind: "shell", Target: target, Tool: j.ToolName, Status: status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: j.Revision}
+			rows[id] = compactTaskMetadata{ID: id, Kind: "shell", Target: target, Tool: j.ToolName, Status: status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: shellCancelRevision(j), Source: "active_route"}
 		}
 	}
 	return rows
@@ -206,11 +210,14 @@ func (s *Server) compactTaskPage(r *http.Request, q compactTaskQuery) ([]compact
 				complete = false
 			}
 			for _, j := range jobs {
+				if _, active := rows[j.ID]; active && !taskTerminal(j.Status) {
+					continue
+				}
 				target := j.ReceiptTarget
 				if target == "" {
 					target = "shell:" + name
 				}
-				rows[j.ID] = compactTaskMetadata{ID: j.ID, Kind: "shell", Target: target, Tool: j.ToolName, Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: j.Revision}
+				rows[j.ID] = compactTaskMetadata{ID: j.ID, Kind: "shell", Target: target, Tool: j.ToolName, Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Source: "executor_history"}
 			}
 		}
 	}
@@ -330,7 +337,7 @@ func compactTaskSummary(row compactTaskMetadata, now float64) map[string]any {
 			state = "cancelled_before_start"
 		}
 	}
-	out := map[string]any{"job_id": row.ID, "task_id": row.ID, "target": row.Target, "server_id": row.Target, "tool_name": row.Tool, "status": row.Status, "created_at": row.CreatedAt, "queued_at": row.CreatedAt, "caller": caller, "revision": row.Revision, "state_source": "durable_task_ledger", "observed_at": now, "machine_identity_source": "not_recorded", "cancel": map[string]any{"supported": canCancel, "state": state, "reason": reason}, "receipt_path": "/admin/api/tasks/" + url.PathEscape(row.ID)}
+	out := map[string]any{"job_id": row.ID, "task_id": row.ID, "target": row.Target, "server_id": row.Target, "tool_name": row.Tool, "status": row.Status, "created_at": row.CreatedAt, "queued_at": row.CreatedAt, "caller": caller, "revision": row.Revision, "state_source": firstNonEmpty(row.Source, "durable_task_ledger"), "observed_at": now, "machine_identity_source": "not_recorded", "cancel": map[string]any{"supported": canCancel, "state": state, "reason": reason}, "receipt_path": "/admin/api/tasks/" + url.PathEscape(row.ID)}
 	if row.MachineID != "" {
 		out["machine_id"] = row.MachineID
 		out["machine_identity_source"] = "recorded_at_admission"
