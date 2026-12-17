@@ -1,0 +1,37 @@
+name: Windows default role fix QA
+on:
+  push:
+    branches: [qa/live-windows-v1248-reader]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Install unchanged published v1248 payload with candidate script and no role
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GPTADMIN_INSTALL_ROLE) { throw 'Role must be unset' }
+          $url = 'https://raw.githubusercontent.com/megamen32/gptadmin_opensource/qa/live-windows-v1248-reader/deploy/install_win.ps1'
+          $file = Join-Path $env:RUNNER_TEMP 'candidate.ps1'
+          Invoke-WebRequest -UseBasicParsing $url -OutFile $file
+          $sha = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "CANDIDATE_SHA256=$sha"
+          if ($sha -ne 'a712c9e683bd8e69bb70e93b76bd8bb8f54bd16b28710411ea4f4c493e47ca25') { throw 'Unexpected candidate script' }
+          iwr -UseBasicParsing https://raw.githubusercontent.com/megamen32/gptadmin_opensource/qa/live-windows-v1248-reader/deploy/install_win.ps1 | iex
+          Write-Host 'CANDIDATE_INSTALL_RETURNED'
+      - name: Verify running product and consumer discovery
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = Invoke-RestMethod 'http://127.0.0.1:9001/version' -TimeoutSec 10
+          Write-Host ('VERSION=' + ($version | ConvertTo-Json -Compress))
+          if (-not $version.ok -or [string]$version.build_version -ne '1248') { throw 'Running app is not v1248' }
+          $discovery = Invoke-RestMethod 'http://127.0.0.1:9001/.well-known/oauth-authorization-server' -TimeoutSec 10
+          if (-not $discovery.issuer -or -not $discovery.authorization_endpoint -or -not $discovery.token_endpoint) { throw 'OAuth discovery incomplete' }
+          Write-Host ('OAUTH_DISCOVERY=' + ($discovery | ConvertTo-Json -Compress -Depth 5))
+          $page = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9001/connect' -TimeoutSec 10
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'Connect') { throw 'Client connection page unavailable' }
+          Write-Host 'CLIENT_CONNECT_PAGE=200'
