@@ -148,6 +148,38 @@ def test_native_installers_have_no_untrusted_secret_input():
     _assert_no_secret_inputs(workflow)
 
 
+def test_go_shard_bubblewrap_prerequisite_fails_closed(tmp_path):
+    jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+    groups = [jobs[name]['steps'] for name in ('go-unit-tests', 'go-unit-tests-linux')]
+    assert groups[0] == groups[1]
+    probe = 'bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind / / --dev /dev /bin/true'
+    for steps in groups:
+        prerequisites = [step for step in steps if step.get('name') == 'Install and verify bubblewrap']
+        assert len(prerequisites) == 1
+        step = prerequisites[0]
+        assert step['if'] == "runner.os == 'Linux'"
+        assert not step.get('continue-on-error', False)
+        assert steps.index(step) < next(i for i, item in enumerate(steps)
+                                       if item.get('name') == 'Run every test in its deterministic shard')
+        assert probe in step['run'].splitlines()
+        assert 'Acquire::Retries=' in step['run']
+        assert re.search(r'apt-get\s+.*install\s+.*bubblewrap', step['run'])
+        for name, body in [('sudo', 'exit 0'),
+                           ('bwrap', 'printf "%s\\n" "$*" > "$CI_CAPTURE"\nexit "$CI_PROBE_STATUS"')]:
+            shim = tmp_path / name
+            shim.write_text('#!/bin/sh\n' + body + '\n')
+            shim.chmod(0o755)
+        capture = tmp_path / 'probe'
+        for status in (0, 37):
+            capture.unlink(missing_ok=True)
+            env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ['PATH'],
+                       CI_CAPTURE=str(capture), CI_PROBE_STATUS=str(status))
+            result = subprocess.run(['bash', '-e', '-c', step['run']], env=env,
+                                    capture_output=True, timeout=5)
+            assert result.returncode == status
+            assert capture.read_text().strip() == probe.removeprefix('bwrap ')
+
+
 def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
     """Exercise shell argument wiring only; real Go execution is a separate CI gate."""
     jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']

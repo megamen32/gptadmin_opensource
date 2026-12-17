@@ -31,6 +31,7 @@ func (g Gateway) String() string { return g.Addr + ":" + strconv.Itoa(g.Port) }
 // Options is the fully resolved run configuration.
 type Options struct {
 	ReaderKey     string
+	NamedReader   bool
 	ManagedReader bool
 	LocalHost     string
 	LocalPort     int

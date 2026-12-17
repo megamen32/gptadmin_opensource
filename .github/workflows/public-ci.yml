@@ -87,6 +87,13 @@ jobs:
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-1-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-0-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
       id: go-cache
+    - name: Install and verify bubblewrap
+      if: runner.os == 'Linux'
+      run: |
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y bubblewrap
+        bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind / / --dev /dev /bin/true
     - name: Run every test in its deterministic shard
       env:
         SHARD: ${{ matrix.shard }}
@@ -159,6 +166,13 @@ jobs:
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-1-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-0-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
       id: go-cache
+    - name: Install and verify bubblewrap
+      if: runner.os == 'Linux'
+      run: |
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y bubblewrap
+        bwrap --unshare-user --unshare-net --uid 0 --gid 0 --cap-add CAP_NET_BIND_SERVICE --ro-bind / / --dev /dev /bin/true
     - name: Run every test in its deterministic shard
       env:
         SHARD: ${{ matrix.shard }}

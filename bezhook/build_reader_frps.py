@@ -23,6 +23,51 @@ def independent_handshakes(data):
             + check + '\t\t\tfrpConn := c\n' + text[body:])
 
 
+def gate_http_readers(data):
+    if hashlib.sha256(data).hexdigest() != '37ea97621ba42cd6a5686b6fd0d64b7491cb9ca83477efffa6a25df499f56a91':
+        raise SystemExit('Unexpected FRP HTTP proxy source')
+    text = data.decode().replace('"io"\n', '"io"\n\t"fmt"\n\t"time"\n\t"maps"\n\n\tplugin "github.com/fatedier/frp/pkg/plugin/server"\n', 1)
+    text = text.replace('\txl := pxy.xl\n\trAddr, errRet :=', '''\txl := pxy.xl
+\tvar readerDeadline time.Time
+\tuser := pxy.GetUserInfo()
+\tif user.Metas["reader_name"] != "" {
+\t\tuser.Metas = maps.Clone(user.Metas)
+\t\tdelete(user.Metas, "reader_expires")
+\t\tcontent, gateErr := pxy.GetResourceController().PluginManager.NewUserConn(&plugin.NewUserConnContent{
+\t\t\tUser: user, ProxyName: pxy.GetName(), ProxyType: pxy.GetConfigurer().GetBaseConfig().Type, RemoteAddr: remoteAddr,
+\t\t})
+\t\tif gateErr != nil || content == nil {
+\t\t\treturn nil, fmt.Errorf("reader authorization failed: %v", gateErr)
+\t\t}
+\t\texpires := content.User.Metas["reader_expires"]
+\t\treaderDeadline, gateErr = time.Parse(time.RFC3339Nano, expires)
+\t\tif gateErr != nil || !strings.HasSuffix(expires, "Z") || !readerDeadline.After(time.Now()) {
+\t\t\treturn nil, fmt.Errorf("reader authorization has no live UTC deadline")
+\t\t}
+\t}
+\trAddr, errRet :=''')
+    text = text.replace('\tvar rwc io.ReadWriteCloser = tmpConn', '''\tif !readerDeadline.IsZero() {
+\t\tif !readerDeadline.After(time.Now()) {
+\t\t\ttmpConn.Close()
+\t\t\treturn nil, fmt.Errorf("reader authorization expired")
+\t\t}
+\t\tconn := tmpConn
+\t\ttmpConn = &readerDeadlineConn{Conn: conn, timer: time.AfterFunc(time.Until(readerDeadline), func() { conn.Close() })}
+\t}
+\tvar rwc io.ReadWriteCloser = tmpConn''')
+    return text + '''
+type readerDeadlineConn struct {
+\tnet.Conn
+\ttimer *time.Timer
+}
+
+func (c *readerDeadlineConn) Close() error {
+\tc.timer.Stop()
+\treturn c.Conn.Close()
+}
+'''
+
+
 def build(output):
     root = Path(__file__).resolve().parent
     module = json.loads(subprocess.check_output(
@@ -49,6 +94,10 @@ def build(output):
         formatted = subprocess.check_output(['gofmt'], input=independent_handshakes(service.read_bytes()).encode())
         service.chmod(0o600)
         service.write_bytes(formatted)
+        http = work / 'server' / 'proxy' / 'http.go'
+        formatted = subprocess.check_output(['gofmt'], input=gate_http_readers(http.read_bytes()).encode())
+        http.chmod(0o600)
+        http.write_bytes(formatted)
         subprocess.run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
                         '-o', str(output), './cmd/frps'], cwd=work, check=True)
 

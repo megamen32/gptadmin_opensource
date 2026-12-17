@@ -20,22 +20,26 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	frplog "github.com/fatedier/frp/pkg/util/log"
 	goliblog "github.com/fatedier/golib/log"
 	"github.com/megamen32/gptadmin/bezhook/internal/bezhook"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func usage(fs *flag.FlagSet) {
-	fmt.Fprintf(os.Stderr, "bezhook v%s — self-hosted tunnel: expose a local port as https://<sub>.%s\n\n", version, bezhook.DefaultDomain)
+	fmt.Fprintf(os.Stderr, "bezhook v%s — expose a local port over HTTPS\n\n", version)
 	fmt.Fprintf(os.Stderr, "Usage: bezhook [flags] <local-port>\n\n")
+	fmt.Fprintln(os.Stderr, "Fresh reader: assigned name at https://<name>.t.became.bezrabotnyi.com; default TTL 72h.")
+	fmt.Fprintln(os.Stderr, "A named reader requests an available, permitted name for a positive TTL up to 72h.")
+	fmt.Fprintln(os.Stderr, "Configured fleet settings select the fleet instead.")
+	fmt.Fprintln(os.Stderr)
 	fs.PrintDefaults()
 	fmt.Fprintf(os.Stderr, "\nExamples:\n")
-	fmt.Fprintf(os.Stderr, "  bezhook 3000                 random subdomain, 72h ttl\n")
-	fmt.Fprintf(os.Stderr, "  bezhook 3000 --sub myapp     fixed subdomain\n")
-	fmt.Fprintf(os.Stderr, "  bezhook 3000 --ttl 0         no auto-stop\n")
+	fmt.Fprintf(os.Stderr, "  bezhook 3000                 assigned reader name\n")
+	fmt.Fprintf(os.Stderr, "  bezhook 3000 --sub myapp     request a named reader\n")
 	fmt.Fprintf(os.Stderr, "  bezhook 8080 --endpoints relay02.bezrabotnyi.com:27000\n")
 }
 
@@ -44,9 +48,9 @@ func main() {
 	fs.Usage = func() { usage(fs) }
 	var (
 		port      = fs.Int("port", 0, "local port to expose (or give it positionally)")
-		sub       = fs.String("sub", "", "subdomain (default: random u-fNNNNNNN)")
+		sub       = fs.String("sub", "", "request a subdomain (default: assigned name)")
 		host      = fs.String("host", "127.0.0.1", "local host to forward to")
-		ttl       = fs.String("ttl", "", "max lifetime, e.g. 72h/30m; 0 = unlimited (default 72h)")
+		ttl       = fs.String("ttl", "", "max lifetime, e.g. 72h/30m (default 72h); 0 unlimited except named reader")
 		backend   = fs.String("backend", "frp", "primary tunnel provider: frp | cloudflared | ngrok")
 		also      = fs.String("also", "", "extra providers to run simultaneously, e.g. cloudflared,ngrok")
 		endpoints = fs.String("endpoints", "", "comma-separated host:port gateway list (overrides config/env)")
@@ -57,6 +61,12 @@ func main() {
 		showVer   = fs.Bool("version", false, "print version and exit")
 	)
 	_ = fs.Parse(reorderLeadingPort(os.Args[1:]))
+	subSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sub" {
+			subSet = true
+		}
+	})
 
 	if *showVer {
 		fmt.Println("bezhook v" + version)
@@ -64,7 +74,7 @@ func main() {
 	}
 
 	// Quiet the frp library's info chatter; bezhook prints its own status lines.
-	frplog.InitLogger("", "warn", 3, true)
+	frplog.Logger = frplog.Logger.WithOptions(goliblog.WithOutput(io.Discard))
 
 	if *port == 0 && fs.NArg() > 0 {
 		fmt.Sscanf(fs.Arg(0), "%d", port)
@@ -128,10 +138,7 @@ func main() {
 	}
 
 	env := bezhook.Env(osEnvironCompact())
-	reader := useFRP && !bezhook.HasFleetSettings(fc, env) && *token == "" && *domain == "" && *endpoints == "" && *sub == ""
-	if reader {
-		frplog.Logger = frplog.Logger.WithOptions(goliblog.WithOutput(io.Discard))
-	}
+	reader := useFRP && !bezhook.HasFleetSettings(fc, env) && *token == "" && *domain == "" && *endpoints == ""
 	fleetToken, fleetDomain, tlsName, fleetEndpoints, err := bezhook.FleetSettings(fc, env)
 	if err != nil {
 		fatal(err)
@@ -158,13 +165,26 @@ func main() {
 	subdomain := *sub
 	readerKey := ""
 	if reader {
+		if subSet {
+			subdomain = strings.ToLower(subdomain)
+			if err := bezhook.ValidateSubdomain(subdomain); err != nil {
+				fatal(err)
+			}
+			if resolvedTTL <= 0 || resolvedTTL > 72*time.Hour {
+				fatal(fmt.Errorf("named reader TTL must be positive and at most 72h"))
+			}
+		}
 		ip := net.ParseIP(*host)
 		if ip == nil || !ip.IsLoopback() {
 			fatal(fmt.Errorf("reader local host must be a loopback IP"))
 		}
-		readerKey, subdomain, err = bezhook.ReaderIdentity()
+		var derived string
+		readerKey, derived, err = bezhook.ReaderIdentity()
 		if err != nil {
 			fatal(err)
+		}
+		if !subSet {
+			subdomain = derived
 		}
 		fleetToken, fleetDomain, tlsName = "", "t.became.bezrabotnyi.com", "became.bezrabotnyi.com"
 		fleetEndpoints = []bezhook.Gateway{{Addr: tlsName, Port: 443}}
@@ -179,6 +199,7 @@ func main() {
 
 	opts := bezhook.Options{
 		ReaderKey:     readerKey,
+		NamedReader:   reader && subSet,
 		LocalHost:     *host,
 		LocalPort:     *port,
 		Subdomain:     subdomain,
@@ -206,7 +227,9 @@ func main() {
 			fmt.Printf("  gateways: %v\n", joinGateways(fleetEndpoints))
 		}
 		fmt.Printf("  providers: %v\n", strings.Join(providers, ", "))
-		if opts.TTL > 0 {
+		if opts.NamedReader {
+			fmt.Printf("  ttl:      %v (named reader maximum 72h)\n", opts.TTL)
+		} else if opts.TTL > 0 {
 			fmt.Printf("  ttl:      %v  (--ttl 0 = unlimited)\n", opts.TTL)
 		} else {
 			fmt.Printf("  ttl:      unlimited\n")
@@ -217,6 +240,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	if opts.TTL > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.TTL)
@@ -248,11 +273,16 @@ func main() {
 	}
 
 	var wg sync.WaitGroup
+	var fanoutErr error
 	if useFRP {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			if err := bezhook.RunFanout(ctx, opts, func(st bezhook.GatewayState) {
+				if st.Phase == "login rejected" {
+					fmt.Fprintf(os.Stderr, "  [!!] %s login rejected: token mismatch\n", st.Gateway.String())
+					return
+				}
 				if reader && st.Online {
 					urlOnce.Do(func() {
 						if *quiet {
@@ -274,7 +304,13 @@ func main() {
 				}
 				printOnce(st.Gateway.String(), mark, line)
 			}); err != nil {
-				if reader {
+				fanoutErr = err
+				if opts.NamedReader {
+					cancelRun()
+				}
+				if opts.NamedReader && err.Error() == "reader name rejected" {
+					fmt.Fprintln(os.Stderr, "bezhook: reader tunnel failed: name unavailable or not permitted")
+				} else if reader {
 					fmt.Fprintln(os.Stderr, "bezhook: reader tunnel failed")
 				} else {
 					fmt.Fprintln(os.Stderr, "bezhook: frp: "+err.Error())
@@ -315,8 +351,15 @@ func main() {
 		}
 	}
 	wg.Wait()
+	if fanoutErr != nil {
+		os.Exit(1)
+	}
 	if !*quiet {
-		fmt.Println("bezhook: stopped, subdomain released")
+		if opts.NamedReader {
+			fmt.Println("bezhook: stopped")
+		} else {
+			fmt.Println("bezhook: stopped, subdomain released")
+		}
 	}
 }
 

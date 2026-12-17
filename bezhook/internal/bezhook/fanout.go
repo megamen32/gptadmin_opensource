@@ -20,7 +20,7 @@ func ProxyName(sub string) string { return "bezhook-" + sub }
 // token auth, forced TLS with the fleet SNI, and an http-vhost proxy bound to
 // the local port.
 func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
-	loginFailExit := false
+	loginFailExit := opts.ReaderKey == ""
 	tlsEnable := true
 	proxyCfg := &v1.HTTPProxyConfig{
 		DomainConfig: v1.DomainConfig{
@@ -63,6 +63,10 @@ func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
 	}
 	if opts.ReaderKey != "" {
 		cfg.Metadatas = map[string]string{"reader_key": opts.ReaderKey}
+		if opts.NamedReader {
+			cfg.Metadatas["reader_name"] = opts.Subdomain
+			cfg.Metadatas["reader_ttl"] = opts.TTL.String()
+		}
 		cfg.Transport.Protocol = "wss"
 		noMux := false
 		cfg.Transport.TCPMux = &noMux
@@ -88,6 +92,9 @@ func RunFanout(ctx context.Context, opts Options, cb func(GatewayState)) error {
 	if len(opts.Endpoints) == 0 {
 		return fmt.Errorf("no gateways configured")
 	}
+	if opts.NamedReader && (opts.ReaderKey == "" || opts.ManagedReader || opts.TTL <= 0 || opts.TTL > 72*time.Hour) {
+		return fmt.Errorf("invalid named reader settings")
+	}
 	if opts.ManagedReader && (opts.ReaderKey == "" || opts.LocalHost != "" || opts.LocalPort != 0) {
 		return fmt.Errorf("managed Reader requires an identity and no local socket")
 	}
@@ -95,23 +102,70 @@ func RunFanout(ctx context.Context, opts Options, cb func(GatewayState)) error {
 		return fmt.Errorf("bad local port %d", opts.LocalPort)
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
-	for _, gw := range opts.Endpoints {
+	var mu sync.Mutex
+	observed := make([]string, len(opts.Endpoints))
+	rejected := false
+	nameRejected := false
+	for i, gw := range opts.Endpoints {
+		i := i
 		gw := gw
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			runGatewayLoop(ctx, gw, opts, cb)
+			runGatewayLoop(ctx, gw, opts, func(st GatewayState) {
+				cb(st)
+				mu.Lock()
+				defer mu.Unlock()
+				if opts.NamedReader && st.Phase == proxy.ProxyPhaseStartErr {
+					nameRejected = true
+					cancel()
+					return
+				}
+				if st.Online {
+					observed[i] = "online"
+				} else if st.Phase == "login rejected" {
+					observed[i] = "rejected"
+				} else if st.Phase == "service exited" || st.Phase == "init error" {
+					observed[i] = "unavailable"
+				}
+				if fanoutRejected(observed) {
+					rejected = true
+					cancel()
+				}
+			})
 		}()
 	}
 	wg.Wait()
+	if nameRejected {
+		return fmt.Errorf("reader name rejected")
+	}
+	if rejected {
+		return fmt.Errorf("gateway login rejected: token mismatch")
+	}
 	return nil
 }
 
+func fanoutRejected(states []string) bool {
+	rejected := false
+	for _, state := range states {
+		if state == "" || state == "online" {
+			return false
+		}
+		rejected = rejected || state == "rejected"
+	}
+	return rejected
+}
+
+func loginRejected(err error) bool {
+	return err != nil && err.Error() == "login to the server failed: token in login doesn't match token from configuration. With loginFailExit enabled, no additional retries will be attempted"
+}
+
 // runGatewayLoop runs one frp client Service against one gateway and watches
-// its proxy phase. client.Service reconnects internally (LoginFailExit=false,
-// keepControllerWorking), so the outer loop only guards against Run() itself
-// returning, which happens on ctx cancel or a fatal construction error.
+// its proxy phase. Initial transient failures are retried by the outer loop;
+// after login, client.Service handles reconnects internally.
 func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(GatewayState)) {
 	name := ProxyName(opts.Subdomain)
 	if opts.ReaderKey != "" {
@@ -146,22 +200,23 @@ func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(Gatew
 		runErr := make(chan error, 1)
 		go func() { runErr <- svc.Run(ctx) }()
 
-		watchProxyPhase(ctx, svc, name, gw, cb)
+		err, exited := watchProxyPhase(ctx, svc, name, gw, cb, runErr)
 
 		// Wait for either Run to finish or ctx to be done.
-		select {
-		case err := <-runErr:
-			if ctx.Err() != nil {
-				cb(GatewayState{Gateway: gw, Online: false, Phase: "stopped"})
-				return
-			}
-			cb(GatewayState{Gateway: gw, Online: false, Phase: "service exited", Err: errString(err)})
-			svc.Close()
-		case <-ctx.Done():
-			<-runErr
+		if !exited {
+			err = <-runErr
+		}
+		if ctx.Err() != nil {
 			cb(GatewayState{Gateway: gw, Online: false, Phase: "stopped"})
 			return
 		}
+		if loginRejected(err) {
+			cb(GatewayState{Gateway: gw, Phase: "login rejected"})
+			svc.Close()
+			return
+		}
+		cb(GatewayState{Gateway: gw, Online: false, Phase: "service exited"})
+		svc.Close()
 		if !sleepCtx(ctx, 5*time.Second) {
 			return
 		}
@@ -172,7 +227,7 @@ func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(Gatew
 // for this connection attempt, reporting transitions through cb. It returns
 // once the proxy is running (traffic can flow) or ctx is done; later
 // disconnects are handled by the frp reconnect loop.
-func watchProxyPhase(ctx context.Context, svc *client.Service, name string, gw Gateway, cb func(GatewayState)) {
+func watchProxyPhase(ctx context.Context, svc *client.Service, name string, gw Gateway, cb func(GatewayState), runErr <-chan error) (error, bool) {
 	exp := svc.StatusExporter()
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
@@ -180,7 +235,9 @@ func watchProxyPhase(ctx context.Context, svc *client.Service, name string, gw G
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil, false
+		case err := <-runErr:
+			return err, true
 		case <-tick.C:
 			st, ok := exp.GetProxyStatus(name)
 			phase, errMsg := "", ""
@@ -194,7 +251,7 @@ func watchProxyPhase(ctx context.Context, svc *client.Service, name string, gw G
 			switch phase {
 			case proxy.ProxyPhaseRunning:
 				cb(GatewayState{Gateway: gw, Online: true, Phase: phase})
-				return
+				return nil, false
 			case proxy.ProxyPhaseStartErr, proxy.ProxyPhaseCheckFailed:
 				cb(GatewayState{Gateway: gw, Online: false, Phase: phase, Err: errMsg})
 				// frp retries registration after start error; keep watching
@@ -213,11 +270,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-time.After(d):
 		return true
 	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }

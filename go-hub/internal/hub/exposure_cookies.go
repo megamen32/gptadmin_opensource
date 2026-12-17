@@ -1,16 +1,13 @@
 package hub
 
-import "net/http"
+import (
+	"github.com/megamen32/gptadmin/bezhook/publisher"
+	"net/http"
+)
 
-const exposureSessionCookieName = "__Host-gptadmin-exposure"
+const exposureSessionCookieName = publisher.SessionCookieName
 
 // stripExposureCredentials removes viewer credentials from the outbound request.
 func stripExposureCredentials(req *http.Request) {
-	cookies := req.Cookies()
-	req.Header.Del("Cookie")
-	for _, cookie := range cookies {
-		if cookie.Name != adminSessionCookieName && cookie.Name != exposureSessionCookieName {
-			req.AddCookie(cookie)
-		}
-	}
+	publisher.StripCredentials(req, adminSessionCookieName)
 }

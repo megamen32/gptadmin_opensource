@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
@@ -122,6 +122,7 @@ class HubProcess:
     port: int
     process: subprocess.Popen[bytes]
     log_path: Path
+    token: str = field(default=CONTRACT_TOKEN, repr=False)
 
     @property
     def base_url(self) -> str:
@@ -145,6 +146,7 @@ class HubProcess:
         status, body, _ = self.request(
             "POST",
             path,
+            token=self.token,
             payload={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
         )
         assert status == 200, body
@@ -278,6 +280,165 @@ def _structured_content(result: dict[str, Any]) -> dict[str, Any]:
     structured = result.get("structuredContent")
     assert isinstance(structured, dict), result
     return structured
+
+
+@pytest.fixture(params=[True, False], ids=["default", "disabled"])
+def bezhook_enabled(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> bool:
+    if request.param:
+        monkeypatch.delenv("GPTADMIN_BEZHOOK_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("GPTADMIN_BEZHOOK_ENABLED", "false")
+    return bool(request.param)
+
+
+@pytest.fixture
+def bezhook_owner(bezhook_enabled: bool, hub_contract: HubProcess) -> HubProcess:
+    status, issued, _ = hub_contract.request("POST", "/admin/api/mcp/issue-token", payload={
+        "client_id": "bezhook-contract-owner", "role": "owner", "access_mode": "full",
+    })
+    assert status == 200 and issued.get("access_token"), issued
+    hub_contract.token = issued["access_token"]
+    return hub_contract
+
+
+def test_bezhook_root_catalog(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    hub_contract = bezhook_owner
+    tools = hub_contract.rpc("/mcp", "tools/list", {}, 101)["tools"]
+    assert sum(tool.get("name") == "expose_service" for tool in tools) == int(bezhook_enabled)
+
+
+def test_bezhook_list_call(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    hub_contract = bezhook_owner
+    profile = hub_contract.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 100)
+    assert profile["contents"][0]["text"]
+    result = hub_contract.rpc("/mcp", "tools/call", {
+        "name": "expose_service", "arguments": {"action": "list"},
+    }, 102)
+    if bezhook_enabled:
+        assert _structured_content(result).get("exposures") == [], result
+    else:
+        payload = _structured_content(result)
+        assert "instructions_required" not in json.dumps(payload), result
+        assert payload.get("status") == "failed", result
+        assert "administrator or owner" not in json.dumps(payload), result
+
+
+def test_bezhook_schema(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    hub_contract = bezhook_owner
+    result = _structured_content(hub_contract.rpc("/mcp", "tools/call", {
+        "name": "schema", "arguments": {"target": "hub", "tool": "expose_service", "detail": "full"},
+    }, 103))
+    tools = result.get("response", {}).get("tools", [])
+    assert any(tool.get("name") == "expose_service" for tool in tools) == bezhook_enabled, result
+
+
+def test_bezhook_discovery(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    hub_contract = bezhook_owner
+    result = _structured_content(hub_contract.rpc("/mcp", "tools/call", {
+        "name": "search", "arguments": {"query": "expose_service", "target": "hub"},
+    }, 104))
+    assert result.get("status") == "completed" and result.get("coverage", {}).get("complete") is True, result
+    assert any(item.get("name") == "expose_service" for item in result["results"]) == bezhook_enabled, result
+
+
+def test_bezhook_existing_owner_baseline(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    if not bezhook_enabled:
+        pytest.skip("baseline applies only when the component is enabled")
+    hub_contract = bezhook_owner
+    profile = hub_contract.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 106)
+    assert profile["contents"][0]["text"]
+    result = hub_contract.rpc("/server/hub/mcp", "tools/call", {
+        "name": "expose_service", "arguments": {"action": "list"},
+    }, 105)
+    assert _structured_content(result).get("exposures") == [], result
+
+
+@pytest.fixture
+def bezhook_no_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GPTADMIN_EXPOSE_BASE_DOMAIN", raising=False)
+
+
+def test_bezhook_lifecycle(bezhook_no_domain: None, bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    if not bezhook_enabled:
+        pytest.skip("lifecycle applies only when the component is enabled")
+    hub = bezhook_owner
+    hub.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 109)
+    def create(arguments: dict[str, Any], request_id: int) -> dict[str, Any]:
+        return _structured_content(hub.rpc("/server/hub/mcp", "tools/call", {
+            "name": "expose_service", "arguments": arguments,
+        }, request_id))
+    rejected = create({"action": "create", "target": "node-100", "port": 0,
+                       "base_domain": "example.test"}, 110)
+    assert "port must be" in json.dumps(rejected), rejected
+    subsequent = create({"action": "create", "target": "node-100", "port": 8080}, 111)
+    assert "pass base_domain once" in json.dumps(subsequent), subsequent
+
+
+def test_bezhook_denied_caller(bezhook_owner: HubProcess) -> None:
+    hub_contract = bezhook_owner
+    hub_contract.token = CONTRACT_TOKEN
+    profile = hub_contract.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 107)
+    assert profile["contents"][0]["text"]
+    result = _structured_content(hub_contract.rpc("/mcp", "tools/call", {
+        "name": "expose_service", "arguments": {"action": "list"},
+    }, 108))
+    assert result.get("status") == "failed" and "instructions_required" not in json.dumps(result), result
+    tools = hub_contract.rpc("/mcp", "tools/list", {}, 115)["tools"]
+    assert not any(tool.get("name") == "expose_service" for tool in tools), tools
+
+
+def test_bezhook_discover_hint(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    result = _structured_content(bezhook_owner.rpc("/mcp", "tools/call", {
+        "name": "discover", "arguments": {"query": "expose", "detail": "full"},
+    }, 109))
+    assert ("expose" in result) == bezhook_enabled, result
+
+
+def test_bezhook_direct_server(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
+    bezhook_owner.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 110)
+    tools = bezhook_owner.rpc("/server/hub/mcp", "tools/list", {}, 111)["tools"]
+    if not bezhook_enabled:
+        assert not any(tool.get("name") == "expose_service" for tool in tools)
+    result = _structured_content(bezhook_owner.rpc("/server/hub/mcp", "tools/call", {
+        "name": "expose_service", "arguments": {"action": "list"},
+    }, 112))
+    if bezhook_enabled:
+        assert result.get("exposures") == [], result
+    else:
+        assert result.get("status") == "failed" and "instructions_required" not in json.dumps(result), result
+
+
+@pytest.mark.parametrize("target", ["hub", "control:hub"])
+def test_bezhook_code_mode(bezhook_enabled: bool, bezhook_owner: HubProcess, target: str) -> None:
+    bezhook_owner.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 113)
+    result = _structured_content(bezhook_owner.rpc("/mcp", "tools/call", {
+        "name": "exec", "arguments": {"code": f'return await mcp.call({json.dumps(target)}, "expose_service", {{action:"list"}});'},
+    }, 114))
+    if bezhook_enabled:
+        assert result.get("result", {}).get("exposures") == [], result
+    else:
+        assert result.get("status") != "completed" or result.get("result", {}).get("status") == "failed", result
+
+
+@pytest.mark.parametrize("target", ["hub", "control:hub"])
+@pytest.mark.parametrize("arguments", [{"port": "wrong"}, {"action": "create", "port": "wrong"}])
+def test_bezhook_code_mode_invalid_arguments(
+    bezhook_enabled: bool, bezhook_owner: HubProcess, target: str, arguments: dict[str, Any],
+) -> None:
+    bezhook_owner.rpc("/mcp", "resources/read", {"uri": "gptadmin://startup-instructions"}, 116)
+    result = _structured_content(bezhook_owner.rpc("/mcp", "tools/call", {
+        "name": "exec", "arguments": {
+            "code": f'return await mcp.call({json.dumps(target)}, "expose_service", {json.dumps(arguments)});',
+        },
+    }, 117))
+    text = json.dumps(result)
+    if bezhook_enabled and target == "hub":
+        assert "invalid_arguments" in text and "validation" in text, result
+    elif bezhook_enabled:
+        assert result.get("status") == "failed" and "invalid expose_service arguments" in text, result
+    else:
+        assert "invalid_arguments" not in text and "validation" not in text and "typescript" not in text, result
+        assert result.get("status") != "completed" or result.get("result", {}).get("status") == "failed", result
 
 
 def test_hub_contract_health_and_auth(hub_contract: HubProcess) -> None:

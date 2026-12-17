@@ -48,9 +48,35 @@ func TestReaderIdentityAndWireConfig(t *testing.T) {
 		t.Fatal("ordinary and managed identities must be independent")
 	}
 	cfg := BuildClientConfig(Gateway{"became.bezrabotnyi.com", 443}, Options{ReaderKey: key, Subdomain: label, LocalHost: "127.0.0.1", LocalPort: 3000, TLSServerName: "became.bezrabotnyi.com"})
+	if cfg.LoginFailExit == nil || *cfg.LoginFailExit {
+		t.Fatal("reader must keep retrying initial login")
+	}
 	p := cfg.Proxies[0].ProxyConfigurer.(*v1.HTTPProxyConfig)
 	if cfg.Metadatas["reader_key"] != key || cfg.Transport.Protocol != "wss" || cfg.User != "" || p.Name != "reader-"+label || p.SubDomain != label || len(p.CustomDomains) != 0 || p.LoadBalancer.Group != "" || p.LocalIP != "127.0.0.1" {
 		t.Fatal("reader wire contract mismatch")
+	}
+}
+
+func TestReaderNameMetadata(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		opts              Options
+		wantName, wantTTL string
+	}{
+		{"plain", Options{ReaderKey: "key", Subdomain: "u-derived"}, "", ""},
+		{"managed", Options{ReaderKey: "key", Subdomain: "u-derived", ManagedReader: true}, "", ""},
+		{"named", Options{ReaderKey: "key", Subdomain: "myapp", NamedReader: true, TTL: 72 * time.Hour}, "myapp", "72h0m0s"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := BuildClientConfig(Gateway{}, tc.opts)
+			p := cfg.Proxies[0].ProxyConfigurer.(*v1.HTTPProxyConfig)
+			if cfg.Metadatas["reader_key"] != "key" || cfg.Metadatas["reader_name"] != tc.wantName || cfg.Metadatas["reader_ttl"] != tc.wantTTL || p.Name != "reader-"+tc.opts.Subdomain || p.SubDomain != tc.opts.Subdomain {
+				t.Fatal("reader metadata or proxy shape mismatch")
+			}
+			if tc.wantName == "" && len(cfg.Metadatas) != 1 {
+				t.Fatal("unexpected reader metadata")
+			}
+		})
 	}
 }
 

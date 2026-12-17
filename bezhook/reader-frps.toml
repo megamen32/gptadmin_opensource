@@ -13,4 +13,4 @@ transport.maxPoolCount = 1
 name = "reader-gate"
 addr = "127.0.0.1:26472"
 path = "/"
-ops = ["Login", "NewProxy"]
+ops = ["Login", "NewProxy", "CloseProxy", "NewWorkConn", "NewUserConn"]

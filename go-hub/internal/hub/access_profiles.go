@@ -846,7 +846,7 @@ func (s *Server) writeAccessToolTree(w http.ResponseWriter, r *http.Request) {
 		sort.Slice(tools, func(i, j int) bool { return firstString(tools[i], "name") < firstString(tools[j], "name") })
 		sources = append(sources, map[string]any{"target": target, "name": name, "status": status, "cache_status": cacheStatus, "tools": tools})
 	}
-	add("hub", "GPTAdmin Hub", "online", "built_in", hubTools())
+	add("hub", "GPTAdmin Hub", "online", "built_in", s.hubTools())
 	add("control:hub", "GPTAdmin Hub control", "online", "built_in", controlTools("control:hub"))
 	cache := s.childSearchCache()
 	s.mu.Lock()

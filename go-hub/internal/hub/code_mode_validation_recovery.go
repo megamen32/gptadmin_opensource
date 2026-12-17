@@ -7,7 +7,7 @@ func (b *codeModeBridge) recordValidation(target, tool string, issue *mcpArgumen
 	// or include supplied arguments in a diagnostic.
 	definition := map[string]any{"inputSchema": input}
 	if target == "hub" {
-		for _, row := range hubTools() {
+		for _, row := range b.server.hubTools() {
 			if firstString(row, "name") == tool {
 				definition = row
 				break
