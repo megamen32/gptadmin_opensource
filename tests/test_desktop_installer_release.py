@@ -152,19 +152,22 @@ def test_new_release_requires_both_exact_reusable_desktop_jobs(fault):
 
 @pytest.mark.parametrize("mac_ready", [False, True])
 def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypatch, tmp_path, mac_ready):
+    from node_assets_fixture import stage_node_assets
     native = tmp_path / "native"
     native_payloads(native, mac_ready=mac_ready)
     runtime = tmp_path / "build"
     runtime.mkdir()
+    node_paths = stage_node_assets(tmp_path, source=SOURCE)
+    (runtime / "gptadmin-release-matrix.json").write_bytes(
+        (tmp_path / "gptadmin-release-matrix.json").read_bytes())
     archive = runtime / "runtime-fixture.tar.gz"
     archive.write_bytes(b"runtime archive independently checked by existing guards")
     monkeypatch.setattr(release, "checked_assets", lambda *args: [archive])
-    monkeypatch.setattr(release, "verify_ci_and_node", lambda *args: ci_state())
+    monkeypatch.setattr(release, "verify_ci_and_node", lambda *args, **kwargs: ci_state())
     monkeypatch.setattr(release, "latest_release_tag", lambda *args: "v1180")
     monkeypatch.setattr(release.node, "tag_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(release.node, "verify_tag", lambda *args: None)
-    uploaded, calls = {}, []
-
+    uploaded, calls, created = {}, [], {}
     def gh(*args):
         endpoint = args[1]
         method = args[args.index("--method") + 1] if "--method" in args else "GET"
@@ -172,7 +175,10 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
         if endpoint.endswith("/releases?per_page=100"): return b"v1180"
         if endpoint.endswith("/git/refs") and method == "POST": return b"{}"
         if endpoint.endswith("/releases") and method == "POST":
-            return json.dumps({"id": 9, "tag_name": f"v{VERSION}", "draft": True}).encode()
+            created["name"] = next(value[5:] for value in args
+                                   if isinstance(value, str) and value.startswith("name="))
+            return json.dumps({"id": 9, "tag_name": f"v{VERSION}", "draft": True,
+                               "name": created["name"]}).encode()
         if endpoint.startswith("https://uploads.github.com/"):
             path = Path(args[args.index("--input") + 1])
             asset = {"name": path.name, "size": path.stat().st_size,
@@ -181,6 +187,7 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
             return json.dumps(asset).encode()
         if endpoint.endswith("/releases/9") and method == "PATCH":
             return json.dumps({"id": 9, "tag_name": f"v{VERSION}", "draft": False,
+                               "name": created["name"],
                                "assets": list(uploaded.values())}).encode()
         raise AssertionError(args)
 
@@ -188,7 +195,9 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
     release.publish(runtime, SOURCE, "b" * 40, VERSION, 456, tmp_path,
                     ci_artifact_attempt=ATTEMPT, desktop_directory=native)
     _, expected_native = desktop.verify_desktop_installers(native, SOURCE, VERSION)
-    assert set(uploaded) == {archive.name, "desktop-installers.json"} | {p.name for p in expected_native}
+    assert set(uploaded) == ({archive.name, "desktop-installers.json"}
+                             | {p.name for p in expected_native}
+                             | {p.name for p in node_paths})
     assert desktop.MACOS_CANDIDATE not in uploaded
     assert sum(method == "PATCH" for _, method in calls) == 1
 
@@ -204,6 +213,7 @@ def release_api(version, manifest=None):
                                         ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                   for arch in ("x64", "arm64") for edition in ("full", "client")}
     full_names |= {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
+    full_names |= node_names
     payload = json.dumps(manifest).encode() if manifest is not None else b""
     native = {item["file"]: item for item in desktop.validate_manifest(manifest, SOURCE, version)} if manifest else {}
     if manifest:

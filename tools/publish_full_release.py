@@ -20,6 +20,8 @@ except ImportError:
 
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
+NODE_TARGETS = tuple((platform, arch) for platform in ('linux', 'darwin')
+                     for arch in ('amd64', 'arm64'))
 CI_RELEASE_PAIRS = tuple(f'{platform}_{arch}'
                          for platform in ('linux', 'darwin', 'windows', 'android')
                          for arch in ('amd64', 'arm64'))
@@ -75,8 +77,38 @@ def checked_assets(directory: Path, source: str, version: int) -> list[Path]:
     return sorted(assets) + [checksums_path, matrix_path]
 
 
+def checked_node_assets(directory: Path, node_dir: Path) -> list[Path]:
+    """Bind the four CI-tested Node packages into the full release through the matrix."""
+    matrix = json.loads((directory / 'gptadmin-release-matrix.json').read_text())
+    entries = matrix.get('node_artifacts')
+    if (not isinstance(entries, list) or len(entries) != 4
+            or not all(isinstance(entry, dict) for entry in entries)
+            or {entry.get('file') for entry in entries}
+            != {f'gptadmin-node-{platform}-{arch}.tar.gz'
+                for platform in ('linux', 'darwin') for arch in ('amd64', 'arm64')}):
+        raise ValueError('release matrix does not carry exactly the four Node packages')
+    by_file = {entry['file']: entry for entry in entries}
+    assets = []
+    for platform, arch in NODE_TARGETS:
+        name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+        path = node_dir / name
+        entry = by_file[name]
+        if (entry.get('platform'), entry.get('arch')) != (platform, arch):
+            raise ValueError('Node matrix target disagrees with filename')
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('missing or unsafe Node package')
+        checksum = node.digest(path)
+        if entry.get('sha256') != checksum or node.sidecar_digest(path) != checksum:
+            raise ValueError('Node package digest disagrees with the release matrix')
+        assets.extend((path, path.with_name(path.name + '.sha256')))
+    return assets
+
+
 def verify_ci_and_node(repository: str, source: str, private_source: str,
-                       version: int, ci_run: int, node_dir: Path) -> dict:
+                       version: int, ci_run: int, node_dir: Path,
+                       *, node_release: str = 'published') -> dict:
+    if node_release not in ('published', 'withheld'):
+        raise ValueError('invalid Node release policy')
     if repository != REPOSITORY or not re.fullmatch(r'[0-9a-f]{40}', source):
         raise ValueError('invalid public source or repository')
     if not re.fullmatch(r'[0-9a-f]{40}', private_source):
@@ -87,11 +119,13 @@ def verify_ci_and_node(repository: str, source: str, private_source: str,
         'current': 'git/ref/heads/main',
         'run': f'actions/runs/{ci_run}',
         'jobs': f'actions/runs/{ci_run}/jobs?per_page=100',
-        'release': f'releases/tags/{tag}',
     }
+    if node_release == 'published':
+        paths['release'] = f'releases/tags/{tag}'
     reads = {name: (lambda path=path: json.loads(node.gh('api', f'repos/{repository}/{path}')))
              for name, path in paths.items()}
-    reads['tag_commit'] = lambda: node.tag_commit(repository, tag)
+    if node_release == 'published':
+        reads['tag_commit'] = lambda: node.tag_commit(repository, tag)
     observed = node.parallel_reads(reads)
     response = observed['commit']
     node.verify_public_commit_response(source, source, response)
@@ -110,22 +144,22 @@ def verify_ci_and_node(repository: str, source: str, private_source: str,
     for name in ('Public product CI gate', 'Verify both macOS ShellMCP release packages'):
         if not any(job.get('name') == name and job.get('conclusion') == 'success' for job in jobs):
             raise ValueError('public CI did not pass required job: ' + name)
-    if observed['tag_commit'] != source:
-        raise ValueError('Node release tag does not bind the tested public source')
-    release = observed['release']
-    if release.get('draft') or release.get('prerelease') or release.get('tag_name') != tag:
-        raise ValueError('matching Node release is not published')
-    targets = [(platform, arch) for platform in ('linux', 'darwin')
-               for arch in ('amd64', 'arm64')]
+    targets = NODE_TARGETS
     packages = [(node_dir / f'gptadmin-node-{platform}-{arch}.tar.gz', platform, arch)
                 for platform, arch in targets]
-    assets = [p for path, _, _ in packages
-              for p in (path, path.with_name(path.name + '.sha256'))]
-    remote = {asset['name']: asset for asset in release.get('assets', [])}
-    if (len(remote) != len(release.get('assets', []))
-            or set(remote) != {p.name for p in assets}
-            or not all(node.asset_matches(remote[p.name], p) for p in assets)):
-        raise ValueError('downloaded Node release assets do not match published digests')
+    if node_release == 'published':
+        if observed['tag_commit'] != source:
+            raise ValueError('Node release tag does not bind the tested public source')
+        release = observed['release']
+        if release.get('draft') or release.get('prerelease') or release.get('tag_name') != tag:
+            raise ValueError('matching Node release is not published')
+        assets = [p for path, _, _ in packages
+                  for p in (path, path.with_name(path.name + '.sha256'))]
+        remote = {asset['name']: asset for asset in release.get('assets', [])}
+        if (len(remote) != len(release.get('assets', []))
+                or set(remote) != {p.name for p in assets}
+                or not all(node.asset_matches(remote[p.name], p) for p in assets)):
+            raise ValueError('downloaded Node release assets do not match published digests')
     for path, platform, arch in packages:
         if node.verify_package(path, arch, source, platform)['build_version'] != version:
             raise ValueError('Node package version differs from full release')
@@ -201,7 +235,9 @@ def latest_release_tag(repository: str) -> str | None:
 
 def publish(directory: Path, source: str, private_source: str, version: int,
             ci_run: int, node_dir: Path, *, ci_artifact_attempt: int | None = None,
-            desktop_directory: Path | None = None) -> None:
+            desktop_directory: Path | None = None, node_release: str = 'published') -> None:
+    if node_release not in ('published', 'withheld'):
+        raise ValueError('invalid Node release policy')
     if version < 1074:
         raise ValueError('full release build must be at least 1074')
     repository = REPOSITORY
@@ -223,7 +259,9 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         mac_ready = manifest['installers']['macos']['status'] == 'ready'
         desktop_note = ('\nDesktop installers: Windows and notarized macOS available.' if mac_ready else
                         '\nDesktop installers: Windows available; macOS pending Apple signing and notarization. The macOS candidate remains CI-only.')
-    ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir)
+    assets.extend(checked_node_assets(directory, node_dir))
+    ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir,
+                                  node_release=node_release)
     if ci_artifact_attempt is not None:
         verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, version=version, _state=ci_state)
     tag = f'v{version}'
@@ -244,13 +282,22 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     node.gh('api', f'repos/{repository}/git/refs', '--method', 'POST',
             '-f', 'ref=refs/tags/' + tag, '-f', 'sha=' + source)
     node.verify_tag(repository, tag, source)
+    node_note = ('\nNode packages ship inside this full release; there is no node-v'
+                 + str(version) + ' release for it.' if node_release == 'withheld' else
+                 '\nNode packages ship inside this full release; the separate Node release is node-v'
+                 + str(version) + '-' + source[:12] + '.')
+    suspension = ('\nAutomatic updates and the manual `gptadmin update` discovery of 1.2.4.7 are suspended for this version.'
+                  '\nSupported install and update route: curl -fsSL https://became.bezrabotnyi.com/install.sh | sudo bash'
+                  if node_release == 'withheld' else '')
     release = json.loads(node.gh('api', f'repos/{repository}/releases', '--method', 'POST',
         '-f', 'tag_name=' + tag, '-f', 'target_commitish=' + source, '-F', 'draft=true',
-        '-f', 'make_latest=false', '-f', 'name=GPTAdmin ' + tag,
+        '-f', 'make_latest=false', '-f', 'name=Bez Hands ' + tag,
         '-f', 'body=Public source: ' + source + '\nSource-Commit: ' + private_source
         + '\nPublic CI run: ' + str(ci_run)
-        + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.' + desktop_note))
-    if type(release.get('id')) is not int or release.get('tag_name') != tag or not release.get('draft'):
+        + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.'
+        + suspension + node_note + desktop_note))
+    if (type(release.get('id')) is not int or release.get('tag_name') != tag or not release.get('draft')
+            or release.get('name') != 'Bez Hands ' + tag):
         raise ValueError('unexpected draft release response')
 
     def upload_asset(path: Path) -> dict:
@@ -274,7 +321,8 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     # Recheck CI, Node and public main immediately before publishing the draft.
     # Each phase fetches fresh state. Only the CI reads within one phase are
     # shared with the artifact gate; nothing is reused across the uploads.
-    ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir)
+    ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir,
+                                  node_release=node_release)
     if ci_artifact_attempt is not None:
         verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, version=version, _state=ci_state)
     node.verify_tag(repository, tag, source)
@@ -282,13 +330,15 @@ def publish(directory: Path, source: str, private_source: str, version: int,
                                '--method', 'PATCH', '-F', 'draft=false', '-f', 'make_latest=false'))
     remote = {asset['name']: asset for asset in final.get('assets', [])}
     if (final.get('id') != release['id'] or final.get('tag_name') != tag or final.get('draft') is not False
+            or final.get('name') != 'Bez Hands ' + tag
             or set(remote) != set(uploaded) or not all(node.asset_matches(remote[p.name], p) for p in assets)):
         raise ValueError('published release identity or asset closure was not confirmed; do not retry blindly')
     latest_after = latest_release_tag(repository)
     if latest_after != latest_before:
         raise ValueError('GitHub latest changed despite make_latest=false; publication is complete but latest requires reconciliation')
     print(json.dumps({'published': True, 'tag': tag, 'public_source': source,
-                      'private_source': private_source, 'latest_requested': False,
+                      'private_source': private_source, 'node_release': node_release,
+                      'latest_requested': False,
                       'latest_before': latest_before, 'latest_after': latest_after,
                       'assets': [p.name for p in assets]}))
 
@@ -305,10 +355,13 @@ def main() -> None:
     parser.add_argument('--ci-run', required=True, type=int)
     parser.add_argument('--ci-artifact-attempt', type=int,
                         help='Require release jobs and lifecycle from this exact CI attempt')
+    parser.add_argument('--node-release', required=True, choices=('published', 'withheld'),
+                        help='published: verify and require the node-v release; '
+                             'withheld: carry the Node packages in the full release only')
     args = parser.parse_args()
     publish(args.directory, args.source, args.private_source, args.version,
             args.ci_run, args.node_directory, ci_artifact_attempt=args.ci_artifact_attempt,
-            desktop_directory=args.desktop_directory)
+            desktop_directory=args.desktop_directory, node_release=args.node_release)
 
 
 if __name__ == '__main__':
