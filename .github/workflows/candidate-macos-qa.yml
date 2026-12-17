@@ -1,0 +1,229 @@
+name: macOS candidate 1.2.4.8 install QA
+
+# Test-only QA lane on a disposable hosted macOS runner. It installs the
+# unreleased 1.2.4.8 CANDIDATE build the same way the live site command does
+# for any tag != v1247: export RELEASES_URL=<release dir>,
+# PKG_BASE_URL=<release dir>, CLI_URL=<tag>/cli.py, then run the tag's
+# deploy/install.sh unmodified. The release directory is reproduced locally
+# from the CI build shard, served on 127.0.0.1 only. The lane verifies the
+# shard against its own checksums and release matrix, then real launchd
+# operation, local hub health/version, the issued FRP address with a harmless
+# OAuth discovery request and the bundled BezHook binary, then withdraws
+# everything and asserts the withdrawal.
+
+on:
+  push:
+    branches: ['qa/candidate2-macos']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-candidate-install-qa:
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - name: Check out the candidate sources (no stored credentials)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Record runner OS identity
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          mkdir -p "$ev"
+          { sw_vers; uname -a; id; } 2>&1 | tee "$ev/runner-identity.txt"
+
+      - name: Download the candidate build shard from CI run 49972845353
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49972845353
+          github-token: ${{ github.token }}
+          pattern: gptadmin-full-darwin_amd64-*
+          path: .tmp/shard
+          merge-multiple: false
+
+      - name: Verify the shard against its checksums and release matrix
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          shard_count=$(find .tmp/shard -maxdepth 1 -type d -name 'gptadmin-full-darwin_amd64-*' | wc -l | tr -d ' ')
+          [ "$shard_count" = 1 ] || { echo "expected exactly one shard dir, got $shard_count"; exit 1; }
+          shard="$(find .tmp/shard -maxdepth 1 -type d -name 'gptadmin-full-darwin_amd64-*' | head -1)"
+          echo "SHARD=$shard" | tee "$ev/shard-dir.txt"
+          ls -la "$shard" | tee "$ev/shard-contents.txt"
+          full="$shard/gptadmin-macos-x64-full.tar.gz"
+          test -f "$full" || { echo 'full tarball missing from shard'; exit 1; }
+          expected=$(grep 'gptadmin-macos-x64-full.tar.gz' "$shard/gptadmin-checksums.txt" | awk '{print $1}')
+          [ -n "$expected" ] || { echo 'checksums.txt has no line for the full tarball'; exit 1; }
+          actual=$(shasum -a 256 "$full" | awk '{print $1}')
+          echo "full tarball sha256: $actual" | tee -a "$ev/shard-verification.txt"
+          [ "$actual" = "$expected" ] || { echo "sha256 mismatch: expected $expected, got $actual"; exit 1; }
+          cp "$shard/gptadmin-release-matrix.json" "$ev/release-matrix.json"
+          python3 - "$ev/release-matrix.json" <<'PY'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          if m.get('schema') != 'gptadmin.release-matrix/v2':
+              sys.exit(f"wrong matrix schema: {m.get('schema')}")
+          if m.get('build_version') != 1248:
+              sys.exit(f"build_version is {m.get('build_version')}, expected 1248")
+          if m.get('git_commit') != '86ef9dcf19298a9ae5decae12bcf95fa3b4fad5f':
+              sys.exit(f"git_commit is {m.get('git_commit')}, expected the candidate commit")
+          print('matrix ok: build_version 1248, git_commit 86ef9dcf')
+          PY
+
+      - name: Serve the shard as a local release site and run the candidate installer unmodified
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          shard="$(sed -n 's/^SHARD=//p' "$ev/shard-dir.txt")"
+          site="$RUNNER_TEMP/site"
+          mkdir -p "$site"
+          cp "$shard/gptadmin-macos-x64-full.tar.gz" \
+             "$shard/gptadmin-macos-x64-client.tar.gz" \
+             "$shard/gptadmin-release-matrix.json" \
+             "$shard/gptadmin-checksums.txt" \
+             "$site/"
+          cp cli.py "$site/cli.py"
+          python3 -m http.server 8123 --bind 127.0.0.1 --directory "$site" > "$ev/http-server.log" 2>&1 &
+          server=$!
+          echo "$server" > "$RUNNER_TEMP/http-server.pid"
+          up=0
+          for i in $(seq 1 20); do
+            if curl -qfs http://127.0.0.1:8123/cli.py -o /dev/null; then up=1; break; fi
+            sleep 1
+          done
+          [ "$up" = 1 ] || { echo 'local release site did not come up'; kill "$server" 2>/dev/null || true; exit 1; }
+          set +e
+          RELEASES_URL=http://127.0.0.1:8123 PKG_BASE_URL=http://127.0.0.1:8123 CLI_URL=http://127.0.0.1:8123/cli.py GPTADMIN_INSTALL_SILENT=1 \
+            bash deploy/install.sh 2>&1 | tee "$ev/install-run.log"
+          rc=$?
+          set -e
+          kill "$server" 2>/dev/null || true
+          exit "$rc"
+
+      - name: Verify the installation (launchd, health, version, FRP discovery, bezhook)
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          cli="$HOME/.local/bin/gptadmin"
+          test -x "$cli" || { echo '~/.local/bin/gptadmin missing after install'; exit 1; }
+          settings="$HOME/.config/gptadmin/gptadmin.env"
+          test -f "$settings" || { echo 'settings file missing after install'; exit 1; }
+          { grep -E '^(TUNNEL_MODE|FRP_ENABLE|FRP_READER|FRP_DOMAIN|FRP_SUBDOMAIN|HUB_PORT|HUB_PUBLIC_URL)=' "$settings" || true; } | tee "$ev/settings-keys.txt"
+          uid=$(id -u)
+          for label in com.gptadmin.hub com.gptadmin.tunnel-frpc; do
+            launchctl print "gui/$uid/$label" > "$ev/launchctl-$label.txt" || { echo "launchctl print failed for $label"; exit 1; }
+            grep -q 'state = running' "$ev/launchctl-$label.txt" || { echo "launchd job not running: $label"; exit 1; }
+            grep -E '(^|[[:space:]])(pid|state) =' "$ev/launchctl-$label.txt" | tee -a "$ev/launchd-states.txt"
+          done
+          port=$(sed -n 's/^HUB_PORT=//p' "$settings")
+          [ -n "$port" ] || port=9001
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$port/healthz" || echo 000)
+          echo "healthz HTTP code on 127.0.0.1:$port: $code" | tee "$ev/health.txt"
+          [ "$code" = 200 ] || { echo "local hub healthz returned $code"; exit 1; }
+          curl -qfs --max-time 10 "http://127.0.0.1:$port/version" -o "$ev/hub-version.json"
+          python3 - "$ev/hub-version.json" <<'PY'
+          import json, sys
+          v = json.load(open(sys.argv[1]))
+          print('hub /version:', json.dumps(v, sort_keys=True))
+          assert int(v.get('build_version') or 0) == 1248, f"build_version is {v.get('build_version')}, expected 1248"
+          PY
+          url=$(sed -n 's/^HUB_PUBLIC_URL=//p' "$settings")
+          echo "$url" | grep -qE '^https://' || { echo "unexpected public URL: $url"; exit 1; }
+          echo "HUB_PUBLIC_URL=$url" | tee "$ev/public-url.txt"
+          ok=0
+          for i in 1 2 3 4 5 6; do
+            if curl -qfs --max-time 20 "$url/.well-known/oauth-authorization-server" -o "$ev/oauth-discovery.json"; then ok=1; break; fi
+            sleep 5
+          done
+          [ "$ok" = 1 ] || { echo 'discovery document did not answer on the issued FRP address'; exit 1; }
+          python3 - "$ev/oauth-discovery.json" "$url" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          assert d.get('issuer') == sys.argv[2], f"issuer mismatch: {d.get('issuer')}"
+          print('oauth discovery ok, issuer matches the issued FRP URL')
+          PY
+          hook="$HOME/.local/bin/bezhook"
+          test -x "$hook" || { echo 'bezhook binary missing after install'; exit 1; }
+          { shasum -a 256 "$cli"; shasum -a 256 "$hook"; } | tee "$ev/installed-sha256.txt"
+
+      - name: Explicit withdrawal and cleanup
+        if: always()
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          cli="$HOME/.local/bin/gptadmin"
+          if [ -x "$cli" ]; then
+            "$cli" tunnel disable 2>&1 | tee "$ev/tunnel-disable.log" || true
+            "$cli" disable 2>&1 | tee "$ev/disable-all.log" || true
+          fi
+          uid=$(id -u)
+          for label in com.gptadmin.hub com.gptadmin.tunnel-frpc com.gptadmin.auto-update; do
+            launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+            launchctl remove "$label" 2>/dev/null || true
+          done
+          if [ -f "$RUNNER_TEMP/http-server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/http-server.pid")" 2>/dev/null || true
+          fi
+          rm -rf .tmp/shard
+          echo 'cleanup done' | tee "$ev/cleanup.txt"
+
+      - name: Assert withdrawal took effect (route 404, launchd jobs removed)
+        if: always()
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/evidence"
+          uid=$(id -u)
+          if [ -f "$ev/public-url.txt" ]; then
+            url=$(sed -n 's/^HUB_PUBLIC_URL=//p' "$ev/public-url.txt")
+            code=000
+            for i in $(seq 1 12); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url/.well-known/oauth-authorization-server" || echo 000)
+              [ "$code" = 404 ] && break
+              sleep 5
+            done
+            echo "route HTTP code after withdrawal: $code" | tee "$ev/after-route-code.txt"
+            [ "$code" = 404 ] || { echo 'route still answering after withdrawal'; exit 1; }
+          else
+            echo 'no public URL was issued (install did not reach that stage); route assertion skipped' | tee "$ev/after-route-code.txt"
+          fi
+          for label in com.gptadmin.hub com.gptadmin.tunnel-frpc com.gptadmin.auto-update; do
+            if launchctl print "gui/$uid/$label" > "$ev/after-$label.txt" 2>&1; then
+              echo "launchd job still present: $label"
+              exit 1
+            fi
+          done
+          if pgrep -f 'gptadmin_hub|frpc' > /dev/null; then
+            echo 'installed service processes still running'
+            pgrep -fl 'gptadmin_hub|frpc'
+            exit 1
+          fi
+          echo 'Withdrawal verified: route 404, no launchd jobs, no service processes.'
+
+      - name: Guard collected evidence against secrets
+        if: always()
+        run: |
+          ev="$RUNNER_TEMP/evidence"
+          [ -d "$ev" ] || exit 0
+          if grep -rEn '(FRP_TOKEN|API_TOKEN|PASSWORD|SECRET|BEGIN (RSA|OPENSSH))' "$ev"; then
+            echo 'secret-like entry in evidence'
+            exit 1
+          fi
+          for f in "$HOME/.config/gptadmin"/*.key "$HOME/.config/gptadmin"/*token* "$HOME/.config/gptadmin"/*secret*; do
+            [ -f "$f" ] || continue
+            if grep -rFlF "$(cat "$f")" "$ev"; then
+              echo "secret file content found in evidence: $f"
+              exit 1
+            fi
+          done
+          echo 'Evidence guard clean.'
+
+      - name: Retain macOS candidate QA evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-candidate-qa-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
