@@ -95,7 +95,7 @@ CLI	scripts/gptadmin_node_manage.py	node socket-prepare	operator; installation s
 CLI	scripts/gptadmin_node_manage.py	node status	operator; installation scoped	--name	cmd_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node uninstall	operator; installation scoped	--name! --purge --purge-and-delete-data	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package! --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs	cmd_update	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs	cmd_update	no verified counterpart
 Catalog	control:hub	deployment	caller filtered	access_tools,authorization,id,installations,intents,references,title,topologies,writable	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	failover	caller filtered	access,capabilities,id,notes,persistence,read_api,restart_required,schema,scope,title,writable,writer	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	hub-shellmcp	caller filtered	access,capabilities,definitions,id,notes,persistence,read_api,restart_required,schema,scope,title,values,writable,writer	control_catalog.go	metadata: control_catalog
@@ -127,7 +127,7 @@ HTTP	go-hub/internal/hub	* /admin/api/clients	s.requireCtl(s.adminClients))	serv
 HTTP	go-hub/internal/hub	* /admin/api/jobs	s.requireCtl(s.adminJobs))	server.go:adminJobs	8eee0f1757499a28	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/nodes/file-stream	s.acceptFileShareStream)	file_share_tunnel.go:acceptFileShareStream	3384ddbc375794e4	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/overview	s.requireCtl(s.adminOverview))	server.go:adminOverview	d3dffeb095a7c679	related: local vs remote status
-HTTP	go-hub/internal/hub	* /admin/expose-auth	s.exposeAuthHTTP)	expose.go:exposeAuthHTTP	08b3c7b0b24b2b02	no verified counterpart
+HTTP	go-hub/internal/hub	* /admin/expose-auth	s.exposeAuthHTTP)	expose.go:exposeAuthHTTP	a0784879049fdc78	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/legacy/	s.adminLegacyStatic)	server.go:adminLegacyStatic	9059c674e41c704d	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/logout	s.adminLogout)	server.go:adminLogout	16a18f40e8187bb0	no verified counterpart
 HTTP	go-hub/internal/hub	* /artifacts/rootd.json	s.requireArtifact(s.shellmcpArtifactManifest))	server.go:shellmcpArtifactManifest	d1940ba9e8963aba	alias: executor manifest
@@ -307,11 +307,11 @@ HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	17525cbb
 HTTP	go-hub/internal/hub	POST /mcp-relay/call	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	3328671b0d3412fa	related: routed call; published: POST /mcp-relay/call
 HTTP	go-hub/internal/hub	POST /mcp-relay/call_mcp_tool	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	3328671b0d3412fa	related: routed call
 HTTP	go-hub/internal/hub	POST /mcp-relay/expand	s.requireCtl(s.mcpRelayExpand))	token_output.go:mcpRelayExpand	96305b351bb77678	related: expansion; published: POST /mcp-relay/expand
-HTTP	go-hub/internal/hub	POST /mcp-relay/list_mcp_tools	s.requireCtl(s.mcpRelayTools))	server.go:mcpRelayTools	bbaff007d32002f9	related: local vs relay discovery
+HTTP	go-hub/internal/hub	POST /mcp-relay/list_mcp_tools	s.requireCtl(s.mcpRelayTools))	server.go:mcpRelayTools	ada763294ee385ef	related: local vs relay discovery
 HTTP	go-hub/internal/hub	POST /mcp-relay/register	s.mcpRelayRegister)	server.go:mcpRelayRegister	4f96c1322ea496c7	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/result/	s.mcpRelayResult)	server.go:mcpRelayResult	a0e0290221edeb58	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/shell_exec	s.requireCtl(s.mcpRelayShellExec))	server.go:mcpRelayShellExec	318426f5ee1e618b	related: shell execution
-HTTP	go-hub/internal/hub	POST /mcp-relay/tools	s.requireCtl(s.mcpRelayTools))	server.go:mcpRelayTools	bbaff007d32002f9	related: local vs relay discovery; published: POST /mcp-relay/tools
+HTTP	go-hub/internal/hub	POST /mcp-relay/tools	s.requireCtl(s.mcpRelayTools))	server.go:mcpRelayTools	ada763294ee385ef	related: local vs relay discovery; published: POST /mcp-relay/tools
 HTTP	go-hub/internal/hub	POST /oauth/authorize	s.oauthAuthorize)	server.go:oauthAuthorize	c5126299760b4ee1	alias: authorization
 HTTP	go-hub/internal/hub	POST /oauth/token	s.oauthToken)	server.go:oauthToken	ae32fed18fb9050c	alias: token exchange
 HTTP	go-hub/internal/hub	POST /proxy-control/v1/approve	s.requireCtl(s.networkProxyApproveHTTP))	network_proxy.go:networkProxyApproveHTTP	2026fa7a9f60f213	related: proxy approve; published: POST /proxy-control/v1/approve

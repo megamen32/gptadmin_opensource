@@ -64,7 +64,7 @@ def cli(parser, source, path='', inherited=()):
         yield 'CLI', source, (path + ' ' + choice).strip(), 'operator; installation scoped', ' '.join(options), getattr(parser.get_default('func'), '__name__', 'dispatch')
 
 
-def routes(directory):
+def go_sources(directory):
     base = ROOT / directory
     files = {p.name: p.read_text() for p in sorted(base.glob('*.go')) if not p.name.endswith('_test.go')}
     # Match the Go builder's source view during isolated overlay checks.
@@ -76,10 +76,22 @@ def routes(directory):
                         files[os.path.basename(name)] = open(replacement).read()
                     else:
                         files.pop(os.path.basename(name), None)
+    return files
+
+
+def path_constants(files):
+    return {name: path for text in files.values() for name, path in re.findall(r'(\w+)\s*=\s*"(/[^"\n]*)"', text)}
+
+
+def routes(directory):
+    files = go_sources(directory)
+    constants = path_constants(files)
+    if directory == 'go-hub/internal/hub':
+        publisher = path_constants(go_sources('bezhook/publisher'))
+        for alias, name in re.findall(r'^\s*(\w+)\s*=\s*publisher\.(\w+Path)\b', files['expose.go'], re.M):
+            constants[alias] = publisher[name]
     funcs = {}
-    constants = {}
     for file, text in files.items():
-        constants.update(re.findall(r'(\w+)\s*=\s*"(/[^"\n]*)"', text))
         for match in re.finditer(r'^func (?:\([^\n]+?\) )?(\w+)\(.*?(?:^}|(?=^func )|\Z)', text, re.M | re.S):
             funcs[match[1]] = file, match[0]
     for file, text in files.items():

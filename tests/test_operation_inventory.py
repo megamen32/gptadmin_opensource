@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 import subprocess
 
@@ -40,6 +41,19 @@ def test_cli_inventory_distinguishes_optional_tail_from_required_arguments():
     assert next(cli(probe, 'probe'))[4] == '<items>!+ --tail!...'
     row = next(row for row in cli(parser, 'cli.py') if row[2] == 'mcp add')
     assert '<name>! <command>? <args>...' in row[4]
+
+
+def test_expose_route_follows_publisher_source_overlay(tmp_path, monkeypatch):
+    from operation_inventory import ROOT, routes
+
+    source = ROOT / 'bezhook/publisher/ingress.go'
+    replacement = tmp_path / 'ingress.go'
+    replacement.write_text(source.read_text().replace('const AuthPath = "/', 'const AuthPath = "/fixture/'))
+    overlay = tmp_path / 'overlay.json'
+    overlay.write_text(json.dumps({'Replace': {str(source): str(replacement)}}))
+    monkeypatch.setenv('GOFLAGS', f'-overlay={overlay}')
+    paths = [row[2] for row in routes('go-hub/internal/hub') if row[4] == 'expose.go:exposeAuthHTTP']
+    assert paths == ['* /fixture/admin/expose-auth']
 
 
 def test_operation_inventory(disposable_real_hub):

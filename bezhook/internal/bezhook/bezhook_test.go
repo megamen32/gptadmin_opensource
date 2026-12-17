@@ -1,6 +1,7 @@
 package bezhook
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,39 @@ import (
 
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
+
+func TestLoginRejected(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("login to the server failed: token in login doesn't match token from configuration. With loginFailExit enabled, no additional retries will be attempted"), true},
+		{errors.New("connection refused"), false},
+		{errors.New("untrusted token in login doesn't match token from configuration"), false},
+	} {
+		if got := loginRejected(tc.err); got != tc.want {
+			t.Errorf("loginRejected(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestFanoutRejected(t *testing.T) {
+	for _, tc := range []struct {
+		states []string
+		want   bool
+	}{
+		{[]string{"rejected"}, true},
+		{[]string{"rejected", "unavailable"}, true},
+		{[]string{"rejected", "online"}, false},
+		{[]string{"rejected", ""}, false},
+		{[]string{"unavailable"}, false},
+	} {
+		if got := fanoutRejected(tc.states); got != tc.want {
+			t.Errorf("fanoutRejected(%v) = %v, want %v", tc.states, got, tc.want)
+		}
+	}
+}
 
 func TestValidateSubdomain(t *testing.T) {
 	ok := []string{"myapp", "your-subdomain", "a", "abc-123", strings.Repeat("a", 63)}
@@ -189,8 +223,8 @@ func TestBuildClientConfig(t *testing.T) {
 	if c.Transport.TLS.ServerName != DefaultTLSServerName {
 		t.Fatalf("tls server name wrong: %q", c.Transport.TLS.ServerName)
 	}
-	if c.LoginFailExit == nil || *c.LoginFailExit {
-		t.Fatal("LoginFailExit must be false: bezhook retries forever")
+	if c.LoginFailExit == nil || !*c.LoginFailExit {
+		t.Fatal("LoginFailExit must be true so rejected logins are observable")
 	}
 	if len(cfg.Proxies) != 1 {
 		t.Fatalf("want exactly one proxy, got %d", len(cfg.Proxies))
@@ -215,8 +249,6 @@ func TestBuildClientConfig(t *testing.T) {
 		t.Fatal("proxy transport should use encryption+compression over WAN")
 	}
 }
-
-
 
 func TestParseProviders(t *testing.T) {
 	got, err := ParseProviders("cloudflared, ngrok,cloudflared")

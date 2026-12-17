@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/megamen32/gptadmin/bezhook/publisher"
 	"github.com/megamen32/gptadmin/go-hub/internal/cloudos"
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
@@ -59,6 +60,7 @@ const configuredMCPBearerTokenKind = "configured_opaque_migration"
 var legacyCtlTokenDeadline = time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC)
 
 type Config struct {
+	BezHookEnabled         string
 	ApprovalInbox          bool
 	Addr                   string
 	ConfigDir              string
@@ -207,6 +209,7 @@ func FromEnv() Config {
 		secretTTL = 15 * 60
 	}
 	cfg := Config{
+		BezHookEnabled:             os.Getenv("GPTADMIN_BEZHOOK_ENABLED"),
 		ApprovalInbox:              env("GPTADMIN_APPROVAL_INBOX", "") == "1",
 		Addr:                       host + ":" + port,
 		ConfigDir:                  cfgDir,
@@ -727,8 +730,7 @@ type Server struct {
 	fileShareStreams              sync.Map
 	fileShareActive               sync.Map
 	exposures                     exposeStore
-	exposeRuns                    sync.Map
-	exposeCodes                   sync.Map
+	exposeRuntime                 publisher.Runtime
 	fleetTransferAllowlistErr     error
 	meshCore                      *meshroute.Verifier
 	meshCoreErr                   error
@@ -5888,7 +5890,7 @@ func (s *Server) mcpRelayTools(w http.ResponseWriter, r *http.Request) {
 	}
 	target = selectedTarget
 	if target == "hub" {
-		s.writeTokenSchema(w, r, req, withActionToolHints(s.withSchemaContractMetadata(map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": toolsForRequest(r, target, hubTools())}}), target))
+		s.writeTokenSchema(w, r, req, withActionToolHints(s.withSchemaContractMetadata(map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": toolsForRequest(r, target, s.hubTools())}}), target))
 		return
 	}
 	if virtual, ok := virtualMCPDefinitions[target]; ok {
@@ -7118,6 +7120,9 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		return s.fileShareForRequest(r, args)
 	}
 	if name == exposeToolName {
+		if !bezhookEnabled(s.cfg.BezHookEnabled) {
+			return map[string]any{"status": "failed", "error": "tool unavailable"}, http.StatusNotFound
+		}
 		if !s.requestHasAdminRole(r) {
 			return map[string]any{"status": "failed", "error": "expose_service requires an administrator or owner"}, http.StatusForbidden
 		}
@@ -7603,6 +7608,24 @@ func (s *Server) shellQueueAgentState(target string) *Agent {
 		return &cp
 	}
 	return nil
+}
+
+func bezhookEnabled(value string) bool {
+	return !strings.EqualFold(strings.TrimSpace(value), "false")
+}
+
+func (s *Server) hubTools() []map[string]any {
+	tools := hubTools()
+	if bezhookEnabled(s.cfg.BezHookEnabled) {
+		return tools
+	}
+	filtered := make([]map[string]any, 0, len(tools))
+	for _, tool := range tools {
+		if firstString(tool, "name") != exposeToolName {
+			filtered = append(filtered, tool)
+		}
+	}
+	return filtered
 }
 
 func hubTools() []map[string]any {
@@ -12613,13 +12636,14 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		return response
 	}
 	if name == "discover" || name == "list_mcp_servers" || name == "listMcpServers" {
+		exposeAllowed := name == "discover" && bezhookEnabled(s.cfg.BezHookEnabled) && exposeDiscoveryQuery(firstString(args, "query")) && s.requestHasAdminRole(r) && profileAllowsTool(r, exposeToolName)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true), "mesh": s.meshSummaryLocked()}
 		if name == "discover" && fileShareDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, fileShareToolName) {
 			result["files"] = map[string]any{"tool": fileShareToolName, "schema": "schema({target:'hub',tool:'file_share'})", "catalog": "control:hub control_catalog({section:'deployment'}) → intents.files"}
 		}
-		if name == "discover" && exposeDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, exposeToolName) {
+		if exposeAllowed {
 			result["expose"] = map[string]any{"tool": exposeToolName, "schema": "schema({target:'hub',tool:'expose_service'})", "catalog": "control:hub control_catalog({section:'deployment'}) -> intents.expose"}
 		}
 		return result
@@ -12724,7 +12748,7 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 	target = selectedTarget
 	var result map[string]any
 	if target == "hub" {
-		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": hubTools()}}
+		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": s.hubTools()}}
 	} else if virtual, ok := virtualMCPDefinitions[target]; ok {
 		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": s.virtualMCPToolsForRequest(r, virtual)}}
 	} else if strings.HasPrefix(target, "shell:") {

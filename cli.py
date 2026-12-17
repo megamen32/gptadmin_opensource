@@ -5246,7 +5246,7 @@ def cmd_version(_):
     try:
         v = (Path(__file__).parent / 'VERSION').read_text().strip()
     except Exception:
-        v = 'unknown'
+        v = _installed_build_info(env_read(), True).get('build_version') or 'unknown'
     print(f'GPTAdmin {c_bold(v)}')
     import platform
     print(f'  {c_dim("Python:")}    {platform.python_version()}')

@@ -43,6 +43,21 @@ NODE_UPDATE_BUDGET_SECS = 275
 UPDATE_FINALIZATION_MARGIN_SECS = 30
 MAX_PUBLIC_NODE_RELEASES = 256
 SITE_DRY_RUN_TIMEOUT_SECS = 120
+# One update-channel table shipped with the build. It lives inside this
+# already-shipped script on purpose: the previously installed manager rejects
+# any new package file when verifying a package (manifest package closure), so
+# a separate JSON here would break the automatic update chain instead of
+# serving it. A channel is a name, a repository and a rule for choosing a
+# release: 'stable' is the historical Node-tag behaviour; 'fleet' is the
+# published stable full release, chosen by the same rule as the website
+# resolver and bound to its source through the release matrix the installer
+# already verifies.
+RELEASE_RULE_NODE_TAG = 'newest-node-tag'
+RELEASE_RULE_STABLE_FULL_RELEASE = 'newest-stable-full-release'
+CHANNELS = {
+    'stable': {'repository': REPOSITORY, 'rule': RELEASE_RULE_NODE_TAG},
+    'fleet': {'repository': REPOSITORY, 'rule': RELEASE_RULE_STABLE_FULL_RELEASE},
+}
 
 
 def select_update_mode(manager, name, runner=None):
@@ -154,6 +169,37 @@ def select_release(releases, arch):
     return release, asset, short
 
 
+def select_full_release(releases, arch):
+    """'fleet' rule: the newest published stable full release — tag v<N> titled
+    'Bez Hands v<N>' or 'GPTAdmin v<N>', neither draft nor prerelease, exactly
+    the rule the website download resolver applies — carrying this
+    architecture's Node package under the same asset checks as 'stable'."""
+    if (arch not in ('amd64', 'arm64') or not isinstance(releases, list)
+            or len(releases) > MAX_PUBLIC_NODE_RELEASES):
+        raise ValueError('invalid public Node release index')
+    candidates = []
+    for entry in releases:
+        if entry.get('draft') or entry.get('prerelease'):
+            continue
+        match = re.fullmatch(r'v([1-9][0-9]*)', entry.get('tag_name', ''))
+        if match and entry.get('name') in ('Bez Hands v' + match[1], 'GPTAdmin v' + match[1]):
+            candidates.append((int(match[1]), entry.get('published_at', ''), entry, match[1]))
+    if not candidates:
+        raise RuntimeError('no accepted public full release exists')
+    _, _, release, version = max(candidates, key=lambda row: row[:2])
+    name = 'gptadmin-node-linux-' + arch + '.tar.gz'
+    matching = [a for a in release.get('assets', []) if a.get('name') == name]
+    if len(matching) != 1:
+        raise ValueError('accepted Node release lacks exact architecture asset')
+    asset = matching[0]
+    url = asset.get('browser_download_url', '')
+    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
+    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
+        raise ValueError('Node asset URL/digest/size is not authoritative')
+    return release, asset, int(version)
+
+
 def validate_config(config):
     if not isinstance(config, dict) or config.get('enabled') is not True:
         raise ValueError('Node automatic update is not explicitly enabled')
@@ -170,6 +216,10 @@ def validate_config(config):
                    for source in sources)
             or len(set(sources)) != len(sources)):
         raise ValueError('invalid minimum Node source baseline')
+    channel = config.get('channel', 'stable')
+    if (not isinstance(channel, str) or channel not in CHANNELS
+            or CHANNELS[channel].get('repository') != REPOSITORY):
+        raise ValueError('unknown Node update channel')
     return names
 
 
@@ -444,6 +494,63 @@ def checksum_from_asset(raw, filename):
     return match[1]
 
 
+def full_release_identity(tag, version, arch, deadline):
+    """Bind a full release to its source and Node package digest through the
+    release matrix that ships in the release and that install.sh and the CLI
+    already verify (schema gptadmin.release-matrix/v2). Node packages live in
+    its node_artifacts list and carry no size field."""
+    if (not re.fullmatch(r'v[1-9][0-9]*', tag) or type(version) is not int or version < 1):
+        raise ValueError('invalid accepted full release')
+    url = 'https://github.com/' + REPOSITORY + '/releases/download/' + tag + '/gptadmin-release-matrix.json'
+    matrix = json.loads(get(url, 4 * 1024**2, deadline))
+    artifacts = matrix.get('node_artifacts') if isinstance(matrix, dict) else None
+    if (not isinstance(matrix, dict) or matrix.get('schema') != 'gptadmin.release-matrix/v2'
+            or matrix.get('build_version') != version
+            or not re.fullmatch(r'[0-9a-f]{40}', str(matrix.get('git_commit', '')))
+            or not isinstance(artifacts, list) or not 0 < len(artifacts) <= 16):
+        raise ValueError('full release matrix does not bind its release')
+    package = 'gptadmin-node-linux-' + arch + '.tar.gz'
+    matching = [a for a in artifacts if isinstance(a, dict) and a.get('file') == package]
+    size = matching[0].get('size') if len(matching) == 1 else None
+    if (len(matching) != 1 or not re.fullmatch(r'[0-9a-f]{64}', str(matching[0].get('sha256', '')))
+            or size is not None and (type(size) is not int or not 0 < size <= 128 * 1024**2)):
+        raise ValueError('full release matrix lacks the exact Node package')
+    return matrix['git_commit'], matching[0]['sha256'], size
+
+
+def latest_public_full_release_from_atom(deadline):
+    """Rate-limit fallback: the newest accepted full release in the same feed
+    the website resolver and install.sh read, without api.github.com."""
+    feed = get(ATOM, 2 * 1024**2, deadline)
+    if b'<!DOCTYPE' in feed.upper() or b'<!ENTITY' in feed.upper():
+        raise ValueError('public Node release feed contains a forbidden declaration')
+    try:
+        root = ET.fromstring(feed)
+    except ET.ParseError as error:
+        raise ValueError('invalid public Node release feed') from error
+    if root.tag != '{http://www.w3.org/2005/Atom}feed':
+        raise ValueError('invalid public Node release feed')
+    entries = []
+    for entry in root.findall('{http://www.w3.org/2005/Atom}entry'):
+        identity = entry.findtext('{http://www.w3.org/2005/Atom}id', '')
+        updated = entry.findtext('{http://www.w3.org/2005/Atom}updated', '')
+        match = re.fullmatch(r'tag:github\.com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)', identity)
+        if not match:
+            continue
+        title = entry.findtext('{http://www.w3.org/2005/Atom}title', '')
+        if title not in ('Bez Hands v' + match[1], 'GPTAdmin v' + match[1]):
+            continue
+        try:
+            published = datetime.fromisoformat(updated.replace('Z', '+00:00')).timestamp()
+        except (ValueError, OverflowError):
+            raise ValueError('public Node release timestamp is invalid') from None
+        entries.append((int(match[1]), published, 'v' + match[1]))
+    if not entries or len(entries) > MAX_PUBLIC_NODE_RELEASES:
+        raise RuntimeError('no accepted public full release exists')
+    version, _, tag = max(entries, key=lambda row: (row[0], row[1]))
+    return tag, version
+
+
 def safely_deferred_for_busy_node(result):
     """A drain timeout is retryable only when the manager verified cancellation."""
     detail = (result.stdout + result.stderr).decode('utf-8', 'replace')
@@ -521,9 +628,24 @@ def release_from_immutable_tag(tag, source, version, arch, deadline):
              'digest': 'sha256:' + checksum, 'size': None}, source, True)
 
 
-def select_release_with_fallback(arch, deadline, minimum_version=None):
+def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None):
+    if isinstance(channel, str):
+        if channel not in CHANNELS:
+            raise ValueError('unknown Node update channel')
+        channel = CHANNELS[channel]
+    rule = (channel or CHANNELS['stable']).get('rule')
+    fleet = rule == RELEASE_RULE_STABLE_FULL_RELEASE
     try:
         releases = json.loads(get_release_index(deadline))
+        if fleet:
+            release, asset, version = select_full_release(releases, arch)
+            source, sha, size = full_release_identity(release['tag_name'], version, arch, deadline)
+            if asset['digest'] != 'sha256:' + sha or size is not None and asset['size'] != size:
+                raise ValueError('release index and release matrix disagree')
+            return ({'tag_name': release['tag_name'], 'build_version': version},
+                    asset, source, False)
+        if rule != RELEASE_RULE_NODE_TAG:
+            raise ValueError('unknown update channel release rule')
         release, asset, short = select_release(releases, arch)
         tag_match = re.fullmatch(r'node-v([1-9][0-9]*)-([0-9a-f]{12})',
                                  release['tag_name'])
@@ -548,6 +670,15 @@ def select_release_with_fallback(arch, deadline, minimum_version=None):
             body = b''
         if error.code != 403 or b'rate limit exceeded' not in body:
             raise
+    if fleet:
+        tag, version = latest_public_full_release_from_atom(deadline)
+        source, sha, size = full_release_identity(tag, version, arch, deadline)
+        name = 'gptadmin-node-linux-' + arch + '.tar.gz'
+        return ({'tag_name': tag, 'build_version': version},
+                {'name': name, 'size': size, 'digest': 'sha256:' + sha,
+                 'browser_download_url': 'https://github.com/' + REPOSITORY
+                                         + '/releases/download/' + tag + '/' + name},
+                source, True)
     tag, source, version = latest_public_tag(deadline)
     return release_from_immutable_tag(tag, source, version, arch, deadline)
 
@@ -839,7 +970,8 @@ def main():
         arch = manager.host_arch()
         baseline_version, baseline_sources = freshness_baseline(config, live_versions)
         release, asset, source, used_fallback = select_release_with_fallback(
-            arch, deadline, minimum_version=baseline_version)
+            arch, deadline, minimum_version=baseline_version,
+            channel=config.get('channel', 'stable'))
         version = release.get('build_version')
         if version is None:
             version = int(release['tag_name'].split('-')[1][1:])

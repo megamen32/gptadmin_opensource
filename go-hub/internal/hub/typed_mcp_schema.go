@@ -152,6 +152,9 @@ func builtInMCPInputSchema(target, toolName string) (any, bool) {
 // narrower contract. Targets without a registered executor keep the static
 // lookup and its dispatch-time capability rejection.
 func (s *Server) builtInInputSchemaForTarget(target, toolName string) (any, bool) {
+	if target == "hub" && toolName == exposeToolName && !bezhookEnabled(s.cfg.BezHookEnabled) {
+		return nil, false
+	}
 	if strings.HasPrefix(target, "file:") {
 		for _, definition := range s.fileToolsForTarget(target) {
 			if firstString(definition, "name") == toolName {
