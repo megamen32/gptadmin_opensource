@@ -99,9 +99,15 @@ func (s *Server) historySources(r *http.Request, id string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var names []string
+	handle, scoped, _ := decodeOwnerHandle(id)
 	for target, a := range s.agents {
 		name, ok := strings.CutPrefix(target, "shell:")
 		if !ok || a == nil || id != "" && !strings.HasSuffix(id, historySuffix(name)) || !profileAllowsTarget(r, target) || !agentOwnerConnectionAllowed(r, *a) {
+			continue
+		}
+		// Members poll both queues. Only member-issued handles belong on
+		// the peer route; writer-issued child tasks still use this queue.
+		if route, routed := s.nodePeerRouteLocked(target); scoped && routed && route.NodeID == handle.OwnerID && s.localExecutors[target] == nil {
 			continue
 		}
 		names = append(names, name)
