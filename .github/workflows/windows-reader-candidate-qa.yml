@@ -1,0 +1,620 @@
+name: Native Reader installer QA
+
+on:
+  push:
+    branches: ['qa/candidate2-windows']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-reader:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout the exact public candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set up the candidate Go version
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.26.4
+          cache: false
+      - name: Build the native installer payload and local relay fixtures
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $out 'evidence') | Out-Null
+          Push-Location go-hub
+          try {
+            go build -tags readerintegration -o "$out/node.exe" ./cmd/gptadmin-node
+            if ($LASTEXITCODE -ne 0) { throw 'Node build failed' }
+            go build -o "$out/identity.exe" ./cmd/gptadmin-reader-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Identity helper build failed' }
+          } finally { Pop-Location }
+          Push-Location bezhook
+          try {
+            go build -o "$out/bezhook.exe" ./cmd/bezhook
+            if ($LASTEXITCODE -ne 0) { throw 'BezHook build failed' }
+            go build -o "$out/gate.exe" ./cmd/reader-gate
+            if ($LASTEXITCODE -ne 0) { throw 'Relay gate build failed' }
+            go test -c -tags readerintegration -o "$out/reader.test.exe" ./internal/bezhook
+            if ($LASTEXITCODE -ne 0) { throw 'Native scenario build failed' }
+          } finally { Pop-Location }
+          $frpsModule = go mod download -json github.com/fatedier/frp@v0.64.0 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or -not $frpsModule.Dir) { throw 'Local relay source download failed' }
+          Push-Location $frpsModule.Dir
+          try {
+            go build -o "$out/frps.exe" ./cmd/frps
+            if ($LASTEXITCODE -ne 0) { throw 'Local relay build failed' }
+          } finally { Pop-Location }
+          Get-ChildItem "$out/*.exe" | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Tee-Object -FilePath (Join-Path $out 'evidence/binary-sha256.txt')
+      - name: Prepare and trust the ephemeral fixture CA
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'
+          $env:QA_PREPARE_CA = '1'
+          $env:QA_CA_CERT = Join-Path $out 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $out 'fixture-ca.key'
+          $generator = Start-Process (Join-Path $out 'reader.test.exe') -ArgumentList @('-test.run=^TestCreateNativeFixtureCA$','-test.timeout=30s') -RedirectStandardOutput (Join-Path $evidence 'ca-generate.stdout.log') -RedirectStandardError (Join-Path $evidence 'ca-generate.stderr.log') -PassThru
+          if (-not $generator.WaitForExit(35000)) { $generator.Kill(); throw 'Fixture CA generation timed out after 35s' }
+          if (-not (Test-Path $env:QA_CA_CERT) -or -not (Test-Path $env:QA_CA_KEY) -or (Get-Content -Raw (Join-Path $evidence 'ca-generate.stdout.log')) -notmatch 'PASS') { throw 'Fixture CA generation failed' }
+          $env:QA_CA_DONE = Join-Path $out 'ca-import.done'
+          $importScript = Join-Path $env:RUNNER_TEMP 'reader-ca-import.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          Import-Certificate -FilePath $env:QA_CA_CERT -CertStoreLocation 'Cert:\LocalMachine\Root' -Confirm:$false | Out-Null
+          [IO.File]::WriteAllText($env:QA_CA_DONE, 'ok')
+          '@ | Set-Content -LiteralPath $importScript -Encoding UTF8
+          $importer = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $importScript)) -RedirectStandardOutput (Join-Path $evidence 'ca-import.stdout.log') -RedirectStandardError (Join-Path $evidence 'ca-import.stderr.log') -PassThru
+          if (-not $importer.WaitForExit(30000)) { $importer.Kill(); throw 'Fixture CA import timed out after 30s' }
+          $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2($env:QA_CA_CERT)
+          if (-not (Test-Path $env:QA_CA_DONE) -or -not (Test-Path ('Cert:\LocalMachine\Root\' + $certificate.Thumbprint))) { Get-Content (Join-Path $evidence 'ca-import.stderr.log'); throw 'Fixture CA import failed' }
+          Write-Host 'Fixture CA trusted once in the disposable runner machine store'
+      - name: Verify elevated administrator is not SYSTEM or handed off
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'; New-Item -ItemType Directory -Force $evidence | Out-Null
+          $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal($id)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or $id.User.Value -eq 'S-1-5-18') { throw 'Runner must be an administrator distinct from SYSTEM for this assertion' }
+          $service = Get-CimInstance Win32_Service -Filter "Name='Schedule'"
+          if (-not $service -or $service.ProcessId -eq 0) { throw 'SYSTEM service process unavailable for principal comparison' }
+          $systemProcess = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $service.ProcessId)
+          $systemOwner = Invoke-CimMethod -InputObject $systemProcess -MethodName GetOwnerSid
+          if ($systemOwner.ReturnValue -ne 0 -or $systemOwner.Sid -ne 'S-1-5-18') { throw 'Scheduled service is not confirmed as SYSTEM' }
+          $line = 'ADMIN_USER=' + $id.Name + ' SID=' + $id.User.Value + ' IS_SYSTEM=False OS=' + [Environment]::OSVersion.VersionString
+          Write-Host $line; Add-Content (Join-Path $evidence 'principal.txt') $line
+          Write-Host ('OBSERVED_SYSTEM_SERVICE_SID=' + $systemOwner.Sid)
+          Add-Content (Join-Path $evidence 'principal.txt') ('OBSERVED_SYSTEM_SERVICE_SID=' + $systemOwner.Sid)
+          $probe = Join-Path $out 'admin-probe'; New-Item -ItemType Directory -Force $probe | Out-Null
+          $envFile = Join-Path $probe 'node.env'
+          [IO.File]::WriteAllText($envFile, "BEZHANDS_MANAGED_READER_IDENTITY_DIR=unavailable`nPUBLIC_ORIGIN=https://invalid.example`n")
+          $before = [IO.File]::ReadAllBytes($envFile)
+          $refused = $false
+          try { & ./deploy/install_win.ps1 -System -Role node -InstallDir $probe -PackageUrl (Join-Path $out 'unused.zip') -NoStart } catch { $refused = $_.Exception.Message -like '*Cannot safely verify the existing SYSTEM Reader identity*' }
+          if (-not $refused -or -not [Linq.Enumerable]::SequenceEqual([byte[]]$before, [byte[]][IO.File]::ReadAllBytes($envFile))) { throw 'Elevated administrator was handed off or changed existing SYSTEM configuration' }
+          Add-Content (Join-Path $evidence 'principal.txt') 'ELEVATED_ADMIN_SYSTEM_HANDOFF=REFUSED'
+      - name: Run real reader-facing install as an ordinary local user
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $name = 'readerqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'QA user already exists' }
+          $base = Join-Path $env:SystemDrive ('reader-qa-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force $base | Out-Null
+          $created = $false
+          try {
+            $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $password = ConvertTo-SecureString (([Convert]::ToBase64String($bytes)) + 'aA1!') -AsPlainText -Force
+            New-LocalUser -Name $name -Password $password -PasswordNeverExpires | Out-Null
+            $created = $true
+            if (-not (Get-LocalGroupMember -Group 'Users' | Where-Object { $_.Name -eq "$env:COMPUTERNAME\$name" })) { Add-LocalGroupMember -Group 'Users' -Member $name -ErrorAction Stop }
+            Copy-Item "$out/*.exe" $base
+            Copy-Item ./deploy/install_win.ps1 (Join-Path $base 'install_win.ps1')
+            Copy-Item (Join-Path $out 'fixture-ca.cer'), (Join-Path $out 'fixture-ca.key') $base
+            New-Item -ItemType Directory -Force (Join-Path $base 'evidence') | Out-Null
+            @'
+          $ErrorActionPreference = 'Stop'
+          $base = Split-Path -Parent $PSCommandPath
+          $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+          $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+          $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+          if (-not $env:USERPROFILE -or -not $env:APPDATA -or -not $env:LOCALAPPDATA) { throw 'Isolated user profile is unavailable' }
+          $env:TEMP = Join-Path $base 'temp'; $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+          $env:QA_WINDOWS_NATIVE = '1'
+          $env:QA_NODE = Join-Path $base 'node.exe'
+          $env:QA_IDENTITY = Join-Path $base 'identity.exe'
+          $env:QA_HOOK = Join-Path $base 'bezhook.exe'
+          $env:QA_GATE = Join-Path $base 'gate.exe'
+          $env:QA_FRPS = Join-Path $base 'frps.exe'
+          $env:QA_INSTALLER = Join-Path $base 'install_win.ps1'
+          $env:QA_EVIDENCE = Join-Path $base 'evidence'
+          $env:QA_CA_CERT = Join-Path $base 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $base 'fixture-ca.key'
+          & (Join-Path $base 'reader.test.exe') '-test.v' '-test.run=^TestWindowsReaderNative$' '-test.timeout=8m'
+          $nativeExit = $LASTEXITCODE
+          [IO.File]::WriteAllText((Join-Path $base 'native.exit'), [string]$nativeExit)
+          exit $nativeExit
+          '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
+            $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+            $userSid = (Get-LocalUser -Name $name -ErrorAction Stop).SID.Value
+            $grant = '*{0}:(OI)(CI)F' -f $userSid
+            $aclScript = Join-Path $base 'acl.ps1'
+            @'
+          $ErrorActionPreference = 'Continue'
+          $arguments = @($env:QA_ACL_TARGET)
+          if ($env:QA_ACL_ACTION -eq 'inherit') { $arguments += '/inheritance:e' } else { $arguments += @('/grant', $env:QA_ACL_GRANT) }
+          if ($env:QA_ACL_RECURSE -eq '1') { $arguments += '/T' }
+          $arguments += '/C'
+          & (Join-Path $env:SystemRoot 'System32\icacls.exe') @arguments
+          $code = $LASTEXITCODE
+          [IO.File]::WriteAllText($env:QA_ACL_EXIT, [string]$code)
+          exit $code
+          '@ | Set-Content -LiteralPath $aclScript -Encoding UTF8
+            function Invoke-QaAcl([string]$target, [string]$action, [bool]$recursive, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "ACL target is not a plain directory: $target" }
+              $env:QA_ACL_TARGET = $target; $env:QA_ACL_ACTION = $action; $env:QA_ACL_GRANT = $grant
+              $env:QA_ACL_RECURSE = if ($recursive) { '1' } else { '0' }
+              $env:QA_ACL_EXIT = Join-Path $out "evidence/acl-$tag.exit"
+              $stdout = Join-Path $out "evidence/acl-$tag.stdout.log"; $stderr = Join-Path $out "evidence/acl-$tag.stderr.log"
+              $display = if ($action -eq 'inherit') { '/inheritance:e' } else { "/grant `"$grant`"" }
+              if ($recursive) { $display += ' /T' }
+              $aclExe = Join-Path $env:SystemRoot 'System32\icacls.exe'
+              Write-Host "ACL_COMMAND=`"$aclExe`" `"$target`" $display /C"
+              try { $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $aclScript)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru }
+              catch { Write-Host 'ACL_STDOUT:'; Write-Host ('ACL_STDERR=' + $_.Exception.Message); Write-Host 'ACL_EXIT_CODE=unavailable'; throw }
+              $finished = $proc.WaitForExit(20000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host 'ACL_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout -ErrorAction Continue }
+              Write-Host 'ACL_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr -ErrorAction Continue }
+              try { $code = if (Test-Path $env:QA_ACL_EXIT) { (Get-Content -Raw $env:QA_ACL_EXIT).Trim() } else { 'unavailable' } } catch { $code = 'unavailable' }
+              Write-Host "ACL_EXIT_CODE=$code"
+              if (-not $finished) { throw 'Fixture ACL setup timed out after 20s' }
+              if ($code -cne '0') { throw "Fixture ACL command failed with exit code $code" }
+            }
+            function Ensure-QaInheritance([string]$target, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Fixture path is not a plain directory: $target" }
+              $ancestor = $item.Parent
+              while ($ancestor) { if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Fixture path has a reparse ancestor: $($ancestor.FullName)" }; $ancestor = $ancestor.Parent }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { Invoke-QaAcl $target 'inherit' $false "${tag}-inherit" }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { throw "Fixture path has non-inherited ACL: $target" }
+            }
+            Ensure-QaInheritance $base 'base'
+            Invoke-QaAcl $base 'grant' $true 'base'
+            $profileScript = Join-Path $base 'profile.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $profile=[Environment]::GetFolderPath('UserProfile'); $roaming=[Environment]::GetFolderPath('ApplicationData'); $local=[Environment]::GetFolderPath('LocalApplicationData'); if(-not $profile -or -not $roaming -or -not $local){throw 'Isolated user profile is unavailable'}; @{sid=$identity.User.Value;profile=$profile;roaming=$roaming;local=$local} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'profile.json') -Encoding UTF8; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'profile.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $profileScript -Encoding UTF8
+            function Invoke-QaUserProbe([string]$script, [string]$marker, [string]$tag) {
+              $stdout = Join-Path $out "evidence/$tag.stdout.log"; $stderr = Join-Path $out "evidence/$tag.stderr.log"
+              $proc = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $script)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+              $finished = $proc.WaitForExit(45000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host "USER_PROBE=$tag"; Write-Host 'PROBE_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout }
+              Write-Host 'PROBE_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr }
+              if (-not $finished) { throw "User probe $tag timed out after 45s" }
+              if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "User probe $tag did not write its marker" }
+            }
+            Invoke-QaUserProbe $profileScript (Join-Path $base 'profile.marker') 'profile'
+            $profile = Get-Content -Raw (Join-Path $base 'profile.json') | ConvertFrom-Json
+            if ($profile.sid -ne $userSid) { throw 'The profile probe ran under the wrong principal' }
+            $expected = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
+            $actual = [IO.Path]::GetFullPath([string]$profile.profile)
+            if (-not $actual.Equals($expected, [StringComparison]::OrdinalIgnoreCase)) { throw 'The test user profile is not in its isolated expected location' }
+            $dirs = @([string]$profile.profile, [string]$profile.roaming, [string]$profile.local)
+            $n = 0
+            foreach ($dir in $dirs) {
+              $full = [IO.Path]::GetFullPath($dir)
+              if (-not $full.Equals($actual, [StringComparison]::OrdinalIgnoreCase) -and -not $full.StartsWith($actual + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'A profile directory is outside the isolated profile' }
+              New-Item -ItemType Directory -Force -Path $full | Out-Null
+              Ensure-QaInheritance $full "profile-$n"
+              Invoke-QaAcl $full 'grant' $false "profile-$n"
+              $n++
+            }
+            $smokeScript = Join-Path $base 'smoke.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $dirs=@($PSScriptRoot,[Environment]::GetFolderPath('UserProfile'),[Environment]::GetFolderPath('ApplicationData'),[Environment]::GetFolderPath('LocalApplicationData')); foreach($dir in $dirs){[IO.File]::WriteAllText((Join-Path $dir '.readerqa-probe'),'ok')}; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'smoke.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $smokeScript -Encoding UTF8
+            Invoke-QaUserProbe $smokeScript (Join-Path $base 'smoke.marker') 'write'
+            foreach ($dir in (@($base) + $dirs)) { Remove-Item -LiteralPath (Join-Path $dir '.readerqa-probe') -Force -ErrorAction Stop }
+            $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $base 'native.stdout.log') -RedirectStandardError (Join-Path $base 'native.stderr.log') -PassThru
+            if (-not $process.WaitForExit(540000)) { $process.Kill(); throw 'Ordinary-user native test timed out after 9m' }
+            Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $base 'native.*.log') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Get-Content (Join-Path $base 'native.stdout.log')
+            if (-not (Test-Path (Join-Path $base 'native.exit'))) { Get-Content (Join-Path $base 'native.stderr.log'); throw 'Ordinary-user native test did not report its exit status' }
+            $nativeExit = [int](Get-Content -Raw (Join-Path $base 'native.exit'))
+            if ($nativeExit -ne 0) { Get-Content (Join-Path $base 'native.stderr.log'); throw "Ordinary-user native test failed: $nativeExit" }
+          } finally {
+            if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue }
+            Get-ChildItem $base -Filter 'native.*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination (Join-Path $out 'evidence') -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $base 'fixture-ca.key') -Force -ErrorAction SilentlyContinue
+            $fixtureKeyRemains = Test-Path (Join-Path $base 'fixture-ca.key')
+            if ($created) { Remove-LocalUser -Name $name -ErrorAction Continue }
+            if ($fixtureKeyRemains) { throw 'Fixture user key cleanup failed' }
+          }
+      - name: Run Reader activation as the real SYSTEM principal
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $evidence = Join-Path $out 'evidence'
+          Copy-Item ./deploy/install_win.ps1 (Join-Path $out 'install_win.ps1') -Force
+          $taskName = 'readerqa-system'
+          $wrapper = Join-Path $out 'system-run.ps1'
+          @'
+          $ErrorActionPreference = 'Stop'
+          $out = Split-Path -Parent $PSCommandPath
+          $env:QA_NODE = Join-Path $out 'node.exe'
+          $env:QA_IDENTITY = Join-Path $out 'identity.exe'
+          $env:QA_HOOK = Join-Path $out 'bezhook.exe'
+          $env:QA_GATE = Join-Path $out 'gate.exe'
+          $env:QA_FRPS = Join-Path $out 'frps.exe'
+          $env:QA_INSTALLER = Join-Path $out 'install_win.ps1'
+          $env:QA_EVIDENCE = Join-Path $out 'evidence'
+          $env:QA_CA_CERT = Join-Path $out 'fixture-ca.cer'
+          $env:QA_CA_KEY = Join-Path $out 'fixture-ca.key'
+          $env:QA_WINDOWS_SYSTEM = '1'
+          $env:QA_SYSTEM_DIR = Join-Path $out 'system-install'
+          $proc = Start-Process -FilePath (Join-Path $out 'reader.test.exe') -ArgumentList @('-test.v','-test.run=^TestWindowsReaderSystemNative$','-test.timeout=8m') -WorkingDirectory $out -RedirectStandardOutput (Join-Path $env:QA_EVIDENCE 'system-activation.stdout.log') -RedirectStandardError (Join-Path $env:QA_EVIDENCE 'system-activation.stderr.log') -Wait -PassThru
+          [IO.File]::WriteAllText((Join-Path $out 'system.exit'), [string]$proc.ExitCode)
+          exit $proc.ExitCode
+          '@ | Set-Content -LiteralPath $wrapper -Encoding UTF8
+          $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+          $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $wrapper) -WorkingDirectory $out
+          Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+          try {
+            Start-ScheduledTask -TaskName $taskName
+            $exitFile = Join-Path $out 'system.exit'
+            $until = (Get-Date).AddMinutes(9)
+            while (-not (Test-Path $exitFile)) {
+              if ((Get-Date) -gt $until) {
+                Write-Host 'SYSTEM_ACTIVATION_STDOUT:'; Get-Content (Join-Path $evidence 'system-activation.stdout.log') -ErrorAction Continue
+                Write-Host 'SYSTEM_ACTIVATION_STDERR:'; Get-Content (Join-Path $evidence 'system-activation.stderr.log') -ErrorAction Continue
+                throw 'SYSTEM activation test timed out after 9m'
+              }
+              Start-Sleep -Seconds 5
+            }
+            Write-Host 'SYSTEM_ACTIVATION_STDOUT:'; Get-Content (Join-Path $evidence 'system-activation.stdout.log') -ErrorAction Continue
+            Write-Host 'SYSTEM_ACTIVATION_STDERR:'; Get-Content (Join-Path $evidence 'system-activation.stderr.log') -ErrorAction Continue
+            $code = [int](Get-Content -Raw $exitFile)
+            if ($code -ne 0) { throw "SYSTEM activation test failed with exit code $code" }
+          } finally {
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+          }
+      - name: Remove the ephemeral fixture CA
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:GITHUB_WORKSPACE 'build/native-reader'
+          $certFile = Join-Path $out 'fixture-ca.cer'
+          try {
+          if (Test-Path $certFile) {
+            $certificate = New-Object Security.Cryptography.X509Certificates.X509Certificate2($certFile)
+            $env:QA_CA_THUMBPRINT = $certificate.Thumbprint
+            $env:QA_CA_REMOVED = Join-Path $out 'ca-remove.done'
+            $cleanupScript = Join-Path $env:RUNNER_TEMP 'reader-ca-remove.ps1'
+            @'
+          $ErrorActionPreference = 'Stop'
+          $path = 'Cert:\LocalMachine\Root\' + $env:QA_CA_THUMBPRINT
+          if (Test-Path $path) { Remove-Item -LiteralPath $path -Force -Confirm:$false -ErrorAction Stop }
+          if (Test-Path $path) { throw 'Fixture CA is still trusted' }
+          [IO.File]::WriteAllText($env:QA_CA_REMOVED, 'ok')
+          '@ | Set-Content -LiteralPath $cleanupScript -Encoding UTF8
+            $cleanup = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $cleanupScript)) -RedirectStandardOutput (Join-Path $out 'evidence/ca-remove.stdout.log') -RedirectStandardError (Join-Path $out 'evidence/ca-remove.stderr.log') -PassThru
+            if (-not $cleanup.WaitForExit(30000)) { $cleanup.Kill(); throw 'Fixture CA cleanup timed out after 30s' }
+            if (-not (Test-Path $env:QA_CA_REMOVED)) { Get-Content (Join-Path $out 'evidence/ca-remove.stderr.log'); throw 'Fixture CA cleanup failed' }
+          }
+          } finally {
+            Remove-Item -LiteralPath (Join-Path $out 'fixture-ca.key') -Force -ErrorAction SilentlyContinue
+            if (Test-Path (Join-Path $out 'fixture-ca.key')) { throw 'Fixture CA key cleanup failed' }
+          }
+      - name: Retain native evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-reader-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/native-reader/evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  candidate-package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout the exact public candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Download the candidate Windows package artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 49972845353
+          github-token: ${{ github.token }}
+          pattern: gptadmin-full-windows_amd64-86ef9dcf*
+          merge-multiple: false
+          path: candidate-package
+      - name: Verify the package identity and contents
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $evidence = Join-Path $workspace 'build/package-qa/evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $shard = Get-ChildItem (Join-Path $workspace 'candidate-package') -Directory | Select-Object -First 1
+          if (-not $shard) { throw 'Artifact shard directory not found' }
+          $zipName = 'gptadmin-windows-x64-full.zip'
+          $zip = Get-ChildItem $shard.FullName -Recurse -Filter $zipName -File | Select-Object -First 1
+          if (-not $zip) { throw "Package shard does not contain $zipName" }
+          $checksumsFile = Get-ChildItem $shard.FullName -Recurse -Filter 'gptadmin-checksums.txt' -File | Select-Object -First 1
+          if (-not $checksumsFile) { throw 'Package shard does not contain gptadmin-checksums.txt' }
+          $matrixFile = Get-ChildItem $shard.FullName -Recurse -Filter 'gptadmin-release-matrix.json' -File | Select-Object -First 1
+          if (-not $matrixFile) { throw 'Package shard does not contain gptadmin-release-matrix.json' }
+          $matrix = Get-Content -Raw $matrixFile.FullName | ConvertFrom-Json
+          if ([string]$matrix.build_version -cne '1248') { throw "Matrix build_version is not 1248: $($matrix.build_version)" }
+          if ([string]$matrix.git_commit -cne '86ef9dcf19298a9ae5decae12bcf95fa3b4fad5f') { throw "Matrix git_commit is not the candidate commit: $($matrix.git_commit)" }
+          $expected = $null
+          foreach ($line in (Get-Content $checksumsFile.FullName)) {
+            if ($line -match [regex]::Escape($zipName) -and $line -match '([0-9a-fA-F]{64})') { $expected = $Matches[1].ToLowerInvariant(); break }
+          }
+          if (-not $expected) { throw "Checksums file has no sha256 line for $zipName" }
+          $actual = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "PACKAGE_SHA256=$actual"
+          $packageLines = @(
+            "PACKAGE_FILE=$($zip.FullName)",
+            "PACKAGE_SHA256=$actual",
+            "PACKAGE_EXPECTED_SHA256=$expected",
+            "MATRIX_BUILD_VERSION=$($matrix.build_version)",
+            "MATRIX_GIT_COMMIT=$($matrix.git_commit)"
+          )
+          $packageLines | Set-Content (Join-Path $evidence 'package.txt') -Encoding UTF8
+          if ($actual -cne $expected) { throw "Package sha256 mismatch: actual $actual expected $expected" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            $entries | Set-Content (Join-Path $evidence 'zip-contents.txt') -Encoding UTF8
+            if (-not ($entries | Where-Object { $_ -ieq 'bin/gptadmin-reader-identity.exe' })) { throw 'Package zip is missing bin/gptadmin-reader-identity.exe' }
+            Add-Content (Join-Path $evidence 'package.txt') 'PACKAGE_READER_IDENTITY_HELPER=bin/gptadmin-reader-identity.exe present'
+          } finally { $archive.Dispose() }
+      - name: Install the candidate package as an ordinary local user
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $out = Join-Path $workspace 'build/package-qa'
+          $evidence = Join-Path $out 'evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $zip = (Get-ChildItem (Join-Path $workspace 'candidate-package') -Recurse -Filter 'gptadmin-windows-x64-full.zip' -File | Select-Object -First 1).FullName
+          $name = 'pkgqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'QA user already exists' }
+          $base = Join-Path $env:SystemDrive ('package-qa-' + $env:GITHUB_RUN_ID)
+          New-Item -ItemType Directory -Force $base | Out-Null
+          $created = $false
+          try {
+            $bytes = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            $password = ConvertTo-SecureString (([Convert]::ToBase64String($bytes)) + 'aA1!') -AsPlainText -Force
+            New-LocalUser -Name $name -Password $password -PasswordNeverExpires | Out-Null
+            $created = $true
+            if (-not (Get-LocalGroupMember -Group 'Users' | Where-Object { $_.Name -eq "$env:COMPUTERNAME\$name" })) { Add-LocalGroupMember -Group 'Users' -Member $name -ErrorAction Stop }
+            Copy-Item $zip (Join-Path $base 'gptadmin-windows-x64-full.zip')
+            Copy-Item ./deploy/install_win.ps1 (Join-Path $base 'install_win.ps1')
+            New-Item -ItemType Directory -Force (Join-Path $base 'evidence'), (Join-Path $base 'temp') | Out-Null
+            Add-Content (Join-Path $evidence 'install-principal.txt') "QA_USER=$name"
+            @'
+          $ErrorActionPreference = 'Stop'
+          $base = Split-Path -Parent $PSCommandPath
+          $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+          $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+          $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+          if (-not $env:USERPROFILE -or -not $env:APPDATA -or -not $env:LOCALAPPDATA) { throw 'Isolated user profile is unavailable' }
+          $env:TEMP = Join-Path $base 'temp'; $env:TMP = $env:TEMP
+          $installer = Start-Process powershell.exe -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'install_win.ps1')),'-PackageUrl',('"{0}"' -f (Join-Path $base 'gptadmin-windows-x64-full.zip')),'-NoBrowserUse','-NoComputerUse','-NoSecrets') -RedirectStandardOutput (Join-Path $base 'installer.stdout.log') -RedirectStandardError (Join-Path $base 'installer.stderr.log') -PassThru
+          if (-not $installer.WaitForExit(540000)) { $installer.Kill(); [IO.File]::WriteAllText((Join-Path $base 'install.exit'), 'timeout'); throw 'Installer timed out after 9m' }
+          $installer.WaitForExit()
+          [IO.File]::WriteAllText((Join-Path $base 'install.exit'), [string]$installer.ExitCode)
+          exit $installer.ExitCode
+          '@ | Set-Content -LiteralPath (Join-Path $base 'run.ps1') -Encoding UTF8
+            $credential = New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $password)
+            $userSid = (Get-LocalUser -Name $name -ErrorAction Stop).SID.Value
+            Add-Content (Join-Path $evidence 'install-principal.txt') "QA_USER_SID=$userSid"
+            $grant = '*{0}:(OI)(CI)F' -f $userSid
+            $aclScript = Join-Path $base 'acl.ps1'
+            @'
+          $ErrorActionPreference = 'Continue'
+          $arguments = @($env:QA_ACL_TARGET)
+          if ($env:QA_ACL_ACTION -eq 'inherit') { $arguments += '/inheritance:e' } else { $arguments += @('/grant', $env:QA_ACL_GRANT) }
+          if ($env:QA_ACL_RECURSE -eq '1') { $arguments += '/T' }
+          $arguments += '/C'
+          & (Join-Path $env:SystemRoot 'System32\icacls.exe') @arguments
+          $code = $LASTEXITCODE
+          [IO.File]::WriteAllText($env:QA_ACL_EXIT, [string]$code)
+          exit $code
+          '@ | Set-Content -LiteralPath $aclScript -Encoding UTF8
+            function Invoke-QaAcl([string]$target, [string]$action, [bool]$recursive, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "ACL target is not a plain directory: $target" }
+              $env:QA_ACL_TARGET = $target; $env:QA_ACL_ACTION = $action; $env:QA_ACL_GRANT = $grant
+              $env:QA_ACL_RECURSE = if ($recursive) { '1' } else { '0' }
+              $env:QA_ACL_EXIT = Join-Path $out "evidence/acl-$tag.exit"
+              $stdout = Join-Path $out "evidence/acl-$tag.stdout.log"; $stderr = Join-Path $out "evidence/acl-$tag.stderr.log"
+              $display = if ($action -eq 'inherit') { '/inheritance:e' } else { "/grant `"$grant`"" }
+              if ($recursive) { $display += ' /T' }
+              $aclExe = Join-Path $env:SystemRoot 'System32\icacls.exe'
+              Write-Host "ACL_COMMAND=`"$aclExe`" `"$target`" $display /C"
+              try { $proc = Start-Process powershell.exe -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $aclScript)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru }
+              catch { Write-Host 'ACL_STDERR=' + $_.Exception.Message; Write-Host 'ACL_EXIT_CODE=unavailable'; throw }
+              $finished = $proc.WaitForExit(20000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host 'ACL_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout -ErrorAction Continue }
+              Write-Host 'ACL_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr -ErrorAction Continue }
+              try { $code = if (Test-Path $env:QA_ACL_EXIT) { (Get-Content -Raw $env:QA_ACL_EXIT).Trim() } else { 'unavailable' } } catch { $code = 'unavailable' }
+              Write-Host "ACL_EXIT_CODE=$code"
+              if (-not $finished) { throw 'Fixture ACL setup timed out after 20s' }
+              if ($code -cne '0') { throw "Fixture ACL command failed with exit code $code" }
+            }
+            function Ensure-QaInheritance([string]$target, [string]$tag) {
+              $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop
+              if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Fixture path is not a plain directory: $target" }
+              $ancestor = $item.Parent
+              while ($ancestor) { if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Fixture path has a reparse ancestor: $($ancestor.FullName)" }; $ancestor = $ancestor.Parent }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { Invoke-QaAcl $target 'inherit' $false "${tag}-inherit" }
+              if ((Get-Acl -LiteralPath $target).AreAccessRulesProtected) { throw "Fixture path has non-inherited ACL: $target" }
+            }
+            Ensure-QaInheritance $base 'base'
+            Invoke-QaAcl $base 'grant' $true 'base'
+            $profileScript = Join-Path $base 'profile.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $profile=[Environment]::GetFolderPath('UserProfile'); $roaming=[Environment]::GetFolderPath('ApplicationData'); $local=[Environment]::GetFolderPath('LocalApplicationData'); if(-not $profile -or -not $roaming -or -not $local){throw 'Isolated user profile is unavailable'}; @{sid=$identity.User.Value;profile=$profile;roaming=$roaming;local=$local} | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'profile.json') -Encoding UTF8; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'profile.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $profileScript -Encoding UTF8
+            function Invoke-QaUserProbe([string]$script, [string]$marker, [string]$tag) {
+              $stdout = Join-Path $out "evidence/$tag.stdout.log"; $stderr = Join-Path $out "evidence/$tag.stderr.log"
+              $proc = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $script)) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+              $finished = $proc.WaitForExit(45000)
+              if (-not $finished) { try { $proc.Kill() } catch { }; try { [void]$proc.WaitForExit(5000) } catch { } }
+              Write-Host "USER_PROBE=$tag"; Write-Host 'PROBE_STDOUT:'; if (Test-Path $stdout) { Get-Content $stdout }
+              Write-Host 'PROBE_STDERR:'; if (Test-Path $stderr) { Get-Content $stderr }
+              if (-not $finished) { throw "User probe $tag timed out after 45s" }
+              if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "User probe $tag did not write its marker" }
+            }
+            Invoke-QaUserProbe $profileScript (Join-Path $base 'profile.marker') 'profile'
+            $profile = Get-Content -Raw (Join-Path $base 'profile.json') | ConvertFrom-Json
+            if ($profile.sid -ne $userSid) { throw 'The profile probe ran under the wrong principal' }
+            $expectedProfile = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
+            $actualProfile = [IO.Path]::GetFullPath([string]$profile.profile)
+            if (-not $actualProfile.Equals($expectedProfile, [StringComparison]::OrdinalIgnoreCase)) { throw 'The test user profile is not in its isolated expected location' }
+            $dirs = @([string]$profile.profile, [string]$profile.roaming, [string]$profile.local)
+            $n = 0
+            foreach ($dir in $dirs) {
+              $full = [IO.Path]::GetFullPath($dir)
+              if (-not $full.Equals($actualProfile, [StringComparison]::OrdinalIgnoreCase) -and -not $full.StartsWith($actualProfile + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'A profile directory is outside the isolated profile' }
+              New-Item -ItemType Directory -Force -Path $full | Out-Null
+              Ensure-QaInheritance $full "profile-$n"
+              Invoke-QaAcl $full 'grant' $false "profile-$n"
+              $n++
+            }
+            $smokeScript = Join-Path $base 'smoke.ps1'
+            @'
+          $ErrorActionPreference='Stop'; try { $identity=[Security.Principal.WindowsIdentity]::GetCurrent(); $principal=New-Object Security.Principal.WindowsPrincipal($identity); if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Ordinary user is elevated'}; $dirs=@($PSScriptRoot,[Environment]::GetFolderPath('UserProfile'),[Environment]::GetFolderPath('ApplicationData'),[Environment]::GetFolderPath('LocalApplicationData')); foreach($dir in $dirs){[IO.File]::WriteAllText((Join-Path $dir '.packageqa-probe'),'ok')}; [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'smoke.marker'),'ok') } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }
+          '@ | Set-Content -LiteralPath $smokeScript -Encoding UTF8
+            Invoke-QaUserProbe $smokeScript (Join-Path $base 'smoke.marker') 'write'
+            foreach ($dir in (@($base) + $dirs)) { Remove-Item -LiteralPath (Join-Path $dir '.packageqa-probe') -Force -ErrorAction Stop }
+            $process = Start-Process powershell.exe -Credential $credential -LoadUserProfile -WorkingDirectory $base -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f (Join-Path $base 'run.ps1'))) -RedirectStandardOutput (Join-Path $base 'session.stdout.log') -RedirectStandardError (Join-Path $base 'session.stderr.log') -PassThru
+            if (-not $process.WaitForExit(600000)) { $process.Kill(); throw 'Ordinary-user installer session timed out after 10m' }
+            Copy-Item (Join-Path $base 'installer.stdout.log'), (Join-Path $base 'installer.stderr.log'), (Join-Path $base 'session.stdout.log'), (Join-Path $base 'session.stderr.log') $evidence -Force -ErrorAction SilentlyContinue
+            Get-Content (Join-Path $base 'installer.stdout.log') -ErrorAction Continue
+            Get-Content (Join-Path $base 'installer.stderr.log') -ErrorAction Continue
+            if (-not (Test-Path (Join-Path $base 'install.exit'))) { Get-Content (Join-Path $base 'session.stderr.log'); throw 'Installer session did not report its exit status' }
+            $installerExit = [int](Get-Content -Raw (Join-Path $base 'install.exit'))
+            Add-Content (Join-Path $evidence 'install-result.txt') "INSTALLER_EXIT=$installerExit"
+            if ($installerExit -ne 0) { Get-Content (Join-Path $base 'installer.stderr.log'); throw "Release installer failed with exit code $installerExit" }
+          } finally {
+            if (Test-Path (Join-Path $base 'evidence')) { Copy-Item (Join-Path $base 'evidence/*') $evidence -Force -ErrorAction SilentlyContinue }
+            Get-ChildItem $base -Filter '*.log' -ErrorAction SilentlyContinue | Copy-Item -Destination $evidence -Force -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $base 'install.exit') $evidence -Force -ErrorAction SilentlyContinue
+          }
+      - name: Verify the ordinary-user install
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $out = Join-Path $workspace 'build/package-qa'
+          $evidence = Join-Path $out 'evidence'
+          $name = 'pkgqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          $base = Join-Path $env:SystemDrive ('package-qa-' + $env:GITHUB_RUN_ID)
+          $stdout = Get-Content -Raw (Join-Path $base 'installer.stdout.log')
+          if ($stdout -notmatch 'Reader identity prepared') { throw 'Installer output does not contain "Reader identity prepared"' }
+          $installDirMatch = [regex]::Match($stdout, 'InstallDir: (.+)')
+          $hubUrlMatch = [regex]::Match($stdout, 'HubUrl: http://127\.0\.0\.1:(\d+)')
+          if (-not $installDirMatch.Success -or -not $hubUrlMatch.Success) { throw 'Installer output is missing the InstallDir or HubUrl summary lines' }
+          $installDir = $installDirMatch.Groups[1].Value.Trim()
+          $hubUrl = 'http://127.0.0.1:' + $hubUrlMatch.Groups[1].Value
+          $userSid = (Get-LocalUser -Name $name -ErrorAction Stop).SID.Value
+          $profileRoot = [IO.Path]::GetFullPath((Join-Path (Join-Path $env:SystemDrive 'Users') $name))
+          if (-not [IO.Path]::GetFullPath($installDir).StartsWith($profileRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Install dir is not under the test user profile: $installDir" }
+          $startup = Join-Path $profileRoot 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\gptadmin-node.cmd'
+          if (-not (Test-Path -LiteralPath $startup -PathType Leaf)) { throw 'The installer did not create the per-user startup launcher' }
+          $launcher = Get-Content -Raw $startup
+          if (-not $launcher.Contains((Join-Path $installDir 'run_node.cmd')) -and -not $launcher.Contains('run_node')) { throw 'Startup launcher does not reference this installation' }
+          foreach ($binary in @('gptadmin-reader-identity.exe', 'bezhook.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installDir "bin\$binary") -PathType Leaf)) { throw "Install dir is missing bin/$binary" }
+          }
+          $runtimePath = Join-Path $installDir 'bin\gptadmin-node.exe'
+          $ownerSid = $null
+          foreach ($candidate in @(Get-Process -Name 'gptadmin-node' -ErrorAction SilentlyContinue)) {
+            try { if ($candidate.Path -and ([IO.Path]::GetFullPath($candidate.Path) -eq [IO.Path]::GetFullPath($runtimePath))) { $owner = Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $candidate.Id)) -MethodName GetOwnerSid; if ($owner.ReturnValue -eq 0) { $ownerSid = $owner.Sid; break } } } catch { }
+          }
+          if (-not $ownerSid) { throw 'No running gptadmin-node.exe process found for this installation' }
+          if ($ownerSid -eq 'S-1-5-18') { throw 'The installed runtime runs as SYSTEM, not as the ordinary user' }
+          if ($ownerSid -ne $userSid) { throw "The installed runtime runs as $ownerSid, not as the test user $userSid" }
+          $health = Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri "$hubUrl/healthz"
+          if ($health.StatusCode -ne 200) { throw "Health endpoint returned $($health.StatusCode)" }
+          $version = Invoke-RestMethod -TimeoutSec 10 -Uri "$hubUrl/version"
+          if ([string]$version.build_version -cne '1248') { throw "Hub build_version is not 1248: $($version.build_version)" }
+          if ([string]$version.git_commit -cne '86ef9dcf19298a9ae5decae12bcf95fa3b4fad5f') { throw "Hub git_commit is not the candidate commit: $($version.git_commit)" }
+          $report = @(
+            "INSTALLER_OUTPUT_MARKER=Reader identity prepared",
+            "INSTALL_DIR=$installDir",
+            "LAUNCHER=$startup",
+            "INSTALL_BIN_READER_IDENTITY=" + (Join-Path $installDir 'bin\gptadmin-reader-identity.exe'),
+            "INSTALL_BIN_BEZHOOK=" + (Join-Path $installDir 'bin\bezhook.exe'),
+            "PROCESS_OWNER=$ownerSid IS_SYSTEM=False",
+            "HEALTHZ=$($health.StatusCode)",
+            "VERSION_BUILD_VERSION=$([string]$version.build_version)",
+            "VERSION_GIT_COMMIT=$([string]$version.git_commit)",
+            "PACKAGE_INSTALL=PASS"
+          )
+          $report | Set-Content (Join-Path $evidence 'package-install.txt') -Encoding UTF8
+          Write-Host ($report -join "`n")
+      - name: Retain candidate package evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-package-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/package-qa/evidence
+          if-no-files-found: error
+          retention-days: 14
+      - name: Stop the installed processes and remove the test user
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $name = 'pkgqa' + $env:GITHUB_RUN_ID
+          if ($name.Length -gt 20) { $name = $name.Substring(0,20) }
+          $base = Join-Path $env:SystemDrive ('package-qa-' + $env:GITHUB_RUN_ID)
+          $installDir = $null
+          $stdoutPath = Join-Path $base 'installer.stdout.log'
+          if (Test-Path $stdoutPath) {
+            try { $match = [regex]::Match((Get-Content -Raw $stdoutPath), 'InstallDir: (.+)'); if ($match.Success) { $installDir = $match.Groups[1].Value.Trim() } } catch { }
+          }
+          foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
+            try {
+              if ($process.Path -and $installDir -and ([IO.Path]::GetFullPath($process.Path).StartsWith($installDir + '\', [StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFullPath($process.Path).StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase))) {
+                Write-Host "Stopping $($process.Id) $($process.Path)"
+                $process.Kill(); $process.WaitForExit(10000) | Out-Null
+              }
+            } catch { Write-Host "Could not stop process $($process.Id): $($_.Exception.Message)" }
+          }
+          Remove-LocalUser -Name $name -ErrorAction Continue
+          if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'QA test user removal failed' }
