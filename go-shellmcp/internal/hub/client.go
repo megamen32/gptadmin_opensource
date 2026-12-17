@@ -220,6 +220,7 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	LocalDrain        bool                     `json:"local_drain,omitempty"`
 	History           *HistoryQuery            `json:"history_query,omitempty"`
 	Record            *HistoryRow              `json:"history_record,omitempty"`
 	OutputKey         []byte                   `json:"output_key,omitempty"`

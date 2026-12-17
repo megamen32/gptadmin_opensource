@@ -89,6 +89,7 @@ func (s *Server) EnableNodeDrain(reason string) {
 	if gate, ok := hook.(interface{ SetQueueDraining(bool) }); ok {
 		gate.SetQueueDraining(true)
 	}
+	s.stageLocalDrain(hook)
 	if gate, ok := hook.(interface{ SetQueueDrainPending(bool) }); ok {
 		gate.SetQueueDrainPending(s.nodeDrainSubmissions > 0 || s.unfinishedExecutionCount() > 0)
 	}
@@ -169,6 +170,7 @@ func (s *Server) SetNodeRuntimeCounters(counters NodeRuntimeCounters) {
 	}
 	s.mu.Lock()
 	s.nodeRuntime = counters
+	s.restoreLocalDrainLocked(counters)
 	s.mu.Unlock()
 }
 

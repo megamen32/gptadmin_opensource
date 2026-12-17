@@ -526,6 +526,7 @@ type shellControl struct {
 }
 
 type shellJob struct {
+	drainOperation              string
 	ClientKey                   string          `json:"-"`
 	ClientOperation             bool            `json:"-"`
 	ClientHistory               bool            `json:"-"`
@@ -781,6 +782,7 @@ type Server struct {
 	historyReads                  map[string]*historyRead
 	pendingShellRefreshes         map[string]*pendingShellRefresh
 	shellJobs                     map[string]*shellJob
+	drainRoutes                   map[string]string
 	taskOwner                     *taskOwner
 	taskRuntimeClosed             bool
 	taskRuntimeStop               chan struct{}
@@ -6336,6 +6338,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 	}
 	entryKey := scope + ":" + key
+	if background && toolName == "shell_exec" && strings.HasPrefix(target, "shell:") {
+		if id := s.localDrainDelivery(target, entryKey); id != "" {
+			return map[string]any{"server_id": target, "status": "running", "background": true, "job_id": id, "task_id": id, "idempotency_key": key}, http.StatusOK
+		}
+	}
 	// Legacy standalone relays cannot deduplicate offers. Coalesce live requests
 	// on this process only; never reserve their keys in the Server database.
 	standaloneRelay := clientOperation && !hasShellTarget && !strings.HasPrefix(target, "control:") && !strings.HasPrefix(target, "file:") && !strings.HasPrefix(target, "mcp:shell:")

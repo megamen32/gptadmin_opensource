@@ -1589,6 +1589,7 @@ func (s *Server) queueLoop(ctx context.Context) {
 					s.endQueuePoll()
 					continue
 				}
+				q.LocalDrain = false // Only the embedded drain adapter may set this.
 				if err = s.stageQueueOffer(q); err != nil {
 					if errors.Is(err, errOfferTooLarge) {
 						_ = s.hub.RefuseOversizedQueueJob(ctx, s.cfg.Name, q.ID)
