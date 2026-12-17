@@ -1,5 +1,16 @@
 # GPTAdmin worklog
 
+## 2026-12-17 - Bez Hands 1.2.4.9 feature tracking - active
+
+- Milestone: [1.2.4.9](https://github.com/megamen32/gptadmin/labels/1.2.4.9); owner: Bez Hands release coordination.
+- Freeze: 1.2.4.8 is bugfix-only effective immediately. Keep its existing candidate, acceptance, fixes and delivery moving; unfinished new features belong to 1.2.4.9. No tag, feed or version change is implied.
+- BezHook unification: remaining implementation and follow-through after [#347](https://github.com/megamen32/gptadmin/pull/347), not the already merged gateway fix; [ADR #341](https://github.com/megamen32/gptadmin/pull/341) and local plan `/home/admin/.local/share/opencode/tasks/bezhands-expose-bezhook-plan.md`. Existing plan approvals and rollout dependencies remain unchanged.
+- Update channels: stable/dev selection and configurable sources, including installer and updater resolvers; task `/home/admin/.local/share/opencode/tasks/bezhands-update-channels.md`, research `/home/admin/.local/share/opencode/tasks/bezhands-update-channels-research.md`. No 1.2.4.8 implementation.
+- GUI: unfinished native GUI work and its independent platform acceptance, distinct from existing 1.2.4.8 installer delivery; `/home/admin/.local/share/opencode/tasks/bezhands-macos-qa-lane-1216.md` records that its CLI proof is not GUI proof.
+- Remote-writer coordinated upgrade: implement and prove the remote writer fence; 1.2.4.8 retains its existing safe refusal, not a feature expansion. Context: `/home/admin/.local/share/opencode/tasks/bezhands-installers-readers.md` and [#359](https://github.com/megamen32/gptadmin/pull/359).
+- Other unfinished features: [Code Mode preflight and capability parity #291](https://github.com/megamen32/gptadmin/issues/291); extension manifest conformance and curated MCP capability catalog (active entries below); remaining admin profile instruction workspace and required AI migration notices (handed-off entries below). Existing operational recovery and bugfix work is not reclassified as new feature delivery.
+- Verification: GitHub label and assignments read back separately; no new issue, tag or release created. Next: release owners classify ambiguous existing fixes without delaying 1.2.4.8.
+
 This is the canonical cross-agent handoff log. It is append-only: add a new
 dated entry, never rewrite another agent's historical entry. The execution
 plan is [`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
