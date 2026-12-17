@@ -289,11 +289,29 @@ jobs:
       - name: Check the exact release Ubuntu package through its lifecycle
         run: tests/e2e/systemd/run-lifecycle.sh build/gptadmin-ubuntu-x64-full.tar.gz
 
+      - name: Download the exact native desktop artifacts from the CI attempt
+        run: |
+          set -euo pipefail
+          ci_attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID" --jq '.run_attempt')"
+          test "$ci_attempt" -ge 1
+          echo "ci_attempt=$ci_attempt" >> "$GITHUB_ENV"
+          mkdir -p .tmp/full-release-desktop-evidence
+          # Only the exact verifier-named artifacts; evidence and build folders must stay out.
+          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern "native-windows-${PUBLIC_SOURCE}-attempt-*" \
+            --dir .tmp/full-release-desktop-evidence
+          gh run download "$CI_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --pattern "native-macos-${PUBLIC_SOURCE}-attempt-*" \
+            --dir .tmp/full-release-desktop-evidence
+          test "$(find .tmp/full-release-desktop-evidence -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2
+
       - name: Publish verified assets without changing latest
         run: |
           set -euo pipefail
           python3 tools/publish_full_release.py \
             --directory build --node-directory .tmp/full-release-node-evidence \
+            --desktop-directory .tmp/full-release-desktop-evidence \
+            --ci-artifact-attempt "$ci_attempt" \
             --source "$(git rev-parse HEAD)" --private-source "$PRIVATE_SOURCE" \
             --version "$(tr -d '[:space:]' < VERSION)" --ci-run "$CI_RUN_ID" \
             --node-release "$NODE_RELEASE"
