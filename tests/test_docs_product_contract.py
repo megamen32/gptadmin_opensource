@@ -9,6 +9,14 @@ DOC_SOURCES = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
 LINK_RE = re.compile(r"\]\(([^)]+)\)")
 
 
+def link_targets(text: str) -> list[str]:
+    """Link targets of Markdown prose: fenced blocks and code spans are not links."""
+
+    prose = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    prose = re.sub(r"`[^`]*`", "", prose)
+    return LINK_RE.findall(prose)
+
+
 def test_documentation_map_names_one_canonical_page_per_supported_surface() -> None:
     """Every supported path needs a maintained entry point and changelog link."""
 
@@ -35,7 +43,7 @@ def test_local_markdown_links_resolve() -> None:
 
     broken: list[str] = []
     for source in DOC_SOURCES:
-        for target in LINK_RE.findall(source.read_text(encoding="utf-8")):
+        for target in link_targets(source.read_text(encoding="utf-8")):
             target = target.strip().strip("<>").split("#", 1)[0].split("?", 1)[0]
             if not target or target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
@@ -43,6 +51,20 @@ def test_local_markdown_links_resolve() -> None:
             if not candidate.exists():
                 broken.append(f"{source.relative_to(ROOT)} -> {target}")
     assert not broken, "broken local documentation links:\n" + "\n".join(broken)
+
+
+def test_link_targets_ignore_code() -> None:
+    """Code spans and fenced blocks are not prose; their brackets are not links."""
+
+    cases = [
+        ("[a](b.md)", ["b.md"]),
+        ("`tools[target][tool](args)`", []),
+        ('call `tools.hub[spec.tool]({uri: "ui://widget/admin-v3.html"})` now', []),
+        ("before\n\n```python\n[x](y.md)\n```\n\nafter", []),
+        ("text [real](real.md) and `[code](code.md)`", ["real.md"]),
+    ]
+    for text, expected in cases:
+        assert link_targets(text) == expected
 
 
 def test_release_workflow_runs_docs_contract() -> None:

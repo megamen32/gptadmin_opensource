@@ -324,6 +324,7 @@ func TestOAuthRefreshTokenSurvivesRestartForFiveYearsAndAuthenticatesMCPPaths(t 
 		t.Fatalf("initial token status=%d body=%s", initial.Code, initial.Body.String())
 	}
 	var initialBody struct {
+		AccessToken           string `json:"access_token"`
 		RefreshToken          string `json:"refresh_token"`
 		RefreshTokenExpiresIn int64  `json:"refresh_token_expires_in"`
 	}
@@ -367,6 +368,22 @@ func TestOAuthRefreshTokenSurvivesRestartForFiveYearsAndAuthenticatesMCPPaths(t 
 	}
 	if refreshedBody.AccessToken == "" || refreshedBody.RefreshToken == "" || refreshedBody.RefreshToken == initialBody.RefreshToken {
 		t.Fatalf("refresh response did not rotate credentials: %s", refreshed.Body.String())
+	}
+	operationScope := func(token string) [3]string {
+		t.Helper()
+		parts := strings.Split(token, ".")
+		if len(parts) != 3 {
+			t.Fatal("expected OAuth access JWT")
+		}
+		data, err := base64.RawURLEncoding.DecodeString(parts[1])
+		var claims map[string]any
+		if err != nil || json.Unmarshal(data, &claims) != nil || firstString(claims, "connection_id") == "" {
+			t.Fatal("missing stable connection identity")
+		}
+		return [3]string{firstString(claims, "sub"), firstString(claims, "client_id"), firstString(claims, "connection_id")}
+	}
+	if operationScope(initialBody.AccessToken) != operationScope(refreshedBody.AccessToken) {
+		t.Fatal("refresh changed the operation scope")
 	}
 	reused := oauthInventoryRequestBody(t, restarted, http.MethodPost, "/oauth/token", "", refreshForm.Encode(), "application/x-www-form-urlencoded")
 	if reused.Code != http.StatusBadRequest || !strings.Contains(reused.Body.String(), "invalid_grant") {

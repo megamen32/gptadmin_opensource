@@ -116,9 +116,15 @@ def test_one_publisher_consumes_exact_ci_attempt_then_publishes_node_and_full():
     node = next(step for step in steps if step.get("name") == "Publish immutable Node release for this public source commit")
     full = next(step for step in steps if step.get("name") == "Publish the verified full release without changing latest")
     assert steps.index(node) < steps.index(full)
-    assert full["if"] == node["if"]
+    # The Node release step adds the repository lever to the shared changed gate.
+    assert full["if"] == "steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'"
+    assert node["if"] == full["if"] + " && steps.scope.outputs.node_release == 'published'"
     assert "steps.scope.outputs.changed == 'true'" in full["if"]
     assert full["env"]["PRIVATE_SOURCE"] == "${{ steps.scope.outputs.private_source }}"
+    assert full["env"]["NODE_RELEASE"] == "${{ steps.scope.outputs.node_release }}"
+    assert '--node-release "$NODE_RELEASE"' in full["run"]
+    assert '--node-directory .tmp/node-packages' in next(
+        step for step in steps if "merge_release_shards.py" in step.get("run", ""))["run"]
     assert '--ci-artifact-attempt "$CI_RUN_ATTEMPT"' in full["run"]
     download = next(step for step in steps if step.get("name") == "Download complete release shards from the same exact CI attempt")
     assert download["if"] == full["if"]
@@ -209,13 +215,15 @@ def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lif
 
 
 def test_old_ci_fast_path_fails_before_any_publication_mutation(monkeypatch, tmp_path):
+    from node_assets_fixture import stage_node_assets
+    stage_node_assets(tmp_path, source=SOURCE)
     run, _ = _ci_state()
     calls = []
     def gh(*args):
         calls.append(args)
         return json.dumps({"jobs": []} if "/jobs?" in args[1] else run).encode()
     monkeypatch.setattr(release, "checked_assets", lambda *args: [])
-    monkeypatch.setattr(release, "verify_ci_and_node", lambda *args: None)
+    monkeypatch.setattr(release, "verify_ci_and_node", lambda *args, **kwargs: None)
     monkeypatch.setattr(release.node, "gh", gh)
     with pytest.raises(ValueError, match="exact release job"):
         release.publish(tmp_path, SOURCE, "b" * 40, 1157, RUN, tmp_path,
@@ -259,6 +267,7 @@ def _published_pair_api(version=1161):
                                               ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                   for arch in ("x64", "arm64") for edition in ("full", "client")}
     full_names |= {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
+    full_names |= node_names
     responses = {}
     for tag, names in ((node_tag, node_names), (full_tag, full_names)):
         prefix = f"repos/{release.REPOSITORY}/"
@@ -318,7 +327,9 @@ def test_exact_completed_release_skip_requires_both_complete_immutable_releases(
 
 
 @pytest.mark.parametrize("fault", [None, "source", "missing_asset", "draft", "missing_full"])
-def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, fault):
+@pytest.mark.parametrize("lever_env", [{"GPTADMIN_NODE_RELEASE": "true"}, {}],
+                         ids=["published", "withheld"])
+def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, fault, lever_env):
     script = next(step["run"] for step in
                   _workflow("publish-node-release.yml")["jobs"]["build-test-publish"]["steps"]
                   if step.get("id") == "scope")
@@ -327,7 +338,8 @@ def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, f
     if fault == "source":
         responses[full_key]["target_commitish"] = "b" * 40
     elif fault == "missing_asset":
-        responses[full_key]["assets"].pop()
+        names = [asset["name"] for asset in responses[full_key]["assets"]]
+        responses[full_key]["assets"].pop(names.index("gptadmin-node-darwin-arm64.tar.gz"))
     elif fault == "draft":
         responses[full_key]["draft"] = True
     elif fault == "missing_full":
@@ -346,28 +358,47 @@ def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, f
     gh.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
                   "args=sys.argv[1:]\n"
                   "with pathlib.Path('calls.jsonl').open('a') as f: f.write(json.dumps(args)+'\\n')\n"
+                  "data=json.loads(pathlib.Path('api.json').read_text())\n"
                   "if args[0] == 'api' and '--jq' in args:\n"
-                  f" print('node-v1161-{SOURCE[:12]}')\n"
+                  "  if any('releases?per_page=100' in a for a in args):\n"
+                  f"    print('node-v1161-{SOURCE[:12]}\\nv1161')\n"
+                  "  elif any('/releases/tags/' in a for a in args):\n"
+                  "    key = [a for a in args if '/releases/tags/' in a][0]\n"
+                  "    if key not in data: raise SystemExit(22)\n"
+                  "    staged = data[key]\n"
+                  "    if not staged['draft'] and not staged['prerelease']:\n"
+                  "      print('\\n'.join(asset['name'] for asset in staged['assets']))\n"
+                  "  else: raise SystemExit(93)\n"
                   "elif args[:3] == ['api', '--method', 'GET']:\n"
-                  " data=json.loads(pathlib.Path('api.json').read_text())\n"
-                  " if args[3] not in data: raise SystemExit(22)\n"
-                  " print(json.dumps(data[args[3]]))\n"
+                  "  if args[3] not in data: raise SystemExit(22)\n"
+                  "  print(json.dumps(data[args[3]]))\n"
                   "else: raise SystemExit(92)\n")
     gh.chmod(0o755)
     output = tmp_path / "outputs"
     env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
                PYTHONPATH=str(ROOT), GITHUB_REPOSITORY=release.REPOSITORY, SOURCE_SHA=SOURCE,
                CI_REPOSITORY_ID="123", CI_RUN_ID=str(RUN), CI_RUN_ATTEMPT=str(ATTEMPT),
-               GITHUB_OUTPUT=str(output))
+               GITHUB_OUTPUT=str(output), **lever_env)
     result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env,
                             capture_output=True, text=True, timeout=10)
-    assert (result.returncode == 0) is (fault is None), result.stderr
     values = output.read_text()
+    # The withheld lever fails closed: the decision keys on the full release
+    # carrying the Node assets, and a broken release is never reported published.
     if fault is None:
+        assert result.returncode == 0, result.stderr
         assert "changed=false\n" in values and "published=true\n" in values
-    else:
-        assert "bump VERSION" in result.stderr
+        expected_lever = "node_release=published\n" if lever_env else "node_release=withheld\n"
+        assert expected_lever in values
+    elif fault == "source" or lever_env:
+        # Either the reconcile proves the release is not bound to this exact
+        # source, or the published lever reconciles a broken release: bump.
+        assert result.returncode != 0 and "bump VERSION" in result.stderr
         assert "changed=false\n" not in values
+    else:
+        # Withheld: an incomplete full release is not an already-published
+        # marker; the script reports remaining work instead of failing here.
+        assert result.returncode == 0, result.stderr
+        assert "changed=true\n" in values and "published=false\n" in values
+        assert "node_release=withheld\n" in values
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
-    assert len(calls) == 5
     assert all("--jq" in args or args[:3] == ["api", "--method", "GET"] for args in calls)

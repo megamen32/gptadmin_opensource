@@ -1,6 +1,9 @@
 package hub
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 type taskCancelState struct {
 	Revision int64
@@ -28,9 +31,29 @@ func taskCancelPersistenceRPCError(err error, conditional bool) map[string]any {
 	}
 	return taskPersistenceRPCError(err)
 }
+
+// Executor deliveries have no SQLite revision. Their one-way dispatch
+// phases fence a stale admin action without creating a ledger row.
+func shellCancelRevision(j *shellJob) int64 {
+	if j.Revision != 0 || !strings.HasSuffix(j.ID, historySuffix(j.Server)) {
+		return j.Revision
+	}
+	switch j.Status {
+	case "input_required":
+		return 1
+	case "queued", "queued_offline":
+		return 2
+	case "dispatching":
+		return 3
+	case "running":
+		return 4
+	}
+	return 0
+}
+
 func (s *Server) taskCancelStateLocked(id string) taskCancelState {
 	if j := s.shellJobs[id]; j != nil {
-		return taskCancelState{Revision: j.Revision, Status: j.Status, Shell: true}
+		return taskCancelState{Revision: shellCancelRevision(j), Status: j.Status, Shell: true}
 	}
 	if j := s.relayJobs[id]; j != nil {
 		return taskCancelState{Revision: j.Revision, Status: j.Status, Method: j.Method}

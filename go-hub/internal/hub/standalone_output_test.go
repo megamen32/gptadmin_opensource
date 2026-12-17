@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,7 +22,15 @@ import (
 func TestStandaloneOutputProcess(t *testing.T) {
 	if url := os.Getenv("TEST_VAULT_POLL_URL"); url != "" {
 		dir := os.Getenv("TEST_VAULT_ROOT")
-		ex := shell.New(shell.Config{Name: "remote", Token: "shell", HubURL: url, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, ExecTimeout: 10, LogLimit: 128, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir})
+		name := os.Getenv("TEST_OPERATION_EXECUTOR")
+		if name == "" {
+			name = "remote"
+		}
+		cfg := shell.Config{Name: name, Token: "shell", HubURL: url, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, ExecTimeout: 10, LogLimit: 128, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir}
+		if os.Getenv("TEST_LONG_BACKOFF") != "" {
+			cfg.OutboxBackoffBase = time.Minute
+		}
+		ex := shell.New(cfg)
 		defer ex.Close()
 		if err := ex.ListenAndServeContext(context.Background()); err != nil {
 			t.Fatal(err)
@@ -186,20 +195,36 @@ func TestStandaloneOutputProcess(t *testing.T) {
 			}
 		}
 		s.mu.Unlock()
-		source := strings.TrimPrefix(path, protectedOutputPrefix)
-		data, err := s.protectedSnapshot(id, "stdout", source)
+		// ADR 0005: read the executor's protected stream through the admin API.
+		read := func(stream, action, transfer string) (int, map[string]any) {
+			body, _ := json.Marshal(map[string]string{"stream": stream, "action": action, "transfer_id": transfer})
+			r := httptest.NewRequest("POST", "/admin/api/tasks/"+id+"/output", bytes.NewReader(body))
+			r.Header.Set("Authorization", "Bearer ctl")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			var reply map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+			return w.Code, mapValue(reply["transfer"])
+		}
+		status, begin := read("stdout", "download_begin", "")
+		transfer := firstString(begin, "transfer_id")
+		if status != 200 || transfer == "" {
+			t.Fatalf("protected download admission: %d", status)
+		}
+		status, chunk := read("stdout", "download_chunk", transfer)
+		data, err := base64.StdEncoding.DecodeString(firstString(chunk, "data_base64"))
 		check("download", data)
-		if err != nil || string(data) != strings.Repeat("0", 200)+"<redacted:secret:hidden>" {
+		if status != 200 || err != nil || string(data) != strings.Repeat("0", 200)+"<redacted:secret:hidden>" {
 			t.Errorf("masked overflow did not preserve safe prefix: %v (%d bytes)", err, len(data))
 		}
-		if _, err := s.protectedSnapshot(id, "stderr", source); err == nil {
+		if status, _ := read("stderr", "download_chunk", transfer); status != 404 && status != 409 {
 			t.Error("cross-stream read allowed")
 		}
-		stored, err := os.ReadFile(filepath.Join(s.cfg.ConfigDir, "protected-output", "streams.sqlite"))
-		if err != nil {
-			t.Fatal(err)
+		if _, err := os.Stat(filepath.Join(s.cfg.ConfigDir, "protected-output", "streams.sqlite")); !os.IsNotExist(err) {
+			t.Fatal("Hub persisted an executor-owned protected stream")
 		}
-		check("stored overflow", stored)
 	}
 	for _, suffix := range []string{"", "-wal"} {
 		data, err := os.ReadFile(s.taskDatabasePath() + suffix)

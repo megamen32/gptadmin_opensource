@@ -3,9 +3,11 @@ WORKDIR /src/go-hub
 COPY go-hub/go.mod go-hub/go.sum ./
 COPY go-shellmcp/go.mod go-shellmcp/go.sum ../go-shellmcp/
 COPY go-hub/third_party/qjs/go.mod go-hub/third_party/qjs/go.sum ./third_party/qjs/
+COPY bezhook/go.mod bezhook/go.sum ../bezhook/
 RUN go mod download
 COPY go-hub/ ./
 COPY go-shellmcp/ ../go-shellmcp/
+COPY bezhook/ ../bezhook/
 ENV CGO_ENABLED=0 GOMAXPROCS=2
 RUN go build -o /out/gptadmin_hub ./cmd/gptadmin-hub \
  && go build -o /out/gptadmin-node ./cmd/gptadmin-node
@@ -14,8 +16,12 @@ COPY tests/e2e/failover/fake-frpc.c /src/fake-frpc.c
 RUN cc -Wall -Wextra -Werror -O2 /src/fake-frpc.c -o /out/fake-frpc
 
 FROM python:3.12-slim-bookworm
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl haproxy jq openssl \
+RUN for attempt in 1 2 3; do \
+      apt-get update \
+      && apt-get install -y --no-install-recommends ca-certificates curl haproxy jq openssl \
+      && break; \
+      echo "apt attempt $attempt failed"; sleep 15; [ "$attempt" -lt 3 ]; \
+    done \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir mcp==1.28.1
 COPY --from=build /out/gptadmin_hub /usr/local/bin/gptadmin_hub

@@ -104,7 +104,17 @@ func directDrainLedgerCount(t *testing.T, s *Server) int {
 	if err := db.QueryRow("SELECT count(*) FROM task_records WHERE kind IN ('shell','relay')").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	return count
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// ADR 0005: a live delivery must not become a persisted command.
+	for _, j := range s.shellJobs {
+		if j.Status != "input_required" {
+			if count != 0 {
+				t.Fatal("durable Server task for an active route")
+			}
+		}
+	}
+	return len(s.shellJobs)
 }
 
 func TestNodeDrainDirectHTTPRejectsBeforeTaskPersistence(t *testing.T) {

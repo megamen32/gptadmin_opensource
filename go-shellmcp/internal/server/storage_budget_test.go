@@ -9,6 +9,44 @@ import (
 	"time"
 )
 
+func TestHistoryQuotaKeepsActiveAndNewest(t *testing.T) {
+	s := New(Config{OutboxDir: t.TempDir(), StorageLimitBytes: 80, SpoolRetention: time.Hour})
+	defer s.Close()
+	if err := os.MkdirAll(s.historyDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i, id := range []string{"active", "old", "new"} {
+		for _, suffix := range []string{".meta", ".result"} {
+			path := filepath.Join(s.historyDir(), id+suffix)
+			if err := os.WriteFile(path, make([]byte, 20), 0600); err != nil {
+				t.Fatal(err)
+			}
+			stamp := now.Add(time.Duration(i-3) * time.Minute)
+			if err := os.Chtimes(path, stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s.callbackCancels["active"] = func() {}
+	if err := s.enforceStorage(nil); err != nil || s.storageOverflowBytes.Load() != 40 {
+		t.Fatalf("initial quota: %d, %v", s.storageOverflowBytes.Load(), err)
+	}
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- s.pruneHistory(now) }()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := os.ReadDir(s.historyDir())
+	if err != nil || len(files) != 4 || files[0].Name() != "active.meta" || files[1].Name() != "active.result" || files[2].Name() != "new.meta" || files[3].Name() != "new.result" || s.storageOverflowBytes.Load() != 0 {
+		t.Fatalf("retained %v overflow=%d err=%v", files, s.storageOverflowBytes.Load(), err)
+	}
+}
+
 func TestServerOwnedDisposableDataSharesOneBudget(t *testing.T) {
 	root := t.TempDir()
 	spill := filepath.Join(root, "spill")

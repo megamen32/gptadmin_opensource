@@ -15,6 +15,7 @@ import tempfile
 import base64
 import hmac
 import hashlib
+import http.cookiejar
 import json
 import subprocess
 import shutil
@@ -497,8 +498,13 @@ def normalize_bundled_shellmcp_hub_url(env: dict, install_hub: bool, install_she
     the durable transport used by ShellMCP. A bundled Hub+ShellMCP install must
     never poll its own public failover URL: during a Hub handover that can point
     at standby and strand jobs created on the restarted primary.
+
+    A node role is exempt: the node runtime serves its local queue through its own
+    embedded executor, so a standalone executor on that host keeps its own Hub.
     """
     if not (install_hub and install_shellmcp):
+        return
+    if env.get('GPTADMIN_INSTALL_ROLE') == 'node':
         return
     local_hub = f"http://127.0.0.1:{env.get('HUB_PORT') or '9001'}"
     env['HUB_URL'] = local_hub
@@ -801,7 +807,7 @@ def _published_full_release():
     for entry in root.findall(ns + 'entry'):
         match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)',
                              entry.findtext(ns + 'id', ''))
-        if match and entry.findtext(ns + 'title') == 'GPTAdmin v' + match[1]:
+        if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]):
             versions.append(int(match[1]))
     if not versions:
         raise ValueError('No published full release was found')
@@ -2965,6 +2971,59 @@ def _configure_slot_children(env, stage_only, fresh, explicit):
         env_set_many({'SHELLMCP_HEARTBEAT': '1', 'HB_INTERVAL_S': '30'})
 
 
+# ===== Linux user-mode linger =====
+
+def linger_enable_attempts(linger: str, user: str, is_root: bool) -> tuple:
+    """Ordered enable attempts for a Linger state; pure, no I/O."""
+    if linger == 'yes':
+        return ()
+    attempts = (('loginctl', 'enable-linger', user),)
+    return attempts if is_root else attempts + (('sudo', '-n', 'loginctl', 'enable-linger', user),)
+
+
+def _linger_query_user() -> str:
+    try:
+        if hasattr(os, 'geteuid') and os.geteuid() == 0:
+            sudo_user = os.environ.get('SUDO_USER')
+            if sudo_user and sudo_user != 'root':
+                return sudo_user
+        return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        return ''
+
+
+def ensure_user_linger() -> bool:
+    """Keep GPTAdmin user units alive with no open session (Linux, user mode); never raises."""
+    try:
+        if sys.platform != 'linux':
+            return False
+        if not (UNIT_PATH_HUB.exists() or UNIT_PATH_SHELLMCP.exists()):
+            return True  # no units installed -> nothing to keep alive
+        user = _linger_query_user()
+        if not user:
+            return False
+
+        def read_linger() -> str:
+            result = run(['loginctl', 'show-user', user, '--property=Linger', '--value'], check=False, capture=True, timeout=5)
+            return (result.stdout or '').strip()
+
+        attempts = linger_enable_attempts(read_linger(), user, hasattr(os, 'geteuid') and os.geteuid() == 0)
+        if not attempts:
+            return True
+        for attempt in attempts:
+            result = run(list(attempt), check=False, capture=True, timeout=5)
+            if result.returncode == 0:
+                break
+        enabled = read_linger() == 'yes'
+        if enabled:
+            print(f'Службы GPTAdmin работают и без открытой сессии (linger включён для {user}).')
+        else:
+            print(f'Без открытой сессии (ssh, терминал) службы пользователя останавливаются. Чтобы работали всегда: sudo loginctl enable-linger {user}')
+        return enabled
+    except Exception:
+        return False
+
+
 def setup_interactive(args):
     need_root()
     for c in REQUIRED_CMDS:
@@ -3310,6 +3369,8 @@ def setup_interactive(args):
         svc_enable_start(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
         maybe_import_and_install_mcp_from_desktop_clients()
     svc_autoupdate_enable_start(env_read())
+    if IS_USER_INSTALL and sys.platform == 'linux':
+        ensure_user_linger()
     maybe_autoapprove_local_shellmcp(env, install_hub, install_shellmcp)
     if role == 'node' or (install_hub and install_shellmcp):
         verified = _require_real_local_shell_exec(env_read(), timeout_s=90)
@@ -6763,6 +6824,173 @@ def _reject_legacy_update_for_unified_node():
         die('legacy update is disabled for a unified node; use the unified node deployment path')
 
 
+# A drain poll must outlast the Hub's default queue long poll (55s, counted in
+# ActiveCallbacks) or ready_to_stop could never be observed before the deadline.
+DRAIN_READY_TIMEOUT_S = 75.0
+
+_update_fences: list[dict] = []
+
+
+def update_fence_required(install_hub: bool, unified: bool, is_auto: bool) -> bool:
+    """Fence the local writer only when this update restarts the local Hub."""
+
+    return bool(install_hub and unified)
+
+
+def remote_writer_reader(healthz: object) -> bool:
+    """Pure: True when /healthz says this node is a reader of a writer elsewhere."""
+
+    return isinstance(healthz, dict) and healthz.get('role') == 'reader'
+
+
+def update_fence_credential(env: dict) -> dict:
+    """Pure: how the updater may call the local drain endpoint.
+
+    The CTL token when the installation has one; otherwise the owner's admin session,
+    the login the dashboard uses. The article installation has no CTL_TOKEN.
+    """
+
+    ctl = str(env.get('CTL_TOKEN') or '').strip()
+    if ctl:
+        return {'kind': 'ctl', 'token': ctl}
+    password = str(env.get('ADMIN_PASSWORD') or '').strip().strip('"\'')
+    if password:
+        return {'kind': 'admin_session', 'password': password}
+    return {}
+
+
+def _owner_admin_session(origin: str, password: str, timeout: float = 5.0):
+    """Log in to the local Hub as the owner; returns "name=value" for the Cookie header, or None.
+
+    The Hub marks its session cookie Secure whenever its configured origin is https (a reader's
+    public URL), even for a loopback login, so a browser cookie jar never returns it over http.
+    The installer carries the value itself: it goes back to the same loopback server that issued it.
+    """
+
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    request = urllib.request.Request(
+        origin + '/admin/login',
+        data=urllib.parse.urlencode({'password': password}).encode(),
+        headers={'Content-Type': 'application/x-www-form-urlencoded'},
+        method='POST',
+    )
+    try:
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310 - local admin API
+            response.read(4096)
+    except Exception:
+        pass  # the redirect target may answer anything; the session cookie is the proof
+    sessions = [f'{cookie.name}={cookie.value}' for cookie in jar if cookie.value]
+    return sessions[0] if sessions else None
+
+
+def _drain_call(origin: str, credential: dict, action: str, timeout: float):
+    """One drain POST; returns (http_status, payload), never raises for HTTP errors."""
+
+    headers = {'Content-Type': 'application/json'}
+    if credential.get('kind') == 'admin_session':
+        if not credential.get('cookie'):
+            return 401, None
+        headers['Cookie'] = credential['cookie']
+    else:
+        headers['Authorization'] = 'Bearer ' + str(credential.get('token') or '')
+    request = urllib.request.Request(
+        origin + '/admin/api/node/drain',
+        data=json.dumps({'action': action}).encode(),
+        headers=headers,
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - local admin API
+            status = int(getattr(response, 'status', 0))
+            body = response.read().decode()
+    except urllib.error.HTTPError as error:
+        return int(error.code), None
+    except Exception:
+        return 0, None
+    try:
+        return status, (json.loads(body) if body else None)
+    except ValueError:
+        return status, None
+
+
+def enter_update_fence(env: dict, *, is_auto: bool) -> dict | None:
+    """Acquire the local writer fence (drain) so stopping the Hub has no unguarded writes."""
+
+    origin = 'http://127.0.0.1:' + (str(env.get('HUB_PORT') or '9001').strip() or '9001')
+    credential = update_fence_credential(env)
+    if not credential:
+        die('no local owner credential in the installation env (CTL_TOKEN or ADMIN_PASSWORD); cannot fence the Hub before update')
+    if credential['kind'] == 'admin_session':
+        credential['cookie'] = _owner_admin_session(origin, credential['password'])
+        if not credential['cookie']:
+            die('owner admin login to the local Hub failed; cannot fence the Hub before update')
+    status, payload = _drain_call(origin, credential, 'status', timeout=5.0)
+    if status == 404:
+        if is_auto:
+            die('automatic update requires the supported drain endpoint')
+        print('WARNING: local Hub has no drain endpoint; stopping without a writer fence.')
+        return None
+    if status == 401:
+        die('the local Hub refused the owner credential for the drain endpoint; cannot fence the Hub before update')
+    if not (200 <= status < 300) or not isinstance(payload, dict):
+        die(f'local Hub drain endpoint unreachable or invalid (HTTP {status}); cannot fence the update')
+    if payload.get('draining') is True:
+        die('local Hub is already draining (another operation owns it); retry later')
+    begin_status, _ = _drain_call(origin, credential, 'begin', timeout=5.0)
+    if not (200 <= begin_status < 300):
+        die(f'local Hub refused the update fence begin (HTTP {begin_status}); cannot fence the update')
+    fence = {'origin': origin, 'credential': credential}
+    _update_fences.append(fence)
+    deadline = time.monotonic() + DRAIN_READY_TIMEOUT_S
+    while True:
+        status, payload = _drain_call(origin, credential, 'status', timeout=5.0)
+        if (200 <= status < 300) and isinstance(payload, dict) and payload.get('ready_to_stop') is True:
+            return fence
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    cancel_status, _ = _drain_call(origin, credential, 'cancel', timeout=5.0)
+    if 200 <= cancel_status < 300 or cancel_status == 404:
+        _update_fences.remove(fence)
+    die(f'drain did not reach ready_to_stop within {int(DRAIN_READY_TIMEOUT_S)}s')
+
+
+def release_update_fences() -> None:
+    """Cancel every fence this update acquired; fail closed when a release is unverified."""
+
+    fences = list(_update_fences)
+    _update_fences.clear()
+    for fence in fences:
+        status, _ = _drain_call(fence['origin'], fence['credential'], 'cancel', timeout=5.0)
+        if fence['credential'].get('kind') == 'admin_session':
+            try:
+                logout = urllib.request.Request(fence['origin'] + '/admin/logout',
+                                                headers={'Cookie': fence['credential']['cookie']})
+                urllib.request.urlopen(logout, timeout=5.0).close()  # noqa: S310 - local admin API
+            except Exception:
+                pass
+        if not (200 <= status < 300 or status == 404):
+            die('writer fence release unverified; manual recovery required')
+
+
+def refuse_remote_writer_reader(env: dict) -> None:
+    """A reader of a remote writer cannot be protected by its own drain: refuse before anything runs."""
+
+    origin = 'http://127.0.0.1:' + (str(env.get('HUB_PORT') or '9001').strip() or '9001')
+    try:
+        request = urllib.request.Request(origin + '/healthz', headers={'Accept': 'application/json'})
+        with urllib.request.urlopen(request, timeout=5.0) as response:  # noqa: S310 - local admin API
+            health = json.loads(response.read(65536).decode())
+    except Exception:
+        return  # the Hub is not running: nothing is in flight
+    if remote_writer_reader(health):
+        writer = health.get('writer_id') or 'unknown'
+        die(f'this Node is a reader of a remote writer ({writer}): its restart cannot be protected by a local '
+            'drain, and a writer fence for enrolled readers is not available yet. Nothing was stopped. Upgrade it '
+            'together with its writer (coordinated writer-first upgrade) or wait for the remote writer fence.')
+
+
 def _installation_matches(identity):
     try:
         return os.path.samestat(identity, ETC_DIR.stat())
@@ -6808,6 +7036,7 @@ def _transactional_update(func):
                 _restart_update_services_after_rollback()
             raise
         finally:
+            release_update_fences()
             _active_update_snapshot = None
             if not keep_snapshot:
                 snapshot.cleanup()
@@ -7457,6 +7686,11 @@ def _verify_resumed_reader(args):
     args._reader_verified = True
 
 
+def hub_component_for_role(role):
+    """A node-role install runs gptadmin-node, so its Hub-side binary is 'node'."""
+    return 'node' if role == 'node' else 'hub'
+
+
 @_transactional_update
 def cmd_update(args):
     """In-place upgrade for existing installs.
@@ -7490,6 +7724,8 @@ def cmd_update(args):
     if getattr(args, 'auto', False) and not auto_update_enabled(env):
         print('GPTAdmin auto-update is disabled; skipping automatic update.')
         return
+    if update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False))):
+        refuse_remote_writer_reader(env)
 
     pkg_all = args.pkg_all or platform_pkg_url_default()
     pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
@@ -7579,7 +7815,7 @@ def cmd_update(args):
                     raise
                 print('  Platform package unavailable, using full package...')
                 download_release(PKG_ALL_URL_DEFAULT, pkg)
-            components = ('hub', 'shellmcp')
+            components = (hub_component_for_role(role), 'shellmcp')
         elif install_hub:
             print('[Update] downloading hub package...')
             pkg = tdp / 'hub.tgz'
@@ -7590,7 +7826,7 @@ def cmd_update(args):
                     raise
                 print('  Component package unavailable, using full package...')
                 download_release(pkg_all, pkg)
-            components = ('node',) if role == 'node' else ('hub',)
+            components = (hub_component_for_role(role),)
         elif install_shellmcp:
             print('[Update] downloading shellmcp package...')
             pkg = tdp / 'shellmcp.tgz'
@@ -7620,6 +7856,11 @@ def cmd_update(args):
         # service-stop boundary.
         if install_hub:
             _require_coordinated_standby()
+        is_auto = bool(getattr(args, 'auto', False))
+        # The fence is taken before the runtime is marked stopped: a refusal here must
+        # leave the transactional rollback with nothing to restart.
+        if update_fence_required(install_hub, _local_unified_node_enabled(), is_auto):
+            enter_update_fence(env, is_auto=is_auto)
         print('Stopping installed GPTAdmin services for safe in-place update...')
         _mark_update_runtime_started()
         svc_stop_multi(_service_pairs_for_update(install_hub, install_shellmcp, env))
@@ -7699,6 +7940,9 @@ def cmd_update(args):
         _require_reader_origin(env_read())
     auto_configure_ai_mcp_clients(env_read(), install_hub)
     _verify_resumed_reader(args)
+
+    if IS_USER_INSTALL and sys.platform == 'linux':
+        ensure_user_linger()
 
     env = env_read()
     print('GPTAdmin updated in-place.')

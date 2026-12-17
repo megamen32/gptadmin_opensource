@@ -8,6 +8,7 @@ import (
 
 	"github.com/fatedier/frp/client"
 	"github.com/fatedier/frp/client/proxy"
+	"github.com/fatedier/frp/pkg/config/source"
 	v1 "github.com/fatedier/frp/pkg/config/v1"
 )
 
@@ -35,6 +36,9 @@ func BuildClientConfig(gw Gateway, opts Options) *v1.ClientConfig {
 	proxyCfg.Transport.UseCompression = true
 	proxyCfg.LocalIP = opts.LocalHost
 	proxyCfg.LocalPort = opts.LocalPort
+	if opts.ManagedReader {
+		proxyCfg.Plugin.Type = "bezhands-managed-reader"
+	}
 
 	cfg := &v1.ClientConfig{
 		ClientCommonConfig: v1.ClientCommonConfig{
@@ -84,7 +88,10 @@ func RunFanout(ctx context.Context, opts Options, cb func(GatewayState)) error {
 	if len(opts.Endpoints) == 0 {
 		return fmt.Errorf("no gateways configured")
 	}
-	if opts.LocalPort < 1 || opts.LocalPort > 65535 {
+	if opts.ManagedReader && (opts.ReaderKey == "" || opts.LocalHost != "" || opts.LocalPort != 0) {
+		return fmt.Errorf("managed Reader requires an identity and no local socket")
+	}
+	if !opts.ManagedReader && (opts.LocalPort < 1 || opts.LocalPort > 65535) {
 		return fmt.Errorf("bad local port %d", opts.LocalPort)
 	}
 
@@ -112,9 +119,17 @@ func runGatewayLoop(ctx context.Context, gw Gateway, opts Options, cb func(Gatew
 	}
 	for {
 		cfg := BuildClientConfig(gw, opts)
+		configSource := source.NewConfigSource()
+		if err := configSource.ReplaceAll([]v1.ProxyConfigurer{cfg.Proxies[0].ProxyConfigurer}, nil); err != nil {
+			cb(GatewayState{Gateway: gw, Online: false, Phase: "init error", Err: err.Error()})
+			if !sleepCtx(ctx, 5*time.Second) {
+				return
+			}
+			continue
+		}
 		serviceOpts := client.ServiceOptions{
-			Common:    &cfg.ClientCommonConfig,
-			ProxyCfgs: []v1.ProxyConfigurer{cfg.Proxies[0].ProxyConfigurer},
+			Common:                 &cfg.ClientCommonConfig,
+			ConfigSourceAggregator: source.NewAggregator(configSource),
 		}
 		if opts.ReaderKey != "" {
 			serviceOpts.ConnectorCreator = newReaderConnector

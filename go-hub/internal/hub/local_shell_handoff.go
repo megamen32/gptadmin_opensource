@@ -195,6 +195,9 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			continue
 		}
 		if job.RequestKey != "" && r.URL.Query().Get("durable_accept") == "1" {
+			if !s.offerAuditReadyLocked(w, job) {
+				return true
+			}
 			writeShellQueueEnvelope(w, encoded)
 			return true
 		}
@@ -225,6 +228,12 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 	return oversized
 }
 
+type clientOperationKey struct{}
+
+func shellQueuePayload(job *shellJob, settings any) map[string]any {
+	return map[string]any{"id": job.ID, "trace_id": job.TraceID, "traceparent": job.TraceParent, "tool_name": job.ToolName, "arguments": job.Arguments, "cmd": job.Cmd, "cwd": job.Cwd, "timeout": job.Timeout, "env": job.Env, "runtime_settings": settings, "execution_origin": executionOriginForCaller(job.Caller)}
+}
+
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
 	if !fileTransferMachineMatches(job.ToolName, job.MachineID, s.taskMachineIdentityLocked("shell:"+job.Server)) {
 		return nil, errShellQueueMachineChanged
@@ -234,7 +243,7 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 	if len(job.SecretValues) > 0 && s.receiptCopyGeneration() != "" && policy == nil {
 		return nil, errReceiptRedactionCapability
 	}
-	payload := map[string]any{"id": job.ID, "trace_id": job.TraceID, "traceparent": job.TraceParent, "tool_name": job.ToolName, "arguments": job.Arguments, "cmd": job.Cmd, "cwd": job.Cwd, "timeout": job.Timeout, "env": job.Env, "runtime_settings": s.shellRuntimeSettingsLocked()}
+	payload := shellQueuePayload(job, s.shellRuntimeSettingsLocked())
 	if s.protectShellOutput(job) {
 		if r == nil || r.URL.Query().Get("protected_output") != "1" {
 			return nil, errReceiptRedactionCapability
@@ -255,7 +264,13 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 	if policy != nil {
 		payload["receipt_redaction"] = policy
 	}
-	payload["execution_origin"] = executionOriginForCaller(job.Caller)
+	if r != nil && r.URL.Query().Get("task_history") == "1" && strings.HasSuffix(job.ID, historySuffix(job.Server)) && (len(job.SecretValues) == 0 || policy != nil) {
+		job.ClientHistory = true
+		payload["history_record"] = historyRecord(job)
+	}
+	if job.ClientKey != "" {
+		payload["idempotency_key"] = job.ClientKey
+	}
 	if job.RequestKey != "" {
 		payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
 		if r.URL.Query().Get("durable_accept") == "1" {
@@ -297,7 +312,7 @@ func writeShellQueueEnvelope(w http.ResponseWriter, encoded []byte) {
 // carries only a protocol version; variable names are sent only in the primary
 // queue to the executor that already needs the environment to run this job.
 func (s *Server) queueReceiptRedaction(j *shellJob, r *http.Request) *receiptredaction.Policy {
-	if r == nil || s.receiptCopyGeneration() == "" || r.URL.Query().Get("receipt_redaction") != "1" || j.ToolName != "shell_exec" || len(j.SecretValues) == 0 {
+	if r == nil || (s.receiptCopyGeneration() == "" && r.URL.Query().Get("task_history") != "1") || r.URL.Query().Get("receipt_redaction") != "1" || j.ToolName != "shell_exec" || len(j.SecretValues) == 0 {
 		return nil
 	}
 	keys := make([]string, 0, len(j.Env))

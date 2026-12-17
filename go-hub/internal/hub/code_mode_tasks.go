@@ -25,6 +25,9 @@ func (b *codeModeBridge) createdTask(r *http.Request, response map[string]any, t
 		})
 	}
 	task := cloneMap(mapValue(reply.Value))
+	if key, ok := response["idempotency_key"].(string); ok && key != "" {
+		task["idempotency_key"] = key
+	}
 	if reply.OwnerID != "" {
 		task["owner_id"] = reply.OwnerID
 	}

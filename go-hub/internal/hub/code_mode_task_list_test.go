@@ -17,7 +17,7 @@ func TestTasksListShowsOnlyOwnedReceiptsWithoutReplay(t *testing.T) {
 	}
 	rows := outputRows(mapValue(own["result"])["tasks"])
 	if len(rows) != 1 || firstString(mapValue(rows[0]), "task_id") != id || firstString(mapValue(rows[0]), "get") == "" {
-		t.Fatalf("task disappeared from durable index: %#v", own)
+		t.Fatalf("active task disappeared from list: %#v", own)
 	}
 	if mapValue(own["result"])["replay"] != false {
 		t.Fatalf("task list should never replay operations: %#v", own)
@@ -35,13 +35,35 @@ func TestTasksListShowsOnlyOwnedReceiptsWithoutReplay(t *testing.T) {
 }
 
 func TestTasksListSurvivesNewHubProcessWithSameCaller(t *testing.T) {
-	s, r := taskBridgeFixture(t)
-	id := startBridgeTask(t, s, r)
-	other := New(Config{ConfigDir: s.cfg.ConfigDir, DefaultTimeout: s.cfg.DefaultTimeout})
-	defer other.Close()
-	out, err := other.listOwnedTasksForRequest(r, 5, "")
-	if err != nil || len(outputRows(out["tasks"])) != 1 || firstString(mapValue(outputRows(out["tasks"])[0]), "task_id") != id {
-		t.Fatalf("restart lost the receipt: %v %#v", err, out)
+	root := t.TempDir()
+	a := startOpHub(t, root)
+	route := observeOpQueue(t, a)
+	startOpExecutor(t, route, t.TempDir())
+	start := func(h opHub, key string) string {
+		task := opStart(t, h, "printf operation-done", key)
+		opReceipt(t, h, task)
+		return firstString(task, "taskId")
+	}
+	old := start(a, "old")
+	latest := start(a, "latest")
+	a.stop()
+	b := startOpHub(t, root)
+	route.retarget(t, b.addr)
+	if foreign := opList(t, b, ""); len(outputRows(foreign["tasks"])) != 0 || foreign["complete"] != true {
+		t.Fatalf("foreign history: %v", foreign)
+	}
+	b.token = a.token
+	page := opList(t, b, "")
+	rows := outputRows(page["tasks"])
+	cursor := firstString(page, "next_cursor")
+	if len(rows) != 1 || firstString(mapValue(rows[0]), "task_id") != latest || cursor == "" {
+		t.Fatalf("restart lost receipt: %v", page)
+	}
+	start(b, "insert")
+	page = opList(t, b, cursor)
+	rows = outputRows(page["tasks"])
+	if len(rows) != 1 || firstString(mapValue(rows[0]), "task_id") != old || page["complete"] != true {
+		t.Fatalf("unstable next page: %v", page)
 	}
 }
 

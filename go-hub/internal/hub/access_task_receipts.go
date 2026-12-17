@@ -140,6 +140,9 @@ func (s *Server) taskReceiptForRequest(r *http.Request, jobID string, detail any
 		return taskPersistenceFailure(err), true
 	}
 	relay, shell := s.relayJobs[jobID], s.shellJobs[jobID]
+	if needsClientReceipt(r, shell) {
+		relay, shell = nil, nil
+	}
 	if offlineShellMCP(r) && (shell == nil || relay != nil || !s.offlineShellJobAllowedLocked(r, shell)) {
 		s.mu.Unlock()
 		return nil, false
@@ -161,6 +164,11 @@ func (s *Server) taskReceiptForRequest(r *http.Request, jobID string, detail any
 	}
 	s.mu.Unlock()
 	if relay == nil && shell == nil {
+		if job, complete := s.clientHistoryTask(r, jobID, ""); job != nil {
+			return s.formatToolOutput(shellJobResponse(job), job.ToolName, detail), true
+		} else if !complete {
+			return map[string]any{"status": "failed", "error": readOffline.Code, "job_id": jobID}, true
+		}
 		return map[string]any{"status": "failed", "error": "unknown job", "job_id": jobID}, false
 	}
 	if (receiptTarget != "" && !profileAllowsTarget(r, receiptTarget)) || s.authorizeTaskReceipt(r, caller, filesystemACL) != nil {

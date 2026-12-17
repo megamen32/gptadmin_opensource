@@ -72,69 +72,116 @@ def github_asset_bytes(path: str, timeout: float) -> bytes:
     return result.stdout
 
 
+def _verified_release(identity: Identity, tag: str, expected: set, release: dict, ref: dict,
+                      *, fetch_asset: Callable = github_asset_bytes,
+                      desktop_version: int | None = None) -> None:
+    if (release.get("tag_name") != tag or release.get("target_commitish") != identity.source
+            or release.get("draft") is not False or release.get("prerelease") is not False
+            or not isinstance(release.get("published_at"), str) or not release["published_at"]):
+        raise ValueError("existing release is not published for this exact source")
+    obj = ref.get("object") or {}
+    if (ref.get("ref") != f"refs/tags/{tag}" or obj.get("type") != "commit"
+            or obj.get("sha") != identity.source):
+        raise ValueError("existing release tag does not bind this exact source")
+    assets = release.get("assets")
+    if (not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets)
+            or any(not isinstance(asset.get("name"), str) for asset in assets)
+            or len({asset["name"] for asset in assets}) != len(assets)):
+        raise ValueError("existing release asset set is incomplete or duplicated")
+    for asset in assets:
+        if (type(asset.get("id")) is not int or asset["id"] <= 0
+                or type(asset.get("size")) is not int or asset["size"] <= 0
+                or asset.get("state") != "uploaded"
+                or not isinstance(asset.get("digest"), str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"])):
+            raise ValueError("existing release asset metadata is incomplete")
+    remote = {asset["name"]: asset for asset in assets}
+    if desktop_version is not None and desktop_version >= desktop.MIN_DESKTOP_VERSION:
+        manifest_asset = remote.get("desktop-installers.json")
+        if manifest_asset is None or manifest_asset["size"] > desktop.MAX_MANIFEST_BYTES:
+            raise ValueError("existing release is missing its bounded desktop manifest")
+        prefix = f"repos/{identity.repository}/"
+        data = fetch_asset(prefix + f"releases/assets/{manifest_asset['id']}", 30)
+        if (not isinstance(data, bytes) or len(data) != manifest_asset["size"]
+                or "sha256:" + hashlib.sha256(data).hexdigest() != manifest_asset["digest"]):
+            raise ValueError("downloaded desktop manifest digest or size differs from GitHub")
+        # An earlier successful attempt may already have published this immutable
+        # source. Reconciliation never substitutes its artifacts into a new publish.
+        files = desktop.validate_manifest(desktop.parse_json(data), identity.source, desktop_version)
+        expected |= {"desktop-installers.json"} | {item["file"] for item in files}
+        for item in files:
+            asset = remote.get(item["file"])
+            if asset is None or asset["size"] != item["bytes"] or asset["digest"] != "sha256:" + item["sha256"]:
+                raise ValueError("published desktop asset differs from its verified manifest")
+    if set(remote) != expected:
+        raise ValueError("existing release asset set is incomplete or duplicated")
+
+
+def _release_matrix_carries_node_artifacts(identity: Identity, release: dict,
+                                           fetch_asset: Callable) -> bool:
+    """The full release is self-contained when its matrix carries node_artifacts."""
+    asset = next((asset for asset in release.get("assets", [])
+                  if asset.get("name") == "gptadmin-release-matrix.json"), None)
+    if asset is None:
+        raise ValueError("existing release is missing its release matrix")
+    prefix = f"repos/{identity.repository}/"
+    data = fetch_asset(prefix + f"releases/assets/{asset['id']}", 30)
+    try:
+        matrix = json.loads(data)
+    except (json.JSONDecodeError, TypeError) as error:
+        raise ValueError("downloaded release matrix is not readable") from error
+    return bool(isinstance(matrix, dict) and matrix.get("node_artifacts"))
+
+
 def verify_completed_release(identity: Identity, version: int, *, fetch: Callable = github_get,
-                             fetch_asset: Callable = github_asset_bytes) -> None:
-    """Reconcile an exact already published pair using bounded GETs only."""
+                             fetch_asset: Callable = github_asset_bytes,
+                             node: bool | None = True) -> None:
+    """Reconcile an exact already published release using bounded GETs only.
+
+    node=True also requires the separate Node release; node=False ignores it;
+    node=None decides from the release matrix: when it carries node_artifacts
+    the Node release is optional (verified when present, absent is fine).
+    """
     if type(version) is not int or version <= 0:
         raise ValueError("version must be a positive integer")
     node_tag = f"node-v{version}-{identity.source[:12]}"
     full_tag = f"v{version}"
-    names = {
-        node_tag: {f"gptadmin-node-{pair}.tar.gz{suffix}"
-                   for pair in NODE_PAIRS for suffix in ("", ".sha256")},
-        full_tag: {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+    node_assets = {f"gptadmin-node-{pair}.tar.gz{suffix}"
+                   for pair in NODE_PAIRS for suffix in ("", ".sha256")}
+    # The full release always carries the four Node packages and their
+    # checksums, whatever the Node release lever decides.
+    full_assets = {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
                    for platform, extension in (("windows", "zip"), ("macos", "tar.gz"),
                                                ("ubuntu", "tar.gz"), ("android", "tar.gz"))
-                   for arch in ("x64", "arm64") for edition in ("full", "client")}
-                  | {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"},
-    }
+                   for arch in ("x64", "arm64") for edition in ("full", "client")} \
+        | {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"} | node_assets
+    names = {full_tag: (full_assets, version)}
+    if node is True:
+        names[node_tag] = (node_assets, None)
     prefix = f"repos/{identity.repository}/"
     paths = [f"releases/tags/{tag}" for tag in names]
     paths += [f"git/ref/tags/{tag}" for tag in names]
     with ThreadPoolExecutor(max_workers=4) as pool:
         responses = dict(zip(paths, pool.map(lambda path: fetch(prefix + path, 30), paths)))
-    for tag, expected in names.items():
-        release = responses[f"releases/tags/{tag}"]
-        if (release.get("tag_name") != tag or release.get("target_commitish") != identity.source
-                or release.get("draft") is not False or release.get("prerelease") is not False
-                or not isinstance(release.get("published_at"), str) or not release["published_at"]):
-            raise ValueError("existing release is not published for this exact source")
-        ref = responses[f"git/ref/tags/{tag}"]
-        obj = ref.get("object") or {}
-        if (ref.get("ref") != f"refs/tags/{tag}" or obj.get("type") != "commit"
-                or obj.get("sha") != identity.source):
-            raise ValueError("existing release tag does not bind this exact source")
-        assets = release.get("assets")
-        if (not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets)
-                or any(not isinstance(asset.get("name"), str) for asset in assets)
-                or len({asset["name"] for asset in assets}) != len(assets)):
-            raise ValueError("existing release asset set is incomplete or duplicated")
-        for asset in assets:
-            if (type(asset.get("id")) is not int or asset["id"] <= 0
-                    or type(asset.get("size")) is not int or asset["size"] <= 0
-                    or asset.get("state") != "uploaded"
-                    or not isinstance(asset.get("digest"), str)
-                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"])):
-                raise ValueError("existing release asset metadata is incomplete")
-        remote = {asset["name"]: asset for asset in assets}
-        if tag == full_tag and version >= desktop.MIN_DESKTOP_VERSION:
-            manifest_asset = remote.get("desktop-installers.json")
-            if manifest_asset is None or manifest_asset["size"] > desktop.MAX_MANIFEST_BYTES:
-                raise ValueError("existing release is missing its bounded desktop manifest")
-            data = fetch_asset(prefix + f"releases/assets/{manifest_asset['id']}", 30)
-            if (not isinstance(data, bytes) or len(data) != manifest_asset["size"]
-                    or "sha256:" + hashlib.sha256(data).hexdigest() != manifest_asset["digest"]):
-                raise ValueError("downloaded desktop manifest digest or size differs from GitHub")
-            # An earlier successful attempt may already have published this immutable
-            # source. Reconciliation never substitutes its artifacts into a new publish.
-            files = desktop.validate_manifest(desktop.parse_json(data), identity.source, version)
-            expected |= {"desktop-installers.json"} | {item["file"] for item in files}
-            for item in files:
-                asset = remote.get(item["file"])
-                if asset is None or asset["size"] != item["bytes"] or asset["digest"] != "sha256:" + item["sha256"]:
-                    raise ValueError("published desktop asset differs from its verified manifest")
-        if set(remote) != expected:
-            raise ValueError("existing release asset set is incomplete or duplicated")
+    for tag, (expected, desktop_version) in names.items():
+        _verified_release(identity, tag, expected, responses[f"releases/tags/{tag}"],
+                          responses[f"git/ref/tags/{tag}"], fetch_asset=fetch_asset,
+                          desktop_version=desktop_version)
+    if node is None:
+        full_release = responses[f"releases/tags/{full_tag}"]
+        if not _release_matrix_carries_node_artifacts(identity, full_release, fetch_asset):
+            _verified_release(identity, node_tag, node_assets,
+                              fetch(prefix + f"releases/tags/{node_tag}", 30),
+                              fetch(prefix + f"git/ref/tags/{node_tag}", 30))
+            return
+        try:
+            release = fetch(prefix + f"releases/tags/{node_tag}", 30)
+            ref = fetch(prefix + f"git/ref/tags/{node_tag}", 30)
+        except Exception:
+            # The Node release is optional for a self-contained full release;
+            # a read that cannot return it only skips the optional verification.
+            return
+        _verified_release(identity, node_tag, node_assets, release, ref)
 
 
 def validate_run(run: dict, identity: Identity) -> None:

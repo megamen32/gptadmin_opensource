@@ -106,13 +106,14 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	}
 	hubCtx, cancelHub := context.WithCancel(hubParent)
 	defer cancelHub()
+	reader := managedReaderStart(hubCtx, cfg)
 	shellCtx, cancelShell := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelShell()
 	stopNativeReconcile := startNativeLifecycleReconcile(ctx)
 	defer stopNativeReconcile()
 	if activated {
 		var shellErr error
-		err := router.ServeWithExecutor(hubCtx, listener, func(handler http.Handler) func() {
+		err := router.ServeWithReader(hubCtx, listener, func(handler http.Handler) func() {
 			executor.SetLocalReceiptHandler(handler)
 			executor.SetLocalQueueHandler(handler)
 			done := make(chan error, 1)
@@ -125,7 +126,7 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 				shellErr = <-done
 				executor.StopCallbacks()
 			}
-		})
+		}, reader)
 		if err != nil {
 			return err
 		}
@@ -133,7 +134,7 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	}
 	executor.SetLocalReceiptHandler(router.Handler())
 	errors := make(chan error, 2)
-	go func() { errors <- router.ServeContext(hubCtx, listener) }()
+	go func() { errors <- router.ServeWithReader(hubCtx, listener, nil, reader) }()
 	go func() { errors <- executor.ListenAndServeContext(shellCtx) }()
 	var first error
 	remaining := 2

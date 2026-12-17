@@ -6,6 +6,23 @@ import (
 	"testing"
 )
 
+func TestActiveRouteCancellationFencesStalePage(t *testing.T) {
+	j := &shellJob{ID: "job-" + historySuffix("runner"), Server: "runner", Status: "queued"}
+	queued := shellCancelRevision(j)
+	j.Status = "running"
+	running := shellCancelRevision(j)
+	if queued <= 0 || running <= queued || j.Revision != 0 {
+		t.Fatal("route transitions must fence earlier pages independently of SQLite")
+	}
+	if taskCancellationPrecondition(taskCancelState{Revision: running, Status: j.Status, Shell: true}, &queued) == nil {
+		t.Fatal("accepted queued-page cancellation after dispatch")
+	}
+	j.Status = "cancelled"
+	if shellCancelRevision(j) == running {
+		t.Fatal("stale running revision survived cancellation")
+	}
+}
+
 func TestConditionalCancellationDecision(t *testing.T) {
 	rev := int64(4)
 	for _, tc := range []struct {

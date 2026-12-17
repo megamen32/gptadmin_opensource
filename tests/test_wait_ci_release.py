@@ -1,5 +1,6 @@
 """Unit coverage for polling decisions; GitHub API and clock are injected."""
 from copy import deepcopy
+import json
 import math
 import re
 from pathlib import Path
@@ -389,3 +390,108 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         visit(name)
     assert visited == set(jobs)
     assert set(jobs["ci-gate"]["needs"]) == set(jobs) - {"ci-gate"}
+
+
+def _release_stage(*, matrix_node_assets=True, node_release="absent"):
+    """Stage the v1074 decision world: full release, matrix asset, optional node release."""
+    source = IDENTITY.source
+    bundles = {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+               for platform, extension in (("windows", "zip"), ("macos", "tar.gz"),
+                                           ("ubuntu", "tar.gz"), ("android", "tar.gz"))
+               for arch in ("x64", "arm64") for edition in ("full", "client")}
+    base = bundles | {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
+    node_assets = {f"gptadmin-node-{pair}.tar.gz{suffix}"
+                   for pair in wait.NODE_PAIRS for suffix in ("", ".sha256")}
+    node_tag = f"node-v1074-{source[:12]}"
+    prefix = f"repos/{wait.PUBLIC_REPOSITORY}/"
+    full_assets = sorted(base | node_assets)
+    entries = [{"id": index + 1, "name": name, "size": 11, "state": "uploaded",
+                "digest": "sha256:" + "c" * 64}
+               for index, name in enumerate(full_assets)]
+    matrix_entry = next(entry for entry in entries if entry["name"] == "gptadmin-release-matrix.json")
+    matrix = json.dumps({"schema": "gptadmin.release-matrix/v2", "build_version": 1074,
+                         "git_commit": source, "artifacts": [],
+                         "node_artifacts": (
+                             [{"file": "gptadmin-node-linux-amd64.tar.gz", "platform": "linux",
+                               "arch": "amd64", "sha256": "d" * 64}] if matrix_node_assets else [])}).encode()
+    index = {f"releases/tags/v1074": {"tag_name": "v1074", "target_commitish": source,
+                                      "draft": False, "prerelease": False,
+                                      "published_at": "2026-12-17T00:00:00Z", "assets": entries},
+             f"git/ref/tags/v1074": {"ref": "refs/tags/v1074",
+                                     "object": {"type": "commit", "sha": source}}}
+    asset_reads = []
+    matrix_path = prefix + f"releases/assets/{matrix_entry['id']}"
+    node_entries = [{"id": 100 + index, "name": name, "size": 11, "state": "uploaded",
+                     "digest": "sha256:" + "c" * 64}
+                    for index, name in enumerate(sorted(node_assets))]
+    def fetch(path, timeout):
+        staged = index.get(path[len(prefix):])
+        if staged is not None:
+            return staged
+        if path.endswith("releases/tags/" + node_tag) or path.endswith("git/ref/tags/" + node_tag):
+            if node_release == "absent":
+                raise RuntimeError("staged node release is absent: " + path)
+            broken = node_release == "broken"
+            assets = node_entries[:-1] if broken else node_entries
+            tag = {"tag_name": node_tag, "target_commitish": source, "draft": False,
+                   "prerelease": False, "published_at": "2026-12-01T00:00:00Z", "assets": assets} \
+                if not path.endswith("git/ref/tags/" + node_tag) else \
+                {"ref": "refs/tags/" + node_tag, "object": {"type": "commit", "sha": source}}
+            return tag
+        raise RuntimeError("staged release is missing: " + path)
+    def fetch_asset(path, timeout):
+        asset_reads.append(path)
+        if path == matrix_path:
+            return matrix
+        raise RuntimeError("staged asset is missing: " + path)
+    return fetch, fetch_asset, asset_reads, matrix_path
+
+
+def test_matrix_with_node_assets_makes_the_node_release_optional_when_absent():
+    fetch, fetch_asset, asset_reads, matrix_path = _release_stage(
+        matrix_node_assets=True, node_release="absent")
+    wait.verify_completed_release(IDENTITY, 1074, fetch=fetch, fetch_asset=fetch_asset, node=None)
+    assert asset_reads == [matrix_path]
+
+
+def test_matrix_with_node_assets_still_verifies_a_present_node_release():
+    fetch, fetch_asset, _, _ = _release_stage(matrix_node_assets=True, node_release="broken")
+    with pytest.raises(ValueError):
+        wait.verify_completed_release(IDENTITY, 1074, fetch=fetch, fetch_asset=fetch_asset, node=None)
+
+
+def test_matrix_without_node_assets_requires_the_node_release():
+    fetch, fetch_asset, _, _ = _release_stage(matrix_node_assets=False, node_release="absent")
+    with pytest.raises(RuntimeError):
+        wait.verify_completed_release(IDENTITY, 1074, fetch=fetch, fetch_asset=fetch_asset, node=None)
+    fetch, fetch_asset, _, _ = _release_stage(matrix_node_assets=False, node_release="complete")
+    wait.verify_completed_release(IDENTITY, 1074, fetch=fetch, fetch_asset=fetch_asset, node=None)
+
+
+def test_manual_full_release_honors_the_node_release_lever():
+    workflow = yaml.safe_load((WORKFLOWS / "publish-full-release.yml").read_text())
+    jobs = workflow["jobs"]
+    assert jobs["preflight"]["env"]["GPTADMIN_NODE_RELEASE"] == "${{ vars.GPTADMIN_NODE_RELEASE }}"
+    assert jobs["preflight"]["outputs"]["node_release"] == "${{ steps.identity.outputs.node_release }}"
+    identity = next(step for step in jobs["preflight"]["steps"] if step.get("id") == "identity")
+    run = identity["run"]
+    assert "node_release=withheld" in run
+    assert '[[ "${GPTADMIN_NODE_RELEASE:-}" == \'true\' ]]' in run
+    withheld_download = ("gh run download \"$CI_RUN_ID\" --repo \"$GITHUB_REPOSITORY\" "
+                         "--pattern 'gptadmin-node-*' --dir .tmp/full-release-node-evidence")
+    node_download = ('gh release download "node-v${version}-${public_sha:0:12}" '
+                     "--repo \"$GITHUB_REPOSITORY\" --dir .tmp/full-release-node-evidence")
+    assert withheld_download in run and node_download in run
+    published_branch = run.split("if [[ \"$node_release\" == 'published' ]]; then", 1)[1].split("else", 1)[0]
+    assert node_download in published_branch and withheld_download not in published_branch
+    assert "node_release=sys.argv[5]" in run and "verify_ci_and_node(" in run
+    assert 'echo "node_release=$node_release" >> "$GITHUB_OUTPUT"' in run
+    publish_job = jobs["publish"]
+    assert publish_job["env"]["NODE_RELEASE"] == "${{ needs.preflight.outputs.node_release }}"
+    commands = "\n".join(step.get("run", "") for step in publish_job["steps"])
+    assert withheld_download in commands and node_download in commands
+    assert "if [[ \"$NODE_RELEASE\" == 'published' ]]; then" in commands
+    assert "node_release=sys.argv[5]" in commands
+    assert '--node-release "$NODE_RELEASE"' in commands
+    assemble = next(step for step in publish_job["steps"] if "merge_release_shards.py" in step.get("run", ""))
+    assert "--node-directory .tmp/full-release-node-evidence" in assemble["run"]

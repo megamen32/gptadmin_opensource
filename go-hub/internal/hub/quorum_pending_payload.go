@@ -11,11 +11,7 @@ import (
 	"sort"
 )
 
-// Pending executable input is encrypted with the quorum state key (quorum)
-// or the installed SecretStore key (local Node) before it
-// enters SQLite or the replicated log. It is retained only while a shell job
-// is known not to have been dispatched. Started and uncertain jobs are never
-// reconstructed for replay.
+// Non-native pending input is encrypted locally and excluded from replication.
 const quorumPendingShellNamespace = "queued-shell-input"
 
 // A node-page scan visits historical result payloads while the Hub mutex is held.
@@ -34,7 +30,7 @@ type quorumPendingShellInput struct {
 }
 
 func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
-	if s.cfg.ConfigDir == "" || job == nil || job.Status != "queued" || job.StartedAt != 0 {
+	if s.cfg.ConfigDir == "" || job == nil || job.ClientOperation || job.Status != "queued" || job.StartedAt != 0 {
 		return nil, nil
 	}
 	if job.quorumPendingUnmaterialized {
@@ -76,9 +72,6 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 	// local recovery; ordinary controller mode must recover its admitted queue
 	// through the local owner path.
 	if s.quorumNode != nil {
-		if s.quorumNode == nil {
-			return errors.New("pending quorum unavailable")
-		}
 		if s.quorumNode.Status().VoterCount < quorumMinimumVoters {
 			return errors.New("quorum voter set is not ready")
 		}
@@ -87,6 +80,9 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		}
 		if err := s.taskQuorumReplicaReady(); err != nil {
 			return err
+		}
+		if !s.quorumControlOnly() {
+			return nil // Never replay a previous writer's local or legacy replicated input.
 		}
 	}
 	owner, err := s.ensureTaskOwnerLocked()

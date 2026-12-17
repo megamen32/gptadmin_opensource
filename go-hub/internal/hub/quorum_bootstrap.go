@@ -9,16 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 )
 
-const quorumSeedBatchBytes = 7 << 20
-const quorumSeedMaxRowBytes = 8 << 20
-
-// quorumBootstrapLoop seeds the existing durable task store exactly once,
+// quorumBootstrapLoop seeds the control state exactly once,
 // before any quorum-enabled Hub route becomes ready. If another voter wins the
 // initial election, it transfers leadership to the configured bootstrapper;
 // public reachability alone never authorizes a baseline.
@@ -80,229 +76,44 @@ func (s *Server) seedTaskQuorumBaseline(ctx context.Context) error {
 		return err
 	}
 	var taskChainSequence uint64
-	var taskRowCount int64
 	if err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
 		if err := tx.QueryRow(`SELECT COALESCE(sequence,0) FROM task_quorum_chain WHERE id=1`).Scan(&taskChainSequence); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		return tx.QueryRow(`SELECT (SELECT count(*) FROM task_records) + (SELECT count(*) FROM task_controls) + (SELECT count(*) FROM task_requests)`).Scan(&taskRowCount)
+		return nil
 	}); err != nil {
 		return err
 	}
-	// A retained SQLite checkpoint can predate a fresh Raft log. Only that
-	// legacy import reconstructs the checkpoint after streaming the rows.
-	// An ordinary database must apply each batch through the same FSM as
-	// its followers so both the digest and the per-row revisions are installed.
-	rebuildRetainedChain := taskChainSequence > s.quorumNode.ExternalAppliedIndex()
-	digest := sha256.New()
-	var baselineChainDigest [32]byte
-	counts := map[string]int64{"task_records": 0, "task_controls": 0, "task_requests": 0}
-	batch := make([]quorum.Mutation, 0, 32)
-	batchBytes := 0
-	batchNumber := s.quorumNode.ExternalAppliedIndex()
-	baselineBatchCount := uint64(0)
-	seenRows := int64(0)
 	s.taskQuorumBaselineSeeding.Store(true)
-	s.taskQuorumInitialTaskReplay.Store(rebuildRetainedChain)
 	defer s.taskQuorumBaselineSeeding.Store(false)
-	defer s.taskQuorumInitialTaskReplay.Store(false)
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := s.quorumNode.ApplyBatch(ctx, batch); err != nil {
-			return err
-		}
-		batchNumber++
-		baselineBatchCount++
-		batchDigest, err := quorumBatchDigest(batch)
-		if err != nil {
-			return err
-		}
-		baselineChainDigest = taskQuorumChainStep(baselineChainDigest, batchNumber, batchDigest)
-		for _, mutation := range batch {
-			counts[mutation.Namespace]++
-			encoded, err := json.Marshal(mutation)
+	// An older SQLite checkpoint may predate a fresh log. Preserve its sequence
+	// using control-only fences, never the old operations or their keys.
+	if taskChainSequence > s.quorumNode.ExternalAppliedIndex() {
+		s.taskQuorumInitialTaskReplay.Store(true)
+		defer s.taskQuorumInitialTaskReplay.Store(false)
+		var digest [32]byte
+		for seq := uint64(1); seq <= taskChainSequence; seq++ {
+			batch := []quorum.Mutation{{Namespace: "control_checkpoint", Key: s.quorumClusterID, External: true, Record: quorum.Record{Revision: seq, Deleted: true}}}
+			if seq > s.quorumNode.ExternalAppliedIndex() {
+				if err := s.quorumNode.ApplyBatch(ctx, batch); err != nil {
+					return err
+				}
+			}
+			d, err := quorumBatchDigest(batch)
 			if err != nil {
 				return err
 			}
-			_, _ = digest.Write(encoded)
-			_, _ = digest.Write([]byte{'\n'})
+			digest = taskQuorumChainStep(digest, seq, d)
 		}
-		batch = batch[:0]
-		batchBytes = 0
-		return nil
-	}
-	appendMutation := func(mutation quorum.Mutation) error {
-		encoded, err := json.Marshal(mutation)
-		if err != nil {
-			return err
-		}
-		if len(encoded) > quorumSeedMaxRowBytes {
-			return fmt.Errorf("task baseline row exceeds %d-byte encrypted record budget", quorumSeedMaxRowBytes)
-		}
-		if len(batch) > 0 && batchBytes+len(encoded) > quorumSeedBatchBytes {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		batch = append(batch, mutation)
-		batchBytes += len(encoded)
-		seenRows++
-		if baselineBatchCount+1 < taskChainSequence && seenRows*int64(taskChainSequence) >= taskRowCount*int64(baselineBatchCount+1) {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	var lastKind, lastKey string
-	for {
-		page := make([]quorum.Mutation, 0, 32)
-		err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-			rows, err := tx.Query(`SELECT r.kind,r.key,r.updated,r.done,r.payload,r.revision,COALESCE(v.revision,1)
-FROM task_records AS r LEFT JOIN task_quorum_revisions AS v
-ON v.namespace='task_records/'||r.kind AND v.row_key=r.key
-WHERE r.kind>? OR (r.kind=? AND r.key>?) ORDER BY r.kind,r.key LIMIT 32`, lastKind, lastKind, lastKey)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var row quorumTaskRecordRow
-				var externalRevision int64
-				if err := rows.Scan(&row.Kind, &row.Key, &row.Updated, &row.Done, &row.Payload, &row.Revision, &externalRevision); err != nil {
-					return err
-				}
-				value, err := json.Marshal(row)
-				if err != nil {
-					return err
-				}
-				page = append(page, quorum.Mutation{Namespace: "task_records/" + row.Kind, Key: row.Key, External: true, Record: quorum.Record{Revision: uint64(externalRevision), Value: value}})
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			break
-		}
-		for _, mutation := range page {
-			if err := appendMutation(mutation); err != nil {
-				return err
-			}
-		}
-		lastKind = strings.TrimPrefix(page[len(page)-1].Namespace, "task_records/")
-		lastKey = page[len(page)-1].Key
-	}
-
-	var lastKeyCursor string
-	for {
-		page := make([]quorum.Mutation, 0, 32)
-		err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-			rows, err := tx.Query(`SELECT c.task_id,c.server,c.next_attempt,COALESCE(v.revision,1)
-FROM task_controls AS c LEFT JOIN task_quorum_revisions AS v
-ON v.namespace='task_controls' AND v.row_key=c.task_id
-WHERE c.task_id>? ORDER BY c.task_id LIMIT 32`, lastKeyCursor)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var row quorumTaskControlRow
-				var revision int64
-				if err := rows.Scan(&row.TaskID, &row.Server, &row.NextAttempt, &revision); err != nil {
-					return err
-				}
-				value, err := json.Marshal(row)
-				if err != nil {
-					return err
-				}
-				page = append(page, quorum.Mutation{Namespace: "task_controls", Key: row.TaskID, External: true, Record: quorum.Record{Revision: uint64(revision), Value: value}})
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			break
-		}
-		for _, mutation := range page {
-			if err := appendMutation(mutation); err != nil {
-				return err
-			}
-		}
-		lastKeyCursor = page[len(page)-1].Key
-	}
-
-	lastKeyCursor = ""
-	for {
-		page := make([]quorum.Mutation, 0, 32)
-		err := s.withTaskReadDatabase(func(tx *sql.Tx) error {
-			rows, err := tx.Query(`SELECT r.key,r.fingerprint,r.owner,r.created,r.job_id,r.response,r.status,COALESCE(v.revision,1)
-FROM task_requests AS r LEFT JOIN task_quorum_revisions AS v
-ON v.namespace='task_requests' AND v.row_key=r.key
-WHERE r.key>? ORDER BY r.key LIMIT 32`, lastKeyCursor)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var row quorumTaskRequestRow
-				var revision int64
-				if err := rows.Scan(&row.Key, &row.Fingerprint, &row.Owner, &row.Created, &row.JobID, &row.Response, &row.Status, &revision); err != nil {
-					return err
-				}
-				value, err := json.Marshal(row)
-				if err != nil {
-					return err
-				}
-				page = append(page, quorum.Mutation{Namespace: "task_requests", Key: row.Key, External: true, Record: quorum.Record{Revision: uint64(revision), Value: value}})
-			}
-			return rows.Err()
-		})
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			break
-		}
-		for _, mutation := range page {
-			if err := appendMutation(mutation); err != nil {
-				return err
-			}
-		}
-		lastKeyCursor = page[len(page)-1].Key
-	}
-	if err := flush(); err != nil {
-		return err
-	}
-	taskChainSequence = batchNumber
-	if rebuildRetainedChain {
 		if err := s.withTaskDatabase(func(t *taskTransaction) error {
-			_, err := t.tx.Exec(`UPDATE task_quorum_chain SET sequence=?,digest=? WHERE id=1`, taskChainSequence, baselineChainDigest[:])
+			_, err := t.tx.Exec(`UPDATE task_quorum_chain SET digest=? WHERE id=1 AND sequence=?`, digest[:], taskChainSequence)
 			return err
 		}); err != nil {
 			return err
 		}
+		s.taskQuorumInitialTaskReplay.Store(false)
 	}
-	s.taskQuorumInitialTaskReplay.Store(false)
-	for s.quorumNode.ExternalAppliedIndex() < taskChainSequence {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+
 	if err := s.seedQuorumAuthorityBaseline(ctx); err != nil {
 		return fmt.Errorf("seed quorum authority state: %w", err)
 	}
@@ -320,10 +131,10 @@ WHERE r.key>? ORDER BY r.key LIMIT 32`, lastKeyCursor)
 	manifest, err := json.Marshal(map[string]any{
 		"cluster_id":        s.quorumClusterID,
 		"control_source_id": s.authLocalID,
-		"records":           counts["task_records"],
-		"controls":          counts["task_controls"],
-		"requests":          counts["task_requests"],
-		"sha256":            hex.EncodeToString(digest.Sum(nil)),
+		"records":           0,
+		"controls":          0,
+		"requests":          0,
+		"sha256":            hex.EncodeToString(sha256.New().Sum(nil)),
 		"authority_domains": quorumRequiredAuthorityDomains,
 		"chain_sequence":    taskChainSequence,
 		"chain_digest":      hex.EncodeToString(committedDigest),

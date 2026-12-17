@@ -47,6 +47,9 @@ func (s *Server) recoverPendingRelayLocked(ctx context.Context, agentID string) 
 		if err := s.taskQuorumReplicaReady(); err != nil {
 			return err
 		}
+		if !s.quorumControlOnly() {
+			return nil
+		}
 	}
 	owner, err := s.ensureTaskOwnerLocked()
 	if err != nil {

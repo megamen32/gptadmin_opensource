@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -117,7 +118,13 @@ func (s *Server) stageQueueOffer(q hub.QueueJob) error {
 	if err != nil {
 		return err
 	}
-	if len(raw) > replayBytes {
+	// Only the bounded binary payload is outside the normal envelope budget.
+	limit := replayBytes
+	if q.ToolName == "file_transfer" && q.Arguments["action"] == "upload_chunk" {
+		data, _ := q.Arguments["data_base64"].(string)
+		limit += min(len(data), base64.StdEncoding.EncodedLen(transferChunkLimit))
+	}
+	if len(raw) > limit {
 		return errOfferTooLarge
 	}
 	return writeOutboxFile(path, raw)
@@ -151,6 +158,57 @@ func (s *Server) retryCapacityCount() (int, error) {
 		f.Close()
 	}
 	return len(ids), nil
+}
+
+// StageLocalDrain transfers an admitted local command into the executor's
+// encrypted offer journal. Only the executor can recover its arguments.
+func (s *Server) StageLocalDrain(name, fingerprint string, data []byte) error {
+	var q hub.QueueJob
+	if s.identity == nil || name != s.identity.Name || fingerprint != s.identity.Fingerprint ||
+		json.Unmarshal(data, &q) != nil || q.ToolName != "shell_exec" || q.Record == nil || q.Record.ID != q.ID || !q.DurableOffer {
+		return errors.New("invalid embedded executor handoff")
+	}
+	q.LocalDrain = true
+	if err := s.stageQueueOffer(q); err != nil {
+		return err
+	}
+	stored, err := s.readOffer(filepath.Join(s.cfg.OutboxDir, ".handoff", q.ID+".json"), q.ID)
+	if err != nil || !stored.LocalDrain || stored.OperationID != q.OperationID {
+		return errors.New("embedded executor handoff unavailable")
+	}
+	return nil
+}
+
+func (s *Server) CancelLocalDrain(id string) error {
+	if !safeReceiptID(id) || s.cfg.OutboxDir == "" {
+		return errors.New("invalid embedded executor handoff")
+	}
+	dir := filepath.Join(s.cfg.OutboxDir, ".handoff")
+	if err := os.Remove(filepath.Join(dir, id+".json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return syncReceiptDirectory(dir)
+}
+
+func (s *Server) LocalDrainRoutes(visit func(name, fingerprint, operation string, metadata []byte)) {
+	if s.identity == nil || s.cfg.OutboxDir == "" {
+		return
+	}
+	dir := filepath.Join(s.cfg.OutboxDir, ".handoff")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || !safeReceiptID(id) {
+			continue
+		}
+		q, err := s.readOffer(filepath.Join(dir, entry.Name()), id)
+		if err == nil && q.LocalDrain && q.ID == id && q.Record != nil && q.Record.ID == id {
+			visit(s.identity.Name, s.identity.Fingerprint, q.OperationID, q.Record.Metadata)
+		}
+	}
 }
 
 func (s *Server) recoverQueueOffers(ctx context.Context) {
@@ -188,7 +246,13 @@ func (s *Server) recoverQueueOffers(ctx context.Context) {
 		if err != nil || q.ID != id || !q.DurableOffer {
 			continue
 		}
+		if q.LocalDrain && !s.beginQueuePoll() {
+			continue
+		}
 		terminal, err := s.hub.AcceptQueueJob(ctx, s.cfg.Name, q.ID)
+		if q.LocalDrain {
+			s.endQueuePoll()
+		}
 		if err != nil {
 			continue
 		}

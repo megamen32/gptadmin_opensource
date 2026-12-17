@@ -43,6 +43,10 @@ type taskTransaction struct {
 	quorumAuthorityChanges int
 }
 
+// Only the submitting Server may retain executable input. Use the same
+// projection for live mutations, initial seeding, reconciliation and snapshots.
+const quorumTaskPayload = `CASE WHEN kind IN ('shell','relay') AND json_type(payload,'$.sealed_pending') IS NOT NULL THEN CAST(json_remove(payload,'$.sealed_pending') AS BLOB) ELSE payload END`
+
 type quorumTaskRecordRow struct {
 	Kind     string  `json:"kind"`
 	Key      string  `json:"key"`
@@ -69,7 +73,7 @@ type quorumTaskRequestRow struct {
 }
 
 func (t *taskTransaction) captureQuorumRow(namespace, key string, value any, deleted bool) error {
-	if !t.quorumEnabled {
+	if !t.quorumEnabled || taskRecordNamespace(namespace) || namespace == "task_controls" || namespace == "task_requests" {
 		return nil
 	}
 	if t.quorumChanges == nil {
@@ -387,6 +391,11 @@ func (t *taskTransaction) save(state persistedTaskState) error {
 		if err != nil {
 			return err
 		}
+		if t.quorumEnabled && bytes.Contains(payload, []byte(`"sealed_pending"`)) {
+			if err := t.tx.QueryRow(`SELECT `+quorumTaskPayload+` FROM task_records WHERE kind=? AND key=?`, kind, key).Scan(&payload); err != nil {
+				return err
+			}
+		}
 		if err := t.captureQuorumRow("task_records/"+kind, key, quorumTaskRecordRow{
 			Kind: kind, Key: key, Updated: updated, Done: done, Payload: payload, Revision: next,
 		}, false); err != nil {
@@ -415,7 +424,11 @@ func (t *taskTransaction) save(state persistedTaskState) error {
 		if err := put("shell", key, persistedTaskUpdated(p.CreatedAt, p.StartedAt, p.DoneAt), p.DoneAt, p.Revision, p); err != nil {
 			return err
 		}
-		if changed["shell:"+key] { if err:=t.enqueueVaultUse(p);err!=nil{return err} }
+		if changed["shell:"+key] {
+			if err := t.enqueueVaultUse(p); err != nil {
+				return err
+			}
+		}
 		if p.Revision == 0 {
 			if err := t.linkRequestTask(p.RequestKey, p.ID); err != nil {
 				return err

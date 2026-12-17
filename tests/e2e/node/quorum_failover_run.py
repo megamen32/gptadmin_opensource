@@ -44,6 +44,7 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--secret-handoff", action="store_true", help="verify follower ingress, leader browser entry and use on an enrolled executor")
 mode.add_argument("--immediate-auth", action="store_true")
 mode.add_argument("--legacy-shared-probe", action="store_true")
+mode.add_argument("--command-isolation", action="store_true", help="check replicated voters for queued executable input")
 mode.add_argument("--owner-local-receipt-probe", action="store_true")
 mode.add_argument("--case", choices=("outages", "fencing", "storage", "dispatch-capacity"),
                   help="run one part of the default voter matrix")
@@ -61,7 +62,7 @@ if options.legacy_executor_binary and not (options.secret_receipt_fixture and op
     parser.error("legacy executor verification requires both the member and secret receipt fixtures")
 if (options.additional_member_fixture or options.secret_receipt_fixture or options.freeze_owner) and not options.owner_local_receipt_probe:
     parser.error("optional receipt fixtures require the owner-local receipt probe")
-member_matrix = not (options.secret_handoff or options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
+member_matrix = not (options.command_isolation or options.secret_handoff or options.legacy_shared_probe or options.immediate_auth or options.owner_local_receipt_probe)
 BINARY = options.node_binary.resolve(strict=True)
 BASE = options.private_tmp.resolve()
 BASE.mkdir(parents=True, exist_ok=True)
@@ -257,6 +258,78 @@ def oauth_client(callback, resource, name, *, bind_profile=False):
     return basic, oauth
 
 
+def command_isolation():
+    ctl = nodes[0]["env"]["CTL_TOKEN"]
+    relay = nodes[0]["env"]["MCP_RELAY_AGENT_TOKEN"]
+    status, _, _ = request(0, "/mcp-relay/register", {"agent_id": "demo", "name": "Demo",
+                            "capabilities": ["tools/list", "tools/call"]}, relay)
+    assert status == 200, f"relay registration HTTP {status}"
+    marker = secrets.token_hex(16)
+    cmd = f"printf {marker} > isolation-proof"
+    jobs = {}
+    # Keep one executor from consuming the offer until the other voter applies it.
+    nodes[1]["proc"].send_signal(signal.SIGSTOP)
+    try:
+        # A long poll opened before SIGSTOP can still receive one response.
+        status, warmup, _ = request(0, "/mcp-relay/shell_exec", {
+            "target": "shell:node1", "cmd": "true", "background": True}, ctl)
+        assert status == 200 and warmup.get("job_id"), f"warmup HTTP {status}"
+        for path, body in [
+            ("/mcp-relay/shell_exec", {"target": "shell:node1", "cmd": cmd}),
+            ("/mcp-relay/call", {"target": "shell:node1", "tool": "shell_exec", "args": {"cmd": cmd}}),
+            ("/mcp-relay/call", {"target": "file:node1", "tool": "system_inspect",
+                                 "args": {"action": "list_directory", "path": marker}}),
+            ("/mcp-relay/call", {"target": "control:node1", "tool": "mcp_tools", "args": {"ref": marker}}),
+            ("/mcp-relay/call_mcp_tool", {"target": "demo", "tool": "ping", "args": {"query": marker}}),
+        ]:
+            body["background"] = True
+            status, reply, _ = request(0, path, body, ctl)
+            if status == 428 and reply.get("executed") is False and reply.get("context"):
+                body["context"] = reply["context"]
+                status, reply, _ = request(0, path, body, ctl)
+            assert status == 200 and reply.get("job_id"), (path, status, str(reply)[:180])
+            jobs[path + " → " + body["target"]] = reply["job_id"]
+        path = "/server/shell-node1/mcp"
+        params = {"name": "shell_exec", "arguments": {"cmd": cmd + f"; printf x >> history-effect; printf {marker}"}, "_meta": {
+            "com.gptadmin/idempotencyKey": "isolation-" + marker,
+            "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}}
+        status, reply, _ = request(0, path, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, ctl)
+        task = (reply or {}).get("result", {})
+        assert status == 200 and task.get("taskId"), (path, status, str(reply)[:180])
+        jobs[path] = task["taskId"]
+        def copies(index):
+            with sqlite3.connect(f"file:{nodes[index]['dir']}/tasks_state.sqlite?mode=ro", uri=True) as db:
+                records = dict(db.execute("SELECT key,payload FROM task_records WHERE kind IN ('shell','relay')"))
+                copies = [path for path, key in jobs.items() if key in records or any(marker in str(raw) for raw in records.values())]
+                if db.execute("SELECT count(*) FROM task_requests WHERE instr(key, ?) OR job_id=?", (marker, task["taskId"])).fetchone()[0]:
+                    copies.append("operation key or response")
+                return copies
+        queued = [copies(i) for i in (0, 2)]
+    finally:
+        nodes[1]["proc"].send_signal(signal.SIGCONT)
+    status, offer, _ = request(0, "/mcp-relay/poll/demo?timeout=1", token=relay)
+    assert status == 200 and marker in json.dumps(offer), "relay lost original arguments"
+    proof = nodes[1]["dir"] / "isolation-proof"
+    wait_for("original executor received command", lambda: proof.exists() and proof.read_text() == marker)
+    effect = nodes[1]["dir"] / "history-effect"
+    def receipt(index):
+        status, reply, _ = request(index, path, {"jsonrpc": "2.0", "id": 2, "method": "tasks/get",
+            "params": {"taskId": task["taskId"], "_meta": params["_meta"]}}, nodes[index]["env"]["CTL_TOKEN"])
+        value = (reply or {}).get("result", {})
+        if status == 503 and (reply or {}).get("code") in ("quorum_replica_not_ready", "quorum_authority_not_ready"):
+            return False
+        if status != 200 or (reply or {}).get("error"):
+            raise AssertionError((index, status, str(reply)[:300]))
+        return value.get("status") == "completed" and marker in json.dumps(value)
+    wait_for("original authorized receipt", lambda: receipt(0))
+    completed = [copies(i) for i in (0, 2)]
+    assert not any(queued + completed), f"Server task copies (writer, follower): queued={queued}, after execution={completed}"
+    stop(0)
+    successor = wait_for("successor", lambda: next((i for i in (1, 2) if health(i)), None), 90)
+    wait_for("authorized Client receipt through successor", lambda: receipt(successor))
+    assert effect.read_text() == "x" and not copies(successor), "replay or Server copy after election"
+
+
 def main(services):
     edge_port = port()
     issuer = f"https://localhost:{edge_port}" if (member_matrix or options.secret_handoff) else "https://quorum-test.invalid"
@@ -356,14 +429,17 @@ def main(services):
     wait_for("readers enrolled and synced", members_ready, 90)
     for i in range(fixture_count):
         stop(i)
-    if options.owner_local_receipt_probe:
+    if options.owner_local_receipt_probe or options.command_isolation:
         # Historical fixtures exist before this opt-in is installed.
         prefix = "ot1." + base64.urlsafe_b64encode(writer_id.encode()).decode().rstrip("=") + "."
         historic_id, consumed_id = prefix + "historical", prefix + "acknowledged"
+        # Match the submitting fixture grant, not just its application registration.
+        claims = json.loads(base64.urlsafe_b64decode(oauth["access_token"].split(".")[1] + "=="))
+        caller = {"client_id": basic[0], "subject": claims["sub"], "connection_id": claims["connection_id"]}
         with sqlite3.connect(nodes[0]["dir"] / "tasks_state.sqlite") as db:
             for task_id in (historic_id, consumed_id):
                 done = time.time() - 12
-                body = {"id": task_id, "caller":{"client_id":basic[0],"subject":"admin"}, "tool_name": "shell_exec", "server": "node0", "created_at": done - 2,
+                body = {"id": task_id, "caller": caller, "tool_name": "shell_exec", "server": "node0", "created_at": done - 2,
                         "started_at": done - 1, "completed_at": done, "status": "completed",
                         "result": {"stdout": "previously-retained-fixture", "returncode": 0}}
                 db.execute("INSERT INTO task_records(kind,key,updated,done,payload,revision) VALUES(?,?,?,?,?,?)",
@@ -450,6 +526,13 @@ def main(services):
             approval["context"] = response["context"]
             status, response, _ = request(0, "/mcp-relay/call", approval, nodes[0]["env"]["CTL_TOKEN"])
         assert status == 200 and response and not response.get("error"), f"approval failed for {target}: HTTP {status}"
+    if options.command_isolation:
+        for i in range(3):
+            with sqlite3.connect(f"file:{nodes[i]['dir']}/tasks_state.sqlite?mode=ro", uri=True) as db:
+                count = db.execute("SELECT count(*) FROM task_records WHERE key IN (?,?)", (historic_id, consumed_id)).fetchone()[0]
+                assert count == (2 if i == 0 else 0), ("legacy data deleted or copied during bootstrap", i, count)
+        command_isolation()
+        return
     if options.secret_handoff:
         import secret_handoff
         secret_handoff.verify(nodes, rpc, request, ca_path, oauth["access_token"])
@@ -474,7 +557,7 @@ def main(services):
     status, found, _ = rpc(0, oauth["access_token"], "tools/call", {"name": "search", "arguments": {"query": "shell_exec", "target": "shell:node0", "limit": 5}})
     assert status == 200 and found and "result" in found, "initial command discovery failed"
     search = found["result"].get("structuredContent", {})
-    before_args = {"code": "return await call('shell:node0', 'shell_exec', {cmd:\"printf 'once\\n' >> once.txt; printf quorum-before\"});"}
+    before_args = {"code": "return await mcp.tasks.start('shell:node0', 'shell_exec', {cmd:\"printf 'once\\n' >> once.txt; printf quorum-before\"});"}
     if search.get("context"):
         before_args["context"] = search["context"]
     status, before, _ = rpc(0, oauth["access_token"], "tools/call", {"name": "exec", "arguments": before_args})
@@ -485,8 +568,8 @@ def main(services):
         status, before, _ = rpc(0, oauth["access_token"], "tools/call", {"name": "exec", "arguments": before_args})
         assert status == 200 and before and "result" in before, "initial unexecuted command retry failed"
         before_detail = before["result"].get("structuredContent", {})
-    before_job = before_detail.get("error", {}).get("receipt", {}).get("job_id")
-    if before_detail.get("status") != "completed" and before_job:
+    before_job = (before_detail.get("result") or {}).get("taskId") or before_detail.get("error", {}).get("receipt", {}).get("job_id")
+    if before_job:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             status, response, _ = rpc(0, oauth["access_token"], "tools/call", {"name": "job", "arguments": {"id": before_job, "owner_target": "shell:node0"}})
@@ -499,10 +582,17 @@ def main(services):
                     raise RuntimeError("the initial command ended with " + item["status"])
             time.sleep(1)
     assert before_detail.get("status") == "completed" and "quorum-before" in json.dumps(before_detail), "initial command was not confirmed"
-    database = sqlite3.connect("file:" + str(nodes[0]["dir"] / "tasks_state.sqlite") + "?mode=ro", uri=True)
-    before_row = database.execute("SELECT key FROM task_records WHERE kind='shell' AND json_extract(payload,'$.tool_name')='shell_exec' ORDER BY json_extract(payload,'$.created_at') DESC LIMIT 1").fetchone()
-    database.close()
-    assert before_row and (nodes[0]["dir"] / "once.txt").read_text().splitlines() == ["once"], "initial command receipt or side effect missing"
+    assert before_job and (nodes[0]["dir"] / "once.txt").read_text().splitlines() == ["once"], "initial command receipt or side effect missing"
+
+    def no_server_copy(task_id):
+        for node in nodes[:3]:
+            with sqlite3.connect((node["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+                assert not db.execute("SELECT 1 FROM task_records WHERE key=?", (task_id,)).fetchone()
+                for table in ("task_terminal_copies", "task_terminal_dispatch"):
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                        assert not db.execute(f"SELECT 1 FROM {table} WHERE id=?", (task_id,)).fetchone()
+
+    no_server_copy(before_job)
     if options.owner_local_receipt_probe:
         ids = sorted(n["id"] for n in nodes[:3])
         backup_id = ids[(ids.index(nodes[0]["id"]) + 1) % len(ids)]
@@ -514,8 +604,7 @@ def main(services):
                                       ("isolated-receipt-fixture", task_id)).fetchone() == (1,)
             except sqlite3.OperationalError:
                 return False
-        wait_for("independent voter committed the terminal copy", lambda: stored(before_row[0]), 60)
-        wait_for("backfilled both pre-upgrade receipts", lambda: stored(historic_id) and stored(consumed_id), 90)
+        assert not stored(historic_id) and not stored(consumed_id), "ADR 0005 forbids historical backfill"
         status, acked, _ = request(0, "/mcp-relay/get_mcp_job/" + consumed_id + "?ack=true",
                                    token=nodes[0]["env"]["CTL_TOKEN"])
         assert status == 200 and "previously-retained-fixture" in json.dumps(acked), (status, acked)
@@ -568,14 +657,18 @@ def main(services):
             detail = (answer.get("result") or {}).get("structuredContent") or {}
         ongoing = (detail.get("result") or {}).get("id")
         assert status == 200 and isinstance(ongoing, str) and ongoing.startswith("ot1."), "no original running task handle"
+
+        def current_route():
+            code, page, _ = request(0, "/admin/api/jobs?view=compact&task_id=" + ongoing, token=nodes[0]["env"]["CTL_TOKEN"])
+            assert code == 200, f"active route HTTP {code}"
+            return next((row for row in page["tasks"] if row["task_id"] == ongoing), {})
+
         if options.hold_executor_claim:
             def leased():
-                with sqlite3.connect((nodes[0]["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                    row = db.execute("SELECT json_extract(payload,'$.started_at') FROM task_records "
-                                     "WHERE kind='shell' AND key=? AND json_extract(payload,'$.status')='running'",
-                                     (ongoing,)).fetchone()
-                return row and row[0]
-            started_at = wait_for("original owner committed the single lease", leased, 60)
+                row = current_route()
+                return row.get("status") == "running" and row.get("started_at")
+            started_at = wait_for("original issuer shows a running route", leased, 60)
+            no_server_copy(ongoing)
             time.sleep(2.5)
             assert not (nodes[running_index]["dir"] / "running-effects").exists(), "effect preceded durable claim"
             digest = hashlib.sha256(ongoing.encode()).hexdigest()
@@ -585,9 +678,8 @@ def main(services):
             print(f"original executor claim released {time.time()-started_at:.3f}s after the authenticated lease", flush=True)
         if options.legacy_executor_binary:
             def old_refused_lease():
-                with sqlite3.connect((nodes[0]["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                    state = db.execute("SELECT json_extract(payload,'$.status') FROM task_records WHERE kind='shell' AND key=?", (ongoing,)).fetchone()
-                return state == ("queued",) and not (nodes[running_index]["dir"] / "running-effects").exists()
+                no_server_copy(ongoing)
+                return current_route().get("status") == "queued" and not (nodes[running_index]["dir"] / "running-effects").exists()
             assert old_refused_lease()
             # An ordinary job behind the gated job proves the exact legacy
             # process completed a real queue poll without starting secret work.
@@ -604,8 +696,7 @@ def main(services):
             assert status == 200 and (details.get("result") or {}).get("id"), "missing ordinary task handle"
             wait_for("legacy executor ran following ordinary command", lambda: (nodes[running_index]["dir"] / "ordinary-after-secret").is_file(), 60)
             assert old_refused_lease()
-            with sqlite3.connect((backup["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                assert db.execute("SELECT count(*) FROM task_terminal_dispatch WHERE id=?", (ongoing,)).fetchone() == (0,)
+            no_server_copy(ongoing)
             print("unmodified legacy executor ran ordinary work, protected task remained queued with zero grants", flush=True)
             stop(running_index)
             nodes[running_index]["binary"] = BINARY
@@ -623,9 +714,7 @@ def main(services):
             status, _, _ = request(leader, path, {"id": ongoing, "result": {"stdout": "wrong-executor"}},
                                    token=nodes[2]["key"])
             assert status != 200, "a different enrolled member acknowledged the running command"
-            with sqlite3.connect((backup["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                row = db.execute("SELECT result IS NULL FROM task_terminal_dispatch WHERE id=?", (ongoing,)).fetchone()
-            assert row == (1,), "unexpected grant or result after a different member callback"
+            no_server_copy(ongoing)
             print("different enrolled credential denied before legitimate result", flush=True)
         (nodes[running_index]["dir"] / "release-running").touch()
         opted = {"io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}
@@ -639,31 +728,29 @@ def main(services):
         owner_content_probe.verify(rpc, leader, oauth["access_token"], outsider["access_token"], content_ids,
                                    response_budget=7 if options.freeze_owner else None)
         opt = {"io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}
-        for method, params in (("tasks/get", {"taskId": before_row[0], "_meta": opt}),
-                               ("tools/call", {"name": "job", "arguments": {"id": before_row[0], "owner_target": "shell:node0"}})):
+        for method, params in (("tasks/get", {"taskId": before_job, "_meta": opt}),
+                               ("tools/call", {"name": "job", "arguments": {"id": before_job, "owner_target": "shell:node0"}})):
             status, reply, _ = rpc(leader, oauth["access_token"], method, params)
-            assert status == 200 and "quorum-before" in json.dumps(reply), (method, reply)
+            assert "owner_unavailable" in json.dumps(reply) and "quorum-before" not in json.dumps(reply), (method, reply)
             status, denied, _ = rpc(leader, outsider["access_token"], method, params)
             assert "quorum-before" not in json.dumps(denied), "foreign client could read an existing copy"
-        for task_id, expected in ((historic_id, True), (consumed_id, False)):
+        for task_id in (historic_id, consumed_id):
             _, result, _ = rpc(leader, oauth["access_token"], "tasks/get", {"taskId": task_id, "_meta": opt})
-            assert ("previously-retained-fixture" in json.dumps(result)) == expected, ("historical receipt/ACK divergence", expected, result)
-        print("historical output survived while the consumed copy stayed inaccessible", flush=True)
+            assert "previously-retained-fixture" not in json.dumps(result), "legacy history copied to voter"
         if options.freeze_owner:
             assert nodes[0]["frozen"] and nodes[0]["proc"].poll() is None
         else:
             assert nodes[0]["proc"].poll() is not None
-        # The executor still owns its durable receipt while its primary Hub is down.
-        assert (nodes[running_index]["dir"] / "spool" / "outbox" / (ongoing + ".json")).is_file()
+        # History survives even if delivery has already been acknowledged.
+        outbox = nodes[running_index]["dir"] / "spool" / "outbox"
+        history_files = [outbox / "history" / (ongoing + ext) for ext in (".meta", ".result")]
+        assert all(path.is_file() for path in history_files)
+        no_server_copy(ongoing)
         if secret_value:
-            with sqlite3.connect((backup["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                grant, completed = db.execute("SELECT body,result FROM task_terminal_dispatch WHERE id=?", (ongoing,)).fetchone()
-            outbox = (nodes[running_index]["dir"] / "spool" / "outbox" / (ongoing + ".json")).read_bytes()
-            for payload in (grant, completed, outbox):
-                data = payload if isinstance(payload, bytes) else payload.encode()
+            for path in history_files + list(outbox.glob(ongoing + ".json")):
+                data = path.read_bytes()
                 assert secret_value.encode() not in data and base64.b64encode(secret_value.encode()) not in data, "unredacted fixture value found"
-            assert expected_output.encode() in completed and expected_output.encode() in outbox, "filtered output missing"
-            print("secret redacted before outbox and backup while original issuer remained stopped", flush=True)
+            print("redacted Client output verified with original issuer stopped", flush=True)
         if options.additional_member_fixture:
             member = nodes[3]
             def proofs_match():
@@ -701,10 +788,26 @@ def main(services):
         else:
             start(0)
         def reconciled():
-            with sqlite3.connect((nodes[0]["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True) as db:
-                row = db.execute("SELECT json_extract(payload,'$.status'),json_extract(payload,'$.result.stdout') FROM task_records WHERE kind='shell' AND key=?", (ongoing,)).fetchone()
-            return row == ("completed", expected_output) and not (nodes[running_index]["dir"] / "spool" / "outbox" / (ongoing + ".json")).exists()
-        wait_for("rejoined issuer persisted original outcome before executor released outbox", reconciled, 90)
+            _, reply, _ = rpc(leader, oauth["access_token"], "tasks/get", {"taskId": before_job, "_meta": opt})
+            return "quorum-before" in json.dumps(reply) and original_result()
+        wait_for("both Client receipts after rejoin", reconciled, 90)
+        no_server_copy(ongoing)
+        no_server_copy(before_job)
+        # The embedded Client can reconnect before the voter's authority catches up.
+        def legacy_read(task_id, expected):
+            status, result, _ = rpc(leader, oauth["access_token"], "tasks/get", {"taskId": task_id, "_meta": opt})
+            error = (result.get("error") or {}).get("data") or {}
+            if error.get("code") == "owner_unavailable" and error.get("retryable") is True:
+                return False
+            assert status == 200 and ("previously-retained-fixture" in json.dumps(result)) == expected, (status, result)
+            if not expected:
+                assert error.get("code") == "not_found", result
+            return True
+
+        wait_for("retained legacy receipt readable after rejoin", lambda: legacy_read(historic_id, True))
+        wait_for("acknowledged legacy receipt absent after rejoin", lambda: legacy_read(consumed_id, False))
+        _, denied, _ = rpc(leader, outsider["access_token"], "tasks/get", {"taskId": historic_id, "_meta": opt})
+        assert "previously-retained-fixture" not in json.dumps(denied) and "not_found" in json.dumps(denied), denied
         assert (nodes[running_index]["dir"] / "running-effects").read_text().splitlines() == ["once"]
         assert (nodes[0]["dir"] / "once.txt").read_text().splitlines() == ["once"]
         print("owner_local: original tasks/get and job include output with issuer unavailable; foreign caller denied; one side effect", flush=True)
@@ -755,15 +858,15 @@ def main(services):
     assert status == 200 and rotated.get("refresh_token"), f"surviving OAuth refresh HTTP {status}"
     print("OAuth after leader loss and refresh ok", flush=True)
     token = rotated["access_token"]
-    status, old_receipt, _ = rpc(leader, token, "tools/call", {"name": "job", "arguments": {"id": before_row[0], "owner_target": "shell:node0"}})
-    assert status == 200 and old_receipt and "quorum-before" in json.dumps(old_receipt), "previous owner's receipt lost after leader failure"
+    status, old_receipt, _ = rpc(leader, token, "tools/call", {"name": "job", "arguments": {"id": before_job, "owner_target": "shell:node0"}})
+    assert "owner_unavailable" in json.dumps(old_receipt) and "quorum-before" not in json.dumps(old_receipt), "offline Client receipt not marked unavailable"
     assert (nodes[0]["dir"] / "once.txt").read_text().splitlines() == ["once"], "initial action was repeated"
-    print("old receipt survives leader loss without replay", flush=True)
+    print("offline Client reported unavailable without replay", flush=True)
     target = f"shell:node{leader}"
     status, found, _ = rpc(leader, token, "tools/call", {"name": "search", "arguments": {"query": "shell_exec", "target": target, "limit": 5}})
     assert status == 200 and found and "result" in found, f"tool discovery HTTP {status}"
     search = found["result"].get("structuredContent", {})
-    args = {"code": "return await call(" + json.dumps(target) + ", 'shell_exec', {cmd:'printf quorum-probe-result'});"}
+    args = {"code": "return await mcp.tasks.start(" + json.dumps(target) + ", 'shell_exec', {cmd:'printf quorum-probe-result'});"}
     if search.get("context"):
         args["context"] = search["context"]
     status, executed, _ = rpc(leader, token, "tools/call", {"name": "exec", "arguments": args})
@@ -778,8 +881,8 @@ def main(services):
     if detail.get("status") != "completed":
         print("command error", str(detail.get("error", ""))[:400], "executed", detail.get("executed"), flush=True)
     receipt = detail.get("error", {}).get("receipt", {})
-    job_id = receipt.get("job_id")
-    if detail.get("status") != "completed" and job_id:
+    job_id = (detail.get("result") or {}).get("taskId") or receipt.get("job_id")
+    if job_id:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             status, response, _ = rpc(leader, token, "tools/call", {"name": "job", "arguments": {"id": job_id, "owner_target": target}})
@@ -793,11 +896,8 @@ def main(services):
             time.sleep(1)
     assert detail.get("status") == "completed" and "quorum-probe-result" in json.dumps(detail), "surviving command not verified"
     print("command payload", json.dumps(detail.get("result"), ensure_ascii=False)[:1200], flush=True)
-    database = sqlite3.connect("file:" + str(nodes[leader]["dir"] / "tasks_state.sqlite") + "?mode=ro", uri=True)
-    row = database.execute("SELECT key FROM task_records WHERE kind='shell' AND json_extract(payload,'$.tool_name')='shell_exec' ORDER BY json_extract(payload,'$.created_at') DESC LIMIT 1").fetchone()
-    database.close()
-    assert row, "command receipt not persisted"
-    status, response, _ = rpc(leader, token, "tools/call", {"name": "job", "arguments": {"id": row[0], "owner_target": target}})
+    no_server_copy(job_id)
+    status, response, _ = rpc(leader, token, "tools/call", {"name": "job", "arguments": {"id": job_id, "owner_target": target}})
     assert status == 200 and response and "quorum-probe-result" in json.dumps(response), "independent job receipt read failed"
     print("real shell command and independent receipt after leader loss ok", flush=True)
     start(0)
@@ -807,7 +907,7 @@ def main(services):
     wait_for("original node rejoins as follower", original_rejoined, 60)
     status, response, _ = rpc(0, token, "initialize", init)
     assert status == 200 and response and "result" in response, "client through returned node failed"
-    status, response, _ = rpc(0, token, "tools/call", {"name": "job", "arguments": {"id": before_row[0], "owner_target": "shell:node0"}})
+    status, response, _ = rpc(0, token, "tools/call", {"name": "job", "arguments": {"id": before_job, "owner_target": "shell:node0"}})
     assert status == 200 and response and "quorum-before" in json.dumps(response), "old receipt unavailable through rejoined node"
     assert (nodes[0]["dir"] / "once.txt").read_text().splitlines() == ["once"], "initial action replayed on rejoin"
     print("rejoined node forwards client and original receipt without replay", flush=True)

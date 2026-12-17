@@ -32,6 +32,23 @@ func (s *Server) protectedStoreLocked() (*ContentStore, error) {
 	})
 }
 
+func maskedStream(streams, result map[string]any, stream string, mask *outputMask) []byte {
+	encoded, ok := streams[stream].(string)
+	if !ok || len(encoded) > base64.StdEncoding.EncodedLen(receiptredaction.MaxSealedStream) {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw) == 0 || len(raw) > receiptredaction.MaxSealedStream || len(raw) != intFromAny(result[stream+"_bytes"]) {
+		return nil
+	}
+	text := mask.text(string(raw))
+	clear(raw)
+	if text == "[output withheld: masking limit]" {
+		return nil
+	}
+	return []byte(text)
+}
+
 func (s *Server) retainProtectedStreamsLocked(id string, streams, result map[string]any, mask *outputMask) {
 	store, err := s.protectedStoreLocked()
 	if err != nil {
@@ -39,20 +56,11 @@ func (s *Server) retainProtectedStreamsLocked(id string, streams, result map[str
 	}
 	defer store.Close()
 	for _, stream := range []string{"stdout", "stderr"} {
-		encoded, ok := streams[stream].(string)
-		if !ok || len(encoded) > base64.StdEncoding.EncodedLen(receiptredaction.MaxSealedStream) {
+		data := maskedStream(streams, result, stream, mask)
+		if data == nil {
 			continue
 		}
-		raw, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil || len(raw) == 0 || len(raw) > receiptredaction.MaxSealedStream || len(raw) != intFromAny(result[stream+"_bytes"]) {
-			continue
-		}
-		text := mask.text(string(raw))
-		clear(raw)
-		if text == "[output withheld: masking limit]" {
-			continue
-		}
-		source, err := store.SaveFormatted(id+":"+stream, stream, "shell_exec", stream, text)
+		source, err := store.SaveFormatted(id+":"+stream, stream, "shell_exec", stream, string(data))
 		if err != nil {
 			continue
 		}
@@ -110,6 +118,10 @@ func (s *Server) serveProtectedOutput(w http.ResponseWriter, id string, in admin
 		writeJSON(w, 503, map[string]any{"detail": "protected output unavailable"})
 		return
 	}
+	writeProtectedChunk(w, in, source, data)
+}
+
+func writeProtectedChunk(w http.ResponseWriter, in adminTaskOutputInput, source string, data []byte) {
 	digest := fleetTransferDigest(data)
 	transfer := source + "." + digest
 	if in.Action != "download_begin" && in.TransferID != transfer || in.Offset > int64(len(data)) {

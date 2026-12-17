@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -28,6 +29,7 @@ type operationRecord struct {
 	Key, Digest, Job string
 	Expires          int64
 	Receipt          json.RawMessage `json:",omitempty"`
+	Portable         []byte          `json:",omitempty"`
 	Delivered        bool            `json:",omitempty"`
 }
 type operationShard struct {
@@ -82,7 +84,7 @@ func (s *Server) operationShard(index byte, create bool, change func(string, *op
 		return errors.New("invalid operation filter")
 	}
 	for _, r := range b.Slots {
-		if len(r.Key) > 64 || len(r.Digest) > 64 || !safeOperationJob(r.Job) || len(r.Receipt) > replayBytes {
+		if len(r.Key) > 64 || len(r.Digest) > 64 || !safeOperationJob(r.Job) || len(r.Receipt) > replayBytes || len(r.Portable) > replayBytes {
 			return errors.New("invalid operation record")
 		}
 	}
@@ -214,11 +216,12 @@ func dispatchClaimFailure(to hub.TaskResult, err error) hub.TaskResult {
 	}
 	return operationFailure(to, "task_outcome_unknown")
 }
-func completedOperation(r operationRecord, out hub.TaskResult, until time.Time) operationRecord {
+func completedOperation(r operationRecord, out hub.TaskResult, portable []byte, until time.Time) operationRecord {
 	r.Expires = until.UnixNano()
 	if data, err := json.Marshal(out); err == nil && len(data) <= replayBytes {
 		r.Receipt = data
 	}
+	r.Portable = portable
 	return r
 }
 
@@ -305,7 +308,7 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
 				var out hub.TaskResult
 				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job {
-					b.Slots[i] = completedOperation(r, out, now.Add(s.cfg.ReplayWindow))
+					b.Slots[i] = completedOperation(r, out, nil, now.Add(s.cfg.ReplayWindow))
 					dirty = true
 					continue
 				}
@@ -319,7 +322,7 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 					if err := s.storeOutbox(unknown); err != nil {
 						return false, err
 					}
-					b.Slots[i] = completedOperation(r, unknown, now.Add(s.cfg.ReplayWindow))
+					b.Slots[i] = completedOperation(r, unknown, nil, now.Add(s.cfg.ReplayWindow))
 					b.Unknown.match(sha256.Sum256([]byte(r.Key)), true)
 					dirty = true
 					continue
@@ -327,7 +330,7 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 					return false, err
 				}
 				b.Unknown.match(sha256.Sum256([]byte(r.Key)), true)
-				b.Slots[i] = completedOperation(r, operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown"), now.Add(s.cfg.ReplayWindow))
+				b.Slots[i] = completedOperation(r, operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown"), nil, now.Add(s.cfg.ReplayWindow))
 				dirty = true
 				continue
 			}
@@ -338,16 +341,64 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 	})
 }
 
+func operationDigest(input any) (string, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+// CompletedShellOperation returns only a handle. The caller must authorize
+// and read the original receipt through the ordinary history path.
+func (s *Server) CompletedShellOperation(op string, payload []byte) string {
+	var q hub.QueueJob
+	if json.Unmarshal(payload, &q) != nil || q.ToolName != "shell_exec" {
+		return ""
+	}
+	req := shellRequestFromQueueJob(q, s.cfg.SpillDir)
+	s.applyDefaults(&req)
+	digest, err := operationDigest(shellOperationInput(req))
+	if err != nil {
+		return ""
+	}
+	key := sha256.Sum256([]byte(op))
+	var id string
+	err = s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+		now := time.Now().UnixNano()
+		if !b.Unknown.match(key, false) {
+			for _, r := range b.Slots {
+				if r.Key == op && r.Digest == digest && r.Expires > now && len(r.Receipt) != 0 {
+					id = r.Job
+					break
+				}
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
 func (s *Server) performOperation(op string, to hub.TaskResult, input any, run func() hub.TaskResult) {
 	s.performOperationContext(context.Background(), op, to, input, run)
 }
 
 func (s *Server) performOperationContext(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult) {
-	s.performObservedOperation(ctx, op, to, input, run, nil)
+	s.performObservedOperation(ctx, op, to, input, run, nil, nil)
 }
 
-func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult)) {
+func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind) {
 	report := func(out hub.TaskResult) hub.TaskResult {
+		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
+			completed := *row
+			completed.Cancelled = ctx.Err() == context.Canceled
+			if err := s.saveHistory(completed, out); err != nil {
+				log.Printf("executor history unavailable: %v", err)
+			}
+		}
 		if observe != nil {
 			observe(out)
 		}
@@ -362,15 +413,15 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_id")), "")
 		return
 	}
-	data, err := json.Marshal(input)
+	digest, err := operationDigest(input)
 	if err != nil {
 		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_payload")), "")
 		return
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	key := sha256.Sum256([]byte(op))
 	var lease, waiting *flock.Flock
 	var replay hub.TaskResult
+	var portable []byte
 	var original bool
 	slot := -1
 	capacity := false
@@ -402,6 +453,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 				replay = operationFailure(to, "operation_completed_result_unavailable")
 			default:
 				original = r.Job == to.ID
+				portable = r.Portable
 				if err := json.Unmarshal(r.Receipt, &replay); err != nil {
 					return false, err
 				}
@@ -447,7 +499,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if original {
 			return
 		}
-		s.performObservedOperation(ctx, op, to, input, run, observe)
+		s.performObservedOperation(ctx, op, to, input, run, observe, rebind)
 		return
 	}
 	if lease == nil {
@@ -457,12 +509,27 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if replay.ID != to.ID {
 			replay.ID = to.ID
 		}
+		// Another delivery of the same operation gets the stored result sealed for itself.
+		if rebind != nil && len(portable) != 0 {
+			aead, cipherErr := s.handoffCipher()
+			plain, openErr := openPortableReceipt(aead, portable)
+			if sealed, err := rebind(plain); cipherErr == nil && openErr == nil && err == nil {
+				replay = sealed
+				replay.Portable = plain.Result
+			}
+		}
 		replay.OperationID = ""
 		s.deliverOperationReplay(report(replay), op)
 		return
 	}
 	out := s.protectReceipt(report(run()))
 	out.OperationID = op
+	aead, cipherErr := s.handoffCipher()
+	stored, _ := sealPortableReceipt(aead, hub.TaskResult{Result: out.Portable, Error: out.Error, Process: out.Process, RedactionVersion: out.RedactionVersion})
+	out.Portable = nil
+	if cipherErr != nil {
+		stored = nil
+	}
 	if err := s.storeProtectedOutbox(out); err != nil {
 		return
 	}
@@ -471,7 +538,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if r.Job != to.ID || r.Key != op {
 			return false, errors.New("operation claim lost")
 		}
-		b.Slots[slot] = completedOperation(r, out, time.Now().Add(s.cfg.ReplayWindow))
+		b.Slots[slot] = completedOperation(r, out, stored, time.Now().Add(s.cfg.ReplayWindow))
 		return true, nil
 	})
 	if err == nil {
@@ -526,8 +593,9 @@ func (s *Server) startOperationDispatch(ctx context.Context, op, id string, acce
 	return false, nil
 }
 
-func (s *Server) claimOperationDispatch(id string) error {
-	seen, err := s.updateDispatchWithRefusal(nil, id, time.Time{}, false, nil)
+func (s *Server) claimOperationDispatch(ctx context.Context, id string) error {
+	// An accepted callback waits for the journal, not the short maintenance timeout.
+	seen, err := s.updateDispatchWithRefusal(ctx, id, time.Time{}, false, nil)
 	if err != nil {
 		return err
 	}

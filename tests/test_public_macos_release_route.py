@@ -103,9 +103,11 @@ def test_full_release_rejects_wrong_source_or_tampered_macos_asset(tmp_path: Pat
 
 
 def test_full_release_requires_a_published_matching_node_release(monkeypatch, tmp_path: Path) -> None:
+    from node_assets_fixture import stage_node_assets
+    stage_node_assets(tmp_path, source=SOURCE)
     monkeypatch.setattr(release, 'checked_assets', lambda *args: [tmp_path / 'asset'])
     monkeypatch.setattr(release, 'verify_ci_and_node',
-                        lambda *args: (_ for _ in ()).throw(ValueError('matching Node release missing')))
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('matching Node release missing')))
     with pytest.raises(ValueError, match='matching Node release missing'):
         release.publish(tmp_path, SOURCE, PRIVATE, 1078, 123, tmp_path)
 

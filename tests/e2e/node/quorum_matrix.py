@@ -2,7 +2,7 @@
 import asyncio
 import csv
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import base64
 import hashlib
 import http.client
@@ -22,7 +22,7 @@ import httpx
 
 import quorum_storage as storage
 from member_outage_run import (
-    SCRIPTS, Executor, TaskCallError, approve_polling_executor, loopback_ports, mcp_client, running, task_call, task_reply,
+    SCRIPTS, Executor, TaskCallError, approve_polling_executor, loopback_ports, mcp_client, running, task_call,
 )
 
 
@@ -34,11 +34,20 @@ def executor(node):
     return SimpleNamespace(name=name, target="shell:" + name, directory=node["dir"])
 
 
+def active_route(request, nodes, leader, handle):
+    status, page, _ = request(leader, "/admin/api/jobs?view=compact&task_id=" + handle,
+                              token=nodes[leader]["env"]["CTL_TOKEN"])
+    if status != 200:
+        raise RuntimeError(f"active route HTTP {status}")
+    return next((row for row in page["tasks"] if row["task_id"] == handle), {})
+
+
 @dataclass
 class Command:
     executor: object
     request_id: str = field(default_factory=lambda: secrets.token_hex(16))
     task_id: str = ""
+    operation_key: str = ""
     keyed: bool = True
     output: str = field(default="", repr=False)
     payload_tag: str = field(default_factory=lambda: secrets.token_hex(24), repr=False)
@@ -59,7 +68,7 @@ class Command:
         cmd = {"argv": ["sh", "-c", script, "quorum-ci", *argv], "timeout": 5}
         options = {"idempotency_key": self.request_id} if self.keyed else {}
         return (f"const t = await mcp.tasks.start({json.dumps(self.executor.target)}, 'shell_exec', "
-                f"{json.dumps(cmd)}, {json.dumps(options)}); return {{taskId:t.taskId}};")
+                f"{json.dumps(cmd)}, {json.dumps(options)}); return {{taskId:t.taskId, key:t.idempotency_key}};")
 
     async def admit(self, origin, tls, token, *, trace=None):
         if self.output:
@@ -77,13 +86,24 @@ class Command:
                     raise
                 await asyncio.sleep(.5)
         handle = result.get("taskId")
-        if not isinstance(handle, str) or not handle or (self.task_id and handle != self.task_id):
-            raise RuntimeError("same request returned a different or missing task handle")
+        if not isinstance(handle, str) or not handle:
+            raise RuntimeError("missing delivery handle")
+        key = result.get("key")
+        if not isinstance(key, str) or not key or (self.keyed and key != self.request_id):
+            raise RuntimeError("missing or changed operation key")
+        self.operation_key = key
         self.task_id = handle
 
     async def submit(self, origin, tls, token, *, trace=None):
+        # ADR 0005: a retry names the same operation, not the same delivery.
+        if self.task_id:
+            retry = replace(self, task_id="")
+            await retry.submit(origin, tls, token, trace=trace)
+            await self.read_at(origin, tls, token)
+            return retry
         await self.admit(origin, tls, token, trace=trace)
         await self.read_at(origin, tls, token)
+        return self
 
     def check_effect(self):
         locations = list(self.executor.directory.parent.glob("*/" + self.marker.name))
@@ -303,22 +323,6 @@ async def lookup_denied(origin, tls, token, command, code):
         raise RuntimeError(f"expected {code} for the original handle, got {detail.get('status')}/{error.get('code')}")
 
 
-async def replay_offline(origin, tls, token, command):
-    async with fresh_client(origin, tls, token, command.executor.target, request_id=command.request_id) as (session, context):
-        reply = await task_reply(session, context, command.start_code(), target=command.executor.target)
-    detail = reply.structuredContent or {}
-    if detail.get("status") == "completed":
-        if (detail.get("result") or {}).get("taskId") != command.task_id:
-            raise RuntimeError("admission replay returned a new or missing handle")
-    else:
-        error = detail.get("error") or {}
-        receipt = error.get("receipt") or {}
-        handle = receipt.get("taskId") or receipt.get("job_id") or receipt.get("id")
-        if error.get("code") not in ("owner_unavailable", "task_outcome_unknown") or handle != command.task_id:
-            raise RuntimeError(f"unrecognized replay response for original handle: {error.get('code')}")
-    command.check_effect()
-
-
 async def partitions(nodes, request, origin, tls, token, voters, polling):
     members = tuple(range(3))
     leader = await eventually("leader before partition", lambda: leader_of(nodes, request, members))
@@ -346,7 +350,8 @@ async def partitions(nodes, request, origin, tls, token, voters, polling):
         with closing(sqlite3.connect((nodes[leader]["dir"] / "tasks_state.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
             row = db.execute("SELECT json_extract(payload,'$.status') FROM task_records WHERE kind='shell' AND key=?",
                              (pending.task_id,)).fetchone()
-        if row != ("queued",) or pending.marker.exists():
+        route = active_route(request, nodes, leader, pending.task_id)
+        if row is not None or route.get("status") != "queued" or route.get("target") != polling.target or pending.marker.exists():
             raise RuntimeError("unkeyed work was not pending at the dispatch boundary")
         network.enter_context(partition(nodes, [(leader,), majority], port))
         status, denied_poll, _ = request(leader, path, token=poll_token)
@@ -410,18 +415,17 @@ async def outages(nodes, start, stop, request, origin, tls, token, outsider, pol
             raise RuntimeError(f"node{victim} did not suffer the requested abrupt outage")
         leader = await eventually("majority to elect a ready leader", lambda: leader_of(nodes, request, survivors))
         await edge_ready(origin, tls, nodes[leader]["id"])
-        if victim == initial:
-            await lookup_denied(origin, tls, token, old, "owner_unavailable")
-        else:
-            await old.read_at(origin, tls, token)
+        await old.read_at(origin, tls, token)
         for i in survivors:
             await Command(voters[i]).submit(origin, tls, token)
         mobile = Command(polling)
         await mobile.submit(origin, tls, token)
         mobile.check_owner(nodes[leader])
         if victim == initial:
-            await replay_offline(origin, tls, token, old)
-            print(f"owner node{victim} offline: original handle unavailable, new poller task completed, "
+            retry = await old.submit(origin, tls, token)
+            retry.check_owner(nodes[leader])
+            await lookup_denied(origin, tls, outsider, retry, "not_found")
+            print(f"issuer node{victim} offline: original and retry receipts verified, "
                   "same key preserved one effect", flush=True)
         if retained and retained[0] != victim:
             await retained[1].read_at(origin, tls, token)
@@ -462,15 +466,18 @@ async def storage_cases(nodes, start, stop, request, origin, tls, token):
             await cmd.submit(origin, tls, token)
             cmd.check_owner(nodes[restored])
             commands.append(cmd)
+        # ADR 0005: a command-only window can legitimately have no Raft entries.
+        ctl = nodes[restored]["env"]["CTL_TOKEN"]
+        headers = storage.instruction_headers(request, restored, ctl)
+        storage.put_instruction(request, restored, ctl, headers, f"CI output sample {size:05d}")
         end = request(restored, "/healthz")[1]["raft_applied_index"]
         samples.append((begin, end, commands))
         start(follower)
         await caught_up(nodes, request, follower, restored, end)
-    # An HTTP trace can span calls. Only explicit client keys reserve journal slots.
-    # Use a fresh keyed positive control so reservation expiry cannot mask a false negative.
+    # An HTTP trace can span calls. Only a repeated operation key deduplicates.
     control = Command(voters[restored])
     await control.submit(origin, tls, token)
-    await control.submit(origin, tls, token)
+    replay = await control.submit(origin, tls, token)
     begin = request(restored, "/healthz")[1]["raft_applied_index"]
     unkeyed = []
     trace = secrets.token_hex(16)
@@ -479,7 +486,7 @@ async def storage_cases(nodes, start, stop, request, origin, tls, token):
         await command.submit(origin, tls, token, trace=trace)
         command.check_owner(nodes[restored])
         unkeyed.append(command)
-    if unkeyed[0].task_id == unkeyed[1].task_id:
+    if unkeyed[0].task_id == unkeyed[1].task_id or unkeyed[0].operation_key == unkeyed[1].operation_key:
         raise RuntimeError("an HTTP trace ID collapsed two independently submitted unkeyed jobs")
     # Trigger owner routing. The next Hub must read the old bodies without retaining a copy.
     stop(restored, crash=True)
@@ -488,7 +495,7 @@ async def storage_cases(nodes, start, stop, request, origin, tls, token):
     await edge_ready(origin, tls, nodes[successor]["id"])
     start(restored)
     await caught_up(nodes, request, restored, successor, request(successor, "/healthz")[1]["raft_applied_index"])
-    for command in [control, *unkeyed]:
+    for command in [control, replay, *unkeyed]:
         await command.read_at(origin, tls, token)
     async with fresh_client(origin, tls, token, voters[successor].target) as (session, context):
         read = await task_call(session, context, f"return await mcp.content.read({json.dumps(source)}, 1);")
@@ -499,7 +506,7 @@ async def storage_cases(nodes, start, stop, request, origin, tls, token):
     headers = storage.instruction_headers(request, successor, node_token)
     storage.put_instruction(request, successor, node_token, headers, "CI end of unkeyed operations")
     end = request(successor, "/healthz")[1]["raft_applied_index"]
-    journal = storage.Journal(begin, end, control, unkeyed)
+    journal = storage.Journal(begin, end, [control, replay], unkeyed)
     await storage.snapshot_all(nodes, request, successor)
     return restored, content, samples, journal
 
@@ -629,22 +636,28 @@ async def verify_dispatch_capacity(root, shell, origin, tls, token, polling_env,
     with running([shell], executor.directory, executor.env, group=POLLING_GID) as process:
         await approve_polling_executor(SimpleNamespace(admin=admin), executor, process)
         command = Command(executor)
+
+        async def refused(handle):
+            async with fresh_client(origin, tls, token, executor.target) as (session, context):
+                deadline = time.monotonic() + 12
+                while True:
+                    reply = await session.call_tool("job", {"context": context, "id": handle})
+                    result = reply.structuredContent or {}
+                    if result.get("status") == "failed":
+                        failure = result.get("error") or {}
+                        if failure.get("code") != "executor_dispatch_capacity" or failure.get("executed") is not False:
+                            raise RuntimeError(f"unexpected terminal failure: {failure!r}")
+                        return
+                    if result.get("status") not in ("queued", "running") or time.monotonic() >= deadline:
+                        raise RuntimeError(f"no terminal dispatch capacity refusal for {handle}: {result.get('status')}")
+                    await asyncio.sleep(.25)
+
         await command.admit(origin, tls, token)
-        async with fresh_client(origin, tls, token, executor.target) as (session, context):
-            deadline = time.monotonic() + 12
-            while True:
-                reply = await session.call_tool("job", {
-                    "context": context, "id": command.task_id})
-                result = reply.structuredContent or {}
-                if result.get("status") == "failed":
-                    failure = result.get("error") or {}
-                    if failure.get("code") != "executor_dispatch_capacity" or failure.get("executed") is not False:
-                        raise RuntimeError(f"owner returned a different terminal failure: {failure!r}")
-                    break
-                if result.get("status") not in ("queued", "running") or time.monotonic() >= deadline:
-                    raise RuntimeError("owner never recorded a terminal dispatch capacity refusal")
-                await asyncio.sleep(.25)
-        await command.admit(origin, tls, token)
+        await refused(command.task_id)
+        retry = replace(command, task_id="")
+        await retry.admit(origin, tls, token)
+        await refused(retry.task_id)
+        await refused(command.task_id)
         if command.marker.exists():
             raise RuntimeError("dispatch capacity refusal permitted a command side effect")
     print("full dispatch journal: owner recorded a pre-start refusal and the keyed replay had no effect", flush=True)

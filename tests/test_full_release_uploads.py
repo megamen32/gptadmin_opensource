@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from node_assets_fixture import stage_node_assets
 from tools import publish_full_release as release
 
 
@@ -18,6 +19,7 @@ def publisher_fixture(monkeypatch, tmp_path: Path, *, upload_hook=None, reject_r
     assets = [tmp_path / f"asset-{i:02d}.bin" for i in range(18)]
     for index, path in enumerate(assets):
         path.write_bytes(f"verified package {index}\n".encode())
+    node_assets = stage_node_assets(tmp_path, source=SOURCE)
     state = {"calls": [], "attempts": Counter(), "remote": {}, "checks": 0}
     lock = threading.Lock()
 
@@ -26,7 +28,7 @@ def publisher_fixture(monkeypatch, tmp_path: Path, *, upload_hook=None, reject_r
     monkeypatch.setattr(release.node, "tag_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(release.node, "verify_tag", lambda *args: None)
 
-    def verify(*_args):
+    def verify(*_args, **kwargs):
         with lock:
             state["checks"] += 1
             count = state["checks"]
@@ -49,7 +51,10 @@ def publisher_fixture(monkeypatch, tmp_path: Path, *, upload_hook=None, reject_r
             return b""
         if endpoint.endswith("/releases") and method == "POST":
             assert "draft=true" in args and "make_latest=false" in args
-            return json.dumps({"id": 27, "tag_name": "v1078", "draft": True}).encode()
+            state["name"] = next(value[5:] for value in args
+                                 if isinstance(value, str) and value.startswith("name="))
+            return json.dumps({"id": 27, "tag_name": "v1078", "draft": True,
+                               "name": state["name"]}).encode()
         if endpoint.startswith("https://uploads.github.com/"):
             path = Path(args[args.index("--input") + 1])
             with lock:
@@ -67,15 +72,15 @@ def publisher_fixture(monkeypatch, tmp_path: Path, *, upload_hook=None, reject_r
                 assert state["checks"] == 2
                 remote = list(state["remote"].values())
             return json.dumps({"id": 27, "tag_name": "v1078", "draft": False,
-                               "assets": remote}).encode()
+                               "name": state["name"], "assets": remote}).encode()
         raise AssertionError((endpoint, method))
 
     monkeypatch.setattr(release.node, "gh", gh)
-    return assets, state
+    return [*assets, *node_assets], state
 
 
-def publish(tmp_path):
-    release.publish(tmp_path, SOURCE, PRIVATE, 1078, 123, tmp_path)
+def publish(tmp_path, **kwargs):
+    release.publish(tmp_path, SOURCE, PRIVATE, 1078, 123, tmp_path, **kwargs)
 
 
 def assert_draft_retained(state):
@@ -152,3 +157,70 @@ def test_changed_source_after_parallel_uploads_retains_draft(monkeypatch, tmp_pa
     assert_draft_retained(state)
     assert state["checks"] == 2
     assert state["attempts"] == Counter({path.name: 1 for path in assets})
+
+
+def _create_args(state):
+    return next(args for endpoint, method, args in state["calls"]
+                if endpoint.endswith("/releases") and method == "POST")
+
+
+def _field(args, key):
+    return next(value[len(key) + 1:] for value in args
+                if isinstance(value, str) and value.startswith(key + "="))
+
+
+def test_release_is_named_bez_hands_from_creation(monkeypatch, tmp_path):
+    _, state = publisher_fixture(monkeypatch, tmp_path)
+    publish(tmp_path)
+    assert _field(_create_args(state), "name") == "Bez Hands v1078"
+    assert not any(value == "GPTAdmin v1078" for value in _create_args(state))
+
+
+def test_release_keeps_its_created_name_through_the_final_readback(monkeypatch, tmp_path):
+    _, state = publisher_fixture(monkeypatch, tmp_path)
+    stub = release.node.gh
+    def renamed_gh(*args):
+        result = stub(*args)
+        if args[1].endswith("/releases/27"):
+            value = json.loads(result)
+            value["name"] = "GPTAdmin v1078"
+            return json.dumps(value).encode()
+        return result
+    monkeypatch.setattr(release.node, "gh", renamed_gh)
+    with pytest.raises(ValueError, match="asset closure"):
+        publish(tmp_path)
+
+
+def test_release_body_suspends_the_1247_routes_and_names_the_full_release_as_the_node_source(monkeypatch, tmp_path):
+    _, state = publisher_fixture(monkeypatch, tmp_path)
+    publish(tmp_path, node_release="withheld")
+    body = _field(_create_args(state), "body")
+    assert "Automatic updates and the manual `gptadmin update` discovery of 1.2.4.7 are suspended for this version." in body
+    assert "Supported install and update route: curl -fsSL https://became.bezrabotnyi.com/install.sh | sudo bash" in body
+    assert "Node packages ship inside this full release; there is no node-v1078 release for it." in body
+
+
+def test_previous_latest_release_must_survive_publication(monkeypatch, tmp_path):
+    reads = []
+
+    def counting_latest(repository):
+        reads.append(repository)
+        return "v1077"
+
+    _, state = publisher_fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(release, "latest_release_tag", counting_latest)
+    publish(tmp_path)
+    assert len(reads) == 2
+
+    flips = {"count": 0}
+    def flipped_latest(repository):
+        flips["count"] += 1
+        return "v1077" if flips["count"] == 1 else "v1078"
+
+    _, state = publisher_fixture(monkeypatch, tmp_path)
+    monkeypatch.setattr(release, "latest_release_tag", flipped_latest)
+    # The readback refuses to bless a moved latest pointer; make_latest=false
+    # was requested on both mutations, which the fixture asserts.
+    with pytest.raises(ValueError, match="latest"):
+        publish(tmp_path)
+    assert any("make_latest=false" in args for _, _, args in state["calls"])

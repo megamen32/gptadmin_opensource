@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -27,6 +28,9 @@ type dispatchVoter struct {
 // command. The other voter receives a read authorization with no executable
 // input, output redaction secrets, or permission to dispatch.
 func (s *Server) protectIssuedShellLocked(r *http.Request, j *shellJob) {
+	if j != nil && strings.HasSuffix(j.ID, historySuffix(j.Server)) {
+		return
+	}
 	g := s.receiptCopyGeneration()
 	if g == "" || j.Status != "running" || j.StartedAt <= 0 || j.offlineShell {
 		return

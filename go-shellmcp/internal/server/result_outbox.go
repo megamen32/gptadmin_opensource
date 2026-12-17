@@ -112,6 +112,9 @@ func (s *Server) outboxLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 		case now := <-cleanup.C:
+			if err := s.pruneHistory(now); err != nil {
+				log.Printf("executor history cleanup: %v", err)
+			}
 			if err := s.pruneOperations(byte(now.Unix()/15), now); err != nil {
 				log.Printf("executor operation cleanup: %v", err)
 			}
@@ -123,8 +126,9 @@ func (s *Server) outboxLoop(ctx context.Context) {
 }
 
 type outboxRetry struct {
-	Attempts      int   `json:"attempts"`
-	NextAttemptAt int64 `json:"next_attempt_at"`
+	Route         string `json:"route,omitempty"`
+	Attempts      int    `json:"attempts"`
+	NextAttemptAt int64  `json:"next_attempt_at"`
 	// Refusals counts final refusals in a row. Any other failure starts the
 	// count over.
 	Refusals int `json:"refusals,omitempty"`
@@ -394,13 +398,18 @@ func (s *Server) sendOutboxAt(ctx context.Context, dir, id string) bool {
 	}
 	defer s.outboxSending.Delete(filepath.Join(dir, id))
 	path := filepath.Join(dir, id+".json")
-	attempts, next, _ := outboxSchedule(path)
+	previous := readOutboxSchedule(path)
+	// An independent Hub can refuse a delivery it never issued. Its backoff
+	// must not block the original route sharing this executor's outbox.
+	if previous.Route != "" && previous.Route != transferDigest([]byte(s.cfg.HubURL)) {
+		previous = outboxRetry{}
+	}
 	// Judge the entry before its schedule: a file this executor cannot deliver
 	// is evidence and must not hold a drain, whatever schedule it carries.
 	if info, err := os.Stat(path); err == nil && !s.outboxOwnReceipt(path, id, info) {
 		return true
 	}
-	if outboxDue(next, time.Now()) {
+	if outboxDue(previous.NextAttemptAt, time.Now()) {
 		return true
 	}
 	data, err := os.ReadFile(path)
@@ -416,7 +425,7 @@ func (s *Server) sendOutboxAt(ctx context.Context, dir, id string) bool {
 	if outboxDue(entry.NextAttemptAt, time.Now()) {
 		return true
 	}
-	attempts = max(attempts, entry.Attempts)
+	previous.Attempts = max(previous.Attempts, entry.Attempts)
 	// Checkpoint each additional ACK before removing the slot's primary receipt.
 	if dir == filepath.Join(s.cfg.OutboxDir, ".replay") {
 		for len(entry.Replays) > 0 {
@@ -466,16 +475,18 @@ func (s *Server) sendOutboxAt(ctx context.Context, dir, id string) bool {
 		return false
 	}
 	now := time.Now()
-	previous := outboxRetry{Attempts: attempts, Refusals: outboxRefusals(path)}
-	schedule := outboxRetryAfter(previous, err, s.computeOutboxBackoff(attempts+1), now)
+	schedule := outboxRetryAfter(previous, err, s.computeOutboxBackoff(previous.Attempts+1), now)
+	var operation hub.TaskResult
+	_ = json.Unmarshal(entry.Payload, &operation)
+	if operation.OperationID != "" {
+		schedule.Route = transferDigest([]byte(s.cfg.HubURL))
+	}
 	s.outboxRetryFailures.Add(1)
 	encoded, _ := json.Marshal(schedule)
 	if writeErr := writeOutboxFile(retryPath(path), encoded); writeErr != nil {
 		log.Printf("cannot persist receipt retry job=%s: %v", id, writeErr)
 		return false
 	}
-	var operation hub.TaskResult
-	_ = json.Unmarshal(entry.Payload, &operation)
 	if dir == s.cfg.OutboxDir && operation.OperationID == "" && outboxKeptAside(schedule) {
 		s.deadLetterOutbox(path, id, schedule, err, now)
 	}
