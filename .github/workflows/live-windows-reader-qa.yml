@@ -1,7 +1,7 @@
 name: Live Windows reader install QA
 on:
   push:
-    branches: [qa/live-windows-v1248-reader]
+    branches: [qa/live-windows-v1249-reader]
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,26 +14,77 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'evidence'
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
           $uri = 'https://became.bezrabotnyi.com/install_win.ps1'
           $file = Join-Path $env:RUNNER_TEMP 'live-install_win.ps1'
           Invoke-WebRequest -UseBasicParsing $uri -OutFile $file
           $sha = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "LIVE_SCRIPT_SHA256=$sha"
+          Copy-Item -LiteralPath $file -Destination (Join-Path $evidence 'live-install_win.ps1') -Force
+          Set-Content -LiteralPath (Join-Path $evidence 'live-install_win.ps1.sha256') -Value $sha
           if ($sha -ne 'a712c9e683bd8e69bb70e93b76bd8bb8f54bd16b28710411ea4f4c493e47ca25') { throw 'Live installer does not match the verified fix' }
+          try { Start-Transcript -Path (Join-Path $evidence 'install-transcript.txt') -Force | Out-Null } catch { Write-Host "TRANSCRIPT_UNAVAILABLE=$($_.Exception.Message)" }
           iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
+          try { Stop-Transcript | Out-Null } catch { }
           Write-Host 'LIVE_INSTALL_COMMAND_RETURNED'
       - name: Verify the running app and real client discovery
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = Invoke-RestMethod -Uri 'http://127.0.0.1:9001/version' -TimeoutSec 10
-          Write-Host ('VERSION=' + ($version | ConvertTo-Json -Compress))
-          if (-not $version.ok -or [string]$version.build_version -notmatch '1248') { throw 'Running app is not v1248' }
-          $discovery = Invoke-RestMethod -Uri 'http://127.0.0.1:9001/.well-known/oauth-authorization-server' -TimeoutSec 10
-          if (-not $discovery.issuer -or -not $discovery.authorization_endpoint -or -not $discovery.token_endpoint) { throw 'OAuth client discovery is incomplete' }
-          Write-Host ('OAUTH_DISCOVERY=' + ($discovery | ConvertTo-Json -Compress -Depth 5))
-          $page = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:9001/connect' -TimeoutSec 10
-          if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'Connect') { throw 'Client connection page is unavailable' }
-          Write-Host 'CLIENT_CONNECT_PAGE=200'
+          $evidence = Join-Path $env:RUNNER_TEMP 'evidence'
+          $hub = 'http://127.0.0.1:9001'
+          $task = Get-ScheduledTask -TaskName 'gptadmin-node' -ErrorAction Stop
+          Write-Host ('SERVICE_TASK_NAME=' + $task.TaskName)
+          Write-Host ('SERVICE_TASK_STATE=' + $task.State)
+          if ($task.State -ne 'Running') { throw 'Installed service task is not running' }
           $process = Get-Process -Name gptadmin-node -ErrorAction Stop
           Write-Host ('RUNNING_NODE_COUNT=' + @($process).Count)
+          if (@($process).Count -lt 1) { throw 'Installed service process is not running' }
+          $exe = Join-Path $env:ProgramData 'gptadmin\bin\gptadmin-node.exe'
+          try { if ($process[0].Path) { $exe = $process[0].Path } } catch { }
+          Write-Host ('INSTALLED_EXE=' + $exe)
+          $exeSha = ''
+          try { $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() } catch { $exeSha = "unavailable: $($_.Exception.Message)" }
+          Write-Host ('INSTALLED_EXE_SHA256=' + $exeSha)
+          $version = Invoke-RestMethod -Uri "$hub/version" -TimeoutSec 10
+          Write-Host ('VERSION_GET=' + ($version | ConvertTo-Json -Compress))
+          Set-Content -LiteralPath (Join-Path $evidence 'version-get.json') -Value ($version | ConvertTo-Json -Compress)
+          if (-not $version.ok -or [string]$version.build_version -ne '1249') { throw 'Running app is not v1249' }
+          if ([string]$version.git_commit -ne 'ff000bdab08d8da83999079ec702da7b0a3329e1') { throw 'Running app was not built from the published v1249 source commit' }
+          try {
+            $post = Invoke-RestMethod -Uri "$hub/version" -Method Post -TimeoutSec 10
+            Write-Host ('VERSION_POST=' + ($post | ConvertTo-Json -Compress))
+            Set-Content -LiteralPath (Join-Path $evidence 'version-post.json') -Value ($post | ConvertTo-Json -Compress)
+            if ([string]$post.build_version -ne '1249') { throw 'Version endpoint reports a different build over POST' }
+          } catch {
+            Write-Host ('VERSION_POST_ERROR=' + $_.Exception.Message)
+            Set-Content -LiteralPath (Join-Path $evidence 'version-post.error.txt') -Value $_.Exception.Message
+          }
+          $discovery = Invoke-RestMethod -Uri "$hub/.well-known/oauth-authorization-server" -TimeoutSec 10
+          if (-not $discovery.issuer -or -not $discovery.authorization_endpoint -or -not $discovery.token_endpoint) { throw 'OAuth client discovery is incomplete' }
+          Write-Host ('OAUTH_DISCOVERY=' + ($discovery | ConvertTo-Json -Compress -Depth 5))
+          $page = Invoke-WebRequest -UseBasicParsing -Uri "$hub/connect" -TimeoutSec 10
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch 'Connect') { throw 'Client connection page is unavailable' }
+          Write-Host 'CLIENT_CONNECT_PAGE=200'
+          Set-Content -LiteralPath (Join-Path $evidence 'connect-page.html') -Value $page.Content
+          $facts = @(
+            "LIVE_SCRIPT_SHA256=$(Get-Content -LiteralPath (Join-Path $evidence 'live-install_win.ps1.sha256') -Raw)"
+            "SERVICE_TASK_NAME=$($task.TaskName)"
+            "SERVICE_TASK_STATE=$($task.State)"
+            "RUNNING_NODE_COUNT=$(@($process).Count)"
+            "INSTALLED_EXE=$exe"
+            "INSTALLED_EXE_SHA256=$exeSha"
+            "VERSION_GET=$($version | ConvertTo-Json -Compress)"
+            "VERSION_BUILD=$($version.build_version)"
+            "VERSION_GIT_COMMIT=$($version.git_commit)"
+            "CLIENT_CONNECT_PAGE_STATUS=$($page.StatusCode)"
+          )
+          Set-Content -LiteralPath (Join-Path $evidence 'observed-facts.txt') -Value $facts
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-windows-v1249-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
