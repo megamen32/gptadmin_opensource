@@ -74,7 +74,7 @@ func TestVaultHistoryCrossNode(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	poll := httptest.NewRequest("GET", "https://member.example/queue/member-a?timeout=1&receipt_redaction=1&protected_output=1&server_id=member-a-identity&public_key=member-a-public&fingerprint=member-a-fingerprint", nil)
+	poll := httptest.NewRequest("GET", "https://member.example/queue/member-a?timeout=1&durable_accept=1&receipt_redaction=1&protected_output=1&server_id=member-a-identity&public_key=member-a-public&fingerprint=member-a-fingerprint", nil)
 	poll.Header.Set("Authorization", "Bearer "+strings.Repeat("y", 32))
 	w := httptest.NewRecorder()
 	member.Handler().ServeHTTP(w, poll)
@@ -101,6 +101,7 @@ func TestVaultHistoryCrossNode(t *testing.T) {
 		json.Unmarshal(w.Body.Bytes(), &v)
 		t.Fatalf("dispatch failed %d status %s", w.Code, firstString(v, "status"))
 	}
+	acceptFixtureJob(t, member, poll, id)
 	var delivered []byte
 	if err := member.withTaskDatabase(func(tx *taskTransaction) error {
 		return tx.tx.QueryRow("SELECT payload FROM vault_outbox LIMIT 1").Scan(&delivered)
@@ -234,7 +235,7 @@ func TestVaultHistoryCrossNode(t *testing.T) {
 	member.mu.Unlock()
 	result := membershipHTTP(member, "POST", "/queue/member-a/result", strings.Repeat("y", 32), []byte(`{"id":"`+id+`","result":{"returncode":0,"stdout":"<output withheld>","stderr":"<output withheld>"}}`))
 	if result.Code != 200 {
-		t.Fatalf("result %d", result.Code)
+		t.Fatalf("result %d: %s", result.Code, result.Body.String())
 	}
 	if err := member.withTaskDatabase(func(tx *taskTransaction) error {
 		var count int

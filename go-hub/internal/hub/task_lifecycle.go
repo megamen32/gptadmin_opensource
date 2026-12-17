@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Task lifecycle transitions share the durable mutation/reconciliation boundary.
@@ -201,6 +202,7 @@ func (s *Server) cancelTaskLocked(taskID string) {
 		j.Status = "cancelled"
 		j.DoneAt = nowFloat()
 		if wasRunning {
+			j.CancelPending = j.ClientHistory
 			s.shellControls[j.Server] = append(s.shellControls[j.Server], shellControl{TaskID: j.ID})
 		}
 	}
@@ -216,6 +218,10 @@ func (s *Server) cancelTaskLocked(taskID string) {
 func shellTaskOwnedBy(j *shellJob, owner string) bool {
 	if owner == "" || owner == "hub" || owner == "shell:"+j.Server {
 		return true
+	}
+	// Client history retains the authorized child target, never the arguments.
+	if j.ToolName == "mcp_call" && strings.HasPrefix(j.ReceiptTarget, "mcp:shell:"+j.Server+":") {
+		return owner == j.ReceiptTarget
 	}
 	return j.ToolName == "mcp_call" && owner == "mcp:shell:"+j.Server+":"+firstString(j.Arguments, "ref")
 }
@@ -253,6 +259,13 @@ func (s *Server) mcpTaskCancelAtRevision(taskID, owner string, expectedRevision 
 	// Fencing can refresh the row or release the lock for a peer callback.
 	if failure := taskCancellationPrecondition(s.taskCancelStateLocked(taskID), expectedRevision); failure != nil {
 		return nil, failure
+	}
+	if j := s.shellJobs[taskID]; j != nil && j.Status == "queued" && j.drainOperation != "" {
+		if ex, ok := s.nodeRuntime.(localDrainExecutor); ok {
+			if err := ex.CancelLocalDrain(taskID); err != nil {
+				return nil, taskCancelPersistenceRPCError(err, expectedRevision != nil)
+			}
+		}
 	}
 	change := s.beginTaskMutationLocked(taskID)
 	if j := s.relayJobs[taskID]; j != nil && j.Method == "task/group" {

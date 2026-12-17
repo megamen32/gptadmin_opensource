@@ -39,6 +39,7 @@ type compactTaskMetadata struct {
 	ParentTaskID string      `json:"parent_task_id"`
 	TraceID      string      `json:"trace_id"`
 	Revision     int64
+	Source       string
 }
 
 func (q compactTaskQuery) fingerprint() string {
@@ -156,62 +157,97 @@ func compactTaskSQLFilter(q compactTaskQuery) (string, []any) {
 func compactTaskMetadataSQL() string {
 	return "json_object('id',key,'kind',kind,'target',(" + compactTaskTargetSQL + "),'machine_id',coalesce(json_extract(payload,'$.machine_id'),''),'tool',CASE WHEN kind='shell' THEN json_extract(payload,'$.tool_name') ELSE coalesce(json_extract(payload,'$.params.name'),json_extract(payload,'$.method')) END,'status',(" + compactTaskStatusSQL + "),'created_at',json_extract(payload,'$.created_at'),'started_at',coalesce(json_extract(payload,'$.started_at'),0),'completed_at',done,'caller',json_extract(payload,'$.caller'),'parent_task_id',coalesce(json_extract(payload,'$.parent_task_id'),''),'trace_id',coalesce(json_extract(payload,'$.trace_id'),''))"
 }
-func (s *Server) compactTaskPage(ctx context.Context, q compactTaskQuery) ([]compactTaskMetadata, map[string]int, int, error) {
+func (s *Server) compactRoutes() map[string]compactTaskMetadata {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := map[string]compactTaskMetadata{}
+	for id, j := range s.relayJobs {
+		if j != nil && (s.cfg.ConfigDir == "" || j.Method == "tools/call" && !taskTerminal(j.Status)) {
+			rows[id] = compactTaskMetadata{ID: id, Kind: "relay", Target: j.AgentID, Tool: firstString(j.Params, "name"), Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: j.Revision}
+		}
+	}
+	for id, j := range s.shellJobs {
+		if j != nil && (s.cfg.ConfigDir == "" || strings.HasSuffix(id, historySuffix(j.Server)) && (!taskTerminal(j.Status) || j.CancelPending)) {
+			target := j.ReceiptTarget
+			if target == "" {
+				target = rows[id].Target
+			}
+			if target == "" {
+				target = "shell:" + j.Server
+			}
+			status := j.Status
+			if j.CancelPending {
+				status = "cancel_requested"
+			}
+			for _, c := range s.shellControls[j.Server] {
+				if c.TaskID == id {
+					status = "cancel_requested"
+				}
+			}
+			rows[id] = compactTaskMetadata{ID: id, Kind: "shell", Target: target, Tool: j.ToolName, Status: status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: shellCancelRevision(j), Source: "active_route"}
+		}
+	}
+	return rows
+}
+
+func (s *Server) compactTaskPage(r *http.Request, q compactTaskQuery) ([]compactTaskMetadata, map[string]int, int, bool, error) {
 	result := []compactTaskMetadata{}
 	counts := map[string]int{}
 	unknownMachine := 0
-	if err := ctx.Err(); err != nil {
-		return nil, nil, 0, err
-	}
-	if s.cfg.ConfigDir == "" {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		rows := map[string]compactTaskMetadata{}
-		for id, j := range s.relayJobs {
-			if j != nil {
-				rows[id] = compactTaskMetadata{ID: id, Kind: "relay", Target: j.AgentID, Tool: firstString(j.Params, "name"), Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: j.Revision}
-			}
+	complete := true
+	if s.cfg.ConfigDir != "" {
+		var err error
+		result, counts, unknownMachine, err = s.compactLegacyPage(r.Context(), q)
+		if err != nil {
+			return nil, nil, 0, false, err
 		}
-		for id, j := range s.shellJobs {
-			if j != nil {
+	}
+	rows := s.compactRoutes()
+	if s.cfg.ConfigDir != "" && (q.ID == "" || clientHistoryID(q.ID) && rows[q.ID].ID == "" && len(result) == 0) {
+		for _, name := range s.historySources(r, q.ID) {
+			jobs, ok := s.requestHistory(r, name, q.ID, q.Cursor, 200)
+			if !ok || len(jobs) == 200 || q.Cursor != nil {
+				complete = false
+			}
+			for _, j := range jobs {
+				if _, active := rows[j.ID]; active && !taskTerminal(j.Status) {
+					continue
+				}
 				target := j.ReceiptTarget
 				if target == "" {
-					target = rows[id].Target
+					target = "shell:" + name
 				}
-				if target == "" {
-					target = "shell:" + j.Server
-				}
-				status := j.Status
-				for _, c := range s.shellControls[j.Server] {
-					if c.TaskID == id {
-						status = "cancel_requested"
-					}
-				}
-				rows[id] = compactTaskMetadata{ID: id, Kind: "shell", Target: target, Tool: j.ToolName, Status: status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: j.Revision}
+				rows[j.ID] = compactTaskMetadata{ID: j.ID, Kind: "shell", Target: target, Tool: j.ToolName, Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Source: "executor_history"}
 			}
 		}
-		for _, row := range rows {
-			if q.matches(row, false) {
-				counts[row.Status]++
-				if row.MachineID == "" {
-					unknownMachine++
-				}
-			}
-			if q.matches(row, true) {
-				result = append(result, row)
-			}
-		}
-		sort.Slice(result, func(i, j int) bool {
-			if result[i].CreatedAt == result[j].CreatedAt {
-				return result[i].ID > result[j].ID
-			}
-			return result[i].CreatedAt > result[j].CreatedAt
-		})
-		if len(result) > q.Limit+1 {
-			result = result[:q.Limit+1]
-		}
-		return result, counts, unknownMachine, nil
 	}
+	for _, row := range rows {
+		if q.matches(row, false) {
+			counts[row.Status]++
+			if row.MachineID == "" {
+				unknownMachine++
+			}
+		}
+		if q.matches(row, true) {
+			result = append(result, row)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAt == result[j].CreatedAt {
+			return result[i].ID > result[j].ID
+		}
+		return result[i].CreatedAt > result[j].CreatedAt
+	})
+	if len(result) > q.Limit+1 {
+		result = result[:q.Limit+1]
+	}
+	return result, counts, unknownMachine, complete, nil
+}
+
+func (s *Server) compactLegacyPage(ctx context.Context, q compactTaskQuery) ([]compactTaskMetadata, map[string]int, int, error) {
+	result := []compactTaskMetadata{}
+	counts := map[string]int{}
+	unknownMachine := 0
 	where, args := compactTaskSQLFilter(q)
 	err := s.withTaskReadDatabaseContext(ctx, func(tx *sql.Tx) error {
 		rows, e := tx.QueryContext(ctx, "SELECT ("+compactTaskStatusSQL+"),count(*),sum(CASE WHEN coalesce(json_extract(payload,'$.machine_id'),'')='' THEN 1 ELSE 0 END) FROM task_records WHERE "+where+" GROUP BY 1", args...)
@@ -301,7 +337,7 @@ func compactTaskSummary(row compactTaskMetadata, now float64) map[string]any {
 			state = "cancelled_before_start"
 		}
 	}
-	out := map[string]any{"job_id": row.ID, "task_id": row.ID, "target": row.Target, "server_id": row.Target, "tool_name": row.Tool, "status": row.Status, "created_at": row.CreatedAt, "queued_at": row.CreatedAt, "caller": caller, "revision": row.Revision, "state_source": "durable_task_ledger", "observed_at": now, "machine_identity_source": "not_recorded", "cancel": map[string]any{"supported": canCancel, "state": state, "reason": reason}, "receipt_path": "/admin/api/tasks/" + url.PathEscape(row.ID)}
+	out := map[string]any{"job_id": row.ID, "task_id": row.ID, "target": row.Target, "server_id": row.Target, "tool_name": row.Tool, "status": row.Status, "created_at": row.CreatedAt, "queued_at": row.CreatedAt, "caller": caller, "revision": row.Revision, "state_source": firstNonEmpty(row.Source, "durable_task_ledger"), "observed_at": now, "machine_identity_source": "not_recorded", "cancel": map[string]any{"supported": canCancel, "state": state, "reason": reason}, "receipt_path": "/admin/api/tasks/" + url.PathEscape(row.ID)}
 	if row.MachineID != "" {
 		out["machine_id"] = row.MachineID
 		out["machine_identity_source"] = "recorded_at_admission"
@@ -343,7 +379,7 @@ func (s *Server) adminCompactJobs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"detail": e.Error()})
 		return
 	}
-	rows, counts, unknown, e := s.compactTaskPage(r.Context(), q)
+	rows, counts, unknown, complete, e := s.compactTaskPage(r, q)
 	if e != nil {
 		writeJSON(w, 503, map[string]any{"detail": "task metadata is temporarily unavailable", "coverage": map[string]any{"complete": false}})
 		return
@@ -366,11 +402,11 @@ func (s *Server) adminCompactJobs(w http.ResponseWriter, r *http.Request) {
 			total += n
 		}
 	}
-	coverage := map[string]any{"scope": "node_task_ledger", "complete": true, "unknown_machine_total": unknown, "observed_at": now}
+	coverage := map[string]any{"scope": "node_task_ledger", "complete": complete, "unknown_machine_total": unknown, "observed_at": now}
 	for bucket, n := range buckets {
-		coverage[bucket] = map[string]any{"total": n, "complete": true}
+		coverage[bucket] = map[string]any{"total": n, "complete": complete}
 	}
-	out := map[string]any{"schema": "gptadmin.jobs/v2", "tasks": items, "total": total, "limit": q.Limit, "complete": !more, "coverage": coverage, "status_counts": counts, "observed_at": now}
+	out := map[string]any{"schema": "gptadmin.jobs/v2", "tasks": items, "total": total, "limit": q.Limit, "complete": complete && !more, "coverage": coverage, "status_counts": counts, "observed_at": now}
 	if more {
 		last := rows[len(rows)-1]
 		raw, _ := json.Marshal(compactTaskPageCursor{Key: taskListCursor{CreatedAt: last.CreatedAt, TaskID: last.ID}, Filter: q.fingerprint()})

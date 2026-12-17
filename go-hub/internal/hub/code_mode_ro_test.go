@@ -112,7 +112,8 @@ func (a *codeModeShellAgent) run() {
 }
 
 func (a *codeModeShellAgent) pollOnce(client *http.Client) {
-	endpoint := a.base + "/queue/" + url.PathEscape(a.name) + "?timeout=1&protected_output=1&local_filter=1&server_id=fixture&public_key=fixture-key&fingerprint=fixture-fingerprint&build_version=1074"
+	queue := a.base + "/queue/" + url.PathEscape(a.name)
+	endpoint := queue + "?timeout=1&durable_accept=1&protected_output=1&local_filter=1&server_id=fixture&public_key=fixture-key&fingerprint=fixture-fingerprint&build_version=1074"
 	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return
@@ -141,6 +142,28 @@ func (a *codeModeShellAgent) pollOnce(client *http.Client) {
 		time.Sleep(20 * time.Millisecond)
 		return
 	}
+	post := func(path string, payload map[string]any) bool {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return false
+		}
+		req, err := http.NewRequest(http.MethodPost, queue+path, bytes.NewReader(encoded))
+		if err != nil {
+			return false
+		}
+		req.Header.Set("Authorization", "Bearer "+a.token)
+		req.Header.Set("Content-Type", "application/json")
+		answer, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		defer answer.Body.Close()
+		io.Copy(io.Discard, answer.Body)
+		return answer.StatusCode == http.StatusOK
+	}
+	if firstString(job, "operation_id") != "" && !post("/accept", map[string]any{"id": id}) {
+		return
+	}
 	args := mapValue(job["arguments"])
 	a.record(tool, args)
 	payload := map[string]any{"id": id}
@@ -156,18 +179,7 @@ func (a *codeModeShellAgent) pollOnce(client *http.Client) {
 			payload["result"] = result
 		}
 	}
-	encoded, _ := json.Marshal(payload)
-	post, err := http.NewRequest(http.MethodPost, a.base+"/queue/"+url.PathEscape(a.name)+"/result", bytes.NewReader(encoded))
-	if err != nil {
-		return
-	}
-	post.Header.Set("Authorization", "Bearer "+a.token)
-	post.Header.Set("Content-Type", "application/json")
-	answer, err := client.Do(post)
-	if err == nil {
-		io.Copy(io.Discard, answer.Body)
-		answer.Body.Close()
-	}
+	post("/result", payload)
 }
 
 // codeModeShellResult wraps a tool payload the way a ShellMCP agent does.

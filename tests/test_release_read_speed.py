@@ -124,8 +124,18 @@ def _publication_fixture(tmp_path, monkeypatch, fault=None, fault_phase=0):
     bundle = tmp_path / 'full.tar.gz'
     bundle.write_bytes(b'full package fixture')
     monkeypatch.setattr(full, 'checked_assets', lambda *args: [bundle])
+    # The full release binds the same CI-tested Node packages through the matrix.
+    entries = []
+    for path in assets[::2]:
+        parts = path.name.split('-')
+        entries.append({'file': path.name, 'platform': parts[2],
+                        'arch': parts[3].removesuffix('.tar.gz'), 'sha256': node.digest(path)})
+    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+        'schema': 'gptadmin.release-matrix/v2', 'build_version': VERSION,
+        'git_commit': SOURCE, 'artifacts': [],
+        'node_artifacts': sorted(entries, key=lambda entry: entry['file'])}))
     calls = []
-    state = {'tag': False, 'uploads': [], 'phase': 0}
+    state = {'tag': False, 'uploads': [], 'phase': 0, 'name': ''}
     lock = threading.Lock()
     def gh(*args):
         endpoint = args[1]
@@ -164,14 +174,16 @@ def _publication_fixture(tmp_path, monkeypatch, fault=None, fault_phase=0):
             state['tag'] = True
             return b'{}'
         if endpoint.endswith('/releases') and mutation:
-            return json.dumps({'id': 8, 'tag_name': full_tag, 'draft': True}).encode()
+            state['name'] = next(value[5:] for value in args if isinstance(value, str) and value.startswith('name='))
+            return json.dumps({'id': 8, 'tag_name': full_tag, 'draft': True, 'name': state['name']}).encode()
         if endpoint.startswith('https://uploads.github.com/'):
             asset = descriptor(Path(args[args.index('--input') + 1]))
             state['uploads'].append(asset)
             state['phase'] = 1
             return json.dumps(asset).encode()
         if endpoint.endswith('/releases/8') and mutation:
-            return json.dumps({'id': 8, 'tag_name': full_tag, 'draft': False, 'assets': state['uploads']}).encode()
+            return json.dumps({'id': 8, 'tag_name': full_tag, 'draft': False, 'name': state['name'],
+                               'assets': state['uploads']}).encode()
         raise AssertionError(args)
     monkeypatch.setattr(node, 'gh', gh)
     return calls
@@ -199,4 +211,5 @@ def test_read_failure_prevents_initial_mutation_or_final_publication(tmp_path, m
         assert mutations == []
     else:
         assert mutations and all('PATCH' not in args for args in mutations)
-        assert sum(args[1].startswith('https://uploads.github.com/') for args in mutations) == 1
+        # One stubbed bundle plus the four Node packages and their checksums.
+        assert sum(args[1].startswith('https://uploads.github.com/') for args in mutations) == 9

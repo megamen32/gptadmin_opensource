@@ -205,7 +205,7 @@ func (s *Server) proxyMemberResult(w http.ResponseWriter, r *http.Request, name,
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	s.mu.Lock()
 	err = s.refreshTaskRecordsLocked(receipt.ID)
-	owned := s.shellJobs[receipt.ID] != nil
+	owned := s.shellJobs[receipt.ID] != nil || s.historyReads[receipt.ID] != nil
 	s.mu.Unlock()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "local receipt lookup unavailable"})
@@ -213,6 +213,9 @@ func (s *Server) proxyMemberResult(w http.ResponseWriter, r *http.Request, name,
 	}
 	if owned {
 		return false
+	}
+	if strings.HasSuffix(r.URL.Path, "/result") && s.finishPendingVaultAudit(w, r, name, receipt.ID, raw) {
+		return true
 	}
 	s.proxyMemberRequest(w, r, origin, true)
 	return true
@@ -285,7 +288,9 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 		return
 	}
 	var delivery proxyDelivery
-	proxy := &httputil.ReverseProxy{Transport: s.memberQueuePeerClient(origin, executor).Transport, Rewrite: func(p *httputil.ProxyRequest) {
+	client := s.memberQueuePeerClient(origin, executor)
+	var refusedPoll bool
+	proxy := &httputil.ReverseProxy{Transport: client.Transport, Rewrite: func(p *httputil.ProxyRequest) {
 		if fallback != nil {
 			delivery.track(p.Out)
 		}
@@ -312,6 +317,7 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 			resp.Header.Del("X-GPTAdmin-Legacy-Ordered-Writer")
 		}
 		if resp.StatusCode >= 500 {
+			refusedPoll = executor && r.Method == http.MethodGet && resp.StatusCode == http.StatusServiceUnavailable
 			s.memberQuorumHubs.Failed(origin)
 		}
 		return nil
@@ -324,6 +330,11 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": "quorum delivery was not confirmed", "outcome": "unknown"})
 	}}
 	proxy.ServeHTTP(w, r)
+	if refusedPoll {
+		// Only after the body drains is the sticky reader connection idle.
+		// Let the next poll resolve the route again; never replay this request.
+		client.CloseIdleConnections()
+	}
 }
 
 // A failed dial is safe to handle locally only while the original body is untouched.

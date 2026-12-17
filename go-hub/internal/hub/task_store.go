@@ -130,7 +130,7 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		return maskErr
 	}
 	for id, j := range relay {
-		if j == nil {
+		if j == nil || j.Method == "tools/call" {
 			continue
 		}
 		if j.DoneAt > 0 && j.DoneAt < cutoff {
@@ -170,6 +170,9 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		if j == nil {
 			continue
 		}
+		if strings.HasSuffix(id, historySuffix(j.Server)) {
+			continue
+		}
 		if j.DoneAt > 0 && j.DoneAt < cutoff {
 			continue
 		}
@@ -182,6 +185,10 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 			return fmt.Errorf("seal original receipt redaction: %w", err)
 		}
 		safe := *j
+		if j.ClientOperation {
+			// Retain the caller's receipt, never the executor's retry key.
+			safe.RequestKey = ""
+		}
 		safe.Result, err = mask.value(j.Result)
 		if err != nil {
 			return err
@@ -199,6 +206,9 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 	}
 	nowTime := time.Now()
 	for key, entry := range s.idempotency {
+		if entry != nil && (shell[entry.JobID] != nil && strings.HasSuffix(entry.JobID, historySuffix(shell[entry.JobID].Server)) || relay[entry.JobID] != nil && relay[entry.JobID].Method == "tools/call") {
+			continue
+		}
 		if entry == nil || entry.JobID == "" || entry.Response == nil || entry.Status == 0 || nowTime.Sub(entry.CreatedAt) > idempotencyTTL || (len(taskIDs) > 0 && !selected[entry.JobID]) {
 			continue
 		}
@@ -216,6 +226,13 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 	var revisions map[string]int64
 	err := s.withTaskDatabase(func(tx *taskTransaction) error {
 		tx.vaultOutboxMax = s.hubSettingIntLocked("vault_outbox_max_events")
+		for id, j := range shell {
+			if j != nil && strings.HasSuffix(id, historySuffix(j.Server)) && j.VaultUse != nil {
+				if err := tx.enqueueVaultUse(persistedShellTask{ID: id, VaultUse: j.VaultUse, StartedAt: j.StartedAt, Status: j.Status, Result: j.Result}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := tx.save(state); err != nil {
 			return err
 		}

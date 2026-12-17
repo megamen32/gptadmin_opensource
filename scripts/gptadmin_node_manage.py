@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GPTAdmin Node lifecycle manager: install, status, update, rollback, uninstall, grant, join.
+"""GPTAdmin Node lifecycle manager: install, status, update, rollback, uninstall, grant, join, site-upgrade.
 
 Portable, stdlib-only. Dispatched by the CLI as `gptadmin node ...`.
 Layout: /opt/gptadmin-node/versions/<git_commit>-<n>/ + atomic `current` symlink,
@@ -3649,7 +3649,8 @@ def rollback_locked(args, layout, runner):
         print(json.dumps({**result, 'command': 'rollback', 'unit': unit}, sort_keys=True))
         return
     pending = pin_pending_switch(layout, current)
-    switch_current(layout, target)
+    # A caller that names the revision it installed gets a compare-and-swap.
+    switch_current(layout, target, expected_revision=getattr(args, 'expected_revision', None))
     try:
         sync_cpu_budget(layout, runner, unit, target)
         systemctl(runner, 'restart', unit)
@@ -3671,6 +3672,260 @@ def rollback_locked(args, layout, runner):
         'version_dir': target.name, 'previous_dir': current.name,
         'git_commit': target_manifest.get('git_commit'),
     }, sort_keys=True))
+
+
+# ---------------------------------------------------------------------------
+# site-upgrade: readers first behind one local writer drain fence, writer last
+# ---------------------------------------------------------------------------
+
+
+RECOVERY_POLL_INTERVAL_SECS = 1.0
+
+# Every file path and key name the guarded site upgrade depends on.
+SITE_UPGRADE_SPEC = {
+    'reader_state_file': 'auth-continuity/state.json',  # under layout.config(name)
+    'writer_identity_file': 'shellmcp_identity.json',   # under layout.state(name)
+    'state_keys': ('writer_id', 'read_only', 'pending', 'generation'),
+    'identity_key': 'server_id',
+    'member_row_prefix': 'shell:',
+    'member_row_keys': ('outbound_ws', 'routing_ready'),
+    'nodes_endpoint': '/admin/api/nodes',
+}
+
+
+def _site_reader_state(layout: Layout, name: str) -> Path:
+    return layout.config(name) / SITE_UPGRADE_SPEC['reader_state_file']
+
+
+def _site_writer_identity(layout: Layout, name: str) -> Path:
+    return layout.state(name) / SITE_UPGRADE_SPEC['writer_identity_file']
+
+
+def read_site_json(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def classify_site_roles(layout: Layout, names: list[str]) -> dict[str, str]:
+    """Reader: a writer seed, or continuity state marked read-only.
+
+    The writer also carries an auth-continuity state file (read_only false on
+    the real 1247 stand), so the file's flag decides; only its absence with no
+    seed is a plain local writer.
+    """
+    roles = {}
+    for name in names:
+        try:
+            env = read_installed_env(layout, name)
+        except PreflightError:
+            raise PreflightError(
+                f'active node {name!r} has no installed env; cannot classify reader/writer') from None
+        path = _site_reader_state(layout, name)
+        present = path.is_file()
+        state = read_site_json(path) if present else None
+        if env.get('GPTADMIN_NODE_SEED', '').strip():
+            roles[name] = 'reader'
+        elif not present:
+            roles[name] = 'writer'
+        elif isinstance(state, dict) and type(state.get('read_only')) is bool:
+            roles[name] = 'reader' if state['read_only'] else 'writer'
+        else:
+            raise PreflightError(
+                f'node {name!r} has an unreadable auth-continuity state; cannot classify reader/writer')
+    return roles
+
+
+def site_upgrade_order(roles: dict[str, str]) -> dict:
+    readers = sorted(name for name, role in roles.items() if role == 'reader')
+    writers = sorted(name for name, role in roles.items() if role == 'writer')
+    if readers and len(writers) != 1:
+        raise PreflightError('no authorized local writer fence; coordinated upgrade required')
+    return {'readers': readers, 'writers': writers}
+
+
+def target_revision_mismatch(manifest: dict, target_revision: str) -> str | None:
+    commit = manifest.get('git_commit')
+    if commit == target_revision:
+        return None
+    return f'package git_commit {commit!r} does not match --target-revision {target_revision!r}'
+
+
+def site_snapshot_problems(snapshot: dict) -> list[str]:
+    """Validate the pre-switch auth-continuity and identity observations."""
+    problems = []
+    for label, expected_read_only in (('reader_state', True), ('writer_state', False)):
+        state = snapshot.get(label)
+        if not isinstance(state, dict):
+            problems.append(f'{label} is unreadable')
+            continue
+        if not isinstance(state.get('writer_id'), str) or not state['writer_id']:
+            problems.append(f'{label}.writer_id is not a string')
+        if type(state.get('read_only')) is not bool or state.get('read_only') is not expected_read_only:
+            problems.append(f'{label}.read_only is not {expected_read_only}')
+        if type(state.get('pending')) is not bool:
+            problems.append(f'{label}.pending is not a boolean')
+        generation = state.get('generation')
+        if type(generation) is not int or generation < 1:
+            problems.append(f'{label}.generation is not a positive integer')
+    identity = snapshot.get('writer_identity')
+    if (not isinstance(identity, dict) or not isinstance(identity.get('server_id'), str)
+            or not identity.get('server_id')):
+        problems.append('writer_identity.server_id is not a string')
+    return problems
+
+
+def reader_reconnected(state, *, writer_server_id: str, generation: int) -> bool:
+    return (isinstance(state, dict)
+            and state.get('writer_id') == writer_server_id
+            and state.get('read_only') is True
+            and state.get('pending') is False
+            and type(state.get('generation')) is int
+            and state['generation'] == generation)
+
+
+def member_row_connected(rows, member_name: str) -> bool:
+    matches = [row for row in rows if isinstance(row, dict) and row.get('name') == member_name]
+    return (len(matches) == 1
+            and all(matches[0].get(key) is True for key in SITE_UPGRADE_SPEC['member_row_keys']))
+
+
+def current_commit(layout: Layout) -> str | None:
+    current = current_target(layout)
+    return (manifest_summary(current) or {}).get('git_commit') if current else None
+
+
+def writer_drain_active(origin: str, token: str) -> bool:
+    try:
+        status, payload = http_json('GET', origin + DRAIN_ENDPOINT, token=token, timeout=5)
+    except (OSError, urllib.error.URLError):
+        raise PreflightError('writer drain status is unreachable; refusing to upgrade without a verified fence') from None
+    return status == 200 and isinstance(payload, dict) and payload.get('draining') is True
+
+
+def wait_reader_recovery(layout: Layout, name: str, writer_origin: str, writer_token: str, *,
+                         writer_server_id: str, generation: int, recovery_secs: float) -> None:
+    deadline = time.monotonic() + recovery_secs
+    member = SITE_UPGRADE_SPEC['member_row_prefix'] + name
+    while True:
+        state = read_site_json(_site_reader_state(layout, name))
+        try:
+            status, payload = http_json('GET', writer_origin + SITE_UPGRADE_SPEC['nodes_endpoint'],
+                                        token=writer_token, timeout=5)
+        except (OSError, urllib.error.URLError):
+            status, payload = 0, None
+        rows = payload.get('nodes') if isinstance(payload, dict) else None
+        if (status == 200 and isinstance(rows, list)
+                and reader_reconnected(state, writer_server_id=writer_server_id, generation=generation)
+                and member_row_connected(rows, member)):
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeFailure(
+                f'reader {name!r} did not reconnect to the writer within {recovery_secs:.0f}s')
+        time.sleep(min(RECOVERY_POLL_INTERVAL_SECS, max(0.01, remaining)))
+
+
+def update_site_node(args, layout: Layout, runner: Runner, name: str, expected_revision: str) -> None:
+    namespace = argparse.Namespace(package=args.package, expected_revision=expected_revision,
+                                   name=name, wait_secs=args.wait_secs, require_drain=True,
+                                   node_public_url=None, legacy_public_origins=None,
+                                   ordered_invitation=None,
+                                   operation_deadline_secs=args.operation_deadline_secs)
+    cmd_update(namespace, layout, runner)
+    print(json.dumps({'step': 'updated', 'name': name, 'expected_revision': expected_revision},
+                     sort_keys=True), flush=True)
+
+
+def upgrade_reader_behind_writer(args, layout: Layout, runner: Runner,
+                                 reader: str, writer: str) -> None:
+    """Fence the writer, update one reader, prove reconnection, release the fence.
+
+    The fence is marked ours by entering the try: only a confirmed
+    drain_begin reaches the finally, so every exit path cancels exactly
+    our own fence and never another owner's drain.
+    """
+    reader_env = read_installed_env(layout, reader)
+    writer_env = read_installed_env(layout, writer)
+    writer_origin = origin_from_env(writer_env)
+    writer_token = read_admin_token(layout, writer, writer_env)
+    snapshot = {'reader_state': read_site_json(_site_reader_state(layout, reader)),
+                'writer_state': read_site_json(_site_reader_state(layout, writer)),
+                'writer_identity': read_site_json(_site_writer_identity(layout, writer))}
+    problems = site_snapshot_problems(snapshot)
+    if problems:
+        raise PreflightError('auth-continuity snapshot invalid: ' + '; '.join(problems))
+    if writer_drain_active(writer_origin, writer_token):
+        raise PreflightError(
+            f'writer {writer!r} is already draining; another owner\'s drain is never cleared')
+    if not drain_begin(writer_origin, writer_token):
+        raise RuntimeFailure(f'writer {writer!r} did not grant the drain fence; coordinated upgrade required')
+    try:
+        ready = drain_wait_ready(writer_origin, writer_token, args.writer_fence_secs)
+        if ready.get('ready_to_stop') is not True:
+            raise RuntimeFailure(f'writer {writer!r} drain fence did not reach ready_to_stop')
+        print(json.dumps({'step': 'writer-fenced', 'reader': reader, 'writer': writer}, sort_keys=True), flush=True)
+        expected = current_commit(layout)
+        if not isinstance(expected, str):
+            raise PreflightError('no current version installed; run install first')
+        prior_slot = current_target(layout).name
+        # The existing update switches and restores inside its own transaction: a
+        # failure here is already undone (or nothing was switched), so it is re-raised as is.
+        update_site_node(args, layout, runner, reader, expected)
+        try:
+            wait_reader_recovery(layout, reader, writer_origin, writer_token,
+                                 writer_server_id=snapshot['writer_identity']['server_id'],
+                                 generation=snapshot['reader_state']['generation'],
+                                 recovery_secs=args.recovery_secs)
+        except Exception:
+            # Undo only the switch this command made: current must still be the target it
+            # installed, and the rollback runs under the lifecycle lock like any other.
+            if current_commit(layout) != args.target_revision:
+                raise RuntimeFailure(
+                    f'current revision is no longer {args.target_revision!r} after reader {reader!r} '
+                    'failed to recover; rollback skipped, manual recovery required') from None
+            cmd_rollback(argparse.Namespace(name=reader, to=prior_slot,
+                                            expected_revision=args.target_revision), layout, runner)
+            raise
+        print(json.dumps({'step': 'reader-recovered', 'name': reader}, sort_keys=True), flush=True)
+    finally:
+        if not drain_cancel(writer_origin, writer_token):
+            raise RuntimeFailure('writer fence release unverified; manual recovery required')
+    print(json.dumps({'step': 'writer-released', 'writer': writer}, sort_keys=True), flush=True)
+
+
+def cmd_site_upgrade(args, layout: Layout, runner: Runner) -> None:
+    """Guarded whole-site upgrade in the measured safe order (reader 502 evidence, 1247 stand)."""
+    require_root()
+    if not re.fullmatch(r'[0-9a-f]{40}', args.target_revision):
+        raise UsageError('--target-revision must be a full lowercase Git commit SHA')
+    plan = site_upgrade_order(classify_site_roles(layout, active_node_names(runner)))
+    staging = layout.versions_root() / f'.staging-{secrets.token_hex(12)}'
+    try:
+        manifest = verify_and_extract(Path(args.package), host_arch(), staging, layout=layout)
+        mismatch = target_revision_mismatch(manifest, args.target_revision)
+        if mismatch:
+            raise PreflightError(mismatch)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    summary = {'command': 'site-upgrade', 'dry_run': bool(args.dry_run),
+               'target_revision': args.target_revision, 'readers': plan['readers'],
+               'writers': plan['writers'], 'order': plan['readers'] + plan['writers']}
+    # One JSON object per line, flushed: the stand correlates the steps with systemd live.
+    print(json.dumps({'step': 'plan', **summary}, sort_keys=True), flush=True)
+    if args.dry_run:
+        print(json.dumps({'ok': True, **summary}, sort_keys=True), flush=True)
+        return
+    for reader in plan['readers']:
+        upgrade_reader_behind_writer(args, layout, runner, reader, plan['writers'][0])
+    for writer in plan['writers']:
+        expected = current_commit(layout)
+        if not isinstance(expected, str):
+            raise PreflightError('no current version installed; run install first')
+        update_site_node(args, layout, runner, writer, expected)
+    print(json.dumps({'ok': True, 'dry_run': False, **summary}, sort_keys=True), flush=True)
 
 
 def cmd_uninstall(args, layout: Layout, runner: Runner) -> None:
@@ -4206,6 +4461,22 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument('--operation-deadline-secs', type=float, default=None,
                         help='catchable update deadline (1..180s), plus 80s rollback reserve')
     update.set_defaults(func=cmd_update)
+
+    site_upgrade = sub.add_parser('site-upgrade',
+                                  help='one guarded site upgrade: readers first behind a writer drain fence, writer last')
+    site_upgrade.add_argument('--package', required=True, metavar='TAR.GZ')
+    site_upgrade.add_argument('--target-revision', required=True, metavar='SHA40')
+    site_upgrade.add_argument('--wait-secs', type=float, default=300, metavar='SECS',
+                              help='drain ready_to_stop deadline for each update; default 300')
+    site_upgrade.add_argument('--writer-fence-secs', type=float, default=75, metavar='SECS',
+                              help='writer fence ready_to_stop deadline; default 75 (55s queue long poll)')
+    site_upgrade.add_argument('--recovery-secs', type=float, default=75, metavar='SECS',
+                              help='reader reconnect deadline after its update; default 75')
+    site_upgrade.add_argument('--operation-deadline-secs', type=float, default=None,
+                              help='catchable update deadline (1..180s), plus 80s rollback reserve')
+    site_upgrade.add_argument('--dry-run', action='store_true',
+                              help='print the plan as JSON and exit without side effects')
+    site_upgrade.set_defaults(func=cmd_site_upgrade)
 
     shellmcp = sub.add_parser('shellmcp', help='manage the standalone Go ShellMCP component')
     shellmcp_sub = shellmcp.add_subparsers(dest='shellmcp_action', metavar='ACTION', required=True)

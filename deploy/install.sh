@@ -83,6 +83,81 @@ fi
 have curl || err "curl required"
 have python3 || err "python3 required"
 
+# A managed unified Node host (versioned slots under /opt/gptadmin-node) has no
+# split-copy markers: never install a second, split copy here — route to the
+# supported guarded upgrade instead.
+if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current/bin/gptadmin-node}" ]; then
+  if [ -e "$CONFIG_DIR" ] || [ -e "$INSTALL_DIR" ] || [ -e "$CLI_PATH" ]; then
+    err "mixed layout: split GPTAdmin and a managed Node on one host; coordinated upgrade required"
+  fi
+  [ "$(id -u)" -eq 0 ] || err "managed Node upgrade requires root"
+  TMP_DIR="$(mktemp -d)"
+  trap 'if [ -z "${_keep_tmp:-}" ]; then rm -rf "$TMP_DIR"; fi' EXIT
+  _node_machine="$(uname -m)"
+  case "$_node_machine" in
+    x86_64) _node_arch=amd64 ;;
+    aarch64|arm64) _node_arch=arm64 ;;
+    *) _node_arch="$_node_machine" ;;
+  esac
+  download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/gptadmin-release-matrix.json"
+  _node_pkg_select="$(python3 - "$TMP_DIR/matrix.json" "$_node_arch" <<'PY'
+import json, pathlib, sys
+matrix = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+arch = sys.argv[2]
+artifacts = matrix.get('node_artifacts')
+if not isinstance(artifacts, list):
+    sys.exit('release matrix has no node_artifacts list')
+entries = [item for item in artifacts
+           if isinstance(item, dict) and item.get('platform') == 'linux' and item.get('arch') == arch
+           and isinstance(item.get('file'), str) and item.get('file')]
+if not entries:
+    sys.exit(f'release lists no node package for linux/{arch}')
+name, digest = entries[0]['file'], entries[0].get('sha256')
+if not isinstance(digest, str) or len(digest) != 64:
+    sys.exit(f'release matrix sha256 for {name} is missing')
+print(name + ' ' + digest.lower())
+PY
+)" || err "release matrix lists no usable node_artifacts entry (need file + sha256 for linux/$_node_arch)"
+  _node_pkg_name=${_node_pkg_select%% *}
+  _matrix_sum=${_node_pkg_select#* }
+  PKG=${GPTADMIN_NODE_PACKAGE_URL:-$RELEASES_URL/$_node_pkg_name}
+  _node_pkg_file="$TMP_DIR/${PKG##*/}"
+  download_file "$PKG" "$_node_pkg_file" || err "download failed: $PKG"
+  download_file "$PKG.sha256" "$_node_pkg_file.sha256" || err "download failed: $PKG.sha256"
+  _expected_sum=""
+  read -r _expected_sum _rest < "$_node_pkg_file.sha256" || true
+  _actual_sum="$(sha256sum "$_node_pkg_file")"
+  _actual_sum=${_actual_sum%% *}
+  [ "$_matrix_sum" = "$_expected_sum" ] || err "sha256 mismatch: release matrix sha256 for $_node_pkg_name differs from its sidecar (matrix $_matrix_sum, sidecar $_expected_sum)"
+  [ "$_matrix_sum" = "$_actual_sum" ] || err "sha256 mismatch for $PKG (matrix $_matrix_sum, got $_actual_sum)"
+  [ "$_expected_sum" = "$_actual_sum" ] || err "sha256 mismatch for $PKG (expected $_expected_sum, got $_actual_sum)"
+  tar -tzf "$_node_pkg_file" > "$TMP_DIR/node-members.txt"
+  python3 - "$TMP_DIR/node-members.txt" <<'PY'
+import sys
+for name in open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines():
+    if name.startswith('/') or '..' in name.split('/'):
+        sys.exit(f'unsafe member path in Node package: {name}')
+PY
+  mkdir -p "$TMP_DIR/node"
+  tar -xzf "$_node_pkg_file" -C "$TMP_DIR/node" manifest.json scripts/gptadmin_node_manage.py scripts/gptadmin_node_probe.py scripts/gptadmin_node_autoupdate.py scripts/gptadmin_dns_sweb.py cli.py
+  COMMIT="$(python3 - "$TMP_DIR/node/manifest.json" "$TMP_DIR/matrix.json" <<'PY'
+import json, pathlib, re, sys
+def read_commit(path):
+    value = json.loads(pathlib.Path(path).read_bytes()).get('git_commit', '')
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{40}', value):
+        sys.exit(f'invalid git_commit in {path}')
+    return value
+manifest_commit = read_commit(sys.argv[1])
+matrix_commit = read_commit(sys.argv[2])
+if manifest_commit != matrix_commit:
+    sys.exit(f'manifest git_commit {manifest_commit} does not match release matrix git_commit {matrix_commit}')
+print(manifest_commit)
+PY
+)"
+  _keep_tmp=1
+  exec python3 -u "$TMP_DIR/node/scripts/gptadmin_node_manage.py" site-upgrade --package "$_node_pkg_file" --target-revision "$COMMIT" "$@"
+fi
+
 # When installed via: curl -fsSL .../install.sh | sudo bash
 # preserve the original invoking user's UID for ShellMCP's default non-root exec mode.
 if [ -n "${SUDO_UID:-}" ] && [ "${SUDO_UID:-0}" != "0" ]; then
@@ -119,7 +194,7 @@ if root.tag != ns + 'feed': sys.exit('Invalid release feed')
 versions = []
 for entry in root.findall(ns + 'entry'):
     match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)', entry.findtext(ns + 'id', ''))
-    if match and entry.findtext(ns + 'title') == 'GPTAdmin v' + match[1]: versions.append(int(match[1]))
+    if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]): versions.append(int(match[1]))
 if versions: print(max(versions))
 PY
   )
@@ -138,7 +213,7 @@ if not isinstance(releases, list) or len(releases) > 100: sys.exit('Invalid rele
 versions = []
 for release in releases:
     match = re.fullmatch(r'v([1-9][0-9]*)', release.get('tag_name', ''))
-    if match and release.get('name') == 'GPTAdmin v' + match[1] and release.get('draft') is False and release.get('prerelease') is False and any(asset.get('name') == 'gptadmin-release-matrix.json' for asset in release.get('assets', [])):
+    if match and release.get('name') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]) and release.get('draft') is False and release.get('prerelease') is False and any(asset.get('name') == 'gptadmin-release-matrix.json' for asset in release.get('assets', [])):
         versions.append(int(match[1]))
 print(len(releases), max(versions, default=0))
 PY

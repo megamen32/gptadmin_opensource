@@ -1,4 +1,5 @@
 # Move computation to the data
+**Уточнение 17 декабря 2026:** [ADR 0005](0005-client-operation-records.md) заменяет положения об устройстве постоянного хранения операций и результатов: целевым единственным хранилищем становится исполняющий Клиент, а не Сервер или кворум. Приведённая ниже подтверждённая базовая реализация Server content store остаётся историческим описанием текущего состояния, не целевой нормой. Остальные решения этого ADR сохраняются.
 
 2026-12-13 · Decision: process results on the machine that owns the data whenever possible. The mechanisms below are design targets unless marked as verified.
 

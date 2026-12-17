@@ -23,8 +23,8 @@ func TestStandbyStartupDoesNotFailLiveOwnersQueuedTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Shell[id].Status != "queued" {
-		t.Fatalf("standby corrupted live primary queue: %s", state.Shell[id].Status)
+	if len(state.Shell) != 0 || primary.shellJobs[id].Status != "queued" || standby.shellJobs[id] != nil {
+		t.Fatal("ADR 0005: queued delivery must remain on the live primary only")
 	}
 	w := httptest.NewRecorder()
 	primary.pollShellQueue(w, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1&protected_output=1", nil), "host")
@@ -70,10 +70,8 @@ func TestCancellationOnStandbyCannotBeOverwrittenByLatePrimaryResult(t *testing.
 	dir := t.TempDir()
 	primary := New(Config{ConfigDir: dir})
 	defer primary.Close()
-	out := primary.callShellTool("shell:host", "shell_exec", map[string]any{"cmd": "echo result"}, true, time.Second)
-	id := firstString(out, "job_id")
-	poll := httptest.NewRecorder()
-	primary.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/shell/queue/host?timeout=1&protected_output=1", nil), "host")
+	id := "legacy-cancel-late"
+	seedCompactTasks(t, primary, &shellJob{ID: id, Server: "host", ToolName: "shell_exec", CreatedAt: nowFloat() - 1, StartedAt: nowFloat(), Status: "running"})
 	standby := New(Config{ConfigDir: dir})
 	defer standby.Close()
 	if _, err := standby.mcpTaskCancel(id, "hub"); err != nil {
@@ -116,7 +114,7 @@ func TestResultCommitFailureRollsBackMemoryAndCanRetry(t *testing.T) {
 	}
 }
 
-func TestSameIdempotencyKeyAcrossLiveHubsCreatesOneTask(t *testing.T) {
+func TestSameIdempotencyKeyAcrossLiveHubsCreatesOneExecutorOperation(t *testing.T) {
 	dir := t.TempDir()
 	a := New(Config{ConfigDir: dir})
 	defer a.Close()
@@ -125,14 +123,16 @@ func TestSameIdempotencyKeyAcrossLiveHubsCreatesOneTask(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/mcp-relay/call", nil)
 	x, xs := a.executeMCPTool(request, "shell:host", "shell_exec", map[string]any{"cmd": "echo once"}, true, time.Second, "same-key")
 	y, ys := b.executeMCPTool(request, "shell:host", "shell_exec", map[string]any{"cmd": "echo once"}, true, time.Second, "same-key")
-	if xs != 200 || ys != 200 || firstString(x, "job_id") == "" || firstString(x, "job_id") != firstString(y, "job_id") {
-		t.Fatalf("duplicate task: %d %v ; %d %v", xs, x, ys, y)
+	// ADR 0005: independent delivery IDs; TestSameKeyBreakReal proves one disk effect.
+	left, right := a.shellJobs[firstString(x, "job_id")], b.shellJobs[firstString(y, "job_id")]
+	if xs != 200 || ys != 200 || left == nil || right == nil || left.ID == right.ID || left.RequestKey == "" || left.RequestKey != right.RequestKey || left.ClientKey != "same-key" || right.ClientKey != left.ClientKey {
+		t.Fatalf("wrong operation identity: %d %v ; %d %v", xs, x, ys, y)
 	}
 	state, err := a.readTaskState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Shell) != 1 {
+	if len(state.Shell) != 0 || len(state.Idempotency) != 0 {
 		t.Fatalf("task count=%d", len(state.Shell))
 	}
 }
@@ -141,10 +141,8 @@ func TestArchitectureCancellationIsDeliveredByAnotherHubAndRetried(t *testing.T)
 	dir := t.TempDir()
 	a := New(Config{ConfigDir: dir})
 	defer a.Close()
-	response := a.callShellTool("shell:host", "shell_exec", map[string]any{"cmd": "fixture-not-executed"}, true, time.Second)
-	id := firstString(response, "job_id")
-	poll := httptest.NewRecorder()
-	a.pollShellQueue(poll, httptest.NewRequest(http.MethodGet, "/queue/host?timeout=1&protected_output=1", nil), "host")
+	id := "legacy-retry-control"
+	seedCompactTasks(t, a, &shellJob{ID: id, Server: "host", ToolName: "shell_exec", CreatedAt: nowFloat() - 1, StartedAt: nowFloat(), Status: "running"})
 	b := New(Config{ConfigDir: dir})
 	defer b.Close()
 	if _, err := b.mcpTaskCancel(id, "hub"); err != nil {
@@ -239,10 +237,12 @@ func TestArchitecturePendingRequestFindsAtomicallyLinkedTask(t *testing.T) {
 	if _, err := a.reserveDurableTaskRequest("pending-key", "fp"); err != nil {
 		t.Fatal(err)
 	}
-	first := a.callShellToolWithTraceParentAndSecrets("shell:host", "shell_exec", map[string]any{"cmd": "fixture"}, true, time.Second, "", "", nil, "pending-key")
-	id := firstString(first, "job_id")
-	if id == "" {
-		t.Fatal(first)
+	// Exercise the pre-0005 transaction link using an actual legacy row.
+	id := "legacy-linked"
+	if err := a.withTaskDatabase(func(tx *taskTransaction) error {
+		return tx.save(persistedTaskState{SavedAt: nowFloat(), Shell: map[string]persistedShellTask{id: {ID: id, Server: "host", ToolName: "shell_exec", CreatedAt: nowFloat(), Status: "queued", RequestKey: "pending-key"}}})
+	}); err != nil {
+		t.Fatal(err)
 	}
 	b := New(Config{ConfigDir: dir})
 	defer b.Close()

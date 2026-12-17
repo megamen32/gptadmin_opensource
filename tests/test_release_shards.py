@@ -16,6 +16,8 @@ import zipfile
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+NODE_PACKAGES = tuple(f"gptadmin-node-{platform}-{arch}.tar.gz"
+                      for platform in ("linux", "darwin") for arch in ("amd64", "arm64"))
 PAIRS = {
     "linux_amd64": ("ubuntu", "x64"), "linux_arm64": ("ubuntu", "arm64"),
     "darwin_amd64": ("macos", "x64"), "darwin_arm64": ("macos", "arm64"),
@@ -41,7 +43,8 @@ def _git(repo, *args):
 def release_tree(tmp_path):
     repo = tmp_path / "repo"
     (repo / "tools").mkdir(parents=True)
-    for name in ("merge_release_shards.py", "generate_sbom.py", "verify_release_manifest.py"):
+    for name in ("merge_release_shards.py", "generate_sbom.py", "verify_release_manifest.py",
+                 "publish_node_release.py"):
         shutil.copy2(ROOT / "tools" / name, repo / "tools" / name)
     (repo / "VERSION").write_text("129\n")
     (repo / "public").mkdir()
@@ -93,6 +96,13 @@ def release_tree(tmp_path):
                 for entry in entries
             ],
         })
+    node_packages = repo / ".tmp/node-packages"
+    node_packages.mkdir(parents=True)
+    for name in NODE_PACKAGES:
+        path = node_packages / name
+        path.write_bytes(f"node-package fixture {name}\n".encode())
+        path.with_name(path.name + ".sha256").write_text(
+            hashlib.sha256(path.read_bytes()).hexdigest() + "  " + name + "\n")
     return repo, shards, source
 
 
@@ -100,9 +110,51 @@ def _merge(tree, *extra):
     repo, shards, source = tree
     return subprocess.run(
         [sys.executable, "tools/merge_release_shards.py", "--shards-dir", str(shards),
+         "--node-directory", str(repo / ".tmp/node-packages"),
          "--output", "build", "--source", source, "--version", "129", *extra],
         cwd=repo, capture_output=True, text=True, timeout=10,
     )
+
+
+def test_merge_binds_node_packages_into_the_matrix_without_changing_bundles(release_tree):
+    repo, _, source = release_tree
+    result = _merge(release_tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    matrix = _read_json(repo / "build/gptadmin-release-matrix.json")
+    assert matrix["schema"] == "gptadmin.release-matrix/v2"
+    assert matrix["build_version"] == 129 and matrix["git_commit"] == source
+    assert len(matrix["artifacts"]) == 16
+    assert matrix["node_artifacts"] == [
+        {"file": name, "platform": name.split("-")[2],
+         "arch": name.split("-")[3].removesuffix(".tar.gz"),
+         "sha256": hashlib.sha256((repo / ".tmp/node-packages" / name).read_bytes()).hexdigest()}
+        for name in sorted(NODE_PACKAGES)]
+    assert len(list((repo / "build").iterdir())) == 20
+
+
+@pytest.mark.parametrize("fault", ["missing_package", "wrong_sidecar", "tampered_package"])
+def test_merge_rejects_unverified_node_packages(release_tree, fault):
+    repo, _, _ = release_tree
+    node_packages = repo / ".tmp/node-packages"
+    victim = node_packages / "gptadmin-node-linux-amd64.tar.gz"
+    if fault == "missing_package":
+        victim.unlink()
+    elif fault == "wrong_sidecar":
+        (node_packages / (victim.name + ".sha256")).write_text("0" * 64 + "  " + victim.name + "\n")
+    else:
+        victim.write_bytes(victim.read_bytes() + b"tampered")
+    result = _merge(release_tree)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not (repo / "build").exists()
+
+
+def test_merge_accepts_bare_hex_node_sidecars(release_tree):
+    repo, _, _ = release_tree
+    package = repo / ".tmp/node-packages/gptadmin-node-darwin-arm64.tar.gz"
+    (repo / ".tmp/node-packages" / (package.name + ".sha256")).write_text(
+        hashlib.sha256(package.read_bytes()).hexdigest() + "\n")
+    result = _merge(release_tree)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_merge_requires_all_eight_and_generates_standard_verified_metadata(release_tree):

@@ -14,12 +14,15 @@ import sys
 from typing import Any
 
 from generate_sbom import build_sbom
+from publish_node_release import sidecar_digest
 from verify_release_manifest import (
     ARCHIVE_RE, SCHEMA as MANIFEST_SCHEMA, manifest_for, sha256_file,
     verify_manifest, write_manifest,
 )
 
 MATRIX_SCHEMA = "gptadmin.release-matrix/v2"
+NODE_TARGETS = tuple((platform, arch) for platform in ("linux", "darwin")
+                     for arch in ("amd64", "arm64"))
 PLATFORMS = {
     f"{goos}_{goarch}": (platform, arch)
     for goos, platform in (("linux", "ubuntu"), ("darwin", "macos"),
@@ -139,9 +142,29 @@ def validate_shard(directory: Path, source: str, version: int) -> tuple[str, lis
     return pair, entries
 
 
-def merge_release_shards(root: Path, shards_dir: Path, output: Path, source: str, version: int) -> None:
+def validate_node_packages(node_dir: Path) -> list[dict[str, Any]]:
+    """Bind the four Node packages into the matrix; fail before anything is copied."""
+    if node_dir.is_symlink() or not node_dir.is_dir():
+        raise ValueError("node-directory must be a regular directory")
+    entries = []
+    for platform, arch in NODE_TARGETS:
+        name = f"gptadmin-node-{platform}-{arch}.tar.gz"
+        path = node_dir / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"{name}: Node package is missing from --node-directory")
+        digest = sha256_file(path)
+        if sidecar_digest(path) != digest:
+            raise ValueError(f"{name}: sha256 sidecar does not match the package")
+        entries.append({"file": name, "platform": platform, "arch": arch, "sha256": digest})
+    entries.sort(key=lambda item: item["file"])
+    return entries
+
+
+def merge_release_shards(root: Path, shards_dir: Path, output: Path, source: str, version: int,
+                         node_directory: Path) -> None:
     root = root.resolve()
     validate_source(root, source, version)
+    node_artifacts = validate_node_packages(node_directory)
     if output.is_symlink() or output.resolve() != root / "build":
         raise ValueError("output must be this checkout's build directory")
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
@@ -172,7 +195,8 @@ def merge_release_shards(root: Path, shards_dir: Path, output: Path, source: str
     for path, item in assets:
         shutil.copy2(path, output / item["file"])
     matrix = {"schema": MATRIX_SCHEMA, "build_version": version, "git_commit": source,
-              "artifacts": [item for _, item in assets]}
+              "artifacts": [item for _, item in assets],
+              "node_artifacts": node_artifacts}
     write_manifest(output / "gptadmin-release-matrix.json", matrix)
     (output / "gptadmin-checksums.txt").write_text(
         "".join(f'{item["sha256"]}  build/{item["file"]}\n' for _, item in assets),
@@ -193,13 +217,15 @@ def merge_release_shards(root: Path, shards_dir: Path, output: Path, source: str
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shards-dir", type=Path, required=True)
+    parser.add_argument("--node-directory", type=Path, required=True,
+                        help="Directory with the four CI-tested Node packages and their checksums")
     parser.add_argument("--output", type=Path, default=Path("build"))
     parser.add_argument("--source", required=True)
     parser.add_argument("--version", type=int, required=True)
     args = parser.parse_args()
     try:
         merge_release_shards(Path(__file__).resolve().parents[1], args.shards_dir,
-                             args.output, args.source, args.version)
+                             args.output, args.source, args.version, args.node_directory)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"merge release shards: {exc}", file=sys.stderr)
         return 2

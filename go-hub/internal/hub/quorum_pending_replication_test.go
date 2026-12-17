@@ -29,7 +29,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 )
 
-func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T) {
+func TestQuorumPendingMetadataSurvivesLeaderLossWithoutCommands(t *testing.T) {
 	root := t.TempDir()
 	now := time.Now()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -216,6 +216,11 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	if leader.forwardNodePeerCall(childRec, childReq, childID, nil) {
 		t.Fatalf("child did not use its parent queue: %d", childRec.Code)
 	}
+	native, status := leader.executeMCPTool(httptest.NewRequest("POST", "/mcp", nil), "shell:haos", "shell_exec", map[string]any{"cmd": "native-local-only"}, true, time.Second, "local-only-key")
+	nativeID := firstString(native, "job_id")
+	if status != http.StatusOK || nativeID == "" {
+		t.Fatalf("native admission: %d %v", status, native)
+	}
 	response := leader.callShellTool("shell:haos", "shell_exec", map[string]any{"cmd": "replicated-secret-sentinel"}, true, time.Second)
 	id := firstString(response, "job_id")
 	if id == "" {
@@ -232,35 +237,15 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	if secondID == "" || secondID == job.ID {
 		t.Fatal("second task was not independently accepted")
 	}
-	var copied persistedShellTask
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr := servers[1].readTaskRecords(job.ID)
-		if readErr == nil {
-			copied = state.Shell[job.ID]
-			if len(copied.SealedPending) > 0 {
-				break
-			}
+	assertNoHistory := func(node *Server) {
+		t.Helper()
+		state, err := node.readTaskRecords(nativeID, job.ID, secondID)
+		if err != nil || len(state.Shell) != 0 {
+			t.Fatalf("Server task copies=%d err=%v", len(state.Shell), err)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	if len(copied.SealedPending) == 0 {
-		t.Fatal("encrypted pending input was not replicated")
-	}
-	deadline = time.Now().Add(10 * time.Second)
-	var secondCopied persistedShellTask
-	for time.Now().Before(deadline) {
-		state, readErr := servers[1].readTaskRecords(secondID)
-		if readErr == nil {
-			secondCopied = state.Shell[secondID]
-			if len(secondCopied.SealedPending) > 0 {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if len(secondCopied.SealedPending) == 0 {
-		t.Fatal("second encrypted task was not replicated")
+	for _, node := range servers {
+		assertNoHistory(node)
 	}
 	dbBytes, err := os.ReadFile(servers[1].taskDatabasePath())
 	if err != nil {
@@ -280,13 +265,8 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 			}
 		}
 	}
-	plain, err := nodes[1].OpenExternalValue(quorumPendingShellNamespace, job.ID, 1, copied.SealedPending)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var input quorumPendingShellInput
-	if json.Unmarshal(plain, &input) != nil || input.Arguments["cmd"] != "replicated-secret-sentinel" {
-		t.Fatal("follower could not authenticate replicated input")
+	if job.Arguments["cmd"] != "replicated-secret-sentinel" || job.OwnerID == "" {
+		t.Fatal("original writer lost its transient delivery")
 	}
 	t.Run("follower catalog with former writer slot", func(t *testing.T) {
 		follower := servers[1]
@@ -363,6 +343,12 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 			t.Fatalf("reader calls %d", reader.calls)
 		}
 	})
+	leader.mu.Lock()
+	dispatched := leader.commitShellQueueDispatchLocked(httptest.NewRecorder(), job)
+	leader.mu.Unlock()
+	if !dispatched {
+		t.Fatal("original writer could not commit dispatch")
+	}
 	if err = servers[0].Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -389,15 +375,8 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	restored := leader.shellJobs[job.ID]
 	queued := len(leader.shellQueues["haos"])
 	leader.mu.Unlock()
-	if err != nil || restored == nil || restored.Status != "queued" || !restored.quorumPendingUnmaterialized || queued != 0 {
-		t.Fatal("new leader did not quarantine replicated undispatched input without replay")
-	}
-	plain, err = nodes[next].OpenExternalValue(quorumPendingShellNamespace, job.ID, 1, restored.quorumPendingSealed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Contains(plain, []byte("replicated-secret-sentinel")) {
-		t.Fatal("new leader lost authenticated input")
+	if err != nil || restored != nil || queued != 0 {
+		t.Fatal("new leader recovered a prior writer's task")
 	}
 	leader.mu.Lock()
 	unreadyErr := leader.recoverQuorumPendingShellLocked(context.Background(), "haos")
@@ -425,25 +404,11 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	first := httptest.NewRecorder()
 	leader.pollShellQueue(first, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
 	var delivered map[string]any
-	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &delivered) != nil || firstString(delivered, "id") != job.ID || mapValue(delivered["arguments"])["cmd"] != "replicated-secret-sentinel" {
-		t.Fatalf("recovered input was not delivered once: status=%d", first.Code)
+	if first.Code != 200 || json.Unmarshal(first.Body.Bytes(), &delivered) != nil || firstString(delivered, "id") != "" {
+		t.Fatalf("successor offered another writer's command: status=%d", first.Code)
 	}
-	claimed, claimErr := leader.readTaskRecords(secondID)
-	if claimErr != nil || claimed.Shell[secondID].Status != "queued" || len(claimed.Shell[secondID].SealedPending) == 0 {
-		t.Fatal("second task was not retained after leader claim")
-	}
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr := servers[3-next].readTaskRecords(job.ID)
-		if readErr == nil && state.Shell[job.ID].Status == "running" && len(state.Shell[job.ID].SealedPending) == 0 {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	state, readErr := servers[3-next].readTaskRecords(job.ID)
-	if readErr != nil || state.Shell[job.ID].Status != "running" || len(state.Shell[job.ID].SealedPending) != 0 {
-		t.Fatal("durable dispatch and removal of replayable input did not replicate")
-	}
+	assertNoHistory(leader)
+	assertNoHistory(servers[3-next])
 	// Bring the first voter back so two voters can elect a new leader after
 	// the dispatching leader is lost. This exercises a second real election.
 	restarted := New(Config{ConfigDir: filepath.Join(root, peers[0].ID), QuorumConfigFile: "fixture"})
@@ -455,18 +420,9 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	}
 	restarted.quorumNode = restartedNode
 	servers[0], nodes[0] = restarted, restartedNode
-	deadline = time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		state, readErr = restarted.readTaskRecords(job.ID)
-		if readErr == nil && state.Shell[job.ID].Status == "running" {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if readErr != nil || state.Shell[job.ID].Status != "running" {
-		_, applyErr := restartedNode.ExternalApplyError()
-		t.Fatalf("returning voter did not receive durable dispatch: status=%q read=%v node=%+v external=%d apply=%v", state.Shell[job.ID].Status, readErr, restartedNode.Status(), restartedNode.ExternalAppliedIndex(), applyErr)
-	}
+	index := nodes[next].ExternalAppliedIndex()
+	opWait(t, "returning voter applied control state", func() bool { return restartedNode.ExternalAppliedIndex() >= index })
+	assertNoHistory(restarted)
 	if err := servers[next].Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -502,8 +458,8 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	lastPoll := httptest.NewRecorder()
 	last.pollShellQueue(lastPoll, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
 	var afterLoss map[string]any
-	if lastPoll.Code != 200 || json.Unmarshal(lastPoll.Body.Bytes(), &afterLoss) != nil || firstString(afterLoss, "id") != secondID || mapValue(afterLoss["arguments"])["cmd"] != "claimed-not-sent-sentinel" {
-		t.Fatalf("claimed but undispatched task was not recovered after leader loss: status=%d", lastPoll.Code)
+	if lastPoll.Code != 200 || json.Unmarshal(lastPoll.Body.Bytes(), &afterLoss) != nil || firstString(afterLoss, "id") != "" {
+		t.Fatalf("second election replayed an undispatched task: status=%d", lastPoll.Code)
 	}
 	lastAgain := httptest.NewRecorder()
 	last.pollShellQueue(lastAgain, httptest.NewRequest("GET", "/queue/haos?timeout=1&protected_output=1&receipt_redaction=1", nil), "haos")
@@ -511,10 +467,7 @@ func TestQuorumPendingInputReplicatesEncryptedAndSurvivesLeaderLoss(t *testing.T
 	if lastAgain.Code != 200 || json.Unmarshal(lastAgain.Body.Bytes(), &again) != nil || firstString(again, "id") != "" {
 		t.Fatal("a started task was replayed after leader loss")
 	}
-	lastState, err := last.readTaskRecords(job.ID)
-	if err != nil || lastState.Shell[job.ID].Status != "running" {
-		t.Fatal("started task receipt was not preserved after second election")
-	}
+	assertNoHistory(last)
 	last.mu.Lock()
 	minorityOwner, err := last.ensureTaskOwnerLocked()
 	if err != nil {

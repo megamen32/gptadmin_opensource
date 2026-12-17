@@ -122,20 +122,40 @@ func TestArchitectureTwoHubProcessesHTTP(t *testing.T) {
 		t.Fatalf("missing task: %v", first)
 	}
 	_, standbyURL, standbyClient := start()
-	state := call(standbyClient, standbyURL, http.MethodGet, "/mcp-relay/job/"+id, nil, false)
+	// ADR 0005: the standby cannot materialize the primary's pending work.
+	assertUnavailable := func(client *http.Client, origin, id string) {
+		t.Helper()
+		res, err := client.Get(origin + "/mcp-relay/job/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var body map[string]any
+		if json.NewDecoder(res.Body).Decode(&body) != nil || res.StatusCode != 503 || body["code"] != "owner_unavailable" {
+			t.Fatalf("unexpected standby receipt: %d %v", res.StatusCode, body)
+		}
+	}
+	assertUnavailable(standbyClient, standbyURL, id)
+	state := call(primaryClient, primaryURL, http.MethodGet, "/mcp-relay/job/"+id, nil, false)
 	if state["status"] != "queued" {
 		t.Fatalf("standby failed a live owner's task: %v", state)
 	}
 	replay := call(standbyClient, standbyURL, http.MethodPost, "/mcp-relay/call", body, false)
-	if firstString(replay, "job_id", "task_id") != id {
-		t.Fatalf("cross-process duplicate: %v", replay)
+	retryID := firstString(replay, "job_id", "task_id")
+	if retryID == "" || retryID == id || replay["idempotency_key"] != body["idempotency_key"] {
+		t.Fatalf("wrong retry identity: %v", replay)
 	}
 	dispatched := call(primaryClient, primaryURL, http.MethodGet, "/queue/fixture?timeout=1&durable_accept=1&protected_output=1", nil, true)
 	if dispatched["id"] != id {
 		t.Fatalf("unexpected dispatch: %v", dispatched)
 	}
 	call(primaryClient, primaryURL, http.MethodPost, "/queue/fixture/accept", map[string]any{"id": id}, true)
-	call(standbyClient, standbyURL, http.MethodPost, "/queue/fixture/result", map[string]any{"id": id, "result": map[string]any{"stdout": "cross-process-result"}}, true)
+	retry := call(standbyClient, standbyURL, http.MethodGet, "/queue/fixture?timeout=1&durable_accept=1&protected_output=1", nil, true)
+	if retry["id"] != retryID || firstString(retry, "operation_id") == "" || retry["operation_id"] != dispatched["operation_id"] {
+		t.Fatal("different executor operation on standby")
+	}
+	call(standbyClient, standbyURL, http.MethodPost, "/queue/fixture/accept", map[string]any{"id": retryID}, true)
+	call(primaryClient, primaryURL, http.MethodPost, "/queue/fixture/result", map[string]any{"id": id, "result": map[string]any{"stdout": "cross-process-result"}}, true)
 	completed := call(primaryClient, primaryURL, http.MethodGet, "/mcp-relay/job/"+id, nil, false)
 	if completed["status"] != "completed" {
 		t.Fatalf("primary cannot see standby result: %v", completed)
@@ -147,14 +167,13 @@ func TestArchitectureTwoHubProcessesHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = primary.Wait()
-	liveRecovered := call(standbyClient, standbyURL, http.MethodGet, "/mcp-relay/job/"+queuedID, nil, false)
-	if liveRecovered["status"] != "queued" {
-		t.Fatalf("already-running standby lost durable queued work: %v", liveRecovered)
+	if queuedID == "" {
+		t.Fatal("missing queued delivery")
 	}
+	assertUnavailable(standbyClient, standbyURL, queuedID)
 	_, recoveryURL, recoveryClient := start()
-	recovered := call(recoveryClient, recoveryURL, http.MethodGet, "/mcp-relay/job/"+queuedID, nil, false)
-	if recovered["status"] != "queued" {
-		t.Fatalf("dead-owner queued task not retained: %v", recovered)
+	assertUnavailable(recoveryClient, recoveryURL, queuedID)
+	if offer := call(recoveryClient, recoveryURL, http.MethodGet, "/queue/fixture?timeout=1&durable_accept=1&protected_output=1", nil, true); offer["id"] != nil {
+		t.Fatal("replayed after process death")
 	}
-	t.Log("HTTP proof: two live processes, same-key replay, owner-only dispatch, cross-process result, OS-lock recovery after process death")
 }

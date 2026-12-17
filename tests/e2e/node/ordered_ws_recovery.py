@@ -3,6 +3,8 @@
 Only the HTTP upgrade path is routed through this proxy. Heartbeats, polling,
 auth snapshots and public MCP keep their ordinary routes while it is cut.
 """
+import contextlib
+import itertools
 import json
 import select
 import shlex
@@ -152,9 +154,11 @@ class UpgradeProber:
     """Keeps using the public ingress while an upgrade replaces Nodes.
 
     Only explicit not-executed refusals may be retried; every write is checked.
+    `writers` write loops run next to the one read loop; every counter update
+    takes one lock, so concurrent writers cannot lose a failure.
     """
 
-    def __init__(self, recovery, read_task, writer_down=False):
+    def __init__(self, recovery, read_task, writer_down=False, writers=1):
         import threading
         self.recovery = recovery
         self.task_id = read_task
@@ -162,12 +166,15 @@ class UpgradeProber:
         self.started_at = time.monotonic()
         self.healthy_at = None
         self.stop = threading.Event()
-        self.reads = self.read_failures = self.writes = self.write_failures = 0
+        self.lock = threading.Lock()
+        self.reads = self.read_failures = self.writes = self.write_failures = self.refusals = 0
         self.write_gap = [None, None]
         self.read_failures_detail = []
-        self.started = [threading.Event(), threading.Event()]
+        self.refusal_details = {}
+        loops = [self.read] + [self.write] * writers
+        self.started = [threading.Event() for _ in loops]
         self.threads = [threading.Thread(target=self.loop, args=(probe, started), daemon=True)
-                        for probe, started in zip((self.read, self.write), self.started)]
+                        for probe, started in zip(loops, self.started)]
         self.error = None
         for thread in self.threads:
             thread.start()
@@ -198,8 +205,15 @@ class UpgradeProber:
                     raise
                 time.sleep(0.2)
 
+    def refused(self, receipt):
+        with self.lock:
+            self.refusals += 1
+            detail = receipt.get('detail') if isinstance(receipt, dict) else None
+            self.refusal_details[detail] = self.refusal_details.get(detail, 0) + 1
+
     def write(self):
-        self.writes += 1
+        with self.lock:
+            self.writes += 1
         try:
             import secrets
             nonce = 'probe-' + secrets.token_hex(8)
@@ -213,6 +227,7 @@ class UpgradeProber:
                     receipt = detail.get('receipt') if isinstance(detail, dict) else None
                     if not upgrade_retry_allowed('write', receipt, time.monotonic(), self.started_at, self.healthy_at):
                         raise
+                    self.refused(receipt)
                     time.sleep(0.2)
                 except self.recovery.transport_error as error:
                     # A transport-level 503 is an explicit not-executed answer only when its
@@ -220,19 +235,22 @@ class UpgradeProber:
                     if not upgrade_retry_allowed('write', getattr(error, 'receipt', None), time.monotonic(),
                                                 self.started_at, self.healthy_at):
                         raise
+                    self.refused(error.receipt)
                     time.sleep(0.2)
             self.recovery.receipt(task, 'probe', read_task=self.retry_read)
-            self.write_gap[1] = None
+            with self.lock:
+                self.write_gap[1] = None
         except Exception as error:  # noqa: BLE001 - recorded, judged at the end
-            self.write_failures += 1
-            moment = time.monotonic()
-            if self.write_gap[0] is None:
-                self.write_gap[0] = moment
-            self.write_gap[1] = moment
-            if isinstance(error, AssertionError):
-                self.error = repr(error)[:300]
+            with self.lock:
+                self.write_failures += 1
+                moment = time.monotonic()
+                if self.write_gap[0] is None:
+                    self.write_gap[0] = moment
+                self.write_gap[1] = moment
+                if isinstance(error, AssertionError):
+                    self.error = repr(error)[:300]
 
-    def judge(self, label):
+    def judge(self, label, require_refusal=False):
         self.stop.set()
         for thread in self.threads:
             thread.join(timeout=225)
@@ -242,11 +260,39 @@ class UpgradeProber:
         assert self.read_failures == 0, (label, "reads failed during the upgrade",
                                          self.read_failures, self.read_failures_detail[:6])
         assert self.write_failures == 0, (label, 'writes failed during upgrade', self.write_failures)
+        # Without an observed refusal the window was never met and the check proves nothing.
+        if require_refusal:
+            assert self.refusals >= 1, (label, 'no explicit refusal observed during the upgrade', self.refusal_details)
         print(f"{label}: prober reads={self.reads} failures=0, writes={self.writes} "
-              f"failures={self.write_failures}"
+              f"failures={self.write_failures}, explicit refusals retried={self.refusals} {self.refusal_details}"
               + (f", write failures observed" if self.write_failures else ""),
               flush=True)
         return self.write_failures
+
+
+@contextlib.contextmanager
+def writer_drain_fence(call, wait_secs=75):
+    """Hold the public writer drain around the legacy reader's replacement.
+
+    `call(name, *args)` reaches the writer's drain endpoint (begin, wait_ready,
+    cancel). The side effects are gated by explicit checks, never by `assert`,
+    which `python -O` removes. A drain that is refused or not ready stops the
+    caller before anything is replaced; a lost cancel is reported, not hidden.
+
+    75 s is the supported command's wait: a 1247 writer reports ready_to_stop
+    only when its in-flight member queue long-poll ends, and that long-poll is
+    55 s by default. The other deadlines do not move: no retry limit is extended.
+    """
+    if call('begin') is not True:
+        raise RuntimeError('writer drain begin was refused')
+    try:
+        ready = call('wait_ready', wait_secs)
+        if not isinstance(ready, dict) or ready.get('ready_to_stop') is not True:
+            raise RuntimeError('writer drain did not reach ready_to_stop')
+        yield
+    finally:
+        if call('cancel') is not True:
+            raise RuntimeError('writer drain cancel failed')
 
 
 def wait_event(label, predicate, timeout=45):
@@ -267,20 +313,18 @@ class Recovery:
         self.root, self.bearer, self.ctl, self.ingress = root, bearer, ctl, ingress
         self.reader_process, self.writer_process = reader_process, writer_process
         self.link = link
-        self.serial = 100
+        self.serial = itertools.count(100)   # next() is atomic: concurrent writers never share an id
         self.origin = "https://localhost:4443"
         self.shell_url = self.origin + "/mcp"
         self.child_url = self.origin + "/server/agent-herder/mcp"
 
     def request(self, url, method, params):
-        self.serial += 1
-        return self.rpc(url, self.bearer, method, {**params, "_meta": self.metadata()}, self.serial)
+        return self.rpc(url, self.bearer, method, {**params, "_meta": self.metadata()}, next(self.serial))
 
     def upgrade_read(self, task_id):
         from urllib.request import Request, build_opener
         from live_canary_native import NoRedirect, MAX_RESPONSE, PROTOCOL
-        self.serial += 1
-        request_id = self.serial
+        request_id = next(self.serial)
         method = 'tasks/get'
         body = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method,
                            'params': {'taskId': task_id, '_meta': self.metadata()}}).encode()

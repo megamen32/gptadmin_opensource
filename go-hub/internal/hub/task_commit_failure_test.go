@@ -214,8 +214,8 @@ func TestArchitectureStandbyRecoversExitedOwnerWithoutRestart(t *testing.T) {
 	if _, err := standby.maintainTaskStateLocked(); err != nil {
 		t.Fatal(err)
 	}
-	if standby.shellJobs[id].Status != "queued" || !standby.shellJobs[id].quorumPendingUnmaterialized {
-		t.Fatal("already-running standby lost recoverable queued task")
+	if standby.shellJobs[id] != nil || len(standby.shellQueues["host"]) != 0 {
+		t.Fatal("ADR 0005: standby recovered executable input from another Server")
 	}
 }
 

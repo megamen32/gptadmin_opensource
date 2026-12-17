@@ -33,6 +33,7 @@ jobs:
       CI_RUN_ID: ${{ github.event.workflow_run.id }}
       CI_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       CI_REPOSITORY_ID: ${{ github.repository_id }}
+      GPTADMIN_NODE_RELEASE: ${{ vars.GPTADMIN_NODE_RELEASE }}
     steps:
     - name: Checkout the exact public source for read-only preparation
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -77,15 +78,43 @@ jobs:
         PY
         )"
         echo "private_source=$private_source" >> "$GITHUB_OUTPUT"
+        # The Node release is created only with the explicit repository lever;
+        # anything else, including a missing variable, withholds it (fail closed).
+        node_release=withheld
+        if [[ "${GPTADMIN_NODE_RELEASE:-}" == 'true' ]]; then
+          node_release=published
+        fi
         prefix="node-v${version}-"
         release_tags="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
         published=false
-        while IFS= read -r tag; do
-          if [[ "$tag" == "${prefix}"* ]]; then
-            published=true
-            break
-          fi
-        done <<< "$release_tags"
+        if [[ "$node_release" == 'published' ]]; then
+          while IFS= read -r tag; do
+            if [[ "$tag" == "${prefix}"* ]]; then
+              published=true
+              break
+            fi
+          done <<< "$release_tags"
+        else
+          # With the Node release withheld, the full release v<version> (which
+          # carries the Node packages) is the only already-published marker.
+          while IFS= read -r tag; do
+            if [[ "$tag" == "v${version}" ]]; then
+              names="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${version}" --jq \
+                'select(.draft == false and .prerelease == false) | .assets | map(.name) | .[]' || true)"
+              complete=true
+              for name in gptadmin-node-linux-amd64.tar.gz gptadmin-node-linux-amd64.tar.gz.sha256 \
+                          gptadmin-node-linux-arm64.tar.gz gptadmin-node-linux-arm64.tar.gz.sha256 \
+                          gptadmin-node-darwin-amd64.tar.gz gptadmin-node-darwin-amd64.tar.gz.sha256 \
+                          gptadmin-node-darwin-arm64.tar.gz gptadmin-node-darwin-arm64.tar.gz.sha256; do
+                grep -Fxq "$name" <<< "$names" || complete=false
+              done
+              if [[ "$complete" == 'true' ]]; then
+                published=true
+              fi
+              break
+            fi
+          done <<< "$release_tags"
+        fi
 
         paths="$(git diff-tree --no-commit-id --name-only -r "$SOURCE_SHA")"
         source_changed=false
@@ -99,19 +128,21 @@ jobs:
         done <<< "$paths"
 
         if [[ "$published" == 'true' && "$source_changed" == 'true' ]]; then
-          if python3 - <<'PY'
+          if NODE_RELEASE="$node_release" python3 - <<'PY'
         import os
         from pathlib import Path
         from tools.wait_ci_release import Identity, verify_completed_release
         identity = Identity(os.environ['GITHUB_REPOSITORY'], int(os.environ['CI_REPOSITORY_ID']),
                             os.environ['SOURCE_SHA'], int(os.environ['CI_RUN_ID']),
                             int(os.environ['CI_RUN_ATTEMPT']))
-        verify_completed_release(identity, int(Path('VERSION').read_text().strip()))
+        verify_completed_release(identity, int(Path('VERSION').read_text().strip()),
+                                 node=os.environ['NODE_RELEASE'] == 'published')
         PY
           then
             echo "Version $version is already fully published for this exact source; skipping the repeated event."
             echo "version=$version" >> "$GITHUB_OUTPUT"
             echo 'published=true' >> "$GITHUB_OUTPUT"
+            echo "node_release=$node_release" >> "$GITHUB_OUTPUT"
             echo 'changed=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -124,6 +155,7 @@ jobs:
         fi
         echo "version=$version" >> "$GITHUB_OUTPUT"
         echo "published=$published" >> "$GITHUB_OUTPUT"
+        echo "node_release=$node_release" >> "$GITHUB_OUTPUT"
         echo "changed=$changed" >> "$GITHUB_OUTPUT"
     - name: Wait for all immutable artifacts from the exact CI attempt
       id: artifacts
@@ -224,12 +256,12 @@ jobs:
         test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
         version="$(tr -d '[:space:]' < VERSION)"
         git tag -f "v$version" "$SOURCE_SHA"
-        python3 tools/merge_release_shards.py --shards-dir .tmp/release-shards --output build --source "$SOURCE_SHA" --version "$version"
+        python3 tools/merge_release_shards.py --shards-dir .tmp/release-shards --output build --source "$SOURCE_SHA" --version "$version" --node-directory .tmp/node-packages
         python3 tools/verify_release_manifest.py verify --root "$GITHUB_WORKSPACE" --manifest "$GITHUB_WORKSPACE/build/manifest.json"
         python3 tools/verify_macos_release.py --build-dir build --minimum-build 1074
         python3 tools/verify_desktop_installers.py --directory .tmp/desktop-installers --source "$SOURCE_SHA" --version "$version" --attempt "$CI_RUN_ATTEMPT"
     - name: Publish immutable Node release for this public source commit
-      if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
+      if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true' && steps.scope.outputs.node_release == 'published'
       env:
         SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
       run: |
@@ -243,6 +275,7 @@ jobs:
       if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
       env:
         PRIVATE_SOURCE: ${{ steps.scope.outputs.private_source }}
+        NODE_RELEASE: ${{ steps.scope.outputs.node_release }}
       run: |
         set -euo pipefail
         python3 tools/publish_full_release.py \
@@ -250,4 +283,5 @@ jobs:
           --desktop-directory .tmp/desktop-installers \
           --source "$SOURCE_SHA" --private-source "$PRIVATE_SOURCE" \
           --version "$(tr -d '[:space:]' < VERSION)" --ci-run "$CI_RUN_ID" \
-          --ci-artifact-attempt "$CI_RUN_ATTEMPT"
+          --ci-artifact-attempt "$CI_RUN_ATTEMPT" \
+          --node-release "$NODE_RELEASE"

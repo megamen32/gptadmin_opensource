@@ -84,7 +84,13 @@ def verify(sha, version, read=get):
                 require([line for line in lines if line.startswith(key + ':')] == [f'{key}: {value}'],
                         'release provenance mismatch')
         return result
-    ci.verify_completed_release(identity, int(version), fetch=evidence)
+    # The separate Node release is required only when the full release's matrix
+    # does not carry node_artifacts; when it does, the full release is
+    # self-contained and the Node release is optional (verified when present).
+    def evidence_asset(path, timeout):
+        return read(path.removeprefix(REPO))
+    ci.verify_completed_release(identity, int(version), fetch=evidence,
+                                fetch_asset=evidence_asset, node=None)
     return [identity.run_id, identity.attempt, publisher['id'], publisher['run_attempt']]
 
 RELEVANT = ("VERSION", "deploy/server01/gptadmin_hub_standby/", "go-hub/",

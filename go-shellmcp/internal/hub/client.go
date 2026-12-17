@@ -220,6 +220,9 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	LocalDrain        bool                     `json:"local_drain,omitempty"`
+	History           *HistoryQuery            `json:"history_query,omitempty"`
+	Record            *HistoryRow              `json:"history_record,omitempty"`
 	OutputKey         []byte                   `json:"output_key,omitempty"`
 	SealedStreamLimit int64                    `json:"sealed_stream_limit,omitempty"`
 	WithholdOutput    bool                     `json:"withhold_output,omitempty"`
@@ -266,6 +269,8 @@ type FilesystemACLCheck struct {
 }
 
 type TaskResult struct {
+	// Portable carries the not yet sealed result inside the executor process only.
+	Portable         any            `json:"-"`
 	SealedOutput     []byte         `json:"sealed_output,omitempty"`
 	OperationID      string         `json:"operation_id,omitempty"`
 	Process          *LaunchProcess `json:"process,omitempty"`
@@ -340,6 +345,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	q.Set("receipt_redaction", fmt.Sprint(receiptredaction.Version))
 	q.Set("protected_output", "1")
 	q.Set("sealed_output", "1")
+	q.Set("task_history", "1")
 	if c.LocalFilter && c.LocalReceipt != nil {
 		q.Set("local_filter", "1")
 	}

@@ -84,6 +84,9 @@ func (s *Server) openLocalPendingValue(namespace, id string, sealed json.RawMess
 }
 
 func (s *Server) durablePendingShellLocked(j *shellJob) bool {
+	if j.drainOperation != "" && j.Status == "queued" && j.StartedAt == 0 && j.DoneAt == 0 {
+		return true
+	}
 	if j.Status != "queued" || j.StartedAt != 0 || j.DoneAt != 0 || j.Revision <= 0 {
 		return false
 	}

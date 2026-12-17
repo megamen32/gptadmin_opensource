@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Update explicitly configured managed Node instances from the verified public channel."""
+"""Update explicitly configured managed Node instances from the verified public channel.
+
+From release 1248 on, a host whose manager classifies a local writer plus readers
+applies a verified package through one guarded site-upgrade run (readers first
+behind the writer drain fence, the writer last) instead of per-instance updates.
+An installed 1247 copy of this script does not have that protection: it keeps
+updating instances one by one and must not be trusted on such a site.
+"""
 import argparse
 import fcntl
 import hashlib
@@ -35,6 +42,7 @@ RELEASE_SELECTION_BUDGET_SECS = 90
 NODE_UPDATE_BUDGET_SECS = 275
 UPDATE_FINALIZATION_MARGIN_SECS = 30
 MAX_PUBLIC_NODE_RELEASES = 256
+SITE_DRY_RUN_TIMEOUT_SECS = 120
 
 
 def select_update_mode(manager, name, runner=None):
@@ -718,6 +726,48 @@ def reconcile_native_timer(manager,names):
             'changed':True}
 
 
+def plan_readers(stdout):
+    """Pure: reader names from the first site-upgrade plan line; [] when the plan
+    has none; None when no valid plan line exists (refusal or garbage)."""
+    if not isinstance(stdout,bytes) or len(stdout)>2*1024**2:
+        return None
+    for line in stdout.decode('utf-8','replace').splitlines():
+        line=line.strip()
+        if not line.startswith('{'):continue
+        try:value=json.loads(line)
+        except ValueError:continue
+        if not isinstance(value,dict) or value.get('step')!='plan':continue
+        readers=value.get('readers')
+        return readers if (isinstance(readers,list) and readers
+                           and all(isinstance(n,str) and n for n in readers)) else []
+    return None
+
+
+def site_upgrade_decision(stdout,returncode):
+    """Pure: how a verified package is applied, from the manager's dry-run plan.
+    ('guarded',readers): one fenced site-upgrade; ('unmanaged',None): the existing
+    per-instance loop; ('refused',None): no valid plan, retryable hold."""
+    readers=plan_readers(stdout)
+    if returncode!=0 or readers is None:
+        return ('refused',None)
+    return ('guarded',readers) if readers else ('unmanaged',None)
+
+
+def site_upgrade_receipt(raw,source):
+    """Pure: bounded terminal proof of one guarded site-upgrade manager run."""
+    if not isinstance(raw,bytes) or len(raw)>2*1024**2:
+        return None
+    lines=[line for line in raw.decode('utf-8','replace').splitlines() if line.strip()]
+    if not lines:return None
+    try:result=json.loads(lines[-1])
+    except ValueError:return None
+    if (not isinstance(result,dict) or result.get('ok') is not True
+            or result.get('command')!='site-upgrade' or result.get('target_revision')!=source
+            or not isinstance(result.get('readers'),list) or not result['readers']):
+        return None
+    return {k:result[k] for k in ('ok','command','target_revision','readers','writers') if k in result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
@@ -753,7 +803,14 @@ def main():
         if (STATE/'hold.json').exists():
             if args.check:
                 raise RuntimeError('native recovery hold: package check cannot authorize a new timer')
-            if not reconcile_completed_hold(manager,names):
+            try:
+                prior=json.loads((STATE/'hold.json').read_text())
+            except (OSError,ValueError):
+                prior=None
+            if isinstance(prior,dict) and prior.get('reason')=='site_upgrade_plan_refused':
+                # The refused dry-run observed nothing and changed nothing; the next timer run retries it.
+                clear_hold()
+            elif not reconcile_completed_hold(manager,names):
                 if 'primary' in names:
                     env = manager.read_installed_env(manager.DEFAULT_LAYOUT, 'primary')
                     token = manager.read_admin_token(manager.DEFAULT_LAYOUT, 'primary', env)
@@ -815,6 +872,57 @@ def main():
             if args.check:
                 print(json.dumps({'verified':True,'updated':False,'tag':release['tag_name'],
                                   'source':manifest['git_commit'],'used_rate_limit_fallback':used_fallback}));return
+            # From 1248 a site with a local writer and readers changes in the
+            # guarded site-upgrade order: readers behind the writer drain fence
+            # first, the writer last. The read-only dry-run plan decides.
+            try:
+                probe=subprocess.run(['python3',str(MANAGER),'site-upgrade','--dry-run',
+                                      '--package',str(package),'--target-revision',source],
+                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                     timeout=SITE_DRY_RUN_TIMEOUT_SECS)
+            except subprocess.TimeoutExpired:
+                probe=None
+            kind,readers=site_upgrade_decision(probe.stdout if probe else b'',
+                                               probe.returncode if probe else 1)
+            if kind=='refused':
+                record(STATE/'hold.json',{'complete':False,'source':source,
+                    'reason':'site_upgrade_plan_refused','retryable':True})
+                raise RuntimeError('guarded site-upgrade plan unavailable; retry on next timer') from None
+            if kind=='guarded':
+                try:
+                    result=subprocess.run(['python3',str(MANAGER),'site-upgrade',
+                                           '--package',str(package),'--target-revision',source,
+                                           '--wait-secs','130','--operation-deadline-secs','180'],
+                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                          timeout=max(60,deadline-time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    receipt={'complete':False,'source':source,'verified_instances':[],
+                             'reason':'manager_cleanup_unverified','instance':'+'.join(readers)}
+                    record(STATE/'partial-update.json',receipt)
+                    record(STATE/'hold.json',receipt)
+                    raise RuntimeError('manager cleanup unverified; no further automatic update') from None
+                (STATE/'site-upgrade-last-private.log').write_bytes(result.stdout+result.stderr)
+                if result.returncode:
+                    record(STATE/'hold.json',{'complete':False,'source':source,'verified_instances':[],
+                        'reason':'manager_update_failed_review_required','instance':','.join(readers)})
+                    raise RuntimeError('native Node site-upgrade failed; manager rollback/disposition retained')
+                terminal=site_upgrade_receipt(result.stdout,source)
+                if terminal is None:
+                    record(STATE/'hold.json',{'complete':False,'source':source,'verified_instances':[],
+                        'reason':'manager_update_failed_review_required','instance':','.join(readers)})
+                    raise RuntimeError('site-upgrade terminal receipt invalid; review required')
+                receipt={'updated':True,'complete':True,'mode':'site-upgrade','source':source,
+                         'tag':release['tag_name'],'instances':names,'verified_instances':names,
+                         'sha256':sha,'manager_receipt':terminal}
+                try:
+                    refresh_installed_helpers(root/'verify')
+                except Exception:
+                    record(STATE/'hold.json',{'complete':False,'source':source,
+                        'verified_instances':names,
+                        'reason':'verified_runtime_but_helper_refresh_failed'})
+                    raise RuntimeError('Node runtime is verified but updater helper refresh failed; automatic retry held') from None
+                record(STATE/'last-update.json',receipt)
+                print(json.dumps(receipt));return
             # Reuse the supported drain/update/verify/rollback lifecycle. No
             # role, profile, token, service limit or consumer config is changed.
             results=[]

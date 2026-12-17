@@ -768,6 +768,7 @@ emit_release_bundle() {
       build_unix_node "$goos" "$goarch" "$tmp/bin/gptadmin-node"
     elif [[ "$platform" == windows ]]; then
       cp -f "$ART_DIR/gptadmin_hub/windows_$goarch/gptadmin-node.exe" "$tmp/bin/gptadmin-node.exe"
+      CGO_ENABLED=0 GOOS=windows GOARCH="$goarch" go -C go-hub build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$tmp/bin/gptadmin-reader-identity.exe" ./cmd/gptadmin-reader-identity
     fi
     mkdir -p "$tmp/cli"
     cp -f cli.py "$tmp/cli/gptadmin.py"

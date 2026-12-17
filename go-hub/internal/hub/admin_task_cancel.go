@@ -75,7 +75,7 @@ func (s *Server) adminTaskCancel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"detail": detail, "reason_code": firstString(data, "reason_code")})
 		return
 	}
-	rows, _, _, err := s.compactTaskPage(r.Context(), compactTaskQuery{ID: id, Bucket: "all", Limit: 1})
+	rows, _, _, _, err := s.compactTaskPage(r, compactTaskQuery{ID: id, Bucket: "all", Limit: 1})
 	if err != nil || len(rows) != 1 {
 		writeJSON(w, 503, map[string]any{"detail": "cancel result is temporarily unavailable; refresh the original task"})
 		return

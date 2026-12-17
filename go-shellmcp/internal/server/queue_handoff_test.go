@@ -83,6 +83,49 @@ func TestQueueOfferDoesNotPersistSecretsAsPlaintext(t *testing.T) {
 	}
 }
 
+func TestLocalDrainCancellationSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Name: "local", IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")}
+	s := New(cfg)
+	defer s.Close()
+	name, identity, err := s.LocalIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := hub.QueueJob{ID: "job", ToolName: "shell_exec", OperationID: strings.Repeat("a", 64), DurableOffer: true,
+		Cmd: "echo private-input", Record: &hub.HistoryRow{ID: "job", Metadata: json.RawMessage(`{"id":"job"}`)}}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.StageLocalDrain(name, "wrong", raw) == nil {
+		t.Fatal("accepted handoff for another executor")
+	}
+	if err := s.StageLocalDrain(name, identity["fingerprint"], raw); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	visit := func(n, fingerprint, operation string, meta []byte) {
+		if n != name || fingerprint != identity["fingerprint"] || operation != q.OperationID || string(meta) != string(q.Record.Metadata) {
+			t.Fatal("route identity changed or command leaked")
+		}
+		seen++
+	}
+	s.LocalDrainRoutes(visit)
+	if seen != 1 {
+		t.Fatal("missing staged route")
+	}
+	if err := s.CancelLocalDrain(q.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := New(cfg)
+	defer next.Close()
+	next.LocalDrainRoutes(visit)
+	if seen != 1 {
+		t.Fatal("cancelled route restored")
+	}
+}
+
 func TestHandoffUsesExistingAggregateReplayCapacity(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})

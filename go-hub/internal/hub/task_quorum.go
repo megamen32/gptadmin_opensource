@@ -342,6 +342,9 @@ func (s *Server) applyTaskQuorumMutations(logIndex, externalSequence uint64, mut
 				}
 			}
 			for _, mutation := range external {
+				if mutation.Namespace == "control_checkpoint" && mutation.Key == s.quorumClusterID && mutation.Record.Deleted && mutation.Record.Revision == externalSequence {
+					continue
+				}
 				if err := applyTaskQuorumMutation(t.tx, mutation); err != nil {
 					return err
 				}
@@ -499,7 +502,7 @@ func taskQuorumRowMatches(tx *sql.Tx, namespace, rowKey string, record quorum.Re
 	case taskRecordNamespace(namespace):
 		kind, _ := taskRecordKind(namespace)
 		var row quorumTaskRecordRow
-		err := tx.QueryRow(`SELECT kind,key,updated,done,payload,revision FROM task_records WHERE kind=? AND key=?`, kind, rowKey).Scan(&row.Kind, &row.Key, &row.Updated, &row.Done, &row.Payload, &row.Revision)
+		err := tx.QueryRow(`SELECT kind,key,updated,done,`+quorumTaskPayload+`,revision FROM task_records WHERE kind=? AND key=?`, kind, rowKey).Scan(&row.Kind, &row.Key, &row.Updated, &row.Done, &row.Payload, &row.Revision)
 		value = row
 		if err != nil {
 			return false, err

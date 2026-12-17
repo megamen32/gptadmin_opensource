@@ -247,3 +247,33 @@ def test_restart_from_persisted_receipt(tmp_path, monkeypatch, registry):
     pull.git('update-ref', 'refs/heads/main', head + '^', cwd=remote)
     with pytest.raises(ValueError, match='destination main moved'):
         pull.prepare(tmp_path)
+
+
+def test_haos_provenance_decides_the_node_release_from_the_matrix(monkeypatch):
+    sha = 'a' * 40
+    repo = dict(id=1235588595, full_name=pull.ci.PUBLIC_REPOSITORY)
+    product = dict(id=1, workflow_id=381556670, run_attempt=1, head_sha=sha, head_branch='main',
+                   path=pull.ci.WORKFLOW_PATH, name='Public Product CI', repository=repo,
+                   head_repository=repo, event='push', status='completed', conclusion='success',
+                   head_commit=dict(id=sha, message='snapshot\nSource-Commit: ' + sha))
+    publisher = dict(product, id=2, workflow_id=390357244,
+                     path='.github/workflows/publish-node-release.yml', event='workflow_run')
+    seen = {}
+    def staged_verify(identity, version, *, fetch, fetch_asset, node):
+        seen['version'], seen['node'], seen['fetch_asset'] = version, node, fetch_asset
+        return [1, 1, 2, 1]
+    monkeypatch.setattr(pull.ci, 'verify_completed_release', staged_verify)
+    monkeypatch.setattr(pull.ci, 'validate_artifacts', lambda *args: {'node': 'full'})
+    def read(path):
+        if path.startswith('git/'):
+            return dict(object=dict(sha=sha))
+        if 'head_sha=' in path:
+            return dict(total_count=2, workflow_runs=[product, publisher])
+        if 'jobs?' in path:
+            number = int(path.split('/')[2])
+            gate = 'Public product CI gate' if number == 1 else 'build-test-publish'
+            return dict(total_count=1, jobs=[dict(product, run_id=number, name=gate)])
+        return dict(total_count=0, artifacts=[])
+    assert pull.verify(sha, '1248', read) == [1, 1, 2, 1]
+    assert seen['version'] == 1248
+    assert seen['node'] is None and callable(seen['fetch_asset'])

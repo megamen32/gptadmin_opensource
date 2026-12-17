@@ -20,6 +20,7 @@ func TestOwnerLookupMCP(t *testing.T) {
 	owner := New(config)
 	t.Cleanup(func() { owner.Close() })
 	config.ConfigDir = t.TempDir()
+	config.DefaultTimeout = time.Second
 	entry := New(config)
 	t.Cleanup(func() { entry.Close() })
 	token := func(name string) string {
@@ -113,6 +114,22 @@ func TestOwnerLookupMCP(t *testing.T) {
 	history := get(client, "opaque-legacy", nil)
 	if code(history) != "history_unavailable" || reads.Load() != 3 {
 		t.Fatal("blind lookup contacted a peer or claimed absence")
+	}
+	// An enrolled member is visible in the writer's catalog, but its queue
+	// and pending-approval tasks are served by the member itself.
+	active, _ := owner.newOwnerTaskID("hub-b")
+	active = active[:len(active)-8] + historySuffix("owner-b")
+	owner.mu.Lock()
+	owner.shellJobs[active] = &shellJob{ID: active, Server: "owner-b", ToolName: "shell_exec", Caller: taskCallerFromRequest(request), Status: "queued", CreatedAt: nowFloat()}
+	owner.mu.Unlock()
+	entry.mu.Lock()
+	entry.agents["shell:owner-b"] = &Agent{AgentID: "shell:owner-b", Status: "online"}
+	entry.mu.Unlock()
+	for _, route := range []map[string]any{hint, nil} {
+		got := get(client, active, route)
+		if firstString(mapValue(got["result"]), "taskId") != active || code(get(other, active, route)) != "not_found" {
+			t.Fatalf("member task not resolved for its caller: %v", got)
+		}
 	}
 	missing := strings.TrimSuffix(id, "new-job") + "missing"
 	absent := get(client, missing, nil)

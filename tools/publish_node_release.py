@@ -38,6 +38,16 @@ def digest(path):
     return h.hexdigest()
 
 
+def sidecar_digest(package):
+    """Read '<hex>  <file>' (or bare hex) sidecar; the caller compares it to digest()."""
+    package = Path(package)
+    text = package.with_name(package.name + '.sha256').read_text(encoding='utf-8').strip()
+    match = re.fullmatch(r'([0-9a-f]{64})(?:\s+\*?' + re.escape(package.name) + r')?', text)
+    if not match:
+        raise ValueError(f'{package.name}.sha256 is not a readable checksum sidecar')
+    return match.group(1)
+
+
 def is_package_file(name, platform):
     files = LINUX_FILES if platform == 'linux' else DARWIN_FILES
     return (name in files or (platform == 'linux' and name in ORDERED_FILES)

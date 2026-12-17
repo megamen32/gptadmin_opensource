@@ -21,7 +21,7 @@ func (s *Server) receiptOutputKey(id string) (*ecdh.PrivateKey, error) {
 
 // Called only after checking owner, executor and terminal state. Match complete
 // streams against the current vault and the original single-use job bindings.
-func (s *Server) openReceiptOutput(id string, ciphertext []byte, attached []string) (any, error) {
+func (s *Server) openReceiptOutput(id string, ciphertext []byte, attached []string, transient map[string][]byte) (any, error) {
 	key, err := s.receiptOutputKey(id)
 	if err != nil {
 		return nil, err
@@ -47,7 +47,19 @@ func (s *Server) openReceiptOutput(id string, ciphertext []byte, attached []stri
 	delete(output, "protected_streams")
 	result := mask.walk(output).(map[string]any)
 	if len(streams) != 0 && len(attached) == 0 {
-		s.retainProtectedStreamsLocked(id, streams, result, mask)
+		if transient == nil {
+			s.retainProtectedStreamsLocked(id, streams, result, mask)
+		} else {
+			// Only legacy receipts use the issuer store. A Client stream is
+			// masked again on each read and lives for this response only.
+			mask.internal = false
+			for _, stream := range []string{"stdout", "stderr"} {
+				if data := maskedStream(streams, result, stream, mask); data != nil {
+					transient[stream] = data
+					result["_spilled"], result[stream+"_path"] = true, protectedOutputPrefix+sha256Hex([]byte(id+":"+stream))
+				}
+			}
+		}
 	}
 	return result, nil
 }

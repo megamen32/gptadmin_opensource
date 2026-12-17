@@ -197,7 +197,7 @@ func (s *Server) forwardOwnerReceipt(w http.ResponseWriter, r *http.Request, own
 	var payload []byte
 	var original io.Reader = r.Body
 	name, member := resultQueue(r.URL.Path)
-	copyResult := strings.HasSuffix(r.URL.Path, "/result") && s.receiptCopyGeneration() != ""
+	copyResult := strings.HasSuffix(r.URL.Path, "/result") && !strings.HasSuffix(id, historySuffix(name)) && s.receiptCopyGeneration() != ""
 	indirect := copyResult && attested == "" && name != "" && receiptCredentials(r).Get("Authorization") != "" && s.memberCopyViaLeader(r, id, name, member, nil)
 	if copyResult && (attested != "" || indirect) {
 		payload, err = io.ReadAll(r.Body)

@@ -26,7 +26,7 @@ def independent_handshakes(data):
 def build(output):
     root = Path(__file__).resolve().parent
     module = json.loads(subprocess.check_output(
-        ['go', 'mod', 'download', '-json', 'github.com/fatedier/frp'], cwd=root))
+        ['go', 'mod', 'download', '-json', 'github.com/fatedier/frp@v0.64.0'], cwd=root))
     if module['Version'] != 'v0.64.0' or module.get('Sum') != 'h1:R9DAZ2J270cPCGBYCwCCYFxn+53hf5tl1J/eBdxCCmQ=':
         raise SystemExit('Review the reader changes before changing FRP versions')
     src = Path(module['Dir'])

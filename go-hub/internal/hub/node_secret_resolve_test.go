@@ -48,8 +48,8 @@ func TestNodeSecretResolveRemoteOwner(t *testing.T) {
 	}
 	record := records.Shell[id]
 	encoded, _ := json.Marshal(record)
-	if len(record.SealedPending) == 0 || bytes.Contains(encoded, []byte(values[0])) {
-		t.Fatal("persisted input is missing or exposed")
+	if len(records.Shell) != 0 || bytes.Contains(encoded, []byte(values[0])) {
+		t.Fatal("ADR 0005: Server persisted secret-bearing command")
 	}
 	for _, path := range []string{member.taskDatabasePath(), member.taskDatabasePath() + "-wal", member.taskDatabasePath() + "-journal"} {
 		b, err := os.ReadFile(path)

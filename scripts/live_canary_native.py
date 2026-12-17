@@ -29,14 +29,28 @@ class CanaryFailure(Exception):
         self.receipt = receipt
 
 
-def _refusal_receipt(code, body):
+def _refusal_receipt(code, body, request_id):
+    """The structured refusal of a non-200 answer plus the observed status; None when unknown.
+
+    A JSON-RPC envelope counts only when it answers this request (same id) and carries
+    a structured error.data; a plain JSON object is the structured refusal itself.
+    """
     if code != 503 or not body:
         return None
     try:
         value = json.loads(body)
     except (json.JSONDecodeError, UnicodeError, ValueError):
         return None
-    return value if isinstance(value, dict) else None
+    if not isinstance(value, dict):
+        return None
+    if "jsonrpc" in value or "id" in value:
+        error = value.get("error")
+        if value.get("jsonrpc") != "2.0" or value.get("id") != request_id or not isinstance(error, dict):
+            return None
+        value = error.get("data")
+        if not isinstance(value, dict):
+            return None
+    return {**value, "http_status": code}
 
 
 def endpoint_for(origin: str, target: str) -> str:
@@ -95,7 +109,7 @@ def native_rpc(url: str, bearer: str, method: str, params: dict, request_id: int
         except Exception:  # noqa: BLE001 - the status alone is enough when no body can be read
             body = b""
         raise CanaryFailure("native MCP HTTP " + str(exc.code),
-                            _refusal_receipt(exc.code, body)) from None
+                            _refusal_receipt(exc.code, body, request_id)) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise CanaryFailure("native MCP transport " + type(exc).__name__) from None
     if len(raw) > MAX_RESPONSE:

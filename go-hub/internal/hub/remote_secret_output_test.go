@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,11 +45,12 @@ func TestNativeVaultRemotePoll(t *testing.T) {
 			}
 		}
 	}
-	handler := s.Handler()
+	var current atomic.Pointer[Server]
+	current.Store(s)
 	ready := make(chan struct{}, 1)
 	receipts := make(chan string, 4)
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/progress") || strings.HasSuffix(r.URL.Path, "/result") {
+		if strings.HasSuffix(r.URL.Path, "/progress") || strings.HasSuffix(r.URL.Path, "/result") || strings.HasSuffix(r.URL.Path, "/history") {
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Error("receipt read failed")
@@ -72,7 +74,7 @@ func TestNativeVaultRemotePoll(t *testing.T) {
 				receipts <- event.ID
 			}
 		}
-		handler.ServeHTTP(w, r)
+		current.Load().Handler().ServeHTTP(w, r)
 		if r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/queue/") {
 			select {
 			case ready <- struct{}{}:
@@ -145,10 +147,17 @@ func TestNativeVaultRemotePoll(t *testing.T) {
 				t.Error("unauthorized task read was accepted")
 			}
 			restored := New(s.cfg)
+			current.Store(restored)
+			opWait(t, "executor on restored server", func() bool {
+				restored.mu.Lock()
+				defer restored.mu.Unlock()
+				return restored.agents["shell:remote"] != nil
+			})
 			req := httptest.NewRequest("GET", "/mcp-relay/job/"+id, nil)
 			req.Header.Set("Authorization", "Bearer ctl")
 			w := httptest.NewRecorder()
 			restored.Handler().ServeHTTP(w, req)
+			current.Store(s)
 			restored.Close()
 			check("restart", w.Body.Bytes())
 			if w.Code != 200 || !strings.Contains(w.Body.String(), "output withheld") {

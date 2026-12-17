@@ -1,10 +1,24 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 spec = importlib.util.spec_from_file_location('ordered_ws_recovery', Path(__file__).parent / 'e2e/node/ordered_ws_recovery.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+def bare_probe(recovery, **extra):
+    """A prober without its loops, for calling one write() at a time."""
+    probe = object.__new__(module.UpgradeProber)
+    probe.recovery, probe.started_at, probe.healthy_at = recovery, module.time.monotonic(), None
+    probe.lock = module.threading.Lock()
+    probe.writes = probe.write_failures = probe.refusals = 0
+    probe.write_gap, probe.error, probe.refusal_details = [None, None], None, {}
+    for name, value in extra.items():
+        setattr(probe, name, value)
+    return probe
 
 
 def test_only_explicit_unexecuted_refusals_are_retried():
@@ -46,10 +60,7 @@ def test_write_retry_reuses_nonce_and_checks_receipt(monkeypatch):
             self.receipts.append(task)
 
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    probe = object.__new__(module.UpgradeProber)
-    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
-    probe.writes = probe.write_failures = 0
-    probe.write_gap, probe.error = [None, None], None
+    probe = bare_probe(Recovery())
     probe.write()
     assert len(probe.recovery.nonces) == 2
     assert len(set(probe.recovery.nonces)) == 1
@@ -65,10 +76,7 @@ def test_unknown_write_outcome_is_never_replayed():
             self.calls += 1
             raise AssertionError((phase, 'failed', {'receipt': {'outcome': 'unknown'}}))
 
-    probe = object.__new__(module.UpgradeProber)
-    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
-    probe.writes = probe.write_failures = 0
-    probe.write_gap, probe.error = [None, None], None
+    probe = bare_probe(Recovery())
     probe.write()
     assert probe.recovery.calls == 1
     assert probe.write_failures == 1
@@ -97,17 +105,12 @@ def test_transport_level_drain_refusal_is_retried_with_the_same_nonce(monkeypatc
             return read_task
 
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    probe = object.__new__(module.UpgradeProber)
-    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
-    probe.writes = probe.write_failures = 0
-    probe.write_gap, probe.error = [None, None], None
-    probe.task_id = 'task'
-    probe.read_failures = 0
-    probe.read_failures_detail = []
-    probe.healthy_at = None
+    probe = bare_probe(Recovery())
     probe.write()
     assert probe.recovery.nonces[0] == probe.recovery.nonces[1]
     assert probe.write_failures == 0
+    assert probe.refusals == 1
+    assert probe.refusal_details == {'node is draining; retry after drain completes': 1}
 
 
 def test_bodyless_transport_503_stays_unknown(monkeypatch):
@@ -125,10 +128,141 @@ def test_bodyless_transport_503_stays_unknown(monkeypatch):
             raise Failure('native MCP HTTP 503')
 
     monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    probe = object.__new__(module.UpgradeProber)
-    probe.recovery, probe.started_at, probe.healthy_at = Recovery(), module.time.monotonic(), None
-    probe.writes = probe.write_failures = 0
-    probe.write_gap, probe.error = [None, None], None
+    probe = bare_probe(Recovery())
     probe.write()
     assert probe.recovery.calls == 1
     assert probe.write_failures == 1
+    assert probe.refusals == 0
+
+
+def test_real_transport_receipt_feeds_the_retry_rule():
+    import importlib.util
+    import json
+    spec = importlib.util.spec_from_file_location('live_canary_native', Path(__file__).parents[1] / 'scripts/live_canary_native.py')
+    native = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native)
+    decide = module.upgrade_retry_allowed
+    # The answer a draining 1247 writer gives through the public ingress.
+    envelope = json.dumps({'jsonrpc': '2.0', 'id': 7, 'error': {'code': -32000, 'data': {
+        'detail': 'node is draining; retry after drain completes',
+        'owner_endpoint': '', 'owner_target': 'hub', 'retryable': True}}}).encode()
+    receipt = native._refusal_receipt(503, envelope, 7)
+    assert decide('write', receipt, 10, 0, None)
+    # The same deadlines apply to the real shape.
+    assert not decide('write', receipt, 195, 0, None)
+    assert not decide('write', receipt, 40, 0, 10)
+    # Not a known fence, another request's answer, a bare 503 and any 502 stay unknown.
+    fence = json.dumps({'detail': 'ordered writer changed', 'reason': 'writer_changed', 'executed': False}).encode()
+    assert not decide('write', native._refusal_receipt(503, fence, 7), 10, 0, None)
+    assert not decide('write', native._refusal_receipt(503, envelope, 8), 10, 0, None)
+    assert not decide('write', native._refusal_receipt(503, b'', 7), 10, 0, None)
+    assert not decide('write', native._refusal_receipt(502, envelope, 7), 10, 0, None)
+
+
+def test_three_concurrent_writers_each_retry_once_and_execute_once(monkeypatch):
+    import threading
+
+    class Failure(Exception):
+        def __init__(self, receipt):
+            super().__init__('native MCP HTTP 503')
+            self.receipt = receipt
+
+    drain = {'http_status': 503, 'detail': 'node is draining; retry after drain completes',
+             'owner_target': 'hub', 'retryable': True}
+
+    class Recovery:
+        transport_error = Failure
+
+        def __init__(self):
+            self.guard = threading.Lock()
+            self.attempts, self.done = [], []
+
+        def start(self, phase, nonce=None):
+            with self.guard:
+                first = nonce not in self.attempts
+                self.attempts.append(nonce)
+            if first:
+                raise Failure(drain)
+            return nonce
+
+        def receipt(self, task, phase, read_task=None):
+            with self.guard:
+                self.done.append(task)
+
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    recovery = Recovery()
+    probe = bare_probe(recovery)
+    threads = [threading.Thread(target=probe.write) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(15)
+    assert not any(thread.is_alive() for thread in threads)
+    assert probe.writes == 3 and probe.write_failures == 0
+    assert probe.refusals == 3
+    assert probe.refusal_details == {'node is draining; retry after drain completes': 3}
+    assert sorted(recovery.attempts) == sorted(recovery.attempts[1::2] + recovery.attempts[0::2])
+    assert len(set(recovery.attempts)) == 3 and sorted(recovery.done) == sorted(set(recovery.attempts))
+
+
+def test_judge_without_a_refusal_cannot_claim_the_window_was_exercised(monkeypatch):
+    class Recovery:
+        def upgrade_read(self, task_id):
+            return {'taskId': task_id}
+
+        def start(self, phase, nonce=None):
+            return nonce
+
+        def receipt(self, task, phase, read_task=None):
+            return None
+
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    probe = module.UpgradeProber(Recovery(), 'task')
+    probe.stop.set()
+    assert probe.judge('window') == 0
+    with pytest.raises(AssertionError, match='no explicit refusal observed'):
+        module.UpgradeProber.judge(probe, 'window', require_refusal=True)
+
+
+def test_writer_drain_fence_never_replaces_without_a_verified_drain():
+    def adapter(answer, calls):
+        def call(name, *args):
+            calls.append((name,) + args)
+            return answer(name)
+        return call
+
+    def answer(value):
+        return lambda name: {'begin': True, 'wait_ready': {'ready_to_stop': True, 'draining': True},
+                             'cancel': True}[name] if name != 'wait_ready' or value is None else value
+
+    calls = []
+    with module.writer_drain_fence(adapter(answer(None), calls), 45):
+        calls.append('replaced the legacy reader')
+    assert calls == [('begin',), ('wait_ready', 45), 'replaced the legacy reader', ('cancel',)]
+
+    # No drain endpoint or a refused begin: nothing is replaced.
+    calls = []
+    refused = lambda name: False if name == 'begin' else answer(None)(name)
+    with pytest.raises(RuntimeError, match='begin was refused'):
+        with module.writer_drain_fence(adapter(refused, calls)):
+            calls.append('replaced the legacy reader')
+    assert calls == [('begin',)]
+
+    # Not ready in time: nothing is replaced and the drain is still cancelled.
+    calls = []
+    not_ready = lambda name: {'ready_to_stop': False} if name == 'wait_ready' else answer(None)(name)
+    with pytest.raises(RuntimeError, match='ready_to_stop'):
+        with module.writer_drain_fence(adapter(not_ready, calls)):
+            calls.append('replaced the legacy reader')
+    assert calls == [('begin',), ('wait_ready', 75), ('cancel',)]   # the default wait is the supported one
+
+    # A failure inside the fenced section still cancels the drain; a lost cancel is reported.
+    calls = []
+    with pytest.raises(ValueError, match='reader failed'):
+        with module.writer_drain_fence(adapter(answer(None), calls)):
+            raise ValueError('reader failed')
+    assert calls == [('begin',), ('wait_ready', 75), ('cancel',)]   # the default wait is the supported one
+    lost = lambda name: False if name == 'cancel' else answer(None)(name)
+    with pytest.raises(RuntimeError, match='cancel failed'):
+        with module.writer_drain_fence(adapter(lost, [])):
+            pass
