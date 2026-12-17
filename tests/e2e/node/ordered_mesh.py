@@ -580,21 +580,53 @@ http {{
         # With --upgrade-from the two replacements use the exact candidate
         # binary rather than restarting the same image.
         suffix = "upgrade" if previous_binary is not None else "restart"
+
+        def writer_drain(name, *args):
+            from gptadmin_node_manage import drain_begin, drain_cancel, drain_wait_ready
+            with in_node(0):
+                return {"begin": drain_begin, "wait_ready": drain_wait_ready, "cancel": drain_cancel}[name](
+                    "http://127.0.0.1:4300", token, *args)
+
         for index, phase in ((1, "reader-" + suffix), (0, "writer-" + suffix)):
             prober = None
             if previous_binary is not None:
                 # Check each write exactly once, retrying only explicit refusals.
                 from ordered_ws_recovery import UpgradeProber
-                prober = UpgradeProber(recovery, retained[0], writer_down=index == 0)
-            stop(processes[index][1])
-            i = index
-            processes[index] = (processes[index][0],
-                                launch([binary], root/nodes[index]["name"], configs[index]))
+                # Three concurrent writers meet the drain window the strict upgrade stand sees.
+                prober = UpgradeProber(recovery, retained[0], writer_down=index == 0, writers=3)
+
+            def replace():
+                stop(processes[index][1])
+                # The namespace is named explicitly: launch() would otherwise fall back
+                # to the index of an earlier loop and start the node in its peer's netns.
+                processes[index] = (processes[index][0],
+                                    launch([binary], root/nodes[index]["name"], configs[index], index))
+                try:
+                    wait("exact replacement image " + phase, exact_image)
+                except AssertionError:
+                    # The node's own log says why a replacement left or never came up.
+                    process = processes[index][1]
+                    log = root / nodes[index]["name"] / "dev.log"
+                    image = Path(f"/proc/{process.pid}/exe").resolve() if process.poll() is None else None
+                    print("replacement", phase, "exit", process.poll(), "image", image, flush=True)
+                    print("node log tail:", log.read_text().splitlines()[-30:] if log.exists() else "missing", flush=True)
+                    raise
+                wait("reader authority after " + phase, reader_ready)
+
             def exact_image():
                 process = processes[index][1]
                 return process.poll() is None and Path(f"/proc/{process.pid}/exe").resolve() == binary
-            wait("exact replacement image " + phase, exact_image)
-            wait("reader authority after " + phase, reader_ready)
+
+            if index == 1 and previous_binary is not None:
+                # The supported upgrade fences the legacy reader: the public writer drain
+                # is begun and verified before the old reader stops and cancelled only
+                # after the reader has recovered under that fence.
+                from ordered_ws_recovery import writer_drain_fence
+                with writer_drain_fence(writer_drain):
+                    replace()
+                    wait_event("reader WebSocket under writer fence", recovery.connected, 75)
+            else:
+                replace()
             if prober is not None:
                 wait("writer healthy after " + phase, lambda: http_json("GET", "https://localhost:4444/healthz", timeout=2)[0] == 200)
                 prober.healthy_at = time.monotonic()
@@ -603,7 +635,7 @@ http {{
             recovery.cycle(phase)
             recovery.receipt(retained, phase + "-old-task")
             if prober is not None:
-                prober.judge(phase)
+                prober.judge(phase, require_refusal=True)
                 prober = None
             if client_access:
                 wait("access receipt after " + phase, access.verify)

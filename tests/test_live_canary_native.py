@@ -200,3 +200,40 @@ def test_bash_canary_requires_valid_dedicated_credential(tmp_path, credential):
     assert "canary credential missing or invalid" in run.stdout
     assert "PASS discover" not in run.stdout
     assert "PASS native-execute" not in run.stdout
+
+
+def test_transport_refusal_receipt_unwraps_the_json_rpc_drain_envelope(monkeypatch):
+    import io
+    import json
+    import urllib.error
+
+    # The answer a draining 1247 writer gives through the public ingress: HTTP 503 with a
+    # JSON-RPC envelope whose error.data is the structured refusal and no executed marker.
+    drain = {"detail": "node is draining; retry after drain completes",
+             "owner_endpoint": "", "owner_target": "hub", "retryable": True}
+    envelope = {"jsonrpc": "2.0", "id": 7, "error": {"code": -32000, "data": drain}}
+
+    class Opener:
+        def __init__(self, code, body):
+            self.code, self.body = code, body
+
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(request.full_url, self.code, "refused", {}, io.BytesIO(self.body))
+
+    def receipt_for(code, body):
+        monkeypatch.setattr(NATIVE.urllib.request, "build_opener", lambda *handlers: Opener(code, body))
+        with pytest.raises(NATIVE.CanaryFailure) as raised:
+            NATIVE.native_rpc("https://canary.example/mcp", "bearer", "tools/call", {"name": "exec"}, 7)
+        return raised.value.receipt
+
+    # Both known shapes carry the observed status and the structured data.
+    assert receipt_for(503, json.dumps(envelope).encode()) == {**drain, "http_status": 503}
+    plain = {**drain, "executed": False}
+    assert receipt_for(503, json.dumps(plain).encode()) == {**plain, "http_status": 503}
+    # Everything else stays unknown: another id, a mismatched envelope, a bare 503, any 502.
+    assert receipt_for(503, json.dumps({**envelope, "id": 8}).encode()) is None
+    assert receipt_for(503, json.dumps({"jsonrpc": "2.0", "id": 7, "error": {"code": -32603}}).encode()) is None
+    assert receipt_for(503, json.dumps({"jsonrpc": "1.9", "id": 7, "error": {"code": -32000, "data": drain}}).encode()) is None
+    assert receipt_for(503, b"") is None
+    assert receipt_for(503, b"<html>Service Unavailable</html>") is None
+    assert receipt_for(502, json.dumps(envelope).encode()) is None
