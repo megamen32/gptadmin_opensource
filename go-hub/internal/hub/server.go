@@ -7505,6 +7505,11 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	if r != nil {
 		job.ClientKey, job.ClientOperation = r.Context().Value(clientOperationKey{}).(string)
 	}
+	if background && job.ClientOperation && job.RequestKey != "" && toolName == "shell_exec" && r.URL.Path == "/mcp-relay/call" {
+		if original := s.completedRelayJob(r, target, job); original != nil {
+			return shellJobResponse(original)
+		}
+	}
 	s.mu.Lock()
 	attach := r != nil && r.Context().Value(adminMCPAttachKey{}) != nil
 	if attach {

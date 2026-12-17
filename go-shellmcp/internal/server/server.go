@@ -1786,13 +1786,16 @@ func (s *Server) shellCallback(jobID string, req shell.Request, origin ...map[st
 	return s.operationShellCallback("", jobID, req, origin...)
 }
 
+func shellOperationInput(req shell.Request) []any {
+	req.TraceID, req.TraceParent, req.SpillDir = "", "", ""
+	return []any{"shell_exec", req, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}
+}
+
 func (s *Server) operationShellCallback(op, jobID string, req shell.Request, origin ...map[string]any) func(context.Context) {
 	// The durable claim stays with this dispatch; the last function seals a
 	// stored result for another job that repeats the same operation.
 	return func(ctx context.Context) {
-		input := req
-		input.TraceID, input.TraceParent, input.SpillDir = "", "", ""
-		s.performObservedOperation(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, []any{"shell_exec", input, req.DefaultUser, req.DefaultCwd, req.ReceiptRedaction}, func() hub.TaskResult {
+		s.performObservedOperation(ctx, op, hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent}, shellOperationInput(req), func() hub.TaskResult {
 			if op != "" {
 				if err := s.claimOperationDispatch(ctx, jobID); err != nil {
 					return dispatchClaimFailure(hub.TaskResult{ID: jobID}, err)

@@ -341,6 +341,47 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 	})
 }
 
+func operationDigest(input any) (string, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+// CompletedShellOperation returns only a handle. The caller must authorize
+// and read the original receipt through the ordinary history path.
+func (s *Server) CompletedShellOperation(op string, payload []byte) string {
+	var q hub.QueueJob
+	if json.Unmarshal(payload, &q) != nil || q.ToolName != "shell_exec" {
+		return ""
+	}
+	req := shellRequestFromQueueJob(q, s.cfg.SpillDir)
+	s.applyDefaults(&req)
+	digest, err := operationDigest(shellOperationInput(req))
+	if err != nil {
+		return ""
+	}
+	key := sha256.Sum256([]byte(op))
+	var id string
+	err = s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+		now := time.Now().UnixNano()
+		if !b.Unknown.match(key, false) {
+			for _, r := range b.Slots {
+				if r.Key == op && r.Digest == digest && r.Expires > now && len(r.Receipt) != 0 {
+					id = r.Job
+					break
+				}
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		return ""
+	}
+	return id
+}
+
 func (s *Server) performOperation(op string, to hub.TaskResult, input any, run func() hub.TaskResult) {
 	s.performOperationContext(context.Background(), op, to, input, run)
 }
@@ -372,12 +413,11 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_id")), "")
 		return
 	}
-	data, err := json.Marshal(input)
+	digest, err := operationDigest(input)
 	if err != nil {
 		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_payload")), "")
 		return
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	key := sha256.Sum256([]byte(op))
 	var lease, waiting *flock.Flock
 	var replay hub.TaskResult

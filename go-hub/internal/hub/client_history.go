@@ -243,6 +243,29 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 	}
 }
 
+func (s *Server) completedRelayJob(r *http.Request, target string, job *shellJob) *shellJob {
+	s.mu.Lock()
+	executor, ok := s.nodeRuntime.(interface{ CompletedShellOperation(string, []byte) string })
+	local := s.localShellIdentityLocked(target) != nil
+	s.mu.Unlock()
+	if !ok || !local || len(job.SecretValues) != 0 {
+		return nil
+	}
+	payload, err := json.Marshal(shellQueuePayload(job, nil))
+	if err != nil {
+		return nil
+	}
+	id := executor.CompletedShellOperation(sha256Hex([]byte(job.RequestKey)), payload)
+	if id == "" {
+		return nil
+	}
+	original, ok := s.clientHistoryTask(r, id, target)
+	if !ok || original == nil || !taskTerminal(original.Status) {
+		return nil
+	}
+	return original
+}
+
 func needsClientReceipt(r *http.Request, j *shellJob) bool {
 	return r != nil && j != nil && j.ClientHistory && taskTerminal(j.Status) && j.Status != "cancelled" && !offlineShellMCP(r)
 }
