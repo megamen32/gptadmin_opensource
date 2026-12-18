@@ -1,0 +1,99 @@
+name: BezHook login zsh PATH acceptance on macOS (candidate)
+
+on:
+  push:
+    branches: ['qa/bezhook-path-macos-1250']
+
+permissions:
+  contents: read
+
+jobs:
+  macos-path:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - name: Install Bez Hands with the candidate CLI through the v1249 installer (release flow)
+        shell: bash
+        run: |
+          set -uo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          fact() { printf '%s\n' "$*" | tee -a "$E/facts.txt"; }
+          {
+            sw_vers
+            uname -m
+            echo "SHELL=${SHELL:-unset}"
+            echo "HOME=$HOME"
+            echo "PATH=$PATH"
+          } > "$E/os.txt"
+          fact "RUNNER_START=$(date -u +%FT%TZ)"
+          fact "BEFORE_COMMAND=$(command -v bezhook || echo NOT_FOUND)"
+          # The site wrapper (became.bezrabotnyi.com/install.sh) for tag != v1247 exports
+          # these three values and execs the tag's deploy/install.sh. For the candidate we
+          # keep the v1249 installer and release packages and point only CLI_URL at this
+          # branch's candidate cli.py, exactly like a staged candidate run.
+          export RELEASES_URL="https://github.com/megamen32/gptadmin_opensource/releases/download/v1249"
+          export PKG_BASE_URL="$RELEASES_URL"
+          export CLI_URL="https://raw.githubusercontent.com/megamen32/gptadmin_opensource/qa/bezhook-path-macos-1250/cli.py"
+          fact "CLI_URL=$CLI_URL"
+          installer=$(curl -fsSL "https://raw.githubusercontent.com/megamen32/gptadmin_opensource/v1249/deploy/install.sh")
+          fact "INSTALLER_SHA256=$(printf '%s' "$installer" | shasum -a 256 | awk '{print $1}')"
+          candidate_sha=$(curl -fsSL "$CLI_URL" | shasum -a 256 | awk '{print $1}')
+          fact "CANDIDATE_CLI_SHA256=$candidate_sha"
+          if [ -z "${GPTADMIN_INSTALL_SILENT:-}" ] && ! { [ -t 0 ] || { : </dev/tty; }; } 2>/dev/null; then
+            export GPTADMIN_INSTALL_SILENT=1
+          fi
+          set +e
+          bash -c "$installer" install.sh > "$RUNNER_TEMP/install-private.log" 2>&1
+          rc=$?
+          set -e
+          fact "INSTALL_EXIT=$rc"
+          sed -E 's#https?://[^ ]+#<redacted-url>#g' "$RUNNER_TEMP/install-private.log" | tail -30
+          if [ "$rc" -ne 0 ]; then
+            exit 1
+          fi
+          fact "INSTALLED_CLI_SHA256=$(shasum -a 256 "$HOME/.local/bin/gptadmin" | awk '{print $1}')"
+          {
+            ls -l "$HOME/.local/bin/gptadmin" "$HOME/.local/bin/bezhook" 2>&1
+            readlink "$HOME/.local/bin/bezhook" 2>&1 || true
+          } > "$E/installed-files.txt" 2>&1 || true
+          fact "RUNNER_END=$(date -u +%FT%TZ)"
+
+      - name: Assert bezhook resolves in a normal macOS login zsh terminal
+        shell: bash
+        run: |
+          set -euo pipefail
+          E="$RUNNER_TEMP/evidence"
+          fact() { printf '%s\n' "$*" | tee -a "$E/facts.txt"; }
+          {
+            echo "=== non-login zsh ==="
+            /bin/zsh -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== login zsh (normal macOS terminal) ==="
+            /bin/zsh -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== login zsh with clean environment ==="
+            env -i HOME="$HOME" USER="${USER:-runner}" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== login bash ==="
+            /bin/bash -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== zprofile and zshrc ==="
+            for f in "$HOME/.zprofile" "$HOME/.zshrc"; do
+              echo "[$f]"
+              cat "$f" 2>/dev/null || echo "NO_FILE"
+            done
+          } > "$E/path-probes.txt" 2>&1 || true
+          cat "$E/path-probes.txt"
+          resolved=$(/bin/zsh -l -c 'command -v bezhook' 2>/dev/null || true)
+          version=$(/bin/zsh -l -c 'bezhook --version' 2>/dev/null || true)
+          fact "LOGIN_ZSH_RESOLVED=$resolved"
+          fact "LOGIN_ZSH_VERSION=$version"
+          [ "$resolved" = "$HOME/.local/bin/bezhook" ]
+          [ "$version" = "bezhook v0.3.0" ]
+          fact "PATH_ACCEPTANCE=GREEN"
+
+      - name: Upload non-secret evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bezhook-path-macos-v1250-candidate
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
