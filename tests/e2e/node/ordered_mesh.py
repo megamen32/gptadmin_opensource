@@ -632,6 +632,11 @@ http {{
                 prober.healthy_at = time.monotonic()
             if index == 1 and previous_binary is not None:
                 wait("upgraded reader rejects member WebSocket", reader_rejects_member_connection)
+            # Keep the continuous upgrade probes alive through the deliberate
+            # WebSocket cut. The gated task below already has its original ID;
+            # concurrent writes may instead lose their first receipt. Only an
+            # explicit pre-dispatch refusal can be retried; never replay an
+            # unknown outcome to make the rolling-upgrade gate green.
             recovery.cycle(phase)
             recovery.receipt(retained, phase + "-old-task")
             if prober is not None:
