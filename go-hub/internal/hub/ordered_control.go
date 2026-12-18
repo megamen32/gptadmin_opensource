@@ -764,7 +764,8 @@ func (s *Server) applyOrderedEnrollmentsLocked() error {
 			continue
 		}
 		agent := state.Agents[r.Key]
-		if local := s.agents[r.Key]; local != nil && firstString(local.Meta, "fingerprint") == firstString(agent.Meta, "fingerprint") && agent.Status == "offline" {
+		// Only liveness is local; an approval decision belongs to the record.
+		if local := s.agents[r.Key]; local != nil && firstString(local.Meta, "fingerprint") == firstString(agent.Meta, "fingerprint") && agent.Status == "offline" && isEnrollmentLiveness(local.Status) {
 			agent.LastSeen = local.LastSeen
 			agent.Status = local.Status
 		}
