@@ -1186,6 +1186,14 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 	if err != nil {
 		return s.childAuthorizationAction(callCtx, agent, err)
 	}
+	// MCP 2026-07-28 only permits CreateTaskResult after the caller
+	// declares Tasks on this request. Our modern child transport does not
+	// declare Tasks yet; Hub Jobs are independent of this upstream contract.
+	// The child may have started work, so neither return its opaque handle
+	// nor suggest retrying the original invocation.
+	if agent.ProtocolVersion == mcpProtocolVersion && result["resultType"] == "task" {
+		return nil, errors.New("mcp child: unnegotiated Tasks result; upstream execution outcome is unknown; do not retry")
+	}
 	return mcpText("Child MCP tool completed", map[string]any{"ref": ref, "name": name, "result": result}), nil
 }
 

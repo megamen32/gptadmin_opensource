@@ -392,7 +392,7 @@ func projectAdminMachines(observations []machineObservation, registered map[stri
 		if !verified[id] {
 			_, available = registered[host.AgentID]
 		}
-		row := map[string]any{"machine_id": id, "name": firstNonEmpty(host.Name, firstString(host.Meta, "hostname"), strings.TrimPrefix(host.AgentID, "shell:")), "identity_verified": verified[id], "identity_source": "approved_physical_pin", "primary_target": host.AgentID, "primary_available": available, "aliases": aliases, "targets": targets, "node_ids": nodes, "status": host.Status, "status_source": current.Source, "lifecycle": current.Lifecycle, "last_seen": host.LastSeen, "observed_at": now, "children": sources, "counts": counts, "counts_complete": countsComplete, "catalog": map[string]any{"complete": validCatalog, "fresh": catalogFresh, "source": catalog.Source, "observed_at": catalog.Agent.LastSeen}}
+		row := map[string]any{"machine_id": id, "name": firstNonEmpty(host.Name, firstString(host.Meta, "hostname"), strings.TrimPrefix(host.AgentID, "shell:")), "hostname": firstString(host.Meta, "hostname"), "identity_verified": verified[id], "identity_source": "approved_physical_pin", "primary_target": host.AgentID, "primary_available": available, "aliases": aliases, "targets": targets, "node_ids": nodes, "status": host.Status, "status_source": current.Source, "lifecycle": current.Lifecycle, "last_seen": host.LastSeen, "observed_at": now, "children": sources, "counts": counts, "counts_complete": countsComplete, "catalog": map[string]any{"complete": validCatalog, "fresh": catalogFresh, "source": catalog.Source, "observed_at": catalog.Agent.LastSeen}}
 		if !verified[id] {
 			row["identity_source"] = "unverified_registration"
 		}

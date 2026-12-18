@@ -313,3 +313,38 @@ func TestAdminMachineProjectionSeparatesAuthorityAndCatalog(t *testing.T) {
 		t.Fatalf("stale catalog overwrote incomplete evidence: %v", rows)
 	}
 }
+
+func TestAdminMachinesHostnameRenameDoesNotChangeInstallations(t *testing.T) {
+	s := New(Config{CtlToken: "compact-admin", ConfigDir: t.TempDir()})
+	defer s.Close()
+	now := nowFloat()
+	s.mu.Lock()
+	seedMachineAgent(s, "shell:standalone", "install-a", "fp-a", now, true)
+	seedMachineAgent(s, "shell:full", "install-b", "fp-b", now, true)
+	s.agents["shell:standalone"].Name = "Operator label A"
+	s.agents["shell:full"].Name = "Operator label B"
+	s.mu.Unlock()
+
+	before := adminMachinesHTTP(t, s)
+	if len(machineRows(t, before)) != 2 {
+		t.Fatal("shared hostname merged separate installations")
+	}
+	s.mu.Lock()
+	for _, target := range []string{"shell:standalone", "shell:full"} {
+		s.agents[target].Meta["hostname"] = "new-hostname"
+	}
+	s.mu.Unlock()
+	after := adminMachinesHTTP(t, s)
+	if len(machineRows(t, after)) != 2 {
+		t.Fatal("rename changed installation count")
+	}
+	for _, target := range []string{"shell:standalone", "shell:full"} {
+		old, updated := machineByTarget(t, before, target), machineByTarget(t, after, target)
+		if old["machine_id"] != updated["machine_id"] || old["name"] != updated["name"] {
+			t.Fatalf("hostname rename changed identity or display name for %s", target)
+		}
+		if old["hostname"] != "same" || updated["hostname"] != "new-hostname" {
+			t.Errorf("%s hostname not reported independently: %v -> %v", target, old["hostname"], updated["hostname"])
+		}
+	}
+}

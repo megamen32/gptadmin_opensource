@@ -181,6 +181,17 @@ func TestManagedResourceChildProcess(t *testing.T) {
 			result["tools"] = []any{map[string]any{"name": "fixture_tool", "inputSchema": map[string]any{"type": "object"}}}
 		case "tools/call":
 			toolCalls.Add(1)
+			if arguments, _ := req.Params["arguments"].(map[string]any); arguments["unsolicited_task"] == true {
+				meta, _ := req.Params["_meta"].(map[string]any)
+				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+				extensions, _ := caps["extensions"].(map[string]any)
+				if _, optedIn := extensions["io.modelcontextprotocol/tasks"]; r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || optedIn {
+					http.Error(w, "fixture expected modern upstream transport without Tasks opt-in", http.StatusBadRequest)
+					return
+				}
+				result = map[string]any{"resultType": "task", "taskId": "external-task-fixture-secret", "status": "working"}
+				break
+			}
 			result["content"] = []any{map[string]any{"type": "text", "text": "fixture task completed"}}
 		case "resources/list":
 			result["resources"] = []any{map[string]any{"uri": "fixture://inbox", "name": "inbox"}}
@@ -369,6 +380,46 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 	if bytes.Contains(initBody, []byte(`"error"`)) {
 		t.Fatalf("child initialize failed: %s", initBody)
 	}
+	// A legacy session must not see an upstream handle as a finished result.
+	// The child deliberately violates the Tasks opt-in while the bridge is not ready.
+	t.Run("legacy rejects unnegotiated upstream task", func(t *testing.T) {
+		stats := func() int {
+			r, err := client.Get(childURL + "/fixture-stats")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			var state struct{ ToolCalls int }
+			if err := json.NewDecoder(r.Body).Decode(&state); err != nil {
+				t.Fatal(err)
+			}
+			return state.ToolCalls
+		}
+		call := func(payload string) string {
+			r, err := request(payload, sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Body.Close()
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(body)
+		}
+		before := stats()
+		got := call(`{"jsonrpc":"2.0","id":"legacy-unnegotiated-task","method":"tools/call","params":{"name":"fixture_tool","arguments":{"unsolicited_task":true}}}`)
+		if !strings.Contains(got, "unnegotiated Tasks result") || strings.Contains(got, "external-task-fixture-secret") {
+			t.Fatalf("legacy caller treated an unnegotiated upstream Task as a successful result: %s", got)
+		}
+		if after := stats(); after != before+1 {
+			t.Fatalf("unexpected upstream attempts: %d → %d", before, after)
+		}
+		got = call(`{"jsonrpc":"2.0","id":"legacy-sync","method":"tools/call","params":{"name":"fixture_tool","arguments":{}}}`)
+		if !strings.Contains(got, "fixture task completed") {
+			t.Fatalf("legacy synchronous call regressed: %s", got)
+		}
+	})
 	target := "mcp:shell:resource-node:resource-fixture"
 	discoveryPayload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "root-discover", "method": "tools/call", "params": map[string]any{"name": "discover", "arguments": map[string]any{"query": target, "detail": "full"}}})
 	discoveryRequest, _ := http.NewRequest(http.MethodPost, base+"/mcp", bytes.NewReader(discoveryPayload))

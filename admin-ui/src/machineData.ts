@@ -2,7 +2,7 @@ import type { ProfileToolCatalog, ServerResourceSummary } from "./api";
 import { friendlyServerName } from "./ui/format";
 
 export type MachineCounts = Record<"configured" | "enabled" | "registered" | "ready" | "failed" | "auth_required", number | null>;
-export type Machine = { id: string; name: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
+export type Machine = { id: string; name: string; hostname?: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
 export type MachineJob = { id: string; target: string; status: string; tool: string; createdAt?: string | number };
 export type MachineMcp = { target: string; ref: string; name: string; status: string; parentId?: string; enabled?: boolean; transport?: string; machineId?: string; configured?: boolean; registered?: boolean };
 export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null; canonical?: boolean; complete?: boolean };
@@ -80,6 +80,7 @@ function parseCanonicalMachines(body: Record<string, unknown>): MachineOverview 
         ...(text(child.transport) ? { transport: text(child.transport) } : {}) });
     }
     return { id, name: text(row.name) || primary, status: text(row.status) || "unknown",
+      ...(text(row.hostname) ? { hostname: text(row.hostname) } : {}),
       primaryTarget: primary, primaryAvailable: row.primary_available === true, identityVerified: row.identity_verified === true, targets,
       aliases: Array.isArray(row.aliases) ? row.aliases.map((item) => text(record(item)?.target)).filter(Boolean) : [],
       counts, countsComplete: Object.fromEntries(Object.keys(counts).map((key) => [key, completeBody?.[key] === true])),
