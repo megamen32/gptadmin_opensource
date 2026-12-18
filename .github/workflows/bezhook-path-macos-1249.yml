@@ -1,0 +1,93 @@
+name: BezHook v1249 PATH acceptance on macOS
+on:
+  push:
+    branches: ['qa/bezhook-path-1218']
+permissions:
+  contents: read
+jobs:
+  macos-path:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - name: Stage exact published v1249 package without starting services and check BezHook
+        shell: bash
+        run: |
+          set -uo pipefail
+          E="$RUNNER_TEMP/evidence"
+          mkdir -p "$E"
+          fact() { printf '%s\n' "$*" | tee -a "$E/facts.txt"; }
+          {
+            sw_vers
+            uname -m
+            echo "SHELL=${SHELL:-unset}"
+            echo "HOME=$HOME"
+            echo "PATH=$PATH"
+          } > "$E/os.txt"
+          fact "RUNNER_START=$(date -u +%FT%TZ)"
+          fact "BEFORE_COMMAND=$(command -v bezhook || echo NOT_FOUND)"
+          pkg="$RUNNER_TEMP/gptadmin-macos-x64-full.tar.gz"
+          url="https://github.com/megamen32/gptadmin_opensource/releases/download/v1249/gptadmin-macos-x64-full.tar.gz"
+          curl -fsSL "$url" -o "$pkg"
+          got="$(shasum -a 256 "$pkg" | awk '{print $1}')"
+          fact "ARCHIVE_SHA256=$got"
+          if [ "$got" != "072b786d9709e27b85c700c8f2a508cc37137f9e8efda2692379c71e226967cf" ]; then
+            fact "ARCHIVE_DIGEST=BAD"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/pkg"
+          tar -xzf "$pkg" -C "$RUNNER_TEMP/pkg" ./cli/gptadmin.py ./bin/bezhook
+          fact "BUNDLE_BEZHook_SHA256=$(shasum -a 256 "$RUNNER_TEMP/pkg/bin/bezhook" | awk '{print $1}')"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$RUNNER_TEMP/pkg/cli/gptadmin.py" "$HOME/.local/bin/gptadmin"
+          set +e
+          python3 "$HOME/.local/bin/gptadmin" setup --user --silent --stage-only --role node --tunnel none \
+            --pkg-all "$pkg" --pkg-hub "$pkg" --pkg-shellmcp "$pkg" --no-grepmesh \
+            > "$RUNNER_TEMP/setup-private.log" 2>&1
+          rc=$?
+          set -e
+          fact "SETUP_EXIT=$rc"
+          if [ "$rc" -ne 0 ]; then
+            sed -E 's#https?://[^ ]+#<redacted-url>#g' "$RUNNER_TEMP/setup-private.log" | tail -25
+            exit 1
+          fi
+          fact "SETUP_TAIL=$(grep -c . "$RUNNER_TEMP/setup-private.log") lines"
+          {
+            ls -l "$HOME/.local/bin/gptadmin" "$HOME/.local/bin/bezhook" "$HOME/.local/share/gptadmin/bin/bezhook"
+            readlink "$HOME/.local/bin/bezhook"
+          } > "$E/installed-files.txt" 2>&1 || true
+          fact "INSTALLED_TARGET_SHA256=$(shasum -a 256 "$HOME/.local/share/gptadmin/bin/bezhook" | awk '{print $1}')"
+          "$HOME/.local/bin/bezhook" --version > "$E/absolute-version.txt" 2>&1
+          vrc=$?
+          fact "ABSOLUTE_VERSION_EXIT=$vrc"
+          fact "ABSOLUTE_VERSION=$(cat "$E/absolute-version.txt")"
+          if [ "$vrc" -ne 0 ] || [ "$(cat "$E/absolute-version.txt")" != "bezhook v0.3.0" ]; then
+            fact "VERSION_CHECK=FAIL"
+            exit 1
+          fi
+          fact "VERSION_CHECK=OK"
+          {
+            echo "=== non-login zsh ==="
+            /bin/zsh -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== login zsh ==="
+            /bin/zsh -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== login bash ==="
+            /bin/bash -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+            echo "=== profile files local/bin references ==="
+            for f in /etc/zprofile "$HOME/.zprofile" "$HOME/.zshrc" /etc/profile; do
+              echo "[$f]"
+              grep -n 'local/bin' "$f" 2>/dev/null || echo "NO_LOCAL_BIN"
+            done
+            echo "=== login zsh with system-default PATH ==="
+            env -i HOME="$HOME" USER="${USER:-runner}" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -l -c 'printf "PATH=%s\n" "$PATH"; command -v bezhook || echo BEZHOOK_NOT_FOUND; bezhook --version 2>&1 || true' || true
+          } > "$E/path-probes.txt" 2>&1 || true
+          fact "PATH_PROBE_LOGIN_ZSH=$(/bin/zsh -l -c 'command -v bezhook || echo NOT_FOUND' 2>/dev/null)"
+          fact "RUNNER_END=$(date -u +%FT%TZ)"
+          cat "$E/path-probes.txt"
+      - name: Upload non-secret evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bezhook-path-macos-v1249
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14

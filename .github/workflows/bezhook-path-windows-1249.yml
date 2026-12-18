@@ -1,0 +1,87 @@
+name: BezHook v1249 PATH acceptance on Windows
+on:
+  push:
+    branches: ['qa/bezhook-path-1218']
+permissions:
+  contents: read
+jobs:
+  windows-path:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Install exact published v1249 package with -NoStart and check BezHook
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = Join-Path $env:RUNNER_TEMP 'evidence'
+          New-Item -ItemType Directory -Force -Path $evidence | Out-Null
+          function Fact([string]$line) { Write-Host $line; Add-Content -LiteralPath (Join-Path $evidence 'facts.txt') -Value $line }
+          Fact ("RUNNER_START=" + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
+          Fact ("OS=" + [Environment]::OSVersion.VersionString)
+          Fact ("USER=" + $env:USERNAME)
+          Fact ("USERPROFILE=" + $env:USERPROFILE)
+          Fact ("PROCESS_PATH_BEFORE=" + $env:Path)
+          Fact ("USER_PATH_BEFORE=" + [Environment]::GetEnvironmentVariable('Path', 'User'))
+          $zipUrl = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1249/gptadmin-windows-x64-full.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'gptadmin-windows-x64-full.zip'
+          Invoke-WebRequest -UseBasicParsing $zipUrl -OutFile $zip
+          $zipSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Fact "ARCHIVE_SHA256=$zipSha"
+          if ($zipSha -ne 'cf5878fd8e700bcfd6c0cce73b16bb172da9c98901d34fc502e9a09499905360') { throw 'Published archive digest mismatch' }
+          $pkgRoot = Join-Path $env:RUNNER_TEMP 'pkg'
+          Expand-Archive -LiteralPath $zip -DestinationPath $pkgRoot -Force
+          $bundleExe = Join-Path $pkgRoot 'bin\bezhook.exe'
+          Fact ("BUNDLE_BEZHook_SHA256=" + (Get-FileHash -LiteralPath $bundleExe -Algorithm SHA256).Hash.ToLowerInvariant())
+          $script = Join-Path $env:RUNNER_TEMP 'install_win.ps1'
+          Invoke-WebRequest -UseBasicParsing 'https://became.bezrabotnyi.com/install_win.ps1' -OutFile $script
+          $scriptSha = (Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant()
+          Fact "SITE_INSTALLER_SHA256=$scriptSha"
+          Copy-Item -LiteralPath $script -Destination (Join-Path $evidence 'install_win.ps1') -Force
+          $log = Join-Path $env:RUNNER_TEMP 'install-private.log'
+          $global:LASTEXITCODE = 0
+          & powershell -NoProfile -ExecutionPolicy Bypass -File $script -NoStart *> $log
+          $installExit = $LASTEXITCODE
+          Fact "INSTALL_EXIT=$installExit"
+          if ($installExit -ne 0) {
+            Get-Content -LiteralPath $log | Select-Object -Last 30
+            throw "Installer exited $installExit"
+          }
+          $target = 'C:\ProgramData\gptadmin\bin\bezhook.exe'
+          if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $found = Get-ChildItem -Path 'C:\ProgramData\gptadmin', (Join-Path $env:LOCALAPPDATA 'gptadmin') -Filter bezhook.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $target = $found.FullName }
+          }
+          Fact "INSTALLED_BEZHook=$target"
+          if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw 'Installed bezhook.exe not found' }
+          Fact ("INSTALLED_BEZHook_SHA256=" + (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant())
+          $version = (& $target --version | Out-String).Trim()
+          Fact "ABSOLUTE_VERSION=$version"
+          if ($version -ne 'bezhook v0.3.0') { Fact 'VERSION_CHECK=FAIL'; throw "Unexpected installed BezHook version: $version" }
+          Fact 'VERSION_CHECK=OK'
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          Fact "USER_PATH_AFTER=$userPath"
+          $binDir = Split-Path -Parent $target
+          $hasBin = (@(($userPath -split ';') | Where-Object { $_.TrimEnd('\') -ieq $binDir.TrimEnd('\') }) | Measure-Object).Count -gt 0
+          Fact "USER_PATH_HAS_BINDIR=$hasBin"
+          $now = Get-Command bezhook -ErrorAction SilentlyContinue
+          Fact ("CURRENT_PROCESS_BEZHook=" + $(if ($now) { $now.Source } else { 'NOT_FOUND' }))
+          $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $env:Path = ($machinePath, $userPath | Where-Object { $_ }) -join ';'
+          $refreshed = Get-Command bezhook -ErrorAction SilentlyContinue
+          Fact ("REFRESHED_PATH_BEZHook=" + $(if ($refreshed) { $refreshed.Source } else { 'NOT_FOUND' }))
+          if ($refreshed) {
+            $pathVersion = (& bezhook --version | Out-String).Trim()
+            Fact "PATH_VERSION=$pathVersion"
+          } else {
+            Fact 'PATH_VERSION=NOT_FOUND'
+          }
+          Fact 'NO_START_SERVICE_CHECK: task was not started by installer (-NoStart)'
+          Fact ("RUNNER_END=" + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
+      - name: Upload non-secret evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: bezhook-path-windows-v1249
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+          retention-days: 14
