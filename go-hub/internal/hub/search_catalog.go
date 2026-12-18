@@ -388,6 +388,11 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 	if err := s.normalizePublicTargetArgs(args); err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}
 	}
+	if kind := firstString(args, "kind"); kind == "machine" {
+		return s.machineSearchForRequest(r, args)
+	} else if kind != "" && kind != "tool" {
+		return map[string]any{"status": "failed", "error": "kind must be tool or machine"}
+	}
 	detail := firstString(args, "detail")
 	if detail == "" {
 		detail = "compact"
