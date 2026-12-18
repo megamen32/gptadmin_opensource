@@ -16,6 +16,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    from scripts.gptadmin_node_probe import retry_known_task_read
+except ImportError:
+    from gptadmin_node_probe import retry_known_task_read
+
 
 PROTOCOL = "2026-07-28"
 MAX_RESPONSE = 256 * 1024
@@ -98,11 +103,17 @@ def native_rpc(url: str, bearer: str, method: str, params: dict, request_id: int
         headers["Mcp-Name"] = str(params["taskId"])
     body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode()
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
+    def read_response(timeout):
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise CanaryFailure("native MCP HTTP " + str(response.status))
-            raw = response.read(MAX_RESPONSE + 1)
+            return response.read(MAX_RESPONSE + 1)
+
+    try:
+        if method == "tasks/get":
+            raw = retry_known_task_read(params["taskId"], lambda _, per_attempt: read_response(per_attempt))
+        else:
+            raw = read_response(12)
     except urllib.error.HTTPError as exc:
         try:
             body = exc.read(MAX_RESPONSE + 1)

@@ -324,6 +324,7 @@ class Recovery:
     def upgrade_read(self, task_id):
         from urllib.request import Request, build_opener
         from live_canary_native import NoRedirect, MAX_RESPONSE, PROTOCOL
+        from gptadmin_node_probe import retry_known_task_read
         request_id = next(self.serial)
         method = 'tasks/get'
         body = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method,
@@ -332,8 +333,11 @@ class Recovery:
             'Authorization': 'Bearer ' + self.bearer, 'Content-Type': 'application/json',
             'Accept': 'application/json', 'MCP-Protocol-Version': PROTOCOL,
             'Mcp-Method': method, 'Mcp-Name': task_id})
-        with build_opener(NoRedirect()).open(request, timeout=12) as response:
-            raw = response.read(MAX_RESPONSE + 1)
+        def read_response(_, per_attempt):
+            with build_opener(NoRedirect()).open(request, timeout=per_attempt) as response:
+                return response.read(MAX_RESPONSE + 1)
+
+        raw = retry_known_task_read(task_id, read_response)
         assert len(raw) <= MAX_RESPONSE, 'oversized native MCP response'
         value = json.loads(raw)
         assert value.get('jsonrpc') == '2.0' and value.get('id') == request_id, 'invalid native MCP response identity'

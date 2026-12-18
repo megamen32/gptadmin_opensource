@@ -7279,19 +7279,25 @@ def _candidate_task_job_receipt(base: str, task_id: str, *, token: str, host: st
             },
         },
     }
-    unavailable = False
-    try:
-        rpc = _candidate_http(
+    from scripts.gptadmin_node_probe import retry_known_task_read
+
+    def read_once(existing_task_id, per_attempt):
+        return _candidate_http(
             base, 'POST', '/mcp', host=host, token=token,
-            payload={'jsonrpc': '2.0', 'id': 2, 'method': 'tasks/get', 'params': params},
-            timeout=timeout, max_response_bytes=1024 * 1024,
+            payload={'jsonrpc': '2.0', 'id': 2, 'method': 'tasks/get',
+                     'params': {**params, 'taskId': existing_task_id}},
+            timeout=per_attempt, max_response_bytes=1024 * 1024,
             extra_headers={
                 'MCP-Protocol-Version': '2026-07-28',
                 'Mcp-Method': 'tasks/get',
-                'Mcp-Name': task_id,
+                'Mcp-Name': existing_task_id,
                 'Accept': 'application/json',
             },
         )
+
+    unavailable = False
+    try:
+        rpc = retry_known_task_read(task_id, read_once, timeout=timeout)
     except urllib.error.HTTPError as error:
         if error.code in (404, 405, 501):
             unavailable = True
