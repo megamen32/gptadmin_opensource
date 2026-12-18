@@ -1,4 +1,6 @@
 """Full cooperative Node replacement in the disposable ordered-mesh fixture."""
+import os
+import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -192,6 +194,8 @@ def start_listeners(stack, in_node, binary, stop, settings):
 
 def start_gate(stack, listener, binary, stop, timeout, *args):
     """The existing QA proxy holds requests outside the retiring Node."""
+    if os.environ.get('GPTADMIN_QA_REAL_BRIDGE'):
+        return real_bridge(stack, listener, stop, timeout, bool(args))
     fd = listener.fileno()
     proc = subprocess.Popen([binary, str(fd), *args], pass_fds=(fd,), text=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -406,3 +410,60 @@ if __name__ == '__main__':
                 self.assertFalse(same_reservation(original, after))
 
     unittest.main()
+
+def real_bridge(stack, listener, stop, timeout, staged):
+    # This fixture supplies the already bound socket in the disposable netns.
+    # After bind, the deployed Bridge owns accept, control, limits and forwarding.
+    from tempfile import TemporaryDirectory
+    d = stack.enter_context(TemporaryDirectory(prefix="qa-real-bridge-"))
+    control_path = Path(d) / "control.sock"
+    fd = listener.fileno()
+    upstream = "192.0.2.3:4447" if staged else "192.0.2.2:4300"
+    code = """
+import os, signal, socket, sys
+sys.path.insert(0, sys.argv[1])
+from gptadmin_socket_bootstrap import Bridge
+fd = int(sys.argv[2])
+listener = socket.socket(fileno=fd)
+socket.create_server = lambda *a, **k: listener
+bridge = Bridge("127.0.0.1:1", sys.argv[3], sys.argv[4], 32768, 3, 32, 4096)
+signal.signal(signal.SIGTERM, bridge.close)
+bridge.run()
+"""
+    scripts = Path(__file__).resolve().parents[3] / "scripts"
+    proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(scripts),
+                             str(fd), upstream, str(control_path)], pass_fds=(fd,))
+    stack.callback(stop, proc)
+
+    def call(command):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(1)
+            client.connect(str(control_path))
+            client.sendall(command.encode() + b"\n")
+            with client.makefile("rb") as stream:
+                return json.loads(stream.readline())
+
+    stop_at = time.monotonic() + min(timeout, 4)
+    while True:
+        try:
+            assert call("status")["mode"] == "forward"
+            break
+        except (OSError, ValueError):
+            if time.monotonic() >= stop_at or proc.poll() is not None:
+                raise
+            time.sleep(0.01)
+
+    last = None
+    def control(action):
+        nonlocal last
+        if action == "pending":
+            state = call("status")
+            observed = tuple(state[k] for k in ("held", "active", "forwarding", "dialing"))
+            if observed != last:
+                print("BRIDGE COUNTS", "staged" if staged else "writer", observed, flush=True)
+                last = observed
+            return state["held"]
+        want, request = ("hold", "hold") if action == "close" else ("forward", "release")
+        assert call(request)["mode"] == want
+
+    return control

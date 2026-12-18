@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -407,17 +408,80 @@ func (s *Server) startNodeConnLoop() {
 	}()
 }
 
+// initialNodeConnOrigin permits an eager transport handshake only for a
+// previously enrolled ordered reader with an intact, applied authority and
+// an exact, pinned HTTPS writer. The handshake still uses ordinary TLS and
+// authenticates the reader to the writer; it claims no execution authority.
+func (s *Server) initialNodeConnOrigin() string {
+	if s.ordered == nil || s.ordered.mesh == nil || s.quorumNode != nil ||
+		s.effectiveAuthMode() != "reader" || !s.readerOfflineAuthReady() {
+		return ""
+	}
+	view := s.ordered.view()
+	owner := view.Roles["coordinator"].Owner
+	if _, signed := view.Candidates[owner]; !signed || owner == "" || owner == s.ordered.id {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return pinnedNodeConnOrigin(s.nodeIdentity, s.cfg.AuthSourceID, s.cfg.NodeWriterConnectTo)
+}
+
+func pinnedNodeConnOrigin(identity *nodeIdentity, source, pin string) string {
+	if identity == nil || identity.Schema != nodeIdentityTag || identity.NodeID == "" ||
+		identity.NodeKey == "" || source == "" || identity.WriterID != source || net.ParseIP(pin) == nil {
+		return ""
+	}
+	u, err := url.Parse(identity.WriterURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.Opaque != "" || u.Path != "" {
+		return ""
+	}
+	return identity.WriterURL
+}
+
 func (s *Server) nodeConnDialLoop() {
 	backoff := nodeConnDialBackoffMin
+	var lastImmediate time.Time
+	reconnect := false
+	startupOrigin := s.initialNodeConnOrigin()
 	ordinary := newNodeConnDialClient(s.cfg.NodeWriterConnectTo)
 	defer ordinary.CloseIdleConnections()
 	for {
-		select {
-		case <-s.membershipStop:
-			return
-		case <-time.After(backoff):
+		eagerStartup := startupOrigin != ""
+		if eagerStartup || reconnect && time.Since(lastImmediate) >= nodeConnDialBackoffMin {
+			// A planned replacement may already own the same authenticated
+			// listener. Make one immediate transport-only attempt; rapid
+			// successful upgrades followed by closes still cannot spin.
+			select {
+			case <-s.membershipStop:
+				return
+			default:
+			}
+			// Startup is already one-shot and is only used for a previously
+			// enrolled, pinned route. Do not spend the established-session
+			// redial budget before the first authenticated connection closes.
+			if !eagerStartup {
+				lastImmediate = time.Now()
+			}
+		} else {
+			select {
+			case <-s.membershipStop:
+				return
+			case <-time.After(backoff):
+			}
 		}
+		reconnect = false
 		writer, client := s.memberWriterRoute(ordinary)
+		if eagerStartup {
+			expected := startupOrigin
+			startupOrigin = ""
+			if writer != expected || client != ordinary {
+				// Failover, changed routes and sticky candidates retain
+				// the ordinary paced discovery/connection behavior.
+				continue
+			}
+		}
 		key := s.memberNodeKey()
 		if writer == "" || key == "" {
 			backoff = nodeConnDialBackoffMin
@@ -460,6 +524,7 @@ func (s *Server) nodeConnDialLoop() {
 			client.CloseIdleConnections()
 		}
 		log.Printf("node connection closed writer=%s", writer)
+		reconnect = true
 	}
 }
 

@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 import ctypes
 import base64
 import http.client
+from importlib import import_module
 import json
 import ssl
 import os
@@ -18,7 +19,6 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-
 
 def run(*args, **kw):
     return sp.run(args, check=True, capture_output=True, **kw).stdout
@@ -537,10 +537,12 @@ http {{
             from expose_recovery import exercise
             exercise(root, stack, namespaces, in_node, wait, stop, ingress, context, browser_password)
             return
-        # The old release may have the child delivery defect. Start one real
-        # shell Task on it and preserve the accepted ID across both upgrades.
+        # Preserve a real accepted TaskID across both upgrades.
         retained = recovery.start("pre-restart-retained")
         recovery.receipt(retained, "pre-restart")
+        if os.environ.get("GPTADMIN_QA_TRANSPORT_ONLY") == "1":
+            from ordered_transport_isolation import exercise
+            return exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained)
         if legacy_lifecycle:
             from planned_legacy_handoff import exercise
             exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
@@ -552,7 +554,7 @@ http {{
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return
         if node_replacement:
-            from ordered_node_replacement import exercise
+            exercise = import_module({"1": "official_bridge_probe", "both": "official_combined_bridge_probe"}.get(os.environ.get("GPTADMIN_QA_OFFICIAL_BRIDGE"), "ordered_node_replacement")).exercise
             exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return
@@ -590,13 +592,14 @@ http {{
         for index, phase in ((1, "reader-" + suffix), (0, "writer-" + suffix)):
             prober = None
             if previous_binary is not None:
-                # Check each write exactly once, retrying only explicit refusals.
-                from ordered_ws_recovery import UpgradeProber
-                # Three concurrent writers meet the drain window the strict upgrade stand sees.
-                prober = UpgradeProber(recovery, retained[0], writer_down=index == 0, writers=3)
+                from ordered_ws_recovery import UpgradeProber, upgrade_fixture_topology
+                prober = UpgradeProber(recovery, retained[0], writer_down=index == 0, writers=3,
+                                       phase=phase, topology=lambda: upgrade_fixture_topology(nodes, processes, owner))
 
             def replace():
+                if prober is not None: prober.mark('before_old_hub_stop')
                 stop(processes[index][1])
+                if prober is not None: prober.mark('old_hub_stopped')
                 # The namespace is named explicitly: launch() would otherwise fall back
                 # to the index of an earlier loop and start the node in its peer's netns.
                 processes[index] = (processes[index][0],
@@ -612,6 +615,7 @@ http {{
                     print("node log tail:", log.read_text().splitlines()[-30:] if log.exists() else "missing", flush=True)
                     raise
                 wait("reader authority after " + phase, reader_ready)
+                if prober is not None: prober.mark("replacement_ready")
 
             def exact_image():
                 process = processes[index][1]

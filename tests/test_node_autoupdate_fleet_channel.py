@@ -233,5 +233,103 @@ class SkipTheWaitCommandTests(unittest.TestCase):
             manage.run_channel_update(type('A', (), {'name': 'primary'})())
 
 
+
+
+class InstalledNextReleaseTests(unittest.TestCase):
+    def assert_check_chooses(self, rows, want_tag):
+        """Run the same --check entry point as the packaged Linux updater."""
+        import tempfile
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+
+        class PackageSelected(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+            root = Path(temp)
+            config, manager, state = root / 'config.json', root / 'manager.py', root / 'state'
+            config.write_text(json.dumps({'enabled': True, 'names': ['nodeA'], 'channel': 'fleet'}))
+            config.chmod(0o600)
+            manager.write_text(
+                "DEFAULT_LAYOUT = None\n"
+                "def active_node_versions(layout, names):\n"
+                "    return {'nodeA': {'build_version': 1249, 'git_commit': 'e' * 40}}\n"
+                "def host_arch(): return 'amd64'\n"
+                "def current_target(layout): return None\n"
+            )
+            manager.chmod(0o600)
+            state.mkdir(mode=0o700)
+            original_stat = Path.stat
+
+            def root_stat(path, *args, **kwargs):
+                stat = original_stat(path, *args, **kwargs)
+                if path in (config, manager, state):
+                    return SimpleNamespace(st_uid=0, st_mode=stat.st_mode, st_size=stat.st_size)
+                return stat
+
+            for field, value in (('CONFIG', config), ('MANAGER', manager), ('STATE', state)):
+                stack.enter_context(patch.object(update, field, value))
+            stack.enter_context(patch.object(Path, 'stat', root_stat))
+            stack.enter_context(patch.object(sys, 'argv', [str(update.__file__), '--check']))
+            stack.enter_context(patch.object(os, 'geteuid', return_value=0))
+            stack.enter_context(patch.object(os, 'umask'))
+            stack.enter_context(patch.object(subprocess, 'check_output', return_value=b'gptadmin-node@nodeA.service loaded active running\n'))
+            identity = stack.enter_context(patch.object(update, 'full_release_identity', return_value=('f' * 40, '1' * 64, None)))
+
+            def get(url, maximum, deadline, destination=None):
+                if url.startswith(update.API + '&page='):
+                    return json.dumps(rows).encode()
+                if destination is not None:
+                    raise PackageSelected(url)
+                self.fail(f'unexpected release request: {url}')
+
+            stack.enter_context(patch.object(update, 'get', side_effect=get))
+            if want_tag is None:
+                with self.assertRaisesRegex(ValueError, 'exact architecture asset'):
+                    update.main()
+                identity.assert_not_called()
+            else:
+                with self.assertRaisesRegex(PackageSelected, '/releases/download/' + want_tag + '/'):
+                    update.main()
+                self.assertEqual(identity.call_args.args[0], want_tag)
+
+    def test_check_selects_immediate_published_successor_even_when_latest_is_newer(self):
+        self.assert_check_chooses([full_release(1251), full_release(1249), full_release(1250)], 'v1250')
+
+    def test_check_does_not_skip_successor_with_missing_architecture(self):
+        self.assert_check_chooses([full_release(1251), full_release(1250, assets=[]), full_release(1249)], None)
+
+    def test_installed_channel_never_falls_back_to_latest_without_history(self):
+        for channel in ('stable', 'fleet'):
+            with self.subTest(channel=channel), patch.object(
+                    update, 'get_release_index',
+                    side_effect=urllib.error.HTTPError(update.API, 403, 'rate limited', {},
+                                                       BytesIO(b'rate limit exceeded'))), \
+                 patch.object(update, 'latest_public_tag') as latest_node, \
+                 patch.object(update, 'latest_public_full_release_from_atom') as latest_fleet:
+                with self.assertRaisesRegex(ValueError, 'latest-only fallback'):
+                    update.select_release_with_fallback('amd64', time.monotonic() + 30,
+                                                        channel=channel, installed_version=1249)
+                latest_node.assert_not_called()
+                latest_fleet.assert_not_called()
+
+    def test_bounded_prefix_is_not_complete_history(self):
+        full = json.dumps([full_release(1250 - i) for i in range(update.RELEASE_PAGE_SIZE)]).encode()
+        with patch.object(update, 'get', return_value=full) as get:
+            with self.assertRaisesRegex(ValueError, 'incomplete within its page budget'):
+                update.get_release_index(time.monotonic() + 30, require_complete=True)
+        self.assertEqual(get.call_count, update.MAX_RELEASE_PAGES)
+
+    def test_stable_node_tag_rule_keeps_order_and_requires_published_anchor(self):
+        rows = [node_release(f"node-v{v}-{'2' * 12}") for v in (1253, 1249, 1251)]
+        with patch.object(update, 'get_release_index', return_value=json.dumps(rows).encode()), \
+             patch.object(update, 'resolve_tag', return_value='2' * 40):
+            release, _, _, _ = update.select_release_with_fallback('amd64', time.monotonic() + 30,
+                                                                    installed_version=1249)
+            self.assertTrue(release['tag_name'].startswith('node-v1251-'))
+            with self.assertRaisesRegex(ValueError, 'absent from the complete published channel'):
+                update.select_release_with_fallback('amd64', time.monotonic() + 30, installed_version=1250)
+
+
 if __name__ == '__main__':
     unittest.main()
