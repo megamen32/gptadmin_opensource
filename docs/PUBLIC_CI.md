@@ -175,3 +175,18 @@ silently rewritten. No live gateway/token has been changed by this CI migration.
 ## Reusing a complete release check
 
 For the exact published source, full Product CI may be the automatic run on main or a manual run on main or on that version's release branch. The approval workflow still requires the exact tested commit to be current public main. Artifacts retain the original branch, run, attempt, source, and platform binding. A fast release push, pull request, changed snapshot, or missing job cannot substitute. Promotion must preserve the tested commit, not rebuild or retag different bytes. Signing remains restricted to its existing trusted main path; a manual candidate cannot supply unsigned desktop assets as a production installer.
+
+For the fast promotion path, publish the reviewed private version branch with
+`GPTADMIN_MANUAL_RELEASE_CI=1` and explicitly dispatch full Product CI on its
+public release ref. Once it passes, push the **same private commit** to private
+main using `GPTADMIN_REUSE_TESTED_CI_RUN=<id>`. The normal source hook still
+renders and scans the snapshot, compares its complete Git tree to the tested
+public commit, verifies exact release jobs and Source-Commit, requires that
+public main is an ancestor, and pushes only a non-forced fast-forward. The
+existing public SHA and package manifest stay intact. The tested commit already
+contains the skip marker so the promotion does not enqueue a duplicate suite.
+The publisher can then consume that exact manual run. No path-based guesses,
+cross-commit relabeling, broad changes to trust, or exception for unsigned
+installers are allowed. If the private source or rendered tree changes, the
+attempt refuses; test the new source instead. The environment flags are
+operator inputs to the existing checked hook, not authorization to release.
