@@ -130,6 +130,7 @@ def test_source_commit_and_ci_must_bind_exact_public_snapshot(monkeypatch, tmp_p
             value = {'object': {'sha': SOURCE}}
         elif endpoint.endswith('/actions/runs/123'):
             value = {'name': 'Public Product CI', 'head_sha': state['ci_source'], 'event': 'push',
+                     'path': '.github/workflows/public-ci.yml',
                      'head_branch': 'main', 'status': 'completed', 'conclusion': 'success'}
         elif '/actions/runs/123/jobs?' in endpoint:
             value = {'jobs': [{'name': name, 'conclusion': 'success'} for name in
@@ -176,7 +177,7 @@ def test_source_commit_and_ci_must_bind_exact_public_snapshot(monkeypatch, tmp_p
         release.verify_ci_and_node(release.REPOSITORY, SOURCE, PRIVATE, 1078, 123, tmp_path)
     state['private'] = PRIVATE
     state['ci_source'] = 'c' * 40
-    with pytest.raises(ValueError, match='exact source push'):
+    with pytest.raises(ValueError, match='exact source'):
         release.verify_ci_and_node(release.REPOSITORY, SOURCE, PRIVATE, 1078, 123, tmp_path)
 
 
