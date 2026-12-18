@@ -5,6 +5,10 @@ All notable changes to GPT‑Админ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.5.0] — не выпущен
+
+- В пользовательской установке macOS команда BezHook доступна в новой сессии zsh; существующие настройки PATH сохраняются.
+
 ## [1.2.4.9] — не выпущен
 
 - Лендинг became.bezrabotnyi.com снова ведёт приватную аналитику визитов: загрузчик сохраняет только источник визита, кампания передаёт метку, некорректный источник ничего не загружает.

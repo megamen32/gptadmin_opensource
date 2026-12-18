@@ -1053,6 +1053,44 @@ def _cleanup_obsolete_runtime_files():
     # is explicit and scoped to its own store.
 
 
+
+ZSH_LOGIN_PATH_MARKER = b'# Bez Hands managed command path'
+
+
+def _macos_login_path_suffix(profile: bytes, bin_dir: Path) -> bytes:
+    """Append one shell-safe, conditional PATH entry without rewriting user bytes."""
+    directory = shlex.quote(str(bin_dir))
+    block = (ZSH_LOGIN_PATH_MARKER + b'\n'
+             + (f'case ":$PATH:" in *:{directory}:*) ;; '
+                f'*) export PATH={directory}:"$PATH" ;; esac\n').encode())
+    if block in profile:
+        return b''
+    return (b'\n' if profile and not profile.endswith(b'\n') else b'') + block
+
+
+def _ensure_macos_login_path(bin_dir: Path) -> None:
+    if not (IS_MACOS and IS_USER_INSTALL):
+        return
+    import fcntl
+
+    profile = USER_HOME / '.zprofile'
+    try:
+        # Only the normal user profile: do not follow a link or block on a FIFO,
+        # and serialize concurrent installer runs without replacing the file.
+        fd = os.open(profile, os.O_CREAT | os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'a+b') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise OSError('not a regular file')
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handle.seek(0)
+            suffix = _macos_login_path_suffix(handle.read(), bin_dir)
+            if suffix:
+                handle.write(suffix)
+    except OSError as error:
+        print_warn(f'Could not update {profile} for PATH: {error}')
+
+
+
 def _install_bezhook(src: Path):
     if not src.is_file() or src.is_symlink() or not _binary_looks_native(src):
         return
@@ -1075,6 +1113,7 @@ def _install_bezhook(src: Path):
         link.symlink_to(target)
         if _active_update_snapshot is not None and link.parent != BIN_DIR:
             _active_update_snapshot.created_hook = link
+    _ensure_macos_login_path(link.parent)
 
 
 def install_component_from_pkg(pkg_tgz: Path, component: str):
