@@ -389,6 +389,9 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 				}
 				if q != "" {
 					row = cloneMap(row)
+					if discoveryMatchScore(row, q) < machineMatchFull {
+						row["match"] = machineMatchNearest
+					}
 					addChildLookup(row, row, firstString(args, "client"))
 					if name == "discover" && args["detail"] == "full" && firstString(args, "query") == firstString(row, "server_id") {
 						if descriptor := s.managedConnectionDescriptor(r, firstString(row, "server_id")); descriptor != nil {
@@ -400,6 +403,17 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 				filtered = append(filtered, entry)
 			}
 			value = cloneMap(value)
+			if q != "" {
+				filteredMaps := make([]map[string]any, 0, len(filtered))
+				for _, entry := range filtered {
+					filteredMaps = append(filteredMaps, mapValue(entry))
+				}
+				filteredMaps = applyNearestMatch(filteredMaps, q, discoveryMatchScore)
+				filtered = make([]any, 0, len(filteredMaps))
+				for _, row := range filteredMaps {
+					filtered = append(filtered, row)
+				}
+			}
 			sort.SliceStable(filtered, func(i, j int) bool {
 				return discoveryMatchScore(mapValue(filtered[i]), q) > discoveryMatchScore(mapValue(filtered[j]), q)
 			})
@@ -443,7 +457,7 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 	}
 	switch name {
 	case "discover", "list_mcp_servers", "listMcpServers":
-		out = compactDiscovery(payload, args)
+		out = discoveryView(payload, args, r != nil && r.URL.Path == "/mcp-relay/servers")
 	case "schema", "list_mcp_tools", "listMcpTools":
 		out = compactSchema(payload, args)
 	default:
@@ -704,11 +718,11 @@ func discoveryMatchScore(row map[string]any, query string) int {
 		return 1
 	}
 	if exactDiscoveryMatch(row, query) {
-		return 10000
+		return machineMatchExact
 	}
-	text := strings.ToLower(firstString(row, "server_id") + " " + firstString(row, "name") + " " + firstString(mapValue(row["meta"]), "child_ref"))
+	text := strings.ToLower(firstString(row, "server_id") + " " + firstString(row, "name") + " " + firstString(mapValue(row["meta"]), "child_ref") + " " + machineRowSearchText(row))
 	if strings.Contains(text, query) {
-		return 1000
+		return machineMatchFull
 	}
 	terms := strings.Fields(query)
 	if len(terms) < 2 {
@@ -729,17 +743,20 @@ func discoveryMatchScore(row map[string]any, query string) int {
 	return score
 }
 
-// compactDiscovery lists online targets in full. Without a query, a status
-// filter or detail=full, every other target collapses into a count per status,
-// because a fleet keeps hundreds of stale and failed rows that nobody acts on.
-// Devices waiting for approval are always named: that is the one actionable
-// state, and approve_pending_server needs their exact server_id.
+// compactDiscovery lists every target with its state. Offline, stale and
+// failed machines stay visible by default: "the machine is gone" must not
+// really mean "offline and hidden". Rows collapse to machine cards (name,
+// label, address, state, last seen); the status filter narrows. Devices
+// waiting for approval are always named: that is the one actionable state,
+// and approve_pending_server needs their exact server_id.
 func compactDiscovery(raw, args map[string]any) map[string]any {
+	return discoveryView(raw, args, false)
+}
+
+func discoveryView(raw, args map[string]any, relayREST bool) map[string]any {
 	servers := make([]map[string]any, 0)
 	query := strings.ToLower(firstString(args, "query"))
 	status := firstString(args, "status")
-	collapse := status == "" && query == "" && !fullDetailRequested(args["detail"])
-	notListed := map[string]int{}
 	awaiting := make([]string, 0)
 	for _, row := range outputRows(raw["servers"]) {
 		server := mapValue(row)
@@ -753,14 +770,24 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 		if !discoveryRowMatchesQuery(server, query) {
 			continue
 		}
-		if collapse && rowStatus != "online" {
-			notListed[rowStatus]++
+		entry := machineCardFromRow(server, firstString(server, "match"))
+		if entry == nil {
 			continue
 		}
-		entry := map[string]any{"server_id": server["server_id"], "status": server["status"]}
-		name := firstString(server, "name")
-		if name != "" && !strings.HasPrefix(name, "Shell: ") && !strings.HasPrefix(name, "Files: ") {
-			entry["name"] = name
+		if relayREST {
+			switch id := firstString(server, "server_id"); {
+			case id == "hub":
+				// The hub is a control surface, not a machine card. Preserve the
+				// compact REST contract used by existing clients.
+				entry = compactServer(server)
+			case strings.HasPrefix(id, "shell:") &&
+				fullTargetIdentityFromAgents(id, map[string]Agent{
+					id: {Meta: mapValue(server["meta"])},
+				}) != "":
+				// The stable route comes from identity. Keep the current display
+				// name for installed REST clients after an executor is renamed.
+				entry["name"] = firstString(server, "name")
+			}
 		}
 		if query != "" {
 			addChildLookup(entry, server, firstString(args, "client"))
@@ -777,9 +804,8 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 	if suggestion := raw["suggested_tool"]; suggestion != nil {
 		out["suggested_tool"] = suggestion
 	}
-	if len(notListed) > 0 {
-		out["not_listed"] = notListed
-		out["hint"] = "Only online targets are listed. Use status=<stale|failed|awaiting_approval> or detail=full for the rest."
+	if status == "" && query == "" && len(servers) > 20 {
+		out["hint"] = "Use status=<online|stale|offline|failed|awaiting_approval> or query= to narrow."
 	}
 	if len(awaiting) > 0 {
 		out["pending_approvals"] = awaiting

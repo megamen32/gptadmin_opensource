@@ -95,7 +95,8 @@ def traffic(call, kind, root, started, done, target='shell:fixture', after_switc
         record = {'start': time.monotonic()}
         if kind == 'write':
             path = root / marker
-            command = {'cmd': f'content={marker}; printf %s "$content" > {shlex.quote(str(path))}; cat {shlex.quote(str(path))}', 'timeout': 10, 'run_as_user': 'root'}
+            # Append so a replay cannot hide the first write by overwriting it.
+            command = {'cmd': f'content={marker}; printf %s "$content" >> {shlex.quote(str(path))}; cat {shlex.quote(str(path))}', 'timeout': 10, 'run_as_user': 'root'}
             code = f'return await mcp.call({json.dumps(target)},"shell_exec",{json.dumps(command)},{{idempotency_key:{json.dumps(marker)}}});'
             value = call(len(records), 'exec', code)
             assert exact_stdout(value) == marker, value

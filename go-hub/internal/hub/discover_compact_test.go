@@ -11,14 +11,18 @@ func discoveryFixture() map[string]any {
 	}}
 }
 
-func TestCompactDiscoveryListsOnlineAndCountsTheRest(t *testing.T) {
+func TestCompactDiscoveryListsEveryStateWithMarks(t *testing.T) {
 	out := compactDiscovery(discoveryFixture(), map[string]any{})
-	if rows := outputRows(out["servers"]); len(rows) != 1 {
-		t.Fatalf("expected only the online target, got %v", out["servers"])
+	rows := outputRows(out["servers"])
+	if len(rows) != 4 {
+		t.Fatalf("stale, failed and offline targets stay visible by default: %v", out["servers"])
 	}
-	counts, _ := out["not_listed"].(map[string]int)
-	if counts["stale"] != 1 || counts["failed"] != 1 || counts["awaiting_approval"] != 1 {
-		t.Fatalf("collapsed counts are wrong: %v", out["not_listed"])
+	states := map[string]bool{}
+	for _, row := range rows {
+		states[firstString(mapValue(row), "state")] = true
+	}
+	if !states["online"] || !states["stale"] || !states["failed"] || !states["awaiting_approval"] {
+		t.Fatalf("every machine carries its state mark: %v", out["servers"])
 	}
 	pending, _ := out["pending_approvals"].([]string)
 	if len(pending) != 1 || pending[0] != "shell:c" || out["approve_with"] == nil {

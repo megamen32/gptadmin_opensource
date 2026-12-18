@@ -1,5 +1,7 @@
 # GPTAdmin: требования по областям
 
+The release gate supports the current Node build and exactly one preceding published Node build with an official package. It selects that baseline automatically, ignoring draft and prerelease builds, and verifies the official package digest. It does not keep a fixed legacy baseline.
+
 During rolling upgrades, clients may retry explicit not-executed drain or reconnect refusals and retryable owner-unavailable reads within the automatic updater's 165-second budget, with a fixed ceiling of 30 seconds after the writer reports healthy. A draining base older than the `executed` marker (before build 1248) omits it; its two fence details are produced only before dispatch, so such a refusal counts as not executed. Never replay a write whose outcome is unknown; each accepted write must still execute exactly once.
 
 ## Agent-facing low-capability model contract

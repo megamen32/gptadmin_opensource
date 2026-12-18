@@ -368,6 +368,7 @@ func (s *Server) markLegacyCtlToken(w http.ResponseWriter) {
 type Agent struct {
 	AgentID      string         `json:"agent_id"`
 	Name         string         `json:"name"`
+	Label        string         `json:"label,omitempty"`
 	Kind         string         `json:"kind"`
 	Transport    string         `json:"transport"`
 	Status       string         `json:"status"`
@@ -764,6 +765,7 @@ type Server struct {
 	nodePeerPinnedClients         map[nodePeerRoute]*http.Client
 	nodeBearerAdmissionClient     *http.Client
 	nodeBearerAdmissionSlots      chan struct{}
+	nodeBearerCache               nodeBearerCache
 	nodeConns                     *nodeConnRegistry
 	membershipMu                  sync.Mutex
 	membershipStopOnce            sync.Once
@@ -5049,6 +5051,12 @@ func (s *Server) mcpRelayRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	caps := stringSlice(req["capabilities"])
 	meta := mapValue(req["meta"])
+	// The human label is first class: renaming a machine changes the label,
+	// never the registry identity (agent_id and fingerprint).
+	label := firstString(req, "label")
+	if label == "" {
+		label = firstString(meta, "label")
+	}
 	credential := relayCredential(r)
 	legacyCredential := s.legacyRelayCredentialAllowed(credential)
 	enrollment := s.relayEnrollmentAllowed(credential)
@@ -5060,7 +5068,7 @@ func (s *Server) mcpRelayRegister(w http.ResponseWriter, r *http.Request) {
 	boundCredential := s.relayCredentialAllowedLocked(agentID, credential)
 	existing := s.agents[agentID]
 	if legacyCredential || boundCredential {
-		newAgent := &Agent{AgentID: agentID, Name: name, Kind: kind, Transport: transport, Status: "online", LastSeen: nowFloat(), Capabilities: caps, Meta: meta}
+		newAgent := &Agent{AgentID: agentID, Name: name, Label: label, Kind: kind, Transport: transport, Status: "online", LastSeen: nowFloat(), Capabilities: caps, Meta: meta}
 		s.prepareAgentLocked(newAgent)
 		s.agents[agentID] = newAgent
 		credentialMode := "agent"
@@ -5089,7 +5097,7 @@ func (s *Server) mcpRelayRegister(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "enrollment challenge generation failed"})
 			return
 		}
-		candidate := &Agent{AgentID: agentID, Name: name, Kind: kind, Transport: transport, Status: "awaiting_approval", LastSeen: nowFloat(), Capabilities: caps, Meta: meta}
+		candidate := &Agent{AgentID: agentID, Name: name, Label: label, Kind: kind, Transport: transport, Status: "awaiting_approval", LastSeen: nowFloat(), Capabilities: caps, Meta: meta}
 		s.prepareAgentLocked(candidate)
 		candidate.Meta["public_key"] = publicKey
 		candidate.Meta["fingerprint"] = fingerprint
@@ -5423,6 +5431,9 @@ func agentAsServer(a Agent) map[string]any {
 		"last_seen":    a.LastSeen,
 		"capabilities": a.Capabilities,
 		"meta":         redactPublicMetadata(a.Meta),
+	}
+	if a.Label != "" {
+		server["label"] = a.Label
 	}
 	if firstString(a.Meta, "backing_server_id") != "" {
 		// A paired surface (control:, file:) is a surface of another server.
@@ -7720,7 +7731,7 @@ func controlTools(target string) []map[string]any {
 }
 
 func searchToolDefinition() map[string]any {
-	return map[string]any{"name": "search", "title": "Search MCP tools", "description": "Search caller-visible MCP tool names, descriptions, schemas and control settings; this searches the tool catalog. When a project path is known, use local rg for file or content search; use GrepMesh search or find_paths for unknown locations or cross-host search, then read_text for the exact result. Returns matching schemas and short JavaScript call hints. Covers the hub and the MCP servers nested on every online host. For a server name use discover({query:name}). Incomplete coverage identifies missing catalogs; scope search to the returned target. Hosts that are offline are listed in coverage.unreachable and do not make the result incomplete.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "target": map[string]any{"type": "string"}, "detail": map[string]any{"type": "string", "enum": []string{"compact", "full"}, "default": "compact"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20}}, "required": []string{"query"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
+	return map[string]any{"name": "search", "title": "Search MCP tools", "description": "Search caller-visible MCP tool names, descriptions, schemas and control settings; this searches the tool catalog. With kind=machine it searches machines instead: every enrolled target in all states (online, stale, offline, failed, awaiting_approval) matched by registry name, label, aliases, hostname, URL/IP and tags, returning one card per machine. When a project path is known, use local rg for file or content search; use GrepMesh search or find_paths for unknown locations or cross-host search, then read_text for the exact result. Returns matching schemas and short JavaScript call hints. Covers the hub and the MCP servers nested on every online host. For a server name use discover({query:name}). Incomplete coverage identifies missing catalogs; scope search to the returned target. Hosts that are offline are listed in coverage.unreachable and do not make the result incomplete.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "kind": map[string]any{"type": "string", "enum": []string{"tool", "machine"}, "default": "tool"}, "status": map[string]any{"type": "string"}, "target": map[string]any{"type": "string"}, "detail": map[string]any{"type": "string", "enum": []string{"compact", "full"}, "default": "compact"}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 20}}, "required": []string{"query"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}}
 }
 
 func fileTools() []map[string]any {

@@ -4,6 +4,14 @@ package hub
 // catalogs, poll counters and execution history belong to the observing Hub.
 var enrollmentIdentityFields = [...]string{"server_id", "public_key", "fingerprint", shellTokenHashMetaKey}
 
+func isEnrollmentLiveness(status string) bool {
+	switch status {
+	case "", "online", "running", "offline", "stale":
+		return true
+	}
+	return false
+}
+
 func registryEnrollments(state persistentRegistryState) persistentRegistryState {
 	result := persistentRegistryState{
 		Agents: make(map[string]Agent, len(state.Agents)), RelayCredentials: state.RelayCredentials,
@@ -26,8 +34,7 @@ func registryEnrollments(state persistentRegistryState) persistentRegistryState 
 			meta[shellTokenHashMetaKey] = shellTokenHash(raw)
 		}
 		status := agent.Status
-		switch status {
-		case "", "online", "running", "offline", "stale":
+		if isEnrollmentLiveness(status) {
 			status = "offline" // liveness is learned from this executor's next poll
 		}
 		result.Agents[id] = Agent{AgentID: id, Name: agent.Name, Kind: agent.Kind, Transport: agent.Transport, Status: status, Meta: meta}

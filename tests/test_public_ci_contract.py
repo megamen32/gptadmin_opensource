@@ -365,3 +365,16 @@ def test_first_apt_step_prunes_the_microsoft_package_source():
         apt = [s for s in job.get('steps', []) if 'apt-get' in s.get('run', '') or '--with-deps' in s.get('run', '')]
         if apt:
             assert 'microsoft' in apt[0]['run'], job.get('name')
+
+
+
+def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
+    step, = [step for step in steps if "rolling upgrade from" in step.get("name", "")]
+    assert step["if"] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+    script = step["run"]
+    assert "tools/select_node_upgrade_base.py" in script and "VERSION" in script
+    assert "sha256sum --check" in script and "ordered_mesh.py" in script
+    assert '--upgrade-from "$old/bin/gptadmin-node"' in script
+    assert "v1247" not in script and "v1249" not in script

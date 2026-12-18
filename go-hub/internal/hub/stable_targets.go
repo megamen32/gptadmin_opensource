@@ -108,7 +108,34 @@ func (s *Server) canonicalPublicTarget(target string) (string, error) {
 	if found != "" {
 		return found, nil
 	}
-	return target, nil // ordinary target validation reports unknown names
+	// Name pass: registry name, human label, or the disambiguated
+	// name@host form. Several matches list their candidate ids instead of
+	// answering "unknown", so the caller can pick one.
+	name, host, hasHost := strings.Cut(target, "@")
+	candidates := make([]string, 0, 2)
+	candidatesShort := make([]string, 0, 2)
+	for _, a := range agents {
+		if a.Name == "" || !strings.EqualFold(a.Name, name) && !strings.EqualFold(a.Label, name) {
+			continue
+		}
+		if hasHost && !strings.EqualFold(machineHostForID(a.AgentID), host) && !strings.EqualFold(firstString(a.Meta, "hostname"), host) {
+			continue
+		}
+		candidates = append(candidates, a.AgentID)
+		candidatesShort = append(candidatesShort, machineShortName(a))
+	}
+	switch len(candidates) {
+	case 0:
+		return target, nil // ordinary target validation reports unknown names
+	case 1:
+		return candidates[0], nil
+	default:
+		parts := make([]string, 0, len(candidates))
+		for i, id := range candidates {
+			parts = append(parts, fmt.Sprintf("%s (%s)", id, candidatesShort[i]))
+		}
+		return "", fmt.Errorf("ambiguous target %q; candidates: %s", target, strings.Join(parts, ", "))
+	}
 }
 
 func (s *Server) normalizePublicTargetArgs(args map[string]any) error {

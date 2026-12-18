@@ -304,18 +304,25 @@ jobs:
           sudo unshare -n python3 tests/e2e/node/ordered_writer_restart.py \
             "$fixture/bin/gptadmin-node" "$fixture/bin" --scenario $scenario
         done
-    - name: Gate publication on rolling upgrade from exact public 1247
+    - name: Gate publication on rolling upgrade from the previous published Node
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 10
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
+        # Cover exactly the preceding published Node build, not a fixed updater-channel alias.
         fixture="$(mktemp -d)"
         old="$(mktemp -d)"
         trap 'rm -rf -- "$fixture" "$old"' EXIT
+        previous="$(gh api --paginate --slurp 'repos/megamen32/gptadmin_opensource/releases?per_page=100' |
+          python3 tools/select_node_upgrade_base.py "$(cat VERSION)")"
+        read -r tag sha <<< "$previous"
+        echo "Rolling upgrade baseline: $tag (SHA-256 $sha)"
         curl --fail --location --retry 2 --max-time 120 \
-          https://github.com/megamen32/gptadmin_opensource/releases/download/node-v1247-b9d187da6f5a/gptadmin-node-linux-amd64.tar.gz \
-          --output "$old/1247.tar.gz"
-        printf '%s  %s\n' 270e1461f40114113c05d1bafadbce290c4eabfe5214c0034ac1f4ed7cca1daf "$old/1247.tar.gz" | sha256sum --check
-        tar -xzf "$old/1247.tar.gz" -C "$old" bin/gptadmin-node
+          "https://github.com/megamen32/gptadmin_opensource/releases/download/$tag/gptadmin-node-linux-amd64.tar.gz" \
+          --output "$old/previous.tar.gz"
+        printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check
+        tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         sudo unshare -n python3 tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery \
