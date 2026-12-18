@@ -14,38 +14,6 @@ import urllib.parse
 import urllib.request
 
 
-TASK_RECEIPT_BACKOFF = (0.10, 0.25, 0.50)
-
-
-def retry_known_task_read(task_id, read_once, *, timeout=12.0, clock=time.monotonic, sleep=time.sleep):
-    """Retry a read of one known Task ID; never use this to deliver work."""
-    if not isinstance(task_id, str) or not task_id or len(task_id) > 256:
-        raise ValueError("receipt recovery requires an existing task ID")
-    if not 0 < timeout <= 165:
-        raise ValueError("invalid receipt recovery budget")
-    deadline = clock() + timeout
-    for attempt in range(len(TASK_RECEIPT_BACKOFF) + 1):
-        try:
-            return read_once(task_id, min(4.0, max(0.001, deadline - clock())))
-        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.RemoteDisconnected) as exc:
-            if isinstance(exc, urllib.error.HTTPError):
-                transient = exc.code in (502, 504)
-            else:
-                cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-                transient = isinstance(cause, (TimeoutError, ConnectionResetError, ConnectionRefusedError,
-                                               http.client.RemoteDisconnected))
-            if not transient or attempt == len(TASK_RECEIPT_BACKOFF):
-                raise
-            delay = TASK_RECEIPT_BACKOFF[attempt]
-            if clock() + delay >= deadline:
-                raise
-            if isinstance(exc, urllib.error.HTTPError):
-                exc.close()
-            sleep(delay)
-            if clock() >= deadline:
-                raise
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', required=True, help='logical MCP origin, without /mcp')

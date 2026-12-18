@@ -829,3 +829,30 @@ def test_install_component_accepts_user_facing_full_bundle_layout(monkeypatch, t
     assert (tmp_path / "bin" / "gptadmin_hub").read_bytes() == hub
     assert (tmp_path / "bin" / "shellmcp").read_bytes() == shell
     assert (tmp_path / "local" / "gptadmin").read_bytes() == cli_src
+
+
+def test_standalone_installed_cli_recovers_known_receipt_without_repo_modules(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    path = tmp_path / "cli.py"
+    shutil.copyfile(Path(cli.__file__), path)
+    proof = """
+import runpy, sys, urllib.error
+read=runpy.run_path(sys.argv[1])['_candidate_task_job_receipt']
+calls=[]
+def send(*args, **kw):
+    request=kw['payload']
+    calls.append((request['method'], request['params']['taskId']))
+    if len(calls)==1:
+        raise urllib.error.HTTPError('http://127.0.0.1/mcp', 502, 'synthetic cut', {}, None)
+    return {'result':{'resultType':'complete','taskId':'prior','status':'completed','result':'done'}}
+read.__globals__['_candidate_http']=send
+assert read('http://127.0.0.1', 'prior', token='fixture')['result']=='done'
+assert calls==[('tasks/get','prior'),('tasks/get','prior')]
+"""
+    completed = subprocess.run([sys.executable, "-I", "-c", proof, str(path)],
+                               cwd=tmp_path, capture_output=True, timeout=6, text=True)
+    assert completed.returncode == 0, completed.stderr
