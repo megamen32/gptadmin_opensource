@@ -275,7 +275,7 @@ jobs:
         # The runner image carries a Microsoft package source that at times answers 403; it is not needed here.
         sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends nginx-light iproute2
+        sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         python3 -m venv "$venv"
         "$venv/bin/python" -m pip install 'playwright==1.61.0'
