@@ -495,3 +495,21 @@ def test_manual_full_release_honors_the_node_release_lever():
     assert '--node-release "$NODE_RELEASE"' in commands
     assemble = next(step for step in publish_job["steps"] if "merge_release_shards.py" in step.get("run", ""))
     assert "--node-directory .tmp/full-release-node-evidence" in assemble["run"]
+
+
+def test_full_manual_release_attempt_is_reusable_only_after_exact_promotion():
+    api = API()
+    api.run.update(event="workflow_dispatch", head_branch="release/1251")
+    for artifact in api.artifacts:
+        artifact["workflow_run"]["head_branch"] = "release/1251"
+    assert len(api.wait()["full_ids"].split(",")) == 8
+    api.main["object"]["sha"] = "b" * 40
+    with pytest.raises(ValueError, match="main moved"):
+        api.wait()
+
+
+def test_manual_release_artifacts_cannot_claim_another_branch():
+    api = API()
+    api.run.update(event="workflow_dispatch", head_branch="release/1251")
+    with pytest.raises(ValueError, match="different run"):
+        api.wait()

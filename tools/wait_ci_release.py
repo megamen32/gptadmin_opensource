@@ -184,11 +184,23 @@ def verify_completed_release(identity: Identity, version: int, *, fetch: Callabl
         _verified_release(identity, node_tag, node_assets, release, ref)
 
 
+def eligible_full_ci_ref(event: str, branch: str, version: int | None = None) -> bool:
+    """Only trusted full-tier runs; the caller checks exact SHA and repository."""
+    if branch == "main":
+        return event in {"push", "workflow_dispatch"}
+    if event != "workflow_dispatch" or not isinstance(branch, str):
+        return False
+    if version is not None:
+        return branch == f"release/{version}"
+    return re.fullmatch(r"release/[1-9][0-9]*", branch) is not None
+
+
 def validate_run(run: dict, identity: Identity) -> None:
     expected = {"id": identity.run_id, "run_attempt": identity.attempt,
-                "head_sha": identity.source, "head_branch": "main", "event": "push",
+                "head_sha": identity.source,
                 "path": WORKFLOW_PATH, "name": "Public Product CI"}
-    if any(run.get(key) != value for key, value in expected.items()):
+    if (any(run.get(key) != value for key, value in expected.items()) or
+            not eligible_full_ci_ref(run.get("event"), run.get("head_branch"))):
         raise ValueError("CI identity, source or run attempt changed")
     for key in ("repository", "head_repository"):
         repository = run.get(key) or {}
@@ -205,7 +217,8 @@ def validate_run(run: dict, identity: Identity) -> None:
         raise ValueError(f"CI has a non-pending conclusion: {conclusion}")
 
 
-def validate_artifacts(artifacts: list[dict], identity: Identity, now: float) -> dict[str, str] | None:
+def validate_artifacts(artifacts: list[dict], identity: Identity, now: float, *,
+                       head_branch: str = "main") -> dict[str, str] | None:
     expected = identity.artifact_names()
     selected = {}
     for artifact in artifacts:
@@ -218,7 +231,7 @@ def validate_artifacts(artifacts: list[dict], identity: Identity, now: float) ->
         owner = artifact.get("workflow_run") or {}
         owner_expected = {"id": identity.run_id, "repository_id": identity.repository_id,
                           "head_repository_id": identity.repository_id,
-                          "head_branch": "main", "head_sha": identity.source}
+                          "head_branch": head_branch, "head_sha": identity.source}
         if any(owner.get(key) != value for key, value in owner_expected.items()):
             raise ValueError("artifact belongs to a different run, repository or source")
         artifact_id = artifact.get("id")
@@ -291,10 +304,13 @@ def wait_for(identity: Identity, mode: str, *, fetch: Callable = github_get,
                         raise ValueError("incomplete artifact listing")
                     break
                 page += 1
-            found = validate_artifacts(artifacts, identity, wall_clock())
+            found = validate_artifacts(artifacts, identity, wall_clock(), head_branch=run["head_branch"])
             if found is not None and len(artifacts) >= count:
                 # The attempt can change while listing pages. Never export stale IDs.
-                validate_run(get(run_path), identity)
+                fresh = get(run_path)
+                validate_run(fresh, identity)
+                if (fresh["event"], fresh["head_branch"]) != (run["event"], run["head_branch"]):
+                    raise ValueError("CI origin changed while reading artifact IDs")
                 return found
             if run["status"] == "completed":
                 raise ValueError("successful CI attempt is missing required release artifacts")

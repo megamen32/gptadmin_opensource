@@ -247,7 +247,29 @@ func (s *Server) nodeBearerAdmissionResult(r *http.Request, token string) ([]byt
 // shared-signer reader may separately verify a JWT during a transport outage;
 // it never falls back to unsigned claims or another credential/host.
 func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[string]any, error) {
-	return s.verifyNodeWriterBearerAttempt(r, token, true)
+	if !validNodeAdmissionToken(token) {
+		return s.verifyNodeWriterBearerAttempt(r, token, true)
+	}
+	s.mu.Lock()
+	state := s.authState
+	writerID := ""
+	if s.nodeIdentity != nil {
+		writerID = s.nodeIdentity.WriterID
+	}
+	s.mu.Unlock()
+	key := nodeBearerCacheKey{tokenDigest: hashNodeSecret(token), writerID: writerID}
+	if claims, ok := s.nodeBearerCache.lookup(s.now(), key, state.Generation, state.Digest); ok {
+		return claims, nil
+	}
+	claims, err := s.verifyNodeWriterBearerAttempt(r, token, true)
+	if err == nil {
+		// Bind to the generation in force after verification (a refresh may have applied).
+		s.mu.Lock()
+		after := s.authState
+		s.mu.Unlock()
+		s.nodeBearerCache.store(s.now(), key, after.Generation, after.Digest, claims)
+	}
+	return claims, err
 }
 
 func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, mayRefresh bool) (map[string]any, error) {

@@ -402,3 +402,24 @@ def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, f
         assert "node_release=withheld\n" in values
     calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
     assert all("--jq" in args or args[:3] == ["api", "--method", "GET"] for args in calls)
+
+
+@pytest.mark.parametrize("event,branch,accepted", [
+    ("workflow_dispatch", "release/1251", True),
+    ("workflow_dispatch", "main", True),
+    ("workflow_dispatch", "release/1250", False),
+    ("push", "release/1251", False),
+    ("workflow_dispatch", "topic", False),
+])
+def test_full_release_accepts_only_exact_trusted_full_attempt(monkeypatch, event, branch, accepted):
+    run, jobs = _ci_state()
+    run.update(event=event, head_branch=branch)
+    jobs.extend({"name": name, "run_id": RUN, "status": "completed", "conclusion": "success"}
+                for name in release.desktop.DESKTOP_JOB_NAMES)
+    monkeypatch.setattr(release.node, "gh",
+                        lambda _, path: json.dumps({"jobs": jobs} if "/jobs?" in path else run).encode())
+    if not accepted:
+        with pytest.raises(ValueError):
+            release.verify_ci_release_artifacts(release.REPOSITORY, SOURCE, RUN, ATTEMPT, version=1251)
+    else:
+        release.verify_ci_release_artifacts(release.REPOSITORY, SOURCE, RUN, ATTEMPT, version=1251)

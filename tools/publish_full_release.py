@@ -13,10 +13,12 @@ try:
     from . import publish_node_release as node
     from . import verify_macos_release as macos
     from . import verify_desktop_installers as desktop
+    from .wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
 except ImportError:
     import publish_node_release as node
     import verify_macos_release as macos
     import verify_desktop_installers as desktop
+    from wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
 
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
@@ -137,9 +139,10 @@ def verify_ci_and_node(repository: str, source: str, private_source: str,
         raise ValueError('tested public source is no longer main')
     run = observed['run']
     if (run.get('name') != 'Public Product CI' or run.get('head_sha') != source
-            or run.get('event') != 'push' or run.get('head_branch') != 'main'
+            or run.get('path') != WORKFLOW_PATH
+            or not eligible_full_ci_ref(run.get('event'), run.get('head_branch'), version)
             or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
-        raise ValueError('public product CI did not pass for the exact source push')
+        raise ValueError('full public product CI did not pass for the exact source')
     jobs = observed['jobs']['jobs']
     for name in ('Public product CI gate', 'Verify both macOS ShellMCP release packages'):
         if not any(job.get('name') == name and job.get('conclusion') == 'success' for job in jobs):
@@ -179,8 +182,8 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
         })
     run = _state['run']
     if (run.get('name') != 'Public Product CI' or run.get('head_sha') != source
-            or run.get('path') != '.github/workflows/public-ci.yml'
-            or run.get('event') != 'push' or run.get('head_branch') != 'main'
+            or run.get('path') != WORKFLOW_PATH
+            or not eligible_full_ci_ref(run.get('event'), run.get('head_branch'), version)
             or run.get('status') != 'completed' or run.get('conclusion') != 'success'
             or run.get('run_attempt') != attempt):
         raise ValueError('release artifacts do not belong to the successful exact CI attempt')

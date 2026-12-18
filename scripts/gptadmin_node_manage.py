@@ -1801,6 +1801,36 @@ def user_home(user: str) -> str:
         raise PreflightError(f'default OS user {user!r} does not exist') from None
 
 
+def regular_users() -> list[str]:
+    """Login accounts a person uses: uid >= 1000, existing home, real shell."""
+    found = []
+    for entry in pwd.getpwall():
+        if entry.pw_uid >= 1000 and entry.pw_name != 'nobody' and os.path.isdir(entry.pw_dir) \
+                and not entry.pw_shell.endswith(('nologin', 'false')):
+            found.append(entry.pw_name)
+    return found
+
+
+def resolve_default_user(environ: dict, user_exists=None, regulars=None) -> str:
+    """Account for ordinary node commands. Order: explicit choice, the invoking
+    non-root user (install.sh exports SHELLMCP_DEFAULT_USER from SUDO_USER), the
+    only regular account on the machine; root only when the machine has no
+    regular user. Root stays reachable via run_as_user=root or sudo."""
+    if user_exists is None:
+        def user_exists(name):
+            try:
+                pwd.getpwnam(name)
+                return True
+            except KeyError:
+                return False
+    for key in ('GPTADMIN_NODE_DEFAULT_USER', 'SHELLMCP_DEFAULT_USER', 'SUDO_USER'):
+        name = (environ.get(key) or '').strip()
+        if name and name != 'root' and user_exists(name):
+            return name
+    candidates = (regulars or regular_users)() if callable(regulars) or regulars is None else list(regulars)
+    return candidates[0] if len(candidates) == 1 else 'root'
+
+
 def build_env_values(*, name: str, layout: Layout, bind_host: str, bind_port: int,
                      token: str, admin_password: str | None, public_origin: str | None,
                      node_public_url: str | None, seed: str | None, peers: str | None,
@@ -2574,7 +2604,7 @@ def install_locked(args, layout: Layout, runner: Runner) -> None:
             name=args.name, layout=layout, bind_host=bind_host, bind_port=bind_port, token=token,
             admin_password=admin_password, public_origin=public_origin, seed=seed, peers=peers,
             node_public_url=node_public_url,
-            default_user='root', default_home=user_home('root'))
+            default_user=(du := resolve_default_user(os.environ)), default_home=user_home(du))
         if existing_env:
             values = merge_preserving(existing_env, values)
         if args.node_public_url is not None:

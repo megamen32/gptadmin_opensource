@@ -171,3 +171,7 @@ checks need neither. The existing local export policy scrubs and forbids that
 exact legacy credential. This source repair is not revocation: a coordinated
 fleet gateway/client rotation is still required; history is preserved, never
 silently rewritten. No live gateway/token has been changed by this CI migration.
+
+## Reusing a complete release check
+
+For the exact published source, full Product CI may be the automatic run on main or a manual run on main or on that version's release branch. The approval workflow still requires the exact tested commit to be current public main. Artifacts retain the original branch, run, attempt, source, and platform binding. A fast release push, pull request, changed snapshot, or missing job cannot substitute. Promotion must preserve the tested commit, not rebuild or retag different bytes. Signing remains restricted to its existing trusted main path; a manual candidate cannot supply unsigned desktop assets as a production installer.

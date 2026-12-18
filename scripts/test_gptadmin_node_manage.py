@@ -1043,3 +1043,36 @@ class RefreshInstalledHelpersTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ResolveDefaultUserTests(unittest.TestCase):
+    def resolve(self, env, regulars=()):
+        return mgr.resolve_default_user(env, lambda name: name in {'alice', 'bob'}, list(regulars))
+
+    def test_sudo_install_uses_invoking_user_not_root(self):
+        self.assertEqual(self.resolve({'SUDO_USER': 'alice'}), 'alice')
+        self.assertEqual(self.resolve({'SHELLMCP_DEFAULT_USER': 'alice', 'SUDO_USER': 'bob'}), 'alice')
+
+    def test_explicit_choice_wins(self):
+        self.assertEqual(self.resolve({'GPTADMIN_NODE_DEFAULT_USER': 'bob', 'SUDO_USER': 'alice'}), 'bob')
+
+    def test_root_login_picks_the_only_regular_user(self):
+        self.assertEqual(self.resolve({'SUDO_USER': 'root'}, ['alice']), 'alice')
+        self.assertEqual(self.resolve({}, ['alice']), 'alice')
+
+    def test_root_only_when_machine_has_no_single_regular_user(self):
+        self.assertEqual(self.resolve({}, []), 'root')
+        self.assertEqual(self.resolve({}, ['alice', 'bob']), 'root')
+        self.assertEqual(self.resolve({'SUDO_USER': 'ghost'}), 'root')
+
+    def test_user_install_without_root_keeps_the_user(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('gptadmin_cli_under_test', Path(__file__).resolve().parents[1] / 'cli.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        env = {}
+        with patch.object(os, 'geteuid', return_value=1000), patch.dict(os.environ, {}, clear=False):
+            for key in ('SUDO_USER', 'SHELLMCP_DEFAULT_USER', 'SHELL_DEFAULT_USER'):
+                os.environ.pop(key, None)
+            cli.ensure_shellmcp_default_user(env)
+        self.assertNotIn(env.get('SHELLMCP_DEFAULT_USER'), (None, 'root'))
