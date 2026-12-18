@@ -1043,3 +1043,14 @@ class RefreshInstalledHelpersTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ResolveDefaultUserTests(unittest.TestCase):
+    def test_prefers_explicit_then_sudo_user_and_never_prefers_root(self):
+        exists = lambda name: name in {'alice', 'bob'}
+        resolve = lambda env: mgr.resolve_default_user(env, exists)
+        self.assertEqual(resolve({'GPTADMIN_NODE_DEFAULT_USER': 'bob', 'SUDO_USER': 'alice'}), 'bob')
+        self.assertEqual(resolve({'SUDO_USER': 'alice'}), 'alice')
+        self.assertEqual(resolve({'SUDO_USER': 'root'}), 'root')
+        self.assertEqual(resolve({'SUDO_USER': 'ghost'}), 'root')
+        self.assertEqual(resolve({}), 'root')
