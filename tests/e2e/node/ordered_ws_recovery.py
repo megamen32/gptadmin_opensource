@@ -324,7 +324,7 @@ class Recovery:
     def upgrade_read(self, task_id):
         from urllib.request import Request, build_opener
         from live_canary_native import NoRedirect, MAX_RESPONSE, PROTOCOL
-        from gptadmin_node_probe import retry_known_task_read
+        from live_canary_native import retry_known_task_read
         request_id = next(self.serial)
         method = 'tasks/get'
         body = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method,

@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.request
 from scripts.live_canary_native import native_rpc
-from scripts.gptadmin_node_probe import retry_known_task_read
+from cli import retry_known_task_read
 
 import pytest
 

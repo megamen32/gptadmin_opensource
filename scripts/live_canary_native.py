@@ -16,10 +16,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-try:
-    from scripts.gptadmin_node_probe import retry_known_task_read
-except ImportError:
-    from gptadmin_node_probe import retry_known_task_read
+# Invoking a fixture from another cwd can expose scripts/ alone.
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cli import retry_known_task_read
 
 
 PROTOCOL = "2026-07-28"
