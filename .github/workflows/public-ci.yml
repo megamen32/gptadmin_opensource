@@ -289,6 +289,18 @@ jobs:
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
+    - name: Verify ordered task transport isolation
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 4
+      run: |
+        fixture="$(mktemp -d)"
+        trap 'rm -rf -- "$fixture"' EXIT
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        # This checks WS with direct peer HTTPS blocked and records the result
+        # of meshd-only delivery. An explicit pre-execution refusal is not
+        # evidence that meshd can transport a command.
+        sudo unshare -n env GPTADMIN_QA_TRANSPORT_ONLY=1 python3 -B tests/e2e/node/ordered_mesh.py \
+          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
     - name: Gate publication on ordered writer restart recovery
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 14

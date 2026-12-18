@@ -4,6 +4,7 @@ Only the HTTP upgrade path is routed through this proxy. Heartbeats, polling,
 auth snapshots and public MCP keep their ordinary routes while it is cut.
 """
 import contextlib
+import hashlib
 import itertools
 import json
 import select
@@ -14,7 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 CHILD = r'''import json, sys
 from pathlib import Path
@@ -150,6 +151,38 @@ class UpgradeReadFailure(Exception):
         super().__init__(repr(receipt))
 
 
+def upgrade_fixture_topology(nodes, processes, owner):
+    # Local, nonblocking observations only. Never log response bodies or tokens.
+    names = {node['node_id']: node['name'] for node in nodes}
+    members = []
+    for index, node in enumerate(nodes):
+        try:
+            coordinator = names.get(owner(index), 'unknown')
+        except (OSError, ValueError, KeyError, TypeError):
+            coordinator = 'unreadable'
+        mesh, hub = processes[index]
+        members.append({'name': node['name'], 'coordinator': coordinator,
+                        'mesh_up': mesh.poll() is None, 'hub_up': hub.poll() is None})
+    return {'members': members}
+
+
+def upgrade_read_error(error):
+    if isinstance(error, UpgradeReadFailure):
+        code = error.receipt.get('code') if isinstance(error.receipt, dict) else None
+        return 'rpc_result', code if code in ('owner_unavailable', 'coordinator_in_transition') else 'rpc_error', None
+    if isinstance(error, HTTPError):
+        return 'http_status', 'http_error', error.code
+    stage = getattr(error, 'upgrade_stage', None)
+    if stage not in ('await_headers', 'read_body'):
+        stage = 'request'
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, TimeoutError):
+        return stage, 'timeout', None
+    if isinstance(cause, OSError):
+        return stage, 'transport_error', None
+    return stage, 'invalid_response', None
+
+
 class UpgradeProber:
     """Keeps using the public ingress while an upgrade replaces Nodes.
 
@@ -158,7 +191,7 @@ class UpgradeProber:
     takes one lock, so concurrent writers cannot lose a failure.
     """
 
-    def __init__(self, recovery, read_task, writer_down=False, writers=1):
+    def __init__(self, recovery, read_task, writer_down=False, writers=1, phase=None, topology=None):
         import threading
         self.recovery = recovery
         self.task_id = read_task
@@ -170,6 +203,8 @@ class UpgradeProber:
         self.reads = self.read_failures = self.writes = self.write_failures = self.refusals = 0
         self.write_gap = [None, None]
         self.read_failures_detail = []
+        self.diagnostic_samples = []
+        self.diagnostic_phase, self.diagnostic_topology = phase, topology
         self.refusal_details = {}
         loops = [self.read] + [self.write] * writers
         self.started = [threading.Event() for _ in loops]
@@ -186,14 +221,36 @@ class UpgradeProber:
         while not self.stop.is_set():
             probe()
 
+    def mark(self, event):
+        if self.diagnostic_topology is not None:
+            print('upgrade-transition ' + json.dumps({
+                'phase': self.diagnostic_phase, 'event': event,
+                'elapsed_ms': round((time.monotonic() - self.started_at) * 1000),
+                'topology': self.diagnostic_topology(),
+            }, sort_keys=True), flush=True)
+
     def read(self):
         self.reads += 1
+        started = time.monotonic()
         try:
-            value = self.retry_read(self.task_id)
+            # The continuity gate measures what the first public read sees,
+            # not what a second request might recover after the handoff.
+            value = self.recovery.upgrade_read(self.task_id)
             assert value.get("taskId") == self.task_id, value
         except Exception as error:  # noqa: BLE001 - recorded, judged at the end
             self.read_failures += 1
-            self.read_failures_detail.append(repr(error)[:200])
+            stage, reason, status = upgrade_read_error(error)
+            if len(self.read_failures_detail) < 6:
+                self.read_failures_detail.append(f'{stage}:{reason}' + (f':{status}' if status is not None else ''))
+            topology = getattr(self, 'diagnostic_topology', None)
+            if topology is not None and len(self.diagnostic_samples) < 6:
+                row = {'phase': self.diagnostic_phase, 'stage': stage, 'reason': reason,
+                       'http_status': status, 'elapsed_ms': round((time.monotonic() - started) * 1000),
+                       'since_phase_ms': round((time.monotonic() - self.started_at) * 1000),
+                       'task': hashlib.sha256(self.task_id.encode()).hexdigest()[:12],
+                       'topology': topology()}
+                self.diagnostic_samples.append(row)
+                print('upgrade-observation ' + json.dumps(row, sort_keys=True), flush=True)
 
     def retry_read(self, task_id, deadline=None):
         while True:
@@ -324,7 +381,6 @@ class Recovery:
     def upgrade_read(self, task_id):
         from urllib.request import Request, build_opener
         from live_canary_native import NoRedirect, MAX_RESPONSE, PROTOCOL
-        from live_canary_native import retry_known_task_read
         request_id = next(self.serial)
         method = 'tasks/get'
         body = json.dumps({'jsonrpc': '2.0', 'id': request_id, 'method': method,
@@ -333,11 +389,14 @@ class Recovery:
             'Authorization': 'Bearer ' + self.bearer, 'Content-Type': 'application/json',
             'Accept': 'application/json', 'MCP-Protocol-Version': PROTOCOL,
             'Mcp-Method': method, 'Mcp-Name': task_id})
-        def read_response(_, per_attempt):
-            with build_opener(NoRedirect()).open(request, timeout=per_attempt) as response:
-                return response.read(MAX_RESPONSE + 1)
-
-        raw = retry_known_task_read(task_id, read_response)
+        stage = 'await_headers'
+        try:
+            with build_opener(NoRedirect()).open(request, timeout=4.0) as response:
+                stage = 'read_body'
+                raw = response.read(MAX_RESPONSE + 1)
+        except OSError as error:
+            error.upgrade_stage = stage
+            raise
         assert len(raw) <= MAX_RESPONSE, 'oversized native MCP response'
         value = json.loads(raw)
         assert value.get('jsonrpc') == '2.0' and value.get('id') == request_id, 'invalid native MCP response identity'

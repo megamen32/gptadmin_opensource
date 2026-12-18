@@ -266,3 +266,61 @@ def test_writer_drain_fence_never_replaces_without_a_verified_drain():
     with pytest.raises(RuntimeError, match='cancel failed'):
         with module.writer_drain_fence(adapter(lost, [])):
             pass
+
+
+def test_planned_upgrade_reports_first_timeout_even_if_next_read_would_succeed(monkeypatch):
+    import io
+    import itertools
+    import json
+    import sys
+    import urllib.request
+    from scripts import live_canary_native
+
+    monkeypatch.setitem(sys.modules, 'live_canary_native', live_canary_native)
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            payload = json.loads(request.data)
+            calls.append(payload['params']['taskId'])
+            if len(calls) == 1:
+                raise TimeoutError('admitted receipt read timed out during handoff')
+            return io.BytesIO(json.dumps({
+                'jsonrpc': '2.0', 'id': payload['id'], 'result': {'taskId': calls[-1]},
+            }).encode())
+
+    monkeypatch.setattr(urllib.request, 'build_opener', lambda *args: Opener())
+    recovery = object.__new__(module.Recovery)
+    recovery.serial = itertools.count(100)
+    recovery.shell_url = 'http://127.0.0.1:4443/mcp'
+    recovery.bearer = 'synthetic'
+    recovery.metadata = lambda: {}
+    probe = bare_probe(recovery, task_id='retained-task', reads=0, read_failures=0,
+                       read_failures_detail=[])
+    probe.read()
+    assert probe.read_failures == 1, 'continuity gate hid a first-attempt timeout'
+    assert calls == ['retained-task']
+    assert probe.read_failures_detail == ['await_headers:timeout']
+
+
+def test_planned_upgrade_diagnostics_are_bounded_and_do_not_log_receipts(capsys):
+    class Recovery:
+        def upgrade_read(self, task_id):
+            raise module.UpgradeReadFailure({
+                "code": "owner_unavailable", "retryable": True,
+                "message": "must-not-appear-private-provider-text",
+            })
+
+    probe = bare_probe(Recovery(), task_id="must-not-appear-task-id",
+                       reads=0, read_failures=0, read_failures_detail=[],
+                       diagnostic_samples=[], diagnostic_phase="reader-upgrade",
+                       diagnostic_topology=lambda: {"members": [{"name": "b", "hub_up": False}]})
+    for _ in range(10):
+        probe.read()
+    rows = [module.json.loads(line.removeprefix("upgrade-observation "))
+            for line in capsys.readouterr().out.splitlines() if line.startswith("upgrade-observation ")]
+    assert len(rows) == 6, "first six failures must preserve diagnostic evidence"
+    assert all(row["phase"] == "reader-upgrade" and row["reason"] == "owner_unavailable"
+               and row["stage"] == "rpc_result" and row["elapsed_ms"] >= 0
+               and row["topology"]["members"][0]["hub_up"] is False for row in rows)
+    assert "must-not-appear" not in repr(rows) + repr(probe.read_failures_detail)
