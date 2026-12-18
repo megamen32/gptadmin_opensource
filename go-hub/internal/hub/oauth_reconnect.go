@@ -36,6 +36,7 @@ func oauthReconnectFingerprint(value any) string {
 }
 
 func oauthReconnectBefore(client oauthClientMetadata, profiles map[string]AccessProfile) string {
+	client.Alias = "" // A presentation rename does not invalidate reviewed access.
 	return oauthReconnectFingerprint([]any{client, profiles[client.ProfileID], profiles[oauthReconnectDelegateID(client.Delegate)]})
 }
 

@@ -1222,12 +1222,13 @@ export type ClientAccessCapabilities = {
   requires_reconnect: boolean;
   unavailable_reasons: Record<string, string>;
   can_revoke_connection: boolean;
+  can_rename_connection?: boolean;
   revocation_scope: string;
   running_operations: string;
 };
 export type ClientAccessState = {
   client_id: string; kind: string; role: string; profile_id: string;
-  profile_version: number; binding_revision: number; access_mode: AccessMode; state: string;
+  profile_version: number; binding_revision: number; access_mode: AccessMode; state: string; alias?: string;
 };
 export type ClientAccessConstraints = {
   allowed_targets?: string[];
@@ -1236,7 +1237,7 @@ export type ClientAccessConstraints = {
 };
 export type ClientAccessRequest = {
   request_key: string; binding_revision: number; confirm: true;
-  level?: string; profile_id?: string; profile_version?: number;
+  level?: string; profile_id?: string; profile_version?: number; alias?: string; expected_alias?: string;
   constraints?: ClientAccessConstraints; undo_of?: string; preset_targets?: string[];
 };
 export type ClientAccessOperation = {
@@ -1264,6 +1265,7 @@ function parseClientAccessCapabilities(body: unknown): ClientAccessCapabilities 
     requires_reconnect: value.requires_reconnect,
     unavailable_reasons: reasons as Record<string, string>,
     can_revoke_connection: value.can_revoke_connection,
+    can_rename_connection: value.can_rename_connection === true,
     revocation_scope: typeof value.revocation_scope === "string" ? value.revocation_scope : "",
     running_operations: typeof value.running_operations === "string" ? value.running_operations : "",
   };

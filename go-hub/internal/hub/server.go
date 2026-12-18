@@ -9802,8 +9802,14 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	heading, button := "Права нового подключения", "Подтвердить и подключить"
 	if signedIn && selectedConnection != "" && snapshot != nil && oauthReconnectEligible(snapshot.client, consentForm) {
 		controls, heading = s.oauthReconnectControls(r, consentForm, scope, snapshot), ""
+	} else if selectedConnection == "" && signedIn && oauthOnboardingPKCE(consentForm) {
+		alias := ""
+		if r.Method == http.MethodPost {
+			alias = r.PostForm.Get("connection_alias")
+		}
+		controls = `<label>Название подключения <input type="text" name="connection_alias" maxlength="80" placeholder="Например, рабочий чат" value="` + html.EscapeString(alias) + `"></label>` + controls + s.oauthConnectionOptions(q.Get("client_id"), consentForm)
 	} else if selectedConnection == "" {
-		controls = `<label>Название подключения <input type="text" name="connection_alias" maxlength="80" placeholder="Например, рабочий чат"></label>` + controls + s.oauthConnectionOptions(q.Get("client_id"), consentForm)
+		controls = `<p class="muted">Этот способ подключения не создаёт отдельную запись с именем. Для имени подключитесь через современный OAuth-клиент.</p>` + controls
 	}
 	errorNote := ""
 	if errMsg != "" {
@@ -9919,6 +9925,10 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	} else {
 		firstGrant, grant, err = s.oauthOnboardingConsent(r, sessionConsent, scope)
 	}
+	alias := ""
+	if err == nil && connectionID != "" && reconnect == nil {
+		alias, err = normalizeOAuthConnectionAlias(r.PostForm.Get("connection_alias"), connectionID)
+	}
 	if err != nil {
 		// Live 2026-12-11: this refusal was the only consent answer that left
 		// no audit event, so the failed reconnect could not be read back.
@@ -9936,7 +9946,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
 		return
 	}
-	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: r.Form.Get("connection_alias"), RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
+	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: alias, RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
 	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
@@ -13510,7 +13520,7 @@ func (s *Server) secretForAudit(v string) string {
 
 func isSensitiveField(k string) bool {
 	k = strings.ToLower(k)
-	return k == "consent" || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "code") || strings.Contains(k, "verifier")
+	return k == "consent" || k == "connection_alias" || strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "code") || strings.Contains(k, "verifier")
 }
 
 func queryForAudit(raw string) string {

@@ -208,7 +208,9 @@ func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAcce
 	if err := s.commitAuthSnapshotLocked(decision.Bundle, false); err != nil {
 		return nil, accessChangeError(503, "commit_unconfirmed", fmt.Sprintf("access commit could not be confirmed; recover by request_key: %v", err)), operation, false
 	}
-	return clientAccessReply(decision.Receipt, decision.Receipt.After, false), nil, operation, true
+	current := decision.Receipt.After
+	current.Alias = decision.Bundle.Clients.Clients[id].Alias
+	return clientAccessReply(decision.Receipt, current, false), nil, operation, true
 }
 
 type clientAccessCapabilitiesValue struct {
@@ -218,6 +220,7 @@ type clientAccessCapabilitiesValue struct {
 	EditableConstraints []string                 `json:"editable_constraints"`
 	RequiresReconnect   bool                     `json:"requires_reconnect"`
 	UnavailableReasons  map[string]string        `json:"unavailable_reasons"`
+	CanRenameConnection bool                     `json:"can_rename_connection,omitempty"`
 	CanRevokeConnection bool                     `json:"can_revoke_connection"`
 	RevocationScope     string                   `json:"revocation_scope"`
 	RunningOperations   string                   `json:"running_operations"`
@@ -245,6 +248,7 @@ func clientAccessCapabilities(bundle authSnapshot, id string, owner, writer, can
 		cap.UnavailableReasons["revoke"] = "authority_readonly"
 		return cap
 	}
+	cap.CanRenameConnection = current.State == "active" && current.Kind == "oauth" && strings.HasPrefix(id, oauthBindingPrefix) && bundle.Clients.Clients[id].RegistrationID != ""
 	cap.CanRevokeConnection = current.State == "active" || current.State == "pending"
 	cap.RevocationScope = "this_credential"
 	if current.Kind == "oauth" {

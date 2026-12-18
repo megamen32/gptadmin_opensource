@@ -52,12 +52,23 @@ function clearPending(clientId: string): void { localStorage.removeItem(pendingP
 export function accessResultConnection(connection: ClientInventoryItem, result: ClientAccessOperation): ClientInventoryItem {
   const current = result.current_access;
   if (result.client_id !== connection.id || current.client_id !== connection.id) throw new ApiError(502, "Результат относится к другому подключению.");
-  return { ...connection, profile_id: current.profile_id || null, role: current.role, binding_revision: current.binding_revision,
+  return { ...connection, ...(typeof current.alias === "string" ? { bootstrap_label: current.alias } : {}), profile_id: current.profile_id || null, role: current.role, binding_revision: current.binding_revision,
     access_mode: current.access_mode, status: current.state, ...(current.state === "revoked" ? { revoked_at: result.applied_at } : {}) };
 }
 function validateOperation(result: ClientAccessOperation, pending: PendingAccessChange): ClientAccessOperation {
   if (result.request_key !== pending.request.request_key || result.client_id !== pending.clientId) throw new ApiError(502, "Сервер вернул результат другого запроса.");
   const input = pending.request;
+  if (input.alias !== undefined) {
+    const before = result.previous_access, after = result.access;
+    if (before.binding_revision !== input.binding_revision || after.binding_revision !== before.binding_revision ||
+      after.client_id !== before.client_id || after.kind !== before.kind || after.role !== before.role || after.profile_id !== before.profile_id ||
+      after.profile_version !== before.profile_version || after.state !== before.state || after.access_mode !== before.access_mode ||
+      typeof result.current_access.alias !== "string" || (!result.replayed && input.alias && result.current_access.alias !== input.alias) ||
+      result.current_access.binding_revision < after.binding_revision) {
+      throw new ApiError(502, "Сервер не подтвердил переименование без изменения прав.");
+    }
+    return result;
+  }
   if (result.previous_access.binding_revision !== input.binding_revision || result.access.binding_revision !== input.binding_revision + 1 || result.current_access.binding_revision < result.access.binding_revision) throw new ApiError(502, "Сервер не подтвердил новую ревизию операции.");
   if (pending.action === "revoke" && result.access.state !== "revoked") throw new ApiError(502, "Сервер не подтвердил отзыв подключения.");
   if (input.level) {
@@ -183,4 +194,16 @@ export async function revokeAccessConnection(connection: ClientInventoryItem, ap
   const request: ClientAccessRequest = { binding_revision: connection.binding_revision!, request_key: crypto.randomUUID(), confirm: true };
   const result = await submitPending({ clientId: connection.id, action: "revoke", request }, api);
   return accessResultConnection(connection, result);
+}
+
+
+export async function renameOAuthConnection(connection: ClientInventoryItem, alias: string, api: AccessMutationApi = defaultApi): Promise<ClientInventoryItem> {
+  const request: ClientAccessRequest = {
+    alias: alias.trim(), expected_alias: connection.bootstrap_label ?? "",
+    binding_revision: connection.binding_revision!, request_key: crypto.randomUUID(), confirm: true,
+  };
+  if (!connection.capabilities?.can_rename_connection || connection.binding_revision === undefined || pendingAccessChange(connection.id)) {
+    throw new Error("Переименование недоступно. Обновите список подключений.");
+  }
+  return accessResultConnection(connection, await submitPending({ clientId: connection.id, action: "change", request }, api));
 }

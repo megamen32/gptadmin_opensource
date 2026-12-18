@@ -8,7 +8,7 @@ import {
   accessLevelForConnection, accessLevelLabel, isBuiltinProfile, parseFolderRoots, toggleMachineTargets,
   type AccessLevel, type ConnectionProfilePatch,
 } from "./accessLevels";
-import { AccessMutationError, accessResultConnection, changeAccessLevel, changeAccessScope, pendingAccessChange, recoverAccessChange, retryAccessChange, restoreAccess, revokeAccessConnection, undoSnapshot, type AccessChangeResult, type AccessSnapshot } from "./accessMutations";
+import { AccessMutationError, accessResultConnection, renameOAuthConnection, changeAccessLevel, changeAccessScope, pendingAccessChange, recoverAccessChange, retryAccessChange, restoreAccess, revokeAccessConnection, undoSnapshot, type AccessChangeResult, type AccessSnapshot } from "./accessMutations";
 import { canManageConnection, connectionDenials, connectionInventory, connectionStatus, foldersSummary, machineAccessState } from "./connectionData";
 import AccessLevelPicker from "./AccessLevelPicker";
 import ConnectionProfiles from "./ConnectionProfiles";
@@ -142,13 +142,14 @@ export default function ConnectionsScreen() {
   }, [revision, appliedQuery, showInactive]);
 
   const row = clients.find((client) => client.id === selectedId) || null;
+  const [nameDraft, setNameDraft] = useState<{ id: string; value: string } | null>(null);
   const [authority, setAuthority] = useState<{ row: Connection; current: Connection } | null>(null);
   useEffect(() => {
     setAuthority(null);
     if (!row || loading || row.capabilities?.unavailable_reasons.change !== "authority_readonly") return;
     let active = true;
     void getClientAccess(row.id).then(({ access, capabilities }) => {
-      if (active) setAuthority({ row, current: { ...row, capabilities, role: access.role, profile_id: access.profile_id || null,
+      if (active) setAuthority({ row, current: { ...row, ...(typeof access.alias === "string" ? { bootstrap_label: access.alias, label: access.alias } : {}), capabilities, role: access.role, profile_id: access.profile_id || null,
         access_mode: access.access_mode, binding_revision: access.binding_revision, status: access.state } });
     }).catch((failure) => { if (active) setError(errorText(failure)); });
     return () => { active = false; };
@@ -180,7 +181,7 @@ export default function ConnectionsScreen() {
 
   function chooseClient(id: string) {
     if (mutationLock.current) return;
-    setSelectedId(id); window.history.replaceState(null, "", "#clients?client=" + encodeURIComponent(id)); setUndo(null); setError(""); setNotice(""); setCustomOpen(false); setFolderOpen(false); setDisconnectOpen(false); setCredentialsOpen(false);
+    setNameDraft(null); setSelectedId(id); window.history.replaceState(null, "", "#clients?client=" + encodeURIComponent(id)); setUndo(null); setError(""); setNotice(""); setCustomOpen(false); setFolderOpen(false); setDisconnectOpen(false); setCredentialsOpen(false);
   }
 
   function recordChange(result: AccessChangeResult) {
@@ -192,6 +193,18 @@ export default function ConnectionsScreen() {
   function recordFailure(failure: unknown) {
     setError(errorText(failure));
     if ((failure instanceof AccessMutationError && failure.refreshRequired) || (failure instanceof ApiError && [409, 412, 428].includes(failure.status))) setRequiresRefresh(true);
+  }
+
+  async function saveName() {
+    if (!selected || nameDraft?.id !== selected.id || mutationLock.current || pending || requiresRefresh || loading) return;
+    mutationLock.current = true; setBusy(true); setError(""); setNotice("");
+    try {
+      const updated = await renameOAuthConnection(selected, nameDraft.value);
+      setClients((items) => items.map((item) => item.id === updated.id
+        ? { ...item, ...updated, label: updated.bootstrap_label || item.label } : item));
+      setNameDraft(null); setNotice("Имя сохранено.");
+    } catch (failure) { recordFailure(failure); }
+    finally { mutationLock.current = false; setBusy(false); }
   }
 
   async function applyLevel(next: AccessLevel, customProfileId?: string) {
@@ -251,10 +264,11 @@ export default function ConnectionsScreen() {
     try {
       const result = await (retry ? retryAccessChange(selected.id) : recoverAccessChange(selected.id));
       const current = accessResultConnection(selected, result);
-      setClients((items) => items.map((item) => item.id === current.id ? { ...item, ...current } : item));
+      setClients((items) => items.map((item) => item.id === current.id ? { ...item, ...current, label: current.bootstrap_label || item.label } : item));
       if (result.profile) setProfiles((items) => [...items.filter((item) => item.id !== result.profile!.id), result.profile!]);
       const changedAgain = result.current_access.binding_revision !== result.access.binding_revision;
-      setUndo(!changedAgain && pending.action === "change" && !pending.request.undo_of ? undoSnapshot(result) : null);
+      setUndo(!changedAgain && pending.action === "change" && !pending.request.undo_of && pending.request.alias === undefined ? undoSnapshot(result) : null);
+      if (pending.request.alias !== undefined) setNameDraft(null);
       setRequiresRefresh(changedAgain);
       setNotice(changedAgain ? "Операция выполнена, затем доступ изменился ещё раз. Обновите данные." : "Результат операции восстановлен");
     } catch (failure) { recordFailure(failure); }
@@ -325,6 +339,14 @@ export default function ConnectionsScreen() {
           {undo && <span className="v2-applied" role="status">✓ Применено · <button type="button" disabled={busy || requiresRefresh} onClick={() => void cancelChange()}>Отменить</button></span>}
           {notice && <span className="v2-muted" role="status">{notice}</span>}
         </div>
+        {selected.capabilities?.can_rename_connection && (nameDraft?.id === selected.id
+          ? <form className="v2-card" onSubmit={(event) => { event.preventDefault(); void saveName(); }}>
+            <label>Название подключения <input type="text" maxLength={80} value={nameDraft.value} onChange={(event) => setNameDraft({ id: selected.id, value: event.target.value })} /></label>
+            <button type="submit" className="v2-button v2-primary" disabled={busy || loading || Boolean(pending) || requiresRefresh || new TextEncoder().encode(nameDraft.value.trim()).length > 80}>Сохранить имя</button>
+            <button type="button" className="v2-button" disabled={busy} onClick={() => setNameDraft(null)}>Отмена</button>
+          </form>
+          : <button type="button" className="v2-button" disabled={busy || loading || Boolean(pending) || requiresRefresh} onClick={() => setNameDraft({ id: selected.id, value: selected.bootstrap_label ?? "" })}>Переименовать</button>)}
+
         <p className="v2-muted">{contactText(selected.last_seen_at)}</p>
         {pending && <div className="v2-card" role="status"><p>Сохранён запрос с неподтверждённым результатом. Проверьте его перед следующим изменением.</p><div className="v2-header-actions"><button className="v2-button v2-primary" type="button" disabled={busy} onClick={() => void recoverPending(false)}>Проверить результат</button><button className="v2-button" type="button" disabled={busy} onClick={() => void recoverPending(true)}>Повторить этот запрос</button></div></div>}
         <div className="v2-card"><h3>Уровень доступа</h3>

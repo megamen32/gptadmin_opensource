@@ -137,7 +137,7 @@ func paginateClientAccess(rows []clientAccessInventoryRow, options clientAccessP
 		if options.State == "active" && inactive || options.State == "inactive" && !inactive {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(row.ID+" "+row.ClientID), query) {
+		if query != "" && !strings.Contains(strings.ToLower(row.ID+" "+row.ClientID+" "+row.BootstrapLabel), query) {
 			continue
 		}
 		filtered = append(filtered, row)

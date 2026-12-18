@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Profile rows and credential history share an admin lookup namespace.
@@ -120,13 +122,11 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 	if _, exists := s.oauthClients[code.ConnectionID]; exists {
 		return errors.New("connection already exists")
 	}
-	record := oauthClientMetadata{RegistrationID: code.ClientID, Alias: strings.TrimSpace(code.Alias), RedirectURIs: []string{code.RedirectURI}, CreatedAt: s.now().Unix(), Role: "client"}
-	if len([]byte(record.Alias)) > 80 {
-		return errors.New("connection name is too long")
+	alias, err := normalizeOAuthConnectionAlias(code.Alias, code.ConnectionID)
+	if err != nil {
+		return err
 	}
-	if record.Alias == "" {
-		record.Alias = "Подключение " + code.ConnectionID[len(code.ConnectionID)-6:]
-	}
+	record := oauthClientMetadata{RegistrationID: code.ClientID, Alias: alias, RedirectURIs: []string{code.RedirectURI}, CreatedAt: s.now().Unix(), Role: "client"}
 	if code.Onboarding != nil {
 		if code.Onboarding.FullOwner {
 			record.Role = "owner"
@@ -142,4 +142,20 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 	registration.FirstGrant = false
 	s.oauthClients[code.ClientID] = registration
 	return s.saveOAuthClientsStateLocked()
+}
+
+// An alias is presentation metadata, never a registration/client identity.
+func normalizeOAuthConnectionAlias(value, id string) (string, error) {
+	if !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) || strings.ContainsFunc(value, unicode.IsControl) {
+		return "", errors.New("connection name contains unsupported characters")
+	}
+	value = strings.TrimSpace(value)
+	if len(value) > 80 {
+		return "", errors.New("connection name is too long")
+	}
+	if value == "" {
+		suffix := id[max(0, len(id)-6):]
+		return "Подключение " + suffix, nil
+	}
+	return value, nil
 }

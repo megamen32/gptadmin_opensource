@@ -26,7 +26,7 @@ function fixture(options: Options = {}) {
   const receipts = new Map<string, Record<string, unknown>>();
   let recoveryBlocked = Boolean(options.recoveryBlocked);
   const auditOffsets: number[] = [];
-  const state = (c: ClientInventoryItem) => ({ client_id: c.id, kind: c.token_kind, role: c.role, profile_id: c.profile_id || "", profile_version: profiles.get(c.profile_id || "")?.version || 0, binding_revision: c.binding_revision, access_mode: c.access_mode || "full", state: c.status });
+  const state = (c: ClientInventoryItem) => ({ client_id: c.id, kind: c.token_kind, alias: c.bootstrap_label, role: c.role, profile_id: c.profile_id || "", profile_version: profiles.get(c.profile_id || "")?.version || 0, binding_revision: c.binding_revision, access_mode: c.access_mode || "full", state: c.status });
   const page = (rows: ClientInventoryItem[], query: URLSearchParams) => {
     const offset = Number(query.get("cursor") || 0), size = options.pageSize || 100;
     return { clients: rows.slice(offset, offset + size), total: rows.length, total_exact: true, snapshot: "fixture-snapshot", ...(offset + size < rows.length ? { next_cursor: String(offset + size) } : {}) };
@@ -80,7 +80,11 @@ function fixture(options: Options = {}) {
       const before = state(c);
       let profile = profiles.get(String(body.profile_id || c.profile_id));
       let next = { ...c, binding_revision: c.binding_revision! + 1 };
-      if (body.undo_of) {
+      if (typeof body.alias === "string") {
+        if (body.expected_alias !== (c.bootstrap_label ?? "")) return json({ detail: "Alias changed" }, 412);
+        next = { ...c, binding_revision: c.binding_revision!, bootstrap_label: body.alias };
+        profile = undefined;
+      } else if (body.undo_of) {
         const original = [...receipts.values()].find((r) => r.operation_id === body.undo_of)!;
         const old = original.previous_access as ReturnType<typeof state>;
         next = { ...next, role: old.role, profile_id: old.profile_id || null, access_mode: old.access_mode as "full" | "readonly" };
@@ -115,6 +119,19 @@ beforeEach(() => { localStorage.clear(); window.history.replaceState(null, "", "
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, "", "#overview"); });
 
 describe("ConnectionsScreen atomic access workflows", () => {
+  it("renames one OAuth connection without changing its identity or access", async () => {
+    const { writes } = fixture({ selected: { bootstrap_label: "Work", capabilities: { ...caps, can_rename_connection: true } } });
+    render(<ConnectionsScreen />);
+    await screen.findByRole("heading", { name: "Work" });
+    await userEvent.click(screen.getByRole("button", { name: "Переименовать" }));
+    const field = screen.getByRole("textbox", { name: "Название подключения" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Рабочий чат");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить имя" }));
+    await screen.findByRole("heading", { name: "Рабочий чат" });
+    expect(writes).toEqual([{ path: "/admin/api/client-access/gptadmin-chatgpt", method: "PUT", body: { expected_alias: "Work", alias: "Рабочий чат", binding_revision: 3, confirm: true, request_key: expect.any(String) } }]);
+  });
+
   it("uses one transaction then one conditional undo for the same OAuth connection", async () => {
     const { writes } = fixture(); await ready();
     await userEvent.click(screen.getByRole("radio", { name: "Владелец" }));

@@ -270,7 +270,9 @@ func (s *Server) saveOAuthClientsStateCheckedLocked(check func(map[string]oauthC
 		if exists {
 			beforeRevision := before.BindingRevision
 			before.BindingRevision, next.BindingRevision = 0, 0
-			if !reflect.DeepEqual(before, next) {
+			authorityNext := next
+			authorityNext.Alias = before.Alias // Display-only changes do not revise authority.
+			if !reflect.DeepEqual(before, authorityNext) {
 				if beforeRevision == ^uint64(0) {
 					s.oauthClients = cloneAccessRecords(s.oauthClientsPersisted)
 					return errors.New("binding revision exhausted")

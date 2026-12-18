@@ -24,6 +24,8 @@ type clientAccessConstraints struct {
 	WriteRoots     json.RawMessage `json:"write_roots,omitempty"`
 }
 type clientAccessRequest struct {
+	Alias           *string                  `json:"alias,omitempty"`
+	ExpectedAlias   *string                  `json:"expected_alias,omitempty"`
 	Level           string                   `json:"level,omitempty"`
 	ProfileID       string                   `json:"profile_id,omitempty"`
 	ProfileVersion  *int64                   `json:"profile_version,omitempty"`
@@ -36,6 +38,7 @@ type clientAccessRequest struct {
 	PresetTargets   []string                 `json:"preset_targets,omitempty"`
 }
 type clientAccessValue struct {
+	Alias           string `json:"alias,omitempty"`
 	ClientID        string `json:"client_id"`
 	Kind            string `json:"kind"`
 	Role            string `json:"role"`
@@ -121,6 +124,7 @@ func clientAccessCurrent(bundle authSnapshot, id string, now int64) (clientAcces
 		}
 	} else {
 		value.Kind = "oauth"
+		value.Alias = client.Alias
 		value.Role = client.Role
 		value.ProfileID = client.ProfileID
 		value.BindingRevision = client.BindingRevision
@@ -349,7 +353,7 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 	if current.BindingRevision != *req.BindingRevision {
 		return clientAccessDecision{}, accessChangeError(412, "connection_changed", "connection changed; reload and review it again")
 	}
-	if current.BindingRevision == math.MaxUint64 || before.Generation == math.MaxUint64 {
+	if (req.Alias == nil && current.BindingRevision == math.MaxUint64) || before.Generation == math.MaxUint64 {
 		return clientAccessDecision{}, accessChangeError(409, "revision_exhausted", "authority revision exhausted")
 	}
 	if current.State != "active" && !(req.Revoke && (current.State == "pending" || current.State == "revoked")) {
@@ -367,7 +371,24 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 	var profile *AccessProfile
 	token, managed := after.Tokens.Tokens[id]
 	client := after.Clients.Clients[id]
-	if req.Revoke {
+	if req.Alias != nil {
+		if req.ExpectedAlias == nil || req.Revoke || req.UndoOf != "" || req.Level != "" || req.ProfileID != "" || req.ProfileVersion != nil || req.Constraints != nil || req.PresetTargets != nil {
+			return clientAccessDecision{}, accessChangeError(400, "invalid_alias_request", "alias and expected_alias cannot be combined with a change of access")
+		}
+		if managed || !strings.HasPrefix(id, oauthBindingPrefix) || client.RegistrationID == "" {
+			return clientAccessDecision{}, accessChangeError(409, "not_oauth_binding", "only an OAuth connection can be renamed")
+		}
+		if *req.ExpectedAlias != client.Alias {
+			return clientAccessDecision{}, accessChangeError(412, "alias_changed", "connection name changed; reload and review it again")
+		}
+		alias, err := normalizeOAuthConnectionAlias(*req.Alias, id)
+		if err != nil {
+			return clientAccessDecision{}, accessChangeError(400, "invalid_alias", err.Error())
+		}
+		client.Alias = alias
+	} else if req.ExpectedAlias != nil {
+		return clientAccessDecision{}, accessChangeError(400, "invalid_alias_request", "expected_alias requires alias")
+	} else if req.Revoke {
 		if req.UndoOf != "" || req.Level != "" || req.Constraints != nil {
 			return clientAccessDecision{}, accessChangeError(400, "invalid_revoke", "revocation cannot be combined with a level or undo")
 		}
@@ -390,7 +411,7 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 			if before.ClientAccess != nil {
 				prior, exists = before.ClientAccess.Operations[req.UndoOf]
 			}
-			if !exists || prior.Actor != actor || prior.ClientID != id {
+			if !exists || prior.Actor != actor || prior.ClientID != id || prior.Before.BindingRevision == prior.After.BindingRevision {
 				return clientAccessDecision{}, accessChangeError(404, "operation_not_found", "operation not found")
 			}
 			if prior.After.BindingRevision != current.BindingRevision || prior.After.State != "active" {
@@ -464,7 +485,9 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 			}
 		}
 	}
-	next.BindingRevision = current.BindingRevision + 1
+	if req.Alias == nil {
+		next.BindingRevision = current.BindingRevision + 1
+	}
 	if managed {
 		token.BindingRevision = next.BindingRevision
 		after.Tokens.Tokens[id] = token
@@ -473,6 +496,9 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 		after.Clients.Clients[id] = client
 	}
 	next, _ = clientAccessCurrent(after, id, now.Unix())
+	// Names already live in the OAuth record schema. Do not copy them into the
+	// persisted journal: an older reader must still recognize its digest.
+	current.Alias, next.Alias = "", ""
 	receipt := clientAccessReceipt{OperationID: operation, Actor: actor, RequestKey: req.RequestKey, RequestHash: fingerprint, ClientID: id, Before: current, After: next, Profile: profile, AppliedAt: now.Unix()}
 	operations := map[string]clientAccessReceipt{}
 	if before.ClientAccess != nil {
