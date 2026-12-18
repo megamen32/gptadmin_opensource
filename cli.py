@@ -1053,6 +1053,37 @@ def _cleanup_obsolete_runtime_files():
     # is explicit and scoped to its own store.
 
 
+ZSH_LOGIN_PATH_MARKER = '# Bez Hands user commands (gptadmin, bezhook)'
+
+
+def zsh_profile_with_user_path(profile_text: str, bin_dir: str, home: str = '') -> str:
+    """Pure: return zsh login-profile text that searches bin_dir, unchanged when it already does."""
+    spellings = {bin_dir}
+    if home and bin_dir == str(Path(home) / '.local' / 'bin'):
+        spellings.update({'$HOME/.local/bin', '${HOME}/.local/bin'})
+    if any(spelling in profile_text for spelling in spellings):
+        return profile_text
+    block = f'{ZSH_LOGIN_PATH_MARKER}\nexport PATH="{bin_dir}:$PATH"\n'
+    if not profile_text:
+        return block
+    prefix = profile_text if profile_text.endswith('\n') else profile_text + '\n'
+    return prefix + '\n' + block
+
+
+def _ensure_macos_login_path(bin_dir: Path) -> None:
+    """Persist a user command directory on PATH for normal macOS login zsh terminals."""
+    if not (IS_MACOS and IS_USER_INSTALL):
+        return
+    profile = USER_HOME / '.zprofile'
+    try:
+        original = profile.read_text(encoding='utf-8', errors='replace') if profile.exists() else ''
+        updated = zsh_profile_with_user_path(original, str(bin_dir), str(USER_HOME))
+        if updated != original:
+            profile.write_text(updated, encoding='utf-8')
+    except OSError as error:
+        print_warn(f'Could not update {profile} for PATH: {error}')
+
+
 def _install_bezhook(src: Path):
     if not src.is_file() or src.is_symlink() or not _binary_looks_native(src):
         return
@@ -1075,6 +1106,7 @@ def _install_bezhook(src: Path):
         link.symlink_to(target)
         if _active_update_snapshot is not None and link.parent != BIN_DIR:
             _active_update_snapshot.created_hook = link
+    _ensure_macos_login_path(link.parent)
 
 
 def install_component_from_pkg(pkg_tgz: Path, component: str):
