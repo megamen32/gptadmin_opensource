@@ -765,6 +765,7 @@ type Server struct {
 	nodePeerPinnedClients         map[nodePeerRoute]*http.Client
 	nodeBearerAdmissionClient     *http.Client
 	nodeBearerAdmissionSlots      chan struct{}
+	nodeBearerCache               nodeBearerCache
 	nodeConns                     *nodeConnRegistry
 	membershipMu                  sync.Mutex
 	membershipStopOnce            sync.Once
