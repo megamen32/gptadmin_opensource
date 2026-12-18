@@ -457,7 +457,7 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 	}
 	switch name {
 	case "discover", "list_mcp_servers", "listMcpServers":
-		out = compactDiscovery(payload, args)
+		out = discoveryView(payload, args, r != nil && r.URL.Path == "/mcp-relay/servers")
 	case "schema", "list_mcp_tools", "listMcpTools":
 		out = compactSchema(payload, args)
 	default:
@@ -750,6 +750,10 @@ func discoveryMatchScore(row map[string]any, query string) int {
 // waiting for approval are always named: that is the one actionable state,
 // and approve_pending_server needs their exact server_id.
 func compactDiscovery(raw, args map[string]any) map[string]any {
+	return discoveryView(raw, args, false)
+}
+
+func discoveryView(raw, args map[string]any, relayREST bool) map[string]any {
 	servers := make([]map[string]any, 0)
 	query := strings.ToLower(firstString(args, "query"))
 	status := firstString(args, "status")
@@ -769,6 +773,21 @@ func compactDiscovery(raw, args map[string]any) map[string]any {
 		entry := machineCardFromRow(server, firstString(server, "match"))
 		if entry == nil {
 			continue
+		}
+		if relayREST {
+			switch id := firstString(server, "server_id"); {
+			case id == "hub":
+				// The hub is a control surface, not a machine card. Preserve the
+				// compact REST contract used by existing clients.
+				entry = compactServer(server)
+			case strings.HasPrefix(id, "shell:") &&
+				fullTargetIdentityFromAgents(id, map[string]Agent{
+					id: {Meta: mapValue(server["meta"])},
+				}) != "":
+				// The stable route comes from identity. Keep the current display
+				// name for installed REST clients after an executor is renamed.
+				entry["name"] = firstString(server, "name")
+			}
 		}
 		if query != "" {
 			addChildLookup(entry, server, firstString(args, "client"))
