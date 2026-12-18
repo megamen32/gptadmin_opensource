@@ -134,7 +134,9 @@ func (s *Server) flushVaultOutbox(client *http.Client, writer, writerID string) 
 		if _, err := tx.tx.Exec("CREATE TABLE IF NOT EXISTS vault_delivery_receipts (event_id TEXT NOT NULL, writer TEXT NOT NULL, PRIMARY KEY(event_id,writer))"); err != nil {
 			return err
 		}
-		if _, err := tx.tx.Exec(`DELETE FROM vault_outbox WHERE event_id IN (SELECT o.event_id FROM vault_outbox o WHERE o.created<? AND json_extract(CAST(o.payload AS TEXT),'$.outcome') IN ('completed','failed','cancelled') AND EXISTS (SELECT 1 FROM vault_delivery_receipts r WHERE r.event_id=o.event_id) ORDER BY o.created LIMIT 128)`, cutoff); err != nil {
+		// Audit databases are local to each writer. A former writer's receipt
+		// must not discard the only copy the current writer still needs.
+		if _, err := tx.tx.Exec(`DELETE FROM vault_outbox WHERE event_id IN (SELECT o.event_id FROM vault_outbox o WHERE o.created<? AND json_extract(CAST(o.payload AS TEXT),'$.outcome') IN ('completed','failed','cancelled') AND EXISTS (SELECT 1 FROM vault_delivery_receipts r WHERE r.event_id=o.event_id AND r.writer=?) ORDER BY o.created LIMIT 128)`, cutoff, writerKey); err != nil {
 			return err
 		}
 		if _, err := tx.tx.Exec(`DELETE FROM vault_delivery_receipts WHERE NOT EXISTS (SELECT 1 FROM vault_outbox o WHERE o.event_id=vault_delivery_receipts.event_id)`); err != nil {

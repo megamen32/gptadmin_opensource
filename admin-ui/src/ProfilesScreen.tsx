@@ -15,7 +15,7 @@ import {
 } from "./profileEditorModel";
 import "./ProfilesScreen.css";
 
-type State = "loading" | "ready" | "empty" | "error" | "stale";
+type State = "loading" | "ready" | "empty" | "error" | "stale" | "reloading";
 
 const splitList = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
 const splitRoots = (value: string) => value.split("\n").map((item) => item.trim()).filter(Boolean);
@@ -51,7 +51,8 @@ function ProfileEditor({ draft, saved, creating, state, message, saving, catalog
   const [rulesText, setRulesText] = useState(() => draft.tool_rules === undefined ? "" : JSON.stringify(draft.tool_rules, null, 2));
   const [rulesError, setRulesError] = useState<string | null>(null);
   const builtin = !creating && isReadyProfile(draft.id);
-  const disabled = builtin || saving || state === "stale";
+  const stale = state === "stale" || state === "reloading";
+  const disabled = builtin || saving || stale;
   const dirty = saved === null || JSON.stringify(draft) !== JSON.stringify(saved);
   const validId = Boolean(draft.id.trim()) && !(!saved && isReadyProfile(draft.id.trim()));
   const canSave = validId && Boolean(draft.name.trim()) && dirty && !disabled && !rulesError;
@@ -110,8 +111,8 @@ function ProfileEditor({ draft, saved, creating, state, message, saving, catalog
           {creating && <button className="v2-text-button" type="button" onClick={onCancel} disabled={saving}>Отмена</button>}
         </div>
       </div>
-      {state === "stale" && <div className="p2-callout" role="alert"><strong>Профиль устарел</strong><span>Загрузите актуальную версию перед сохранением.</span><button className="v2-text-button" type="button" onClick={onReload}>Загрузить актуальную версию</button></div>}
-      {message && state !== "stale" && <p className={message === "Профиль сохранён" ? "p2-success" : "p2-error"} role={message === "Профиль сохранён" ? "status" : "alert"}>{message}</p>}
+      {stale && <div className="p2-callout" role="alert"><strong>Профиль устарел</strong><span>Загрузка актуальной версии заменит несохранённые изменения.</span>{message && <span>{message}</span>}<button className="v2-text-button" type="button" disabled={state === "reloading"} onClick={onReload}>{state === "reloading" ? "Загрузка…" : "Загрузить актуальную версию"}</button></div>}
+      {message && !stale && <p className={message === "Профиль сохранён" ? "p2-success" : "p2-error"} role={message === "Профиль сохранён" ? "status" : "alert"}>{message}</p>}
       <fieldset disabled={disabled} className="p2-identity">
         <label>Название профиля<input value={draft.name} required onChange={(event) => onChange({ ...draft, name: event.target.value })} /></label>
         {creating && <label>Идентификатор профиля<input value={draft.id} required onChange={(event) => onChange({ ...draft, id: event.target.value })} /></label>}
@@ -198,16 +199,18 @@ export default function ProfilesScreen() {
   const mounted = useRef(true);
   const savingNow = useRef(false);
 
-  async function loadProfile(id: string): Promise<void> {
+  async function loadProfile(id: string, keepStaleDraft = false): Promise<void> {
     const request = ++requestNumber.current;
-    setSelectedId(id); setCreating(false); setProfileState("loading"); setMessage(null); setDraft(null); setSaved(null); setEtag(null);
+    setSelectedId(id); setCreating(false); setMessage(null);
+    if (keepStaleDraft) setProfileState("reloading");
+    else { setProfileState("loading"); setDraft(null); setSaved(null); setEtag(null); }
     try {
       const result = await getAccessProfile(id);
       if (!mounted.current || request !== requestNumber.current) return;
       setDraft(result.value); setSaved(result.value); setEtag(result.etag); setProfileState("ready"); setEditorVersion((current) => current + 1);
     } catch (error) {
       if (!mounted.current || request !== requestNumber.current) return;
-      setProfileState("error"); setMessage(errorMessage(error, "Не удалось загрузить профиль."));
+      setProfileState(keepStaleDraft ? "stale" : "error"); setMessage(errorMessage(error, "Не удалось загрузить профиль."));
     }
   }
 
@@ -263,7 +266,13 @@ export default function ProfilesScreen() {
       setDraft(result.value); setSaved(result.value); setEtag(result.etag); setSelectedId(result.value.id); setCreating(false); setProfileState("ready"); setMessage("Профиль сохранён"); setEditorVersion((current) => current + 1);
     } catch (error) {
       if (!mounted.current || request !== requestNumber.current) return;
-      setProfileState(error instanceof ApiError && error.status === 412 ? "stale" : "ready"); setMessage(errorMessage(error, "Не удалось сохранить профиль."));
+      if (error instanceof ApiError && error.status === 412) {
+        setProfileState(creating ? "ready" : "stale");
+        setMessage(creating ? "Этот идентификатор уже занят. Укажите другой." : null);
+      } else {
+        setProfileState("ready");
+        setMessage(errorMessage(error, "Не удалось сохранить профиль."));
+      }
     } finally { savingNow.current = false; if (mounted.current) setSaving(false); }
   }
 
@@ -293,7 +302,7 @@ export default function ProfilesScreen() {
       </aside>
       <section className="p2-detail" aria-label="Выбранный профиль">
         {draft ? <ProfileEditor key={editorVersion} draft={draft} saved={saved} creating={creating} state={profileState} message={message} saving={saving} catalog={catalog} catalogError={catalogError} machines={machines} clients={clients}
-          onChange={setDraft} onSave={() => void saveProfile()} onReload={() => { if (selectedId) void loadProfile(selectedId); }} onReloadCatalog={() => void loadCatalog()}
+          onChange={setDraft} onSave={() => void saveProfile()} onReload={() => { if (selectedId) void loadProfile(selectedId, true); }} onReloadCatalog={() => void loadCatalog()}
           onCopy={() => startCreate(draft)} onCancel={() => { if (profiles[0]) void loadProfile(profiles[0].id); else { requestNumber.current += 1; setDraft(null); setCreating(false); setProfileState("empty"); } }} />
           : profileState === "error" ? <div className="p2-card p2-callout" role="alert"><span>{message}</span><button className="v2-text-button" type="button" onClick={() => { if (selectedId) void loadProfile(selectedId); }}>Повторить загрузку профиля</button></div>
             : <div className="p2-card p2-empty" role="status">{profileState === "loading" || listState === "loading" ? "Загрузка профиля…" : "Выберите профиль из списка"}</div>}

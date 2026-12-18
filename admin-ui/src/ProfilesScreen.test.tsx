@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ProfilesScreen from "./ProfilesScreen";
-import { getAccessInventory, getAccessProfile, getAccessProfiles, getClients, getProfileToolCatalog, putAccessProfile, type AccessProfile, type ProfileToolCatalog } from "./api";
+import { ApiError, getAccessInventory, getAccessProfile, getAccessProfiles, getClients, getProfileToolCatalog, putAccessProfile, type AccessProfile, type ProfileToolCatalog } from "./api";
 
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
@@ -143,6 +143,61 @@ describe("Profiles v2", () => {
     expect(screen.getByLabelText("Название профиля")).toHaveValue("Второй профиль");
     expect(screen.queryByText("Профиль сохранён")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Обновлённый первый/ })).toBeInTheDocument();
+  });
+
+  it("keeps a create-only draft editable when another admin takes its ID", async () => {
+    vi.mocked(putAccessProfile).mockRejectedValueOnce(new ApiError(412, "access profile already exists"));
+    render(<ProfilesScreen />);
+    await screen.findByLabelText("Название профиля");
+    await userEvent.click(screen.getByRole("button", { name: "+ Новый профиль" }));
+    const name = screen.getByLabelText("Название профиля");
+    const id = screen.getByLabelText("Идентификатор профиля");
+    fireEvent.change(name, { target: { value: "Мой новый профиль" } });
+    fireEvent.change(id, { target: { value: "taken-id" } });
+    await userEvent.selectOptions(screen.getByLabelText("Режим корневых инструментов"), "empty");
+    await userEvent.click(screen.getByRole("button", { name: "Создать профиль" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Этот идентификатор уже занят. Укажите другой.");
+    expect(id).toBeEnabled();
+    expect(name).toHaveValue("Мой новый профиль");
+    expect(screen.getByLabelText("Режим корневых инструментов")).toHaveValue("empty");
+    expect(screen.queryByRole("button", { name: "Загрузить актуальную версию" })).not.toBeInTheDocument();
+    fireEvent.change(id, { target: { value: "new-id" } });
+    await userEvent.click(screen.getByRole("button", { name: "Создать профиль" }));
+    await screen.findByText("Профиль сохранён");
+    expect(putAccessProfile).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "taken-id", root_tools: [] }), "*");
+    expect(putAccessProfile).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "new-id", root_tools: [] }), "*");
+    expect(getAccessProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a stale edit on screen until the exact profile reload succeeds", async () => {
+    const second = { ...profile, id: "second", name: "Второй профиль" };
+    const latest = { ...second, name: "Версия другого админа", root_tools: [], version: 4 };
+    vi.mocked(getAccessProfiles).mockResolvedValue([profile, second]);
+    vi.mocked(getAccessProfile).mockImplementation(async (id) => ({ value: id === second.id ? second : profile, etag: '"v3"' }));
+    vi.mocked(putAccessProfile).mockRejectedValueOnce(new ApiError(412, "access profile version does not match"));
+    render(<ProfilesScreen />);
+    await screen.findByLabelText("Название профиля");
+    await userEvent.click(screen.getByRole("button", { name: /Второй профиль/ }));
+    await waitFor(() => expect(screen.getByLabelText("Название профиля")).toHaveValue(second.name));
+    fireEvent.change(screen.getByLabelText("Название профиля"), { target: { value: "Мои несохранённые изменения" } });
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Профиль устарел");
+    expect(screen.getByRole("button", { name: "Сохранить профиль" })).toBeDisabled();
+
+    vi.mocked(getAccessProfile).mockRejectedValueOnce(new Error("Временно недоступно"));
+    await userEvent.click(screen.getByRole("button", { name: "Загрузить актуальную версию" }));
+    await screen.findByText("Временно недоступно");
+    expect(screen.getByLabelText("Название профиля")).toHaveValue("Мои несохранённые изменения");
+    expect(screen.getByRole("button", { name: "Сохранить профиль" })).toBeDisabled();
+    vi.mocked(getAccessProfile).mockResolvedValueOnce({ value: latest, etag: '"v4"' });
+    await userEvent.click(screen.getByRole("button", { name: "Загрузить актуальную версию" }));
+    await waitFor(() => expect(screen.getByLabelText("Название профиля")).toHaveValue(latest.name));
+    expect(vi.mocked(getAccessProfile).mock.calls.map(([id]) => id)).toEqual(["custom", "second", "second", "second"]);
+    expect(screen.getByLabelText("Режим корневых инструментов")).toHaveValue("empty");
+    await userEvent.selectOptions(screen.getByLabelText("Режим корневых инструментов"), "inherit");
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить профиль" }));
+    await screen.findByText("Профиль сохранён");
+    expect(putAccessProfile).toHaveBeenNthCalledWith(2, { ...latest, root_tools: null }, '"v4"');
   });
 
   it("keeps a newly saved profile in the list when the initial list request arrives late", async () => {
