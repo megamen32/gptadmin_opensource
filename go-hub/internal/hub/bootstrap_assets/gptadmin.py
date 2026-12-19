@@ -117,11 +117,14 @@ class HTTP:
                     raise TransportError("Expected JSON-RPC response, HTTP " + str(status)) from exc
             if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
                 raise ClientError("Invalid JSON-RPC response")
+            # Correlate before interpreting a result or a server error.
+            if frame.get("id") != expected_id:
+                raise ClientError("JSON-RPC response ID/result mismatch")
             if "error" in frame:
                 raise RPCError(frame["error"], status)
             if status != 200:
                 raise TransportError("MCP request failed: HTTP " + str(status))
-            if frame.get("id") != expected_id or "result" not in frame:
+            if "result" not in frame:
                 raise ClientError("JSON-RPC response ID/result mismatch")
             return frame["result"], response_headers
 
@@ -372,6 +375,32 @@ class Client:
                     raise ClientError("Invalid header parameter: " + ".".join(path))
                 extra["Mcp-Param-" + header] = header_value(value)
         return self._rpc("tools/call", {"name": name, "arguments": arguments}, extra_headers=extra) if self.protocol == MODERN else self.rpc("tools/call", {"name": name, "arguments": arguments})
+
+    def _call_sealed_local_original(self, operation_id, original):
+        """Private rehearsal transport; never called by the normal CLI.
+
+        A trusted caller supplies the original bytes and already-pinned
+        addressed native endpoint. Neither this method nor the MCP metadata
+        grants execution rights. The Hub/executor validate the signed record.
+        """
+        path = urllib.parse.urlsplit(self.url)
+        if (self.protocol != MODERN or path.query or
+                not re.fullmatch(r"/server/[A-Za-z0-9._~-]+/mcp", path.path)):
+            raise ClientError("Signed original requires an addressed modern MCP endpoint")
+        if (not isinstance(operation_id, str) or
+                not re.fullmatch(r"[a-f0-9]{32}", operation_id) or operation_id == "0" * 32):
+            raise ClientError("Invalid signed original operation ID")
+        # Same decoded-byte ceiling as Go operationwire.OriginalCommandMaxBytes.
+        if not isinstance(original, bytes) or not 1 <= len(original) <= (16 << 10):
+            raise ClientError("Invalid signed original length")
+        return self._rpc("tools/call", {
+            "name": "shell_exec",
+            "arguments": {},  # No executable legacy arguments.
+            "_meta": {"com.gptadmin/sealedLocalOriginalV1": {
+                "request_id": operation_id,
+                "original_b64": base64.b64encode(original).decode("ascii"),
+            }},
+        })
 
     def exec(self, code, **options):
         arguments = {"code": code, "max_output_bytes": 65536}

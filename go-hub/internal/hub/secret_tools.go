@@ -223,6 +223,13 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 	if owner == "" || s.secretStore == nil || s.secretStoreErr != nil {
 		return nil, nil, ErrSecretNotFound
 	}
+	// The vault fills named slots with strings. Do not lose an invalid
+	// top-level environment container while cloning it for that resolution.
+	if rawEnv := args["env"]; rawEnv != nil {
+		if _, ok := rawEnv.(map[string]any); !ok {
+			return nil, nil, errInvalidQueueEnvironment
+		}
+	}
 	env := cloneMap(mapValue(args["env"]))
 	values := make([]string, 0, len(secretEnv))
 	resolved := make(map[string]string, len(secretEnv))

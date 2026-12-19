@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 	"strings"
 )
@@ -122,9 +123,14 @@ func fileTransferToolDefinitionForLimits(fileLimit, chunkLimit int64, extended b
 		properties["hash"] = map[string]any{"type": "boolean", "description": "stat: include sha256 of a regular file"}
 		description = strings.Replace(description, "Download begin snapshots and hashes the file.", "upload_replace atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true.", 1)
 	}
-	return map[string]any{
+	tool := map[string]any{
 		"name":        "file_transfer",
 		"description": description,
 		"inputSchema": map[string]any{"type": "object", "properties": properties, "required": []string{"action", "path"}, "additionalProperties": false},
 	}
+	if fileLimit == 0 {
+		properties["record_effect_receipt"] = map[string]any{"type": "boolean", "description": "Opt in to a checkable receipt for upload_commit."}
+		tool["_meta"] = effectschema.NativeFileTransfer()
+	}
+	return tool
 }

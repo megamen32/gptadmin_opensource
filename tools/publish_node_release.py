@@ -234,7 +234,7 @@ def verify_public_commit_response(source, commit, response):
     return commit
 
 
-def publish(directory, source, repository):
+def publish(directory, source, repository, *, channel_head=None):
     global DEADLINE
     DEADLINE = time.monotonic() + 150
     if repository != REPOSITORY or not re.fullmatch('[0-9a-f]{40}', source):
@@ -248,6 +248,7 @@ def publish(directory, source, repository):
     version = manifests[0]['build_version']
     tag = 'node-v' + str(version) + '-' + source[:12]
     assets = [p for path in packages for p in (path, path.with_name(path.name + '.sha256'))]
+    pending_head = channel_head.begin(repository, 'stable', version, tag, source) if channel_head else None
     mirror_commit = tag_commit(repository, tag, allow_missing=True)
     if mirror_commit is None:
         mirror_commit = public_mirror_commit(repository, source)
@@ -313,6 +314,7 @@ def publish(directory, source, repository):
     if set(present) != {p.name for p in assets} or not all(asset_matches(present[p.name], p) for p in assets):
         raise ValueError('uploaded Node release digests differ')
     verify_tag(repository, tag, mirror_commit)
+    final = release
     if release.get('draft'):
         final = json.loads(gh('api', 'repos/' + repository + '/releases/' + str(release['id']),
             '--method', 'PATCH', '-F', 'draft=false', '-f', 'make_latest=false'))
@@ -321,6 +323,9 @@ def publish(directory, source, repository):
         final_assets = {a['name']: a for a in final.get('assets', [])}
         if set(final_assets) != set(present) or not all(asset_matches(final_assets[p.name], p) for p in assets):
             raise ValueError('published Node asset closure not confirmed; never rewrite')
+    if channel_head:
+        verify_tag(repository, tag, mirror_commit)
+        channel_head.confirm(pending_head, final, assets, asset_matches)
     print(json.dumps({'published': True, 'tag': tag, 'source': source, 'public_mirror_commit': mirror_commit,
                       'assets': [p.name for p in assets],
                       'legacy_latest_preserved': True}))

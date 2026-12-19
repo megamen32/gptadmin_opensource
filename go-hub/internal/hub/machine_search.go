@@ -124,7 +124,7 @@ func machineCard(a Agent, match string) map[string]any {
 	if a.Label != "" {
 		card["label"] = a.Label
 	}
-	if aliases := machineMetaValues(a.Meta, "aliases"); len(aliases) > 0 {
+	if aliases := machineAliases(a.Meta, fleetShortShellName(a)); len(aliases) > 0 {
 		card["aliases"] = aliases
 	}
 	for _, key := range []string{"url", "hostname", "host"} {
@@ -184,7 +184,7 @@ func machineCardFromRow(row map[string]any, match string) map[string]any {
 	if label != "" {
 		card["label"] = label
 	}
-	if aliases := machineMetaValues(mapValue(row["meta"]), "aliases"); len(aliases) > 0 {
+	if aliases := machineAliases(mapValue(row["meta"]), fleetShortShellNameFromRow(row)); len(aliases) > 0 {
 		card["aliases"] = aliases
 	}
 	for _, key := range []string{"address", "url", "hostname", "host"} {
@@ -238,6 +238,13 @@ func applyNearestMatch(rows []map[string]any, query string, score func(map[strin
 	return partial
 }
 
+func machineAgentMatchScore(a Agent, query string) int {
+	if query != "" && fleetShortShellName(a) == query {
+		return machineMatchExact
+	}
+	return machineMatchScore(machineSearchText(a), a.AgentID, a.Name, a.Label, query)
+}
+
 // machineSearchForRequest answers search({kind:"machine"}): one row per
 // target across every state, narrowed by status when given.
 func (s *Server) machineSearchForRequest(r *http.Request, args map[string]any) map[string]any {
@@ -254,7 +261,7 @@ func (s *Server) machineSearchForRequest(r *http.Request, args map[string]any) m
 	agents := s.publicAgentsLocked(r)
 	byID := make(map[string]Agent, len(agents))
 	cards := make([]map[string]any, 0, len(agents))
-	scores := make([]int, 0, len(agents))
+	scores := make(map[string]int, len(agents))
 	for _, a := range agents {
 		byID[a.AgentID] = a
 		if !strings.HasPrefix(a.AgentID, "shell:") && !strings.HasPrefix(a.AgentID, "mcp:") {
@@ -263,18 +270,18 @@ func (s *Server) machineSearchForRequest(r *http.Request, args map[string]any) m
 		if status != "" && a.Status != status {
 			continue
 		}
-		text := machineSearchText(a)
-		score := machineMatchScore(text, a.AgentID, a.Name, a.Label, query)
+		score := machineAgentMatchScore(a, query)
 		if query != "" && score == 0 {
 			continue
 		}
 		cards = append(cards, machineCard(a, ""))
-		scores = append(scores, score)
+		scores[a.AgentID] = score
 	}
 	s.mu.Unlock()
 	sort.SliceStable(cards, func(i, j int) bool {
-		if scores[i] != scores[j] {
-			return scores[i] > scores[j]
+		left, right := scores[firstString(cards[i], "server_id")], scores[firstString(cards[j], "server_id")]
+		if left != right {
+			return left > right
 		}
 		return intFromAny(cards[i]["last_seen"]) > intFromAny(cards[j]["last_seen"])
 	})
@@ -283,7 +290,7 @@ func (s *Server) machineSearchForRequest(r *http.Request, args map[string]any) m
 		if !ok {
 			return 0
 		}
-		return machineMatchScore(machineSearchText(agent), agent.AgentID, agent.Name, agent.Label, q)
+		return machineAgentMatchScore(agent, q)
 	})
 	if len(cards) > limit {
 		cards = cards[:limit]

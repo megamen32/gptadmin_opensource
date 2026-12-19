@@ -337,14 +337,15 @@ jobs:
         tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         candidate="$(jq -er '.git_commit | select(test("^[0-9a-f]{40}$"))' "$fixture/manifest.json")"
+        candidate_version="$(jq -er '.build_version | tostring | select(test("^[0-9]+$"))' "$fixture/manifest.json")"
         # The previous executable owns the live input until the successor is
         # prepared. Exercise both listener modes, original MCP reads and rollback.
         python3 -B tests/e2e/node/planned_replacement_controller.py \
           "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
-          --previous-version "${tag##*v}"
+          --previous-version "${tag##*v}" --candidate-version "$candidate_version"
         python3 -B tests/e2e/node/planned_replacement_controller.py \
           "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
-          --previous-version "${tag##*v}" --exercise-rollback
+          --previous-version "${tag##*v}" --candidate-version "$candidate_version" --exercise-rollback
     - name: Gate publication on browser OAuth, delegated issuance and atomic access recovery
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 5

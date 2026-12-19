@@ -81,6 +81,53 @@ def tool_list(payload, tools=None):
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_signed_original_carriage_exact_retry_and_inert_arguments(self):
+        def respond(handler, payload):
+            return None if len(requests) == 1 else reply(payload, {})
+
+        with server(respond) as (url, requests):
+            cfg = config(url)
+            cfg["mcp_url"] = url + "/server/shell-test/mcp"
+            logical = "00112233445566778899aabbccddeeff"
+            # Deliberately opaque, non-canonical bytes: the carrier must not
+            # parse, normalize, regenerate or sign what the sender supplied.
+            original = b' { "Operation" : "signed fixture" }\r\n'
+            with self.assertRaises(client.TransportError):
+                client.Client(cfg)._call_sealed_local_original(logical, original)
+            self.assertEqual(len(requests), 1)
+            client.Client(cfg)._call_sealed_local_original(logical, original)
+        self.assertEqual(len(requests), 2)
+        self.assertNotEqual(requests[0]["body"]["id"], requests[1]["body"]["id"])
+        for request in requests:
+            self.assertEqual(request["path"], "/server/shell-test/mcp")
+            self.assertEqual(request["headers"]["Authorization"], "Bearer fixture-token")
+            self.assertEqual(request["headers"]["Mcp-Method"], "tools/call")
+            self.assertEqual(request["headers"]["Mcp-Name"], "shell_exec")
+            params = request["body"]["params"]
+            self.assertEqual(params["arguments"], {})
+            self.assertEqual(params["name"], "shell_exec")
+            carried = params["_meta"]["com.gptadmin/sealedLocalOriginalV1"]
+            self.assertEqual(carried, {"request_id": logical, "original_b64": base64.b64encode(original).decode("ascii")})
+            self.assertEqual(base64.b64decode(carried["original_b64"], validate=True), original)
+
+    def test_signed_original_rejects_malformed_or_unaddressed_before_http(self):
+        logical = "00112233445566778899aabbccddeeff"
+        with server(lambda h, p: reply(p, {})) as (url, requests):
+            cfg = config(url)
+            wrong_route = client.Client(cfg)
+            cfg["mcp_url"] = url + "/server/shell-test/mcp"
+            addressed = client.Client(cfg)
+            legacy = client.Client(cfg, legacy=True)
+            for c, operation, original in (
+                (wrong_route, logical, b"x"), (legacy, logical, b"x"),
+                (addressed, "0" * 32, b"x"), (addressed, logical.upper(), b"x"),
+                (addressed, logical, b""), (addressed, logical, b"x" * 16385),
+                (addressed, logical, bytearray(b"mutable")),
+            ):
+                with self.assertRaises(client.ClientError):
+                    c._call_sealed_local_original(operation, original)
+        self.assertEqual(requests, [])
+
     def test_task_routing_headers_modern_and_legacy(self):
         cases = (("tasks/get", "task-1"), ("tasks/update", " привет "),
                  ("tasks/cancel", "=?base64?abc?="), ("tasks/result", "task-1"))
@@ -152,6 +199,31 @@ class ProtocolTests(unittest.TestCase):
                 client.Client(config(url)).call_tool("exec", {"code": "write()"})
         self.assertEqual(error.exception.error["code"], -32022)
         self.assertEqual(len([r for r in requests if r["body"]["method"] == "tools/call"]), 1)
+
+    def test_json_error_requires_exact_response_id_without_replay(self):
+        for matching in (False, True):
+            with self.subTest(matching=matching):
+                def respond(_handler, payload):
+                    if payload["method"] == "tools/list":
+                        return tool_list(payload)
+                    return 400, {}, {
+                        "jsonrpc": "2.0",
+                        "id": payload["id"] if matching else "previous-fixture-response",
+                        "error": {"code": -32602, "message": "fixture rejected a request"},
+                    }
+
+                with server(respond) as (url, requests):
+                    with self.assertRaises(client.ClientError) as raised:
+                        client.Client(config(url)).call_tool("echo", {"value": "fixture"})
+                calls = [r for r in requests if r["body"]["method"] == "tools/call"]
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["method"], "POST")
+                if matching:
+                    self.assertIs(type(raised.exception), client.RPCError)
+                    self.assertEqual(raised.exception.error["code"], -32602)
+                else:
+                    self.assertIs(type(raised.exception), client.ClientError)
+                    self.assertIn("response ID", str(raised.exception))
 
     def test_lost_write_response_not_replayed(self):
         def respond(handler, payload):

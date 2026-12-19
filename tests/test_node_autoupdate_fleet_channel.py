@@ -236,7 +236,7 @@ class SkipTheWaitCommandTests(unittest.TestCase):
 
 
 class InstalledNextReleaseTests(unittest.TestCase):
-    def assert_check_chooses(self, rows, want_tag):
+    def assert_check_chooses(self, rows, want_tag, *, rate_limited=False):
         """Run the same --check entry point as the packaged Linux updater."""
         import tempfile
         from contextlib import ExitStack
@@ -278,13 +278,26 @@ class InstalledNextReleaseTests(unittest.TestCase):
 
             def get(url, maximum, deadline, destination=None):
                 if url.startswith(update.API + '&page='):
+                    if rate_limited:
+                        raise urllib.error.HTTPError(url, 403, 'rate limited', {'Retry-After': '60'},
+                                                     BytesIO(b'API rate limit exceeded'))
                     return json.dumps(rows).encode()
                 if destination is not None:
                     raise PackageSelected(url)
                 self.fail(f'unexpected release request: {url}')
 
             stack.enter_context(patch.object(update, 'get', side_effect=get))
-            if want_tag is None:
+            if rate_limited:
+                output = stack.enter_context(patch('builtins.print'))
+                update.main()
+                value = json.loads(output.call_args.args[0])
+                self.assertEqual(value, {'complete': False, 'updated': False, 'deferred': True,
+                                         'reason': 'release_index_rate_limited', 'retryable': True,
+                                         'retry': 'next_timer', 'retry_after_seconds': 60})
+                self.assertFalse((state / 'hold.json').exists())
+                self.assertFalse((state / 'last-update.json').exists())
+                identity.assert_not_called()
+            elif want_tag is None:
                 with self.assertRaisesRegex(ValueError, 'exact architecture asset'):
                     update.main()
                 identity.assert_not_called()
@@ -292,6 +305,9 @@ class InstalledNextReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(PackageSelected, '/releases/download/' + want_tag + '/'):
                     update.main()
                 self.assertEqual(identity.call_args.args[0], want_tag)
+
+    def test_main_defers_installed_update_on_release_index_rate_limit(self):
+        self.assert_check_chooses([], None, rate_limited=True)
 
     def test_check_selects_immediate_published_successor_even_when_latest_is_newer(self):
         self.assert_check_chooses([full_release(1251), full_release(1249), full_release(1250)], 'v1250')

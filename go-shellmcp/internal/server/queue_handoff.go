@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -17,7 +18,10 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 )
+
+var errOriginalCommandNotAdmitted = errors.New("original command transport has no executor admission")
 
 var errOfferTooLarge = errors.New("offer exceeds existing retry slot budget")
 
@@ -71,12 +75,24 @@ func (s *Server) readOffer(path, id string) (hub.QueueJob, error) {
 	if err != nil {
 		return q, err
 	}
-	err = json.Unmarshal(plain, &q)
-	return q, err
+	if err = json.Unmarshal(plain, &q); err != nil {
+		return hub.QueueJob{}, err
+	}
+	if !operationwire.OriginalCommandSizeAllowed(q.OriginalCommand) {
+		return hub.QueueJob{}, errOfferTooLarge
+	}
+	return q, nil
 }
 
 // A queue offer is durable before its owner can mark it running.
 func (s *Server) stageQueueOffer(q hub.QueueJob) error {
+	if !operationwire.OriginalCommandSizeAllowed(q.OriginalCommand) {
+		return errOfferTooLarge
+	}
+	if len(q.OriginalCommand) != 0 && (!q.DurableOffer || q.ToolName != operationwire.OriginalCommandTool ||
+		q.Cmd != "" || q.Cwd != "" || len(q.Arguments) != 0 || len(q.Env) != 0) {
+		return errOriginalCommandNotAdmitted
+	}
 	if !safeReceiptID(q.ID) || q.OperationID == "" || s.cfg.OutboxDir == "" {
 		return errors.New("invalid durable offer")
 	}
@@ -95,7 +111,7 @@ func (s *Server) stageQueueOffer(q hub.QueueJob) error {
 		if err != nil {
 			return err
 		}
-		if old.OperationID != q.OperationID {
+		if old.OperationID != q.OperationID || !bytes.Equal(old.OriginalCommand, q.OriginalCommand) {
 			return errors.New("offer identity conflict")
 		}
 		return nil
@@ -103,6 +119,9 @@ func (s *Server) stageQueueOffer(q hub.QueueJob) error {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(s.cfg.OutboxDir, ".replay", q.ID+".json")); err == nil {
+		if len(q.OriginalCommand) != 0 {
+			return errOriginalCommandNotAdmitted
+		}
 		return nil
 	} else if !os.IsNotExist(err) {
 		return err
@@ -165,7 +184,7 @@ func (s *Server) retryCapacityCount() (int, error) {
 func (s *Server) StageLocalDrain(name, fingerprint string, data []byte) error {
 	var q hub.QueueJob
 	if s.identity == nil || name != s.identity.Name || fingerprint != s.identity.Fingerprint ||
-		json.Unmarshal(data, &q) != nil || q.ToolName != "shell_exec" || q.Record == nil || q.Record.ID != q.ID || !q.DurableOffer {
+		json.Unmarshal(data, &q) != nil || len(q.OriginalCommand) != 0 || q.ToolName != "shell_exec" || q.Record == nil || q.Record.ID != q.ID || !q.DurableOffer {
 		return errors.New("invalid embedded executor handoff")
 	}
 	q.LocalDrain = true
@@ -243,7 +262,7 @@ func (s *Server) recoverQueueOffers(ctx context.Context) {
 			continue
 		}
 		q, err := s.readOffer(path, id)
-		if err != nil || q.ID != id || !q.DurableOffer {
+		if err != nil || q.ID != id || !q.DurableOffer || len(q.OriginalCommand) != 0 {
 			continue
 		}
 		if q.LocalDrain && !s.beginQueuePoll() {

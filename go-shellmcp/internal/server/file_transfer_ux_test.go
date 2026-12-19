@@ -94,7 +94,15 @@ func TestFileTransferUploadReplaceAtomicCAS(t *testing.T) {
 	}
 
 	transferTestChunk(t, s, path, id, 0, replacement)
-	done := transferTestCall(t, s, ctx, map[string]any{"action": "upload_commit", "path": path, "transfer_id": id})
+	raw, err := s.mcpFileTransfer(ctx, map[string]any{"action": "upload_commit", "path": path, "transfer_id": id, "record_effect_receipt": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	structured := raw["structuredContent"].(map[string]any)
+	if structured["effect_receipt"] != "native_file_commit/v1" {
+		t.Fatalf("unverifiable commit receipt: %v", structured)
+	}
+	done := structured["transfer"].(map[string]any)
 	if done["completed"] != true {
 		t.Fatal(done)
 	}

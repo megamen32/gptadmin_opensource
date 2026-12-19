@@ -1,8 +1,11 @@
 package hub
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 	"log"
 	"net/http"
 	"slices"
@@ -181,6 +184,11 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			continue
 		}
 		encoded, err := s.encodeShellQueueJobLocked(job, r)
+		if errors.Is(err, errDurableAcceptanceCapability) {
+			needsDurable = true
+			blocked = append(blocked, id)
+			continue
+		}
 		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) {
 			needsRedaction = needsRedaction || errors.Is(err, errReceiptRedactionCapability)
 			blocked = append(blocked, id)
@@ -235,6 +243,14 @@ func shellQueuePayload(job *shellJob, settings any) map[string]any {
 }
 
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
+	opaque := len(job.originalCommand) != 0
+	if opaque && (r == nil || r.URL.Query().Get(operationwire.OriginalCommandCapability) != "1" ||
+		r.URL.Query().Get("durable_accept") != "1" || job.RequestKey == "" ||
+		job.ClientOperation || job.ToolName != "shell_exec" || strings.HasSuffix(job.ID, historySuffix(job.Server)) ||
+		len(job.quorumPendingSealed) == 0 || !operationwire.OriginalCommandSizeAllowed(job.originalCommand) ||
+		job.originalCommandStored != sha256.Sum256(job.originalCommand)) {
+		return nil, errDurableAcceptanceCapability
+	}
 	if !fileTransferMachineMatches(job.ToolName, job.MachineID, s.taskMachineIdentityLocked("shell:"+job.Server)) {
 		return nil, errShellQueueMachineChanged
 	}
@@ -264,7 +280,7 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 	if policy != nil {
 		payload["receipt_redaction"] = policy
 	}
-	if r != nil && r.URL.Query().Get("task_history") == "1" && strings.HasSuffix(job.ID, historySuffix(job.Server)) && (len(job.SecretValues) == 0 || policy != nil) {
+	if !opaque && r != nil && r.URL.Query().Get("task_history") == "1" && strings.HasSuffix(job.ID, historySuffix(job.Server)) && (len(job.SecretValues) == 0 || policy != nil) {
 		job.ClientHistory = true
 		payload["history_record"] = historyRecord(job)
 	}
@@ -272,13 +288,37 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		payload["idempotency_key"] = job.ClientKey
 	}
 	if job.RequestKey != "" {
-		payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
-		if r.URL.Query().Get("durable_accept") == "1" {
+		operationID := sha256Hex([]byte(job.RequestKey))
+		if strings.HasPrefix(job.RequestKey, operationwire.Prefix) {
+			if r == nil || !s.cfg.OperationSequenceV1 || r.URL.Query().Get(operationwire.Capability) != "1" || r.URL.Query().Get("durable_accept") != "1" {
+				return nil, errDurableAcceptanceCapability
+			}
+			target := "shell:" + job.Server
+			machine := s.taskMachineIdentityLocked(target)
+			s.membershipMu.Lock()
+			verified := s.sequenceExecutorIdentityBothLocked(target, machine)
+			s.membershipMu.Unlock()
+			if _, valid := operationwire.Parse(job.RequestKey); !valid || verified == "" || job.MachineID != verified || !s.sequenceAdmissionBindings.matches(job.sequenceAdmissionSelector, target, verified, job.Caller) {
+				return nil, errShellQueueMachineChanged
+			}
+			operationID = job.RequestKey
+		}
+		payload["operation_id"] = operationID
+		if r != nil && r.URL.Query().Get("durable_accept") == "1" {
 			payload["durable_offer"] = true
 		}
 	}
 	if job.FilesystemACL != nil {
 		payload["filesystem_acl"] = job.FilesystemACL
+	}
+	if opaque {
+		// An unaware/downgraded executor must not find executable legacy
+		// arguments alongside an opaque value it cannot independently verify.
+		for _, k := range []string{"arguments", "cmd", "cwd", "env", "timeout"} {
+			delete(payload, k)
+		}
+		payload["tool_name"] = operationwire.OriginalCommandTool
+		payload[operationwire.OriginalCommandField] = bytes.Clone(job.originalCommand)
 	}
 	return json.Marshal(payload)
 }

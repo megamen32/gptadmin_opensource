@@ -1,0 +1,8 @@
+# 1260 relay confidentiality checkpoint
+
+This is a transport inventory, not the end-to-end application acceptance result.
+
+- The inspected mesh-core revision 7753f6f pins iroh 1.5.0. Named-service calls use Iroh bidirectional QUIC streams. The [pinned Iroh documentation](https://docs.rs/crate/iroh/1.5.0) says that the QUIC endpoints are authenticated and payloads are encrypted end to end even when an Iroh relay forwards the packets. It does not claim source-address secrecy, traffic-analysis protection, or encryption beyond the authenticated transport endpoint.
+- The existing mesh-core `tests/meshd-relay-only.mjs` uses two local ephemeral MeshD instances, one loopback relay, a synthetic named application, an authenticated end peer, one callback for a duplicate task and refusal of changed content with the same task ID. It needs the matching `iroh-relay` binary in addition to the locally present MeshD and roster fixture binaries. No real relay configuration is involved.
+- The GPT Admin ordinary MCP command route has not been shown to run end-to-end on that named Iroh service. Coordinate separately from command delivery: an HTTP/TLS hop terminating at a Hub is not end-to-end encryption to a different executor. Test stage 8 against each actual intended path using a benign marker, check end identity and confirm which relay path was used. A relay observation test confirms route/data handling, not the mathematical strength of QUIC.
+- No new encryption envelope until an intended path actually needs protection beyond existing authenticated endpoints. The 1.2.5.1 transport remains unchanged.

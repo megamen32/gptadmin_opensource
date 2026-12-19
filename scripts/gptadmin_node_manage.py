@@ -2030,6 +2030,52 @@ def require_planned_update_role(env):
         )
 
 
+def wait_planned_writer_drain(status, drain, reason, read_status, *, deadline,
+                              clock=time.monotonic, sleep=time.sleep):
+    """Retry only a timed-out observation; a drain mutation has already run once."""
+    names = ("active_submissions", "active_callbacks", "unfinished_executions", "outbox_pending")
+    timeouts = 0
+
+    def observe(http_status, snapshot):
+        if (http_status != 200 or not isinstance(snapshot, dict)
+                or snapshot.get("reason") != reason or snapshot.get("draining") is not True
+                or type(snapshot.get("ready_to_stop")) is not bool):
+            raise RuntimeFailure("previous planned writer drain status proof refused")
+        counters = snapshot.get("counters")
+        if (not isinstance(counters, dict)
+                or any(type(counters.get(key)) is not int or counters[key] < 0 for key in names)):
+            raise RuntimeFailure("previous planned writer drain status proof refused")
+        pending = {key: counters[key] for key in names if counters[key] > 0}
+        if snapshot["ready_to_stop"] == bool(pending):
+            raise RuntimeFailure("previous planned writer drain status proof refused")
+        return snapshot["ready_to_stop"], pending
+
+    ready, pending = observe(status, drain)
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise RuntimeFailure(
+                "previous planned writer drain deadline exhausted "
+                f"(status_timeouts={timeouts}, last_verified_pending={pending!r})")
+        if ready:
+            return True
+        sleep(min(.1, remaining))
+        remaining = deadline - clock()
+        if remaining <= 0:
+            continue
+        try:
+            status, drain = read_status(min(.5, remaining))
+        except TimeoutError:
+            timeouts += 1
+            continue
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, TimeoutError):
+                raise
+            timeouts += 1
+            continue
+        ready, pending = observe(status, drain)
+
+
 def update_planned_process_owned(layout, runner, *, name, staging, manifest, current, env,
                                  token, profile, task_id, expected_revision, rollback=False):
     """Explicit process-owned writer cutover behind an existing durable bridge.
@@ -2111,18 +2157,11 @@ def update_planned_process_owned(layout, runner, *, name, staging, manifest, cur
         # flush; never stretch the clients' three-second handoff allowance.
         # This is deliberately before standby launch (whose own TTL is 30 s).
         # An already admitted 1250 queue long poll counts as a callback.
-        end = time.monotonic() + 75
-        while status == 200 and drain.get("reason") == drain_reason:
-            if drain.get("ready_to_stop") is True:
-                return True
-            if time.monotonic() >= end:
-                break
-            time.sleep(.10)
-            status, drain = http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=.5)
-        counters = drain.get("counters", {}) if isinstance(drain, dict) else {}
-        visible = {key: value for key, value in counters.items()
-                   if isinstance(key, str) and type(value) is int and value > 0}
-        raise RuntimeFailure(f"previous planned writer has not drained (HTTP {status}, pending={visible!r})")
+        return wait_planned_writer_drain(
+            status, drain, drain_reason,
+            lambda timeout: http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=timeout),
+            deadline=time.monotonic() + 75,
+        )
 
     def undo_drain():
         if not drain_attempted:
@@ -4357,7 +4396,11 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
 def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
     require_planned_argument_pair(args)
     require_root()
+    expected_revision = getattr(args, 'expected_revision', None)
+    if getattr(args, 'planned_profile', None) is not None and expected_revision is None:
+        raise UsageError('planned rollback requires --expected-revision of the current installed release')
     with lifecycle_lock(layout):
+        require_current_revision(layout, expected_revision)
         return rollback_locked(args, layout, runner)
 
 
@@ -5015,6 +5058,45 @@ def read_primary_effective_env() -> dict:
     return env
 
 
+def parse_autoupdate_admission(stdout: str):
+    """Report only a typed deferral from one systemd-attributed service record."""
+    if len(stdout) > 8192:
+        return None
+    try:
+        row = json.loads(stdout)
+        if not isinstance(row, dict) or row.get('_SYSTEMD_UNIT') != AUTOUPDATE_SERVICE:
+            return None
+        invocation = row.get('_SYSTEMD_INVOCATION_ID')
+        if not isinstance(invocation, str) or not re.fullmatch(r'[0-9a-f]{32}', invocation):
+            return None
+        message = row.get('MESSAGE')
+        if not isinstance(message, str):
+            return None
+        event = json.loads(message)
+    except ValueError:
+        return None
+    if not isinstance(event, dict) or event.get('admitted') is not False:
+        return None
+    reason = event.get('deferred')
+    if reason not in ('protected_recovery_hold', 'native_update_busy', 'another_native_updater_active'):
+        return None
+    return {'admitted': False, 'deferred': reason}
+
+
+def last_autoupdate_admission(runner: Runner):
+    # Read just the latest service-origin record from this boot. Never scan
+    # backwards for an old success/deferral or treat systemd exit zero as an install.
+    try:
+        result = runner.run([
+            'journalctl', '--boot', '--no-pager', '--lines=1', '--output=json',
+            '--output-fields=MESSAGE,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID',
+            '_SYSTEMD_UNIT=' + AUTOUPDATE_SERVICE,
+        ], timeout=5)
+    except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
+        return None
+    return parse_autoupdate_admission(result.stdout) if result.returncode == 0 else None
+
+
 def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
     """Manage the explicit opt-in to the verified public Node release channel."""
     require_root()
@@ -5031,7 +5113,8 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
         print(json.dumps({'enabled': existing.get('enabled') is True,
                           'names': existing.get('names', []),
                           'timer_active': active.returncode == 0,
-                          'timer_enabled': enabled.returncode == 0}, sort_keys=True))
+                          'timer_enabled': enabled.returncode == 0,
+                          'last_observed_admission': last_autoupdate_admission(runner)}, sort_keys=True))
         return
     if action == 'disable':
         names = existing.get('names', [])
@@ -5254,6 +5337,8 @@ def build_parser() -> argparse.ArgumentParser:
     rollback = sub.add_parser('rollback', help='switch to the previous (or named) version and restart')
     rollback.add_argument('--name', default=None, metavar='NAME')
     rollback.add_argument('--to', default=None, metavar='VERSION-DIR')
+    rollback.add_argument('--expected-revision', default=None, metavar='SHA',
+                          help='exact current installed Git SHA; required for planned rollback')
     rollback.add_argument('--planned-profile', type=Path, help='owner-private durable ingress profile (opt-in)')
     rollback.add_argument('--planned-receipt', help='existing completed task to prove unchanged after cutover')
     rollback.set_defaults(func=cmd_rollback)

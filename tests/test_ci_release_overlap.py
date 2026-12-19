@@ -184,7 +184,8 @@ def _ci_state():
            "event": "push", "head_branch": "main", "status": "completed",
            "conclusion": "success", "run_attempt": ATTEMPT}
     jobs = [{"name": f"Release bundles ({pair})", "run_id": RUN,
-             "status": "completed", "conclusion": "success", "steps": []}
+             "status": "completed", "conclusion": "success", "run_attempt": ATTEMPT,
+             "head_sha": SOURCE, "steps": []}
             for pair in release.CI_RELEASE_PAIRS]
     jobs[0]["steps"] = [{"name": release.CI_RELEASE_LIFECYCLE,
                          "status": "completed", "conclusion": "success"}]
@@ -194,6 +195,7 @@ def _ci_state():
 @pytest.mark.parametrize("fault", [
     None, "old_ci", "source", "attempt", "wrong_workflow", "pull_request",
     "failed_job", "skipped_job", "duplicate_job", "missing_lifecycle", "skipped_lifecycle",
+    "job_from_previous_attempt", "job_from_other_head", "job_missing_attempt",
 ])
 def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lifecycle(monkeypatch, fault):
     run, jobs = _ci_state()
@@ -209,6 +211,12 @@ def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lif
         run["event"] = "pull_request"
     elif fault in ("failed_job", "skipped_job"):
         jobs[-1]["conclusion"] = "failure" if fault == "failed_job" else "skipped"
+    elif fault == "job_from_previous_attempt":
+        jobs[-1]["run_attempt"] = ATTEMPT - 1
+    elif fault == "job_from_other_head":
+        jobs[-1]["head_sha"] = "0" * 40
+    elif fault == "job_missing_attempt":
+        jobs[-1].pop("run_attempt")
     elif fault == "duplicate_job":
         jobs.append(dict(jobs[-1]))
     elif fault == "missing_lifecycle":
@@ -228,6 +236,7 @@ def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lif
     else:
         release.verify_ci_release_artifacts(release.REPOSITORY, SOURCE, RUN, ATTEMPT)
     assert all("--method" not in call for call in calls)
+    assert any(f"/attempts/{ATTEMPT}/jobs?" in call[1] for call in calls)
 
 
 def test_old_ci_fast_path_fails_before_any_publication_mutation(monkeypatch, tmp_path):
@@ -430,7 +439,8 @@ def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, f
 def test_full_release_accepts_only_exact_trusted_full_attempt(monkeypatch, event, branch, accepted):
     run, jobs = _ci_state()
     run.update(event=event, head_branch=branch)
-    jobs.extend({"name": name, "run_id": RUN, "status": "completed", "conclusion": "success"}
+    jobs.extend({"name": name, "run_id": RUN, "status": "completed", "conclusion": "success",
+                 "run_attempt": ATTEMPT, "head_sha": SOURCE}
                 for name in release.desktop.DESKTOP_JOB_NAMES)
     monkeypatch.setattr(release.node, "gh",
                         lambda _, path: json.dumps({"jobs": jobs} if "/jobs?" in path else run).encode())

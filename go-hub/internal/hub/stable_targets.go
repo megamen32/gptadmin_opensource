@@ -51,6 +51,10 @@ func fullTargetIdentityFromAgents(target string, agents map[string]Agent) string
 		return ""
 	}
 	serverID, fingerprint := firstString(host.Meta, "server_id"), firstString(host.Meta, "fingerprint")
+	return targetIdentityFromPhysical(prefix, serverID, fingerprint, ref)
+}
+
+func targetIdentityFromPhysical(prefix, serverID, fingerprint, ref string) string {
 	if serverID == "" || fingerprint == "" {
 		return ""
 	}
@@ -88,14 +92,25 @@ func (s *Server) shortTarget(target string) string {
 }
 
 func (s *Server) canonicalPublicTarget(target string) (string, error) {
-	// Existing canonical addresses cannot collide with the opaque alphabet.
-	if strings.Contains(target, ":") || target == "hub" || target == "" {
+	shellName, shellAddress := strings.CutPrefix(target, "shell:")
+	if (strings.Contains(target, ":") && (!shellAddress || !isFleetShortShellName(shellName))) ||
+		target == "hub" || target == "" {
 		return target, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	found := ""
+	if shellAddress && s.agents[target] != nil {
+		return target, nil
+	}
 	agents := targetAgentMap(s.publicAgentsLocked(nil))
+	if shellAddress {
+		// Never redirect an exact registry ID, irrespective of its state.
+		if _, exact := agents[target]; exact {
+			return target, nil
+		}
+		return resolveFleetShortShellName(agents, target, shellName)
+	}
+	found := ""
 	for _, a := range agents {
 		if a.AgentID != target && shortTargetFromAgents(a.AgentID, agents) != target {
 			continue
@@ -126,6 +141,9 @@ func (s *Server) canonicalPublicTarget(target string) (string, error) {
 	}
 	switch len(candidates) {
 	case 0:
+		if isFleetShortShellName(target) {
+			return resolveFleetShortShellName(agents, target, target)
+		}
 		return target, nil // ordinary target validation reports unknown names
 	case 1:
 		return candidates[0], nil

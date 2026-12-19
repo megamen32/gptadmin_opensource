@@ -1,0 +1,157 @@
+//go:build linux && gptadmin_v06_rehearsal && gptadmin_v06_native_v1_qa
+
+// Supplied only by an isolated QA overlay.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
+	qa "github.com/megamen32/gptadmin/qatests/nativev1wire"
+)
+
+// NativeV1QAConsumer is the local fixture only. Nothing here accepts a Hub
+// bearer as author identity, supports external callers, or installs trust.
+type NativeV1QAConsumer struct {
+	executor *Server
+	store    *authority.V06RightsStore
+}
+
+func (s *Server) NewNativeV1QAConsumer(anchor originalenvelope.Anchor) (*NativeV1QAConsumer, error) {
+	if !s.nativeV1QALocal() || s.identity.ServerID != anchor.Executor {
+		return nil, authority.ErrDenied
+	}
+	store, err := authority.OpenV06Rights(s.cfg.IdentityDir, anchor, true)
+	if err != nil {
+		return nil, err
+	}
+	return &NativeV1QAConsumer{s, store}, nil
+}
+
+func (s *Server) nativeV1QALocal() bool {
+	if s == nil || s.identity == nil || s.usesSSH() || s.hub != nil || s.cfg.HubURL != "" || !s.cfg.OperationSequenceV1 ||
+		s.cfg.DefaultUser != "" || s.cfg.DefaultCwd != "" || !filepath.IsAbs(s.cfg.IdentityDir) || os.Geteuid() == 0 || os.Getenv("PATH") != "/usr/bin" {
+		return false
+	}
+	exe, err := exec.LookPath("printf")
+	return err == nil && exe == "/usr/bin/printf"
+}
+
+func (c *NativeV1QAConsumer) InstallLocalRights(rights originalenvelope.SignedRights) error {
+	if c == nil || !c.executor.nativeV1QALocal() {
+		return authority.ErrDenied
+	}
+	return c.store.Apply(c.executor.identity.ServerID, rights)
+}
+
+type nativeV1QAOuter struct {
+	Operation string `json:"operation_b64"`
+	Signature string `json:"signature_b64"`
+}
+
+func (c *NativeV1QAConsumer) Consume(ctx context.Context, id string, sealedOriginal []byte, want qa.TrustedExpected) (V06RehearsalResult, error) {
+	if c == nil || !c.executor.nativeV1QALocal() || ctx.Err() != nil || !safeReceiptID(id) ||
+		len(sealedOriginal) == 0 || !operationwire.OriginalCommandSizeAllowed(sealedOriginal) || !operationwire.OriginalCommandSizeAllowed(want.CanonicalArgs) {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	original := bytes.Clone(sealedOriginal)
+	want.CanonicalArgs = bytes.Clone(want.CanonicalArgs)
+	var wire nativeV1QAOuter
+	if json.Unmarshal(original, &wire) != nil {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	canonical, e := json.Marshal(wire)
+	if e != nil || !bytes.Equal(canonical, original) {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	encoding := base64.StdEncoding.Strict()
+	raw, e := encoding.DecodeString(wire.Operation)
+	if e != nil || len(raw) == 0 || encoding.EncodeToString(raw) != wire.Operation {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	sig, e := encoding.DecodeString(wire.Signature)
+	if e != nil || len(sig) != 64 || encoding.EncodeToString(sig) != wire.Signature {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	scope, e := json.Marshal([]any{"bza/native-v1-qa/stream", want.Domain, want.Executor, want.Subject})
+	if e != nil {
+		return V06RehearsalResult{}, authority.ErrDenied
+	}
+	stream, request := sha256.Sum256(scope), sha256.Sum256(want.ID[:])
+	address := operationwire.Envelope{Stream: hex.EncodeToString(stream[:]), Sequence: want.Sequence, Request: hex.EncodeToString(request[:])}.String()
+	digest := sha256.Sum256(original)
+	input := struct {
+		ReceiptID      string
+		EnvelopeDigest [32]byte
+	}{id, digest}
+	base := hub.TaskResult{ID: id}
+	s := c.executor
+	var cmd qa.VerifiedNativeV1
+	var gateErr error
+	gate := func(claim func() error) error {
+		gateErr = c.store.WithNativeV1QAClaim(s.identity.ServerID, time.Now, want, raw, sig, func(v qa.VerifiedNativeV1) error {
+			cmd = v
+			if ctx.Err() != nil {
+				return authority.ErrDenied
+			}
+			return claim()
+		})
+		return gateErr
+	}
+	s.performObservedOperation(ctx, address, base, input, func() hub.TaskResult {
+		req := shell.Request{Argv: cmd.Argv(), Cwd: s.cfg.IdentityDir, Timeout: 3}
+		if !s.nativeV1QALocal() || ctx.Err() != nil || shell.ValidateCommandSpec(req) != nil || shell.ImplicitRootExecutionError(req) != nil {
+			return operationFailure(base, "task_outcome_unknown")
+		}
+		result := s.runShell(withExecutionTask(ctx, id, ""), req)
+		if result.ReturnCode != 0 || result.Error != "" || result.TimedOut || result.Spilled || result.Truncated {
+			return operationFailure(base, "task_outcome_unknown")
+		}
+		return hub.TaskResult{ID: id, Result: result.Stdout}
+	}, nil, nil, gate)
+	if gateErr != nil {
+		return V06RehearsalResult{}, gateErr
+	}
+	// observe() runs before the existing outbox+journal write, so it is
+	// not a completion authority. Read the actual committed slot and its
+	// authenticated claim binding before constructing a terminal proof.
+	location, _, ok := operationAddress(address)
+	payload, e := operationDigest(input)
+	if !ok || e != nil {
+		return V06RehearsalResult{}, errV06OutcomeUnverified
+	}
+	var out hub.TaskResult
+	e = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
+		for _, row := range b.Slots {
+			if row.Key == address && row.Digest == payload && row.Job == id && row.Expires != 0 && len(row.Receipt) != 0 {
+				return false, json.Unmarshal(row.Receipt, &out)
+			}
+		}
+		return false, errV06OutcomeUnverified
+	})
+	if e != nil {
+		return V06RehearsalResult{}, errV06OutcomeUnverified
+	}
+	if out.ID != id || out.Error != nil {
+		return V06RehearsalResult{}, errV06OutcomeUnverified
+	}
+	stable, e := json.Marshal(out.Result)
+	if e != nil {
+		return V06RehearsalResult{}, errV06OutcomeUnverified
+	}
+	proof := &v06RehearsalTerminal{executor: s.identity.ServerID, fingerprint: s.identity.Fingerprint, publicKey: s.identity.PublicKey, id: id, original: digest, result: stable}
+	return V06RehearsalResult{ReceiptID: out.ID, Result: out.Result, proof: proof}, nil
+}

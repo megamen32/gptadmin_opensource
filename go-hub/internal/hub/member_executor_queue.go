@@ -310,6 +310,9 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 			p.Out.Header.Set(memberIngressHeader, "1")
 		}
 	}, ModifyResponse: func(resp *http.Response) error {
+		if executor {
+			s.durableProbeDiagnostic.denied(r, durableProbeForwardedResponse, durableProbeMemberCredential, resp.StatusCode)
+		}
 		if executor && resp.StatusCode == http.StatusForbidden && r.Method == http.MethodGet &&
 			strings.HasSuffix(r.URL.Path, "/durable-capability") && s.legacyOrderedWriter(r.Context(), origin) {
 			resp.Header.Set("X-GPTAdmin-Legacy-Ordered-Writer", "1228")

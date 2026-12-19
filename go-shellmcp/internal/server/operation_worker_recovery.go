@@ -1,0 +1,106 @@
+package server
+
+import (
+	"context"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"time"
+)
+
+// workerRunIdentity binds a recovery observation to the original admitted
+// dispatch, rather than merely to a reused unit name, PID or operation ID.
+// Invocation is assigned by the operating system when the worker starts.
+type workerRunIdentity struct {
+	Operation  string
+	Job        string
+	Unit       string
+	Boot       string
+	Invocation string
+}
+
+type workerRecovery uint8
+
+const (
+	workerOutcomeUnknown workerRecovery = iota
+	workerAwaitRunning
+	workerReplayTerminal
+)
+
+type workerSnapshot struct {
+	// Terminal must come from the bounded, atomically committed worker result,
+	// not from process exit status alone. The collector must validate its
+	// contents and require the operation directory's ownership and permissions.
+	Terminal workerRunIdentity
+	// Running must come from the live service manager, not persisted PID data.
+	Running workerRunIdentity
+	Active  bool
+}
+
+func (id workerRunIdentity) complete() bool {
+	return id.Operation != "" && id.Job != "" && id.Unit != "" && id.Boot != "" && id.Invocation != ""
+}
+
+// decideWorkerRecovery has no "retry" result. A recovery cannot execute an
+// operation. A proven terminal receipt remains valid after a reboot, whereas
+// an old running observation is only useful for the currently observed boot.
+// An invalid terminal observation must not suppress a proven running worker.
+func decideWorkerRecovery(original workerRunIdentity, observed workerSnapshot, currentBoot string) workerRecovery {
+	if !original.complete() {
+		return workerOutcomeUnknown
+	}
+	if observed.Terminal == original {
+		return workerReplayTerminal
+	}
+	if currentBoot == original.Boot && observed.Active && observed.Running == original {
+		return workerAwaitRunning
+	}
+	return workerOutcomeUnknown
+}
+
+// workerReservation is written under the existing operation journal lock
+// BEFORE transport launches anything. PreparedUnit has no invocation until
+// the authenticated worker claims it.
+type workerReservation struct {
+	PreparedUnit  workerRunIdentity
+	StartDeadline int64
+}
+
+type workerTerminalPayload struct {
+	Receipt  hub.TaskResult
+	Portable []byte
+}
+
+// Process-local sentinel. It must never enter a receipt or a wire response.
+type detachedReceiptPending struct{}
+
+// A repeat through another job may enter after the daemon released its old
+// lease but before an independent worker has completed. Poll boundedly under
+// the caller context, without recursive immediate retries against the shard.
+func (s *Server) waitForDetachedTerminal(ctx context.Context, index byte, op string) error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		pending := false
+		if err := s.operationShard(index, false, func(_ string, b *operationShard) (bool, error) {
+			for _, r := range b.Slots {
+				if r.Key == op && r.Worker != nil && r.Expires == 0 {
+					pending = true
+					break
+				}
+			}
+			return false, nil
+		}); err != nil {
+			return err
+		}
+		if !pending {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+		if err := s.pruneOperations(index, time.Now()); err != nil {
+			return err
+		}
+	}
+}

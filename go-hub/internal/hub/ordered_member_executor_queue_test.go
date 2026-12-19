@@ -3,13 +3,16 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,10 +23,19 @@ import (
 // a reader's embedded executor polls its own hub, the hub forwards the poll
 // with the node credential, and the command runs once on the reader.
 func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
+	for _, field := range []string{"com.gptadmin/idempotencyKey", "com.gptadmin/operationID"} {
+		t.Run(field, func(t *testing.T) { orderedCoordinatorQueueRetry(t, field, false, false) })
+	}
+	t.Run("sequence-v1", func(t *testing.T) { orderedCoordinatorQueueRetry(t, "com.gptadmin/operationID", true, false) })
+	t.Run("sequence-v1-admission-binding", func(t *testing.T) { orderedCoordinatorQueueRetry(t, "com.gptadmin/operationID", true, true) })
+}
+
+func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced, bound bool, crossClient ...string) {
 	dir := t.TempDir()
 	owner := newOrderedStandaloneHub(t, dir, "owner")
 	defer owner.Close()
 	namedCoordinator(t, owner)
+	owner.cfg.OperationSequenceV1 = sequenced
 
 	localKey := strings.Repeat("m", 32)
 	owner.membership = &nodeMembershipState{Nodes: map[string]*nodeMember{
@@ -32,8 +44,19 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 	enrolled := owner.membership.Nodes["mac"]
 	mux := http.NewServeMux()
 	mux.HandleFunc(memberQueuePrefix, owner.memberExecutorQueue)
-	mux.HandleFunc("/server/", owner.serverMCPEndpoint)
-	cluster := httptest.NewTLSServer(mux)
+	wire := &crossAdmissionWire{}
+	mux.HandleFunc("/server/", wire.wrap(owner.serverMCPEndpoint))
+	cluster := httptest.NewUnstartedServer(mux)
+	var fixtureCA []byte
+	if len(crossClient) == 2 {
+		cert, ca := crossAdmissionTLS(t)
+		fixtureCA = ca.Raw
+		cluster.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		cluster.StartTLS()
+		cluster.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs.AddCert(ca)
+	} else {
+		cluster.StartTLS()
+	}
 	defer cluster.Close()
 
 	reader := New(Config{ConfigDir: filepath.Join(dir, "reader"), RegistryStateFile: filepath.Join(dir, "reader", "registry_state.json"), PollMaxTimeout: time.Second})
@@ -57,7 +80,7 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 		t.Fatal("ordered node without the coordinator role claims a remote executor")
 	}
 
-	worker := shell.New(shell.Config{Name: "mac", Token: strings.Repeat("w", 32), HubURL: local.URL,
+	worker := shell.New(shell.Config{OperationSequenceV1: sequenced, Name: "mac", Token: strings.Repeat("w", 32), HubURL: local.URL,
 		IdentityDir: filepath.Join(dir, "identity"), OutboxDir: filepath.Join(dir, "outbox"), SpillDir: filepath.Join(dir, "spill"),
 		DefaultCwd: dir, DefaultHome: dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: time.Second,
 		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true})
@@ -73,11 +96,29 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 	enrolled.KeyHash = hashNodeSecret(localKey)
 	owner.cfg.PublicOrigin, owner.cfg.MCPResource = cluster.URL, cluster.URL+"/mcp"
 	owner.cfg.OAuthClientSecret = strings.Repeat("c", 32)
-	caller, err := fixtureOAuthBearer(t, owner)
+	const clientID = "ordered-retry-fixture"
+	var issuerTime atomic.Int64
+	issuerTime.Store(time.Now().Add(-time.Minute).Unix())
+	issuer := New(Config{
+		ConfigDir: t.TempDir(), PublicOrigin: owner.cfg.PublicOrigin,
+		MCPResource: owner.cfg.MCPResource, OAuthClientSecret: owner.cfg.OAuthClientSecret,
+		Now: func() time.Time { return time.Unix(issuerTime.Load(), 0) },
+	})
+	defer issuer.Close()
+	registerOAuthFixture(issuer, url.Values{"client_id": {clientID}, "redirect_uri": {"https://app.example/callback"}})
+	refresh, grant, err := issuer.issueOAuthRefreshToken(clientID, owner.cfg.MCPResource, "gptadmin.read gptadmin.exec")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	caller, err := issuer.issueOAuthConnectionToken(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureTimeout := 20 * time.Second
+	if len(crossClient) == 2 {
+		fixtureTimeout = 105 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), fixtureTimeout)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- worker.ListenAndServeContext(ctx) }()
@@ -98,7 +139,34 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 	}
 	// The hub hands out its profile instructions once; the caller repeats the
 	// unexecuted call with the returned context, as every installed client does.
-	body := []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shell_exec","arguments":{"cmd":"printf x >> invocations; printf done"},"_meta":{"com.gptadmin/idempotencyKey":"one-ordered-member"}},"jsonrpc":"2.0"}`)
+	meta := map[string]any{operationField: "one-ordered-member"}
+	if sequenced {
+		meta["com.gptadmin/operationSequence"] = "9007199254740993"
+	}
+	const fixtureBindingField = "com.gptadmin/sequenceAdmissionBinding"
+	const fixtureBindingID = "fixture-reserved-route-01"
+	if bound {
+		meta[fixtureBindingField] = fixtureBindingID
+	}
+	useBoundWrapper := len(crossClient) == 2
+	makeBody := func(context, cmd string) []byte {
+		args := map[string]any{"cmd": cmd}
+		if context != "" {
+			args["context"] = context
+		}
+		if sequenced {
+			wrapper := nativeSequencedArgumentsField
+			if useBoundWrapper {
+				wrapper = nativeBoundSequencedArgumentsField
+			}
+			args = map[string]any{wrapper: args}
+		}
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "shell_exec", "arguments": args, "_meta": meta}})
+		return body
+	}
+	const originalCommand = "printf x >> invocations; printf done"
+	body := makeBody("", originalCommand)
+
 	call := func(payload []byte) (int, []byte) {
 		t.Helper()
 		r, err := http.NewRequestWithContext(ctx, http.MethodPost, cluster.URL+"/server/"+slug+"/mcp", bytes.NewReader(payload))
@@ -126,19 +194,149 @@ func TestOrderedCoordinatorServesMemberExecutorQueue(t *testing.T) {
 	var task struct {
 		Context string `json:"context"`
 	}
-	if status == 200 && json.Unmarshal(raw, &refusal) == nil && len(refusal.Result.Content) == 1 &&
-		json.Unmarshal([]byte(refusal.Result.Content[0].Text), &task) == nil && task.Context != "" {
-		body = []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shell_exec","arguments":{"cmd":"printf x >> invocations; printf done","context":` +
-			mustJSONString(task.Context) + `},"_meta":{"com.gptadmin/idempotencyKey":"one-ordered-member"}},"jsonrpc":"2.0"}`)
+	maybeLoadInstructions := func(status int, raw []byte) bool {
+		return status == 200 && json.Unmarshal(raw, &refusal) == nil && len(refusal.Result.Content) == 1 &&
+			json.Unmarshal([]byte(refusal.Result.Content[0].Text), &task) == nil && task.Context != ""
+	}
+	if maybeLoadInstructions(status, raw) {
+		body = makeBody(task.Context, originalCommand)
+		status, raw = call(body)
+	}
+	if sequenced && !bound {
+		requireSequenceExecutorRefusal(t, raw)
+		if _, err := os.Stat(filepath.Join(dir, "invocations")); !os.IsNotExist(err) {
+			t.Fatalf("no configured pin must not execute a command: %v", err)
+		}
+		installSequenceFixturePin(owner, "shell:mac")
+		status, raw = call(body)
+	}
+	if bound {
+		if !bytes.Contains(raw, []byte(`"executed":false`)) {
+			t.Fatal("unprovisioned sequence request was not refused")
+		}
+		installSequenceFixturePin(owner, "shell:mac")
+		useBoundWrapper = true
+		body = makeBody(task.Context, originalCommand)
+		status, raw = call(body)
+		if maybeLoadInstructions(status, raw) {
+			body = makeBody(task.Context, originalCommand)
+			status, raw = call(body)
+		}
+		requireSequenceExecutorRefusal(t, raw)
+		if _, err := os.Stat(filepath.Join(dir, "invocations")); !os.IsNotExist(err) {
+			t.Fatalf("caller-chosen selector without provisioning must not execute a command: %v", err)
+		}
+		owner.mu.Lock()
+		owner.sequenceAdmissionBindings = &sequenceAdmissionSnapshot{byTarget: map[string]sequenceAdmissionRecord{
+			"shell:mac": {Selector: fixtureBindingID, Target: "shell:mac", Machine: owner.taskMachineIdentityLocked("shell:mac"),
+				Subject: "admin", Client: clientID, Connection: stableManagedConnectionID(grant)},
+		}}
+		owner.mu.Unlock()
+		if len(crossClient) == 2 {
+			runBezHarnessNativeAdmissionFixture(t, crossClient[0], dir, owner, enrolled, cluster, fixtureCA, caller, slug, task.Context, fixtureBindingID, crossClient[1], wire)
+			return
+		}
+		// Once provisioned, removing the selector and using the older
+		// sequence wrapper cannot downgrade this route.
+		delete(meta, fixtureBindingField)
+		useBoundWrapper = false
+		_, without := call(makeBody(task.Context, originalCommand))
+		requireSequenceExecutorRefusal(t, without)
+		useBoundWrapper = true
+		meta[fixtureBindingField] = "unknown-provisioned-id"
+		_, unknown := call(makeBody(task.Context, originalCommand))
+		requireSequenceExecutorRefusal(t, unknown)
+		meta[fixtureBindingField] = fixtureBindingID
 		status, raw = call(body)
 	}
 	// The short command completes inside the call; the answer names the reader.
 	if status != 200 || !bytes.Contains(raw, []byte(`"server":"mac"`)) || !bytes.Contains(raw, []byte(`"stdout":"done"`)) {
 		t.Fatalf("ordered ingress did not run the command on the reader (HTTP %d): %.600s", status, strings.ReplaceAll(string(raw), "\n", " "))
 	}
+	// The transport refreshes its authorization between deliveries. The bearer
+	// bytes change but the explicitly continued OAuth lineage and request do not.
+	issuerTime.Add(10)
+	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {clientID},
+		"refresh_token": {refresh}, "resource": {owner.cfg.MCPResource}}
+	refreshResponse := oauthInventoryRequestBody(t, issuer, http.MethodPost, "/oauth/token", "", form.Encode(), "application/x-www-form-urlencoded")
+	reissued := firstString(decodeJSONObject(t, refreshResponse.Body.String()), "access_token")
+	if refreshResponse.Code != http.StatusOK || reissued == "" || reissued == caller {
+		t.Fatalf("fixture did not rotate bearer, HTTP %d", refreshResponse.Code)
+	}
+	caller = reissued
 	code, again := call(body)
 	if code != 200 || !bytes.Contains(again, []byte(`"server":"mac"`)) {
 		t.Fatalf("retry at ordered ingress lost the reader's answer (HTTP %d)", code)
+	}
+	_, conflict := call(makeBody(task.Context, "printf y >> invocations; printf changed"))
+	if !bytes.Contains(conflict, []byte("idempotency_conflict")) {
+		t.Fatalf("same request identity and different command must conflict: %.600s", conflict)
+	}
+	if sequenced {
+		claims := map[string]any{"sub": "admin", "client_id": clientID, "connection_id": "admission-fence-fixture"}
+		owner.mu.Lock()
+		before := owner.taskMachineIdentityLocked("shell:mac")
+		owner.mu.Unlock()
+		if bound {
+			claims["connection_id"] = stableManagedConnectionID(grant)
+		}
+		binding, err := nativeOperationSequence(meta, claims, true, "shell:mac", before)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Generate a distinct real ShellMCP identity, then model the trusted
+		// owner's re-enrollment on the same logical target. It need not poll:
+		// both refusals happen before any queue work is published.
+		replacement := shell.New(shell.Config{Name: "mac", Token: strings.Repeat("z", 32), IdentityDir: filepath.Join(dir, "replacement"), DisableSelfUpdate: true})
+		defer replacement.Close()
+		_, identity, err := replacement.LocalIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner.mu.Lock()
+		owner.membershipMu.Lock()
+		enrolled.LocalID, enrolled.LocalFingerprint = identity["server_id"], identity["fingerprint"]
+		owner.agents["shell:mac"].Meta["server_id"] = enrolled.LocalID
+		owner.agents["shell:mac"].Meta["fingerprint"] = enrolled.LocalFingerprint
+		owner.membershipMu.Unlock()
+		after := owner.taskMachineIdentityLocked("shell:mac")
+		jobs := len(owner.shellJobs)
+		owner.mu.Unlock()
+		if after == "" || after == before {
+			t.Fatal("fixture did not change enrolled physical identity")
+		}
+		// Neither this request field nor a stable public URL proves the pin.
+		meta["com.gptadmin/expectedExecutor"] = after
+		_, repinned := call(makeBody(task.Context, originalCommand))
+		requireSequenceExecutorRefusal(t, repinned)
+		if bytes.Contains(repinned, []byte(before)) || bytes.Contains(repinned, []byte(after)) {
+			t.Fatal("refusal exposed a private executor pin")
+		}
+		// Model an already-authorized request paused immediately before enqueue.
+		// Even when the operator now allows the new pin, queued work bound to
+		// the previous physical identity cannot cross the transition.
+		installSequenceFixturePin(owner, "shell:mac")
+		if bound {
+			_, staleSelector := call(body)
+			requireSequenceExecutorRefusal(t, staleSelector)
+			if bytes.Contains(staleSelector, []byte(fixtureBindingID)) {
+				t.Fatal("refusal exposed the deployment selector")
+			}
+		}
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), nativeOperationSequenceKey{}, binding))
+		resp := owner.callShellToolWithFilesystemACLForRequest(req, "shell:mac", "shell_exec",
+			map[string]any{"cmd": originalCommand}, true, time.Second, "", "", nil, nil, binding.operation)
+		if firstString(mapValue(resp["error"]), "code") != sequenceExecutorUnverified || resp["executed"] != false {
+			t.Fatalf("changed executor was not fenced at enqueue: %v", resp)
+		}
+		owner.mu.Lock()
+		if len(owner.shellJobs) != jobs || len(owner.shellQueues["mac"]) != 0 {
+			owner.mu.Unlock()
+			t.Fatal("executor refusal left queued work")
+		}
+		owner.mu.Unlock()
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "invocations")); err != nil || string(data) != "x" {
 		t.Fatalf("expected one physical command on the reader, got %q (%v)", data, err)
@@ -200,4 +398,18 @@ func taskID(raw []byte) string {
 	}
 	_ = json.Unmarshal(raw, &rpc)
 	return rpc.Result.TaskID
+}
+
+func installSequenceFixturePin(s *Server, target string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.OperationSequenceExecutorPins = map[string]string{target: s.taskMachineIdentityLocked(target)}
+}
+
+func requireSequenceExecutorRefusal(t *testing.T, raw []byte) {
+	t.Helper()
+	if !bytes.Contains(raw, []byte(`"code":"sequence_executor_unverified"`)) ||
+		!bytes.Contains(raw, []byte(`"executed":false`)) {
+		t.Fatalf("expected a safe executor admission refusal: %.600s", raw)
+	}
 }

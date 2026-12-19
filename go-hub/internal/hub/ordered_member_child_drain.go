@@ -14,6 +14,15 @@ func (s *Server) lockOrderedMemberAdmissionLocked(target string) (bool, func()) 
 		s.membershipMu.Unlock()
 		return false, noop
 	}
+	return s.orderedMemberAdmissionFencedBothLocked(target), s.membershipMu.Unlock
+}
+
+// orderedMemberAdmissionFencedBothLocked reuses the same gate when the caller
+// already holds both s.mu and membershipMu for sequence admission.
+func (s *Server) orderedMemberAdmissionFencedBothLocked(target string) bool {
+	if s.ordered == nil || s.quorumNode != nil || s.localExecutors[target] != nil || s.membership == nil {
+		return false
+	}
 	var member *nodeMember
 	for id, candidate := range s.membership.Nodes {
 		if candidate == nil || candidate.Name != target || id == s.membership.WriterID {
@@ -21,16 +30,15 @@ func (s *Server) lockOrderedMemberAdmissionLocked(target string) (bool, func()) 
 		}
 		if id != candidate.NodeID || member != nil {
 			// Ambiguous exact ownership cannot authorize a durable remote write.
-			return true, s.membershipMu.Unlock
+			return true
 		}
 		member = candidate
 	}
 	if member == nil || member.KeyHash == "" || member.LocalID == "" || member.LocalFingerprint == "" ||
 		!containsString(member.Capabilities, "executor") || !member.LeaseExpires.After(s.now()) {
-		s.membershipMu.Unlock()
-		return false, noop
+		return false
 	}
-	return member.State == nodeStateDraining, s.membershipMu.Unlock
+	return member.State == nodeStateDraining
 }
 
 func (s *Server) orderedChildWriteFenced(agent Agent) bool {

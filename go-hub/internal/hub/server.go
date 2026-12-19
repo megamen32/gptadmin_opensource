@@ -39,6 +39,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
@@ -60,6 +61,9 @@ const configuredMCPBearerTokenKind = "configured_opaque_migration"
 var legacyCtlTokenDeadline = time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC)
 
 type Config struct {
+	OperationSequenceExecutorPins map[string]string
+
+	OperationSequenceV1    bool
 	BezHookEnabled         string
 	ApprovalInbox          bool
 	Addr                   string
@@ -235,6 +239,7 @@ func FromEnv() Config {
 		ReaderOfflineSharedSigner:  truthyString(env("GPTADMIN_READER_OFFLINE_SHARED_SIGNER", "0")),
 		OfflineDurableBearer:       truthyString(env("GPTADMIN_OFFLINE_DURABLE_BEARER", "0")),
 		StandaloneAutoTrust:        truthyString(env("GPTADMIN_STANDALONE", "0")),
+		OperationSequenceV1:        truthyString(env("GPTADMIN_OPERATION_SEQUENCE_V1", "0")),
 		AuthSourceID:               strings.TrimSpace(env("GPTADMIN_AUTH_SOURCE_ID", "")),
 		LegacyMemberControlSource:  strings.TrimSpace(env("GPTADMIN_LEGACY_MEMBER_CONTROL_SOURCE_ID", "")),
 		AuthSnapshotReserveBytes:   authSnapshotReserveFromEnv(),
@@ -530,6 +535,9 @@ type shellControl struct {
 }
 
 type shellJob struct {
+	originalCommand             []byte
+	originalCommandStored       [32]byte
+	sequenceAdmissionSelector   string
 	drainOperation              string
 	ClientKey                   string `json:"-"`
 	ClientOperation             bool   `json:"-"`
@@ -682,6 +690,9 @@ type idempotencyEntry struct {
 }
 
 type Server struct {
+	durableProbeDiagnostic    durableProbeDiagnostic
+	sequenceAdmissionBindings *sequenceAdmissionSnapshot
+
 	stoppingPolls        bool // guarded by mu
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
@@ -2727,6 +2738,10 @@ func (s *Server) requireArtifact(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requireShell(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		expected := s.cfg.ShellToken
+		credentialClass := durableProbeNoCredential
+		if expected != "" {
+			credentialClass = durableProbeSharedCredential
+		}
 		quorumExecutor := s.authenticatedQuorumExecutor(r)
 		if quorumExecutor {
 			r = r.WithContext(context.WithValue(r.Context(), attestedVoterKey{}, r.Header.Get(quorumExecutorHeader)))
@@ -2746,11 +2761,14 @@ func (s *Server) requireShell(next http.HandlerFunc) http.HandlerFunc {
 			}
 			if s.remoteMemberExecutorLocked(target) {
 				// A member poll comes through its enrolled queue or an attested voter.
+				credentialClass = durableProbeMemberCredential
 				expected = ""
 			} else if local := s.localExecutorTokens[target]; local != "" {
+				credentialClass = durableProbeLocalCredential
 				expected = local
 			} else if a := s.agents["shell:"+name]; a != nil && firstString(a.Meta, shellTokenHashMetaKey) != "" {
 				// Raft replicates the credential hash, never the raw local binding.
+				credentialClass = durableProbeBoundCredential
 				expected = ""
 				if s.pendingShellEnrollmentAllowedLocked(name, r) {
 					expected = bearerToken(r)
@@ -2787,6 +2805,7 @@ func (s *Server) requireShell(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		if !allowed {
+			s.durableProbeDiagnostic.denied(r, durableProbeRequireShell, credentialClass, http.StatusUnauthorized)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 			return
 		}
@@ -4239,8 +4258,17 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		}
 		local := s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])
 		allowed := s.executorOwnsQueueCredentialLocked(r, name)
+		credentialClass := durableProbeNoCredential
+		if !allowed {
+			if s.localExecutorTokens["shell:"+name] != "" {
+				credentialClass = durableProbeLocalCredential
+			} else if a := s.agents["shell:"+name]; a != nil && firstString(a.Meta, shellTokenHashMetaKey) != "" {
+				credentialClass = durableProbeBoundCredential
+			}
+		}
 		s.mu.Unlock()
 		if !allowed {
+			s.durableProbeDiagnostic.denied(r, durableProbeQueueOwnership, credentialClass, http.StatusUnauthorized)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 			return
 		}
@@ -4259,14 +4287,14 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
-		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check" || parts[1] == "child-task-resume") && s.proxyMemberResult(w, r, name, origin) {
+		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "reject-invalid-env" || parts[1] == "acl-check" || parts[1] == "child-task-resume") && s.proxyMemberResult(w, r, name, origin) {
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
 		s.pollShellQueue(w, r, name)
 		return
 	}
-	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "child-task-resume") && r.Method == http.MethodPost {
+	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "reject-invalid-env" || parts[1] == "child-task-resume") && r.Method == http.MethodPost {
 		s.shellQueueResult(w, r, name)
 		return
 	}
@@ -4525,6 +4553,22 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 					readError = err
 					return nil, false, err
 				} else if expired {
+					return nil, false, nil
+				}
+				// Keyed offers can already have been delivered while still
+				// queued. Only the authenticated executor's reject endpoint
+				// confirms a malformed durable offer before acceptance.
+				if job.RequestKey == "" && verifiedMalformedShellQueueEnvironment(job) {
+					if !s.localShellDeliveryFencedLocked(job) {
+						if err := s.verifyOwnerDispatch(r.Context()); err != nil {
+							readError = err
+							return nil, false, err
+						}
+					}
+					if err := s.refuseMalformedShellQueueEnvironmentLocked(job); err != nil {
+						readError = err
+						return nil, false, err
+					}
 					return nil, false, nil
 				}
 				encoded, err := s.encodeShellQueueJobLocked(job, r)
@@ -4871,6 +4915,34 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			writeJSON(w, http.StatusConflict, map[string]any{"detail": "original Job was not dispatched"})
 			return
 		}
+		writeJSON(w, http.StatusOK, ack)
+		return
+	}
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/reject-invalid-env") {
+		defer s.mu.Unlock()
+		if job.RequestKey == "" || res.Result != nil || res.Error != nil || res.Process != nil || len(res.SealedOutput) != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid refusal"})
+			return
+		}
+		if job.Status == "failed" && firstString(mapValue(job.Error), "code") == invalidQueueEnvReason {
+			writeJSON(w, http.StatusOK, ack)
+			return
+		}
+		if !verifiedMalformedShellQueueEnvironment(job) {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "malformed environment refusal not verified"})
+			return
+		}
+		if !s.localShellDeliveryFencedLocked(job) {
+			if err := s.verifyOwnerDispatch(r.Context()); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, unavailableExecutorQueue(err.Error()))
+				return
+			}
+		}
+		if err := s.refuseMalformedShellQueueEnvironmentLocked(job); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "refusal persistence failed"})
+			return
+		}
+		s.shellQueues[name] = slices.DeleteFunc(s.shellQueues[name], func(id string) bool { return id == job.ID })
 		writeJSON(w, http.StatusOK, ack)
 		return
 	}
@@ -5269,7 +5341,7 @@ func (s *Server) mcpRelayPoll(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			payload := map[string]any{"id": job.ID, "method": job.Method, "params": job.Params}
-			if _, key, ok := strings.Cut(job.RequestKey, ":"); ok && key != "" && job.Method == "tools/call" {
+			if _, key, ok := strings.Cut(job.RequestKey, ":"); ok && key != "" && job.Method == "tools/call" && !strings.HasPrefix(job.RequestKey, operationwire.Prefix) {
 				payload["idempotency_key"] = key
 				payload["operation_id"] = sha256Hex([]byte(job.RequestKey))
 			}
@@ -6214,6 +6286,9 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 		}
+		if err := validateShellQueueEnvironment(resolvedArgs["env"]); err != nil {
+			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusBadRequest
+		}
 		args = resolvedArgs
 		secretValues = resolvedSecrets
 	} else if target != "hub" && target != "control:hub" && containsSecretPlaceholder(args) {
@@ -6392,6 +6467,14 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 	}
 	entryKey := scope + ":" + key
+	if r != nil {
+		if sequence, ok := r.Context().Value(nativeOperationSequenceKey{}).(nativeOperationSequenceBinding); ok {
+			if !clientOperation || sequence.target != target || toolName != "shell_exec" {
+				return map[string]any{"status": "failed", "error": "sequenced operation routing unavailable", "executed": false}, http.StatusPreconditionRequired
+			}
+			entryKey = sequence.operation
+		}
+	}
 	if background && toolName == "shell_exec" && strings.HasPrefix(target, "shell:") {
 		if id := s.localDrainDelivery(target, entryKey); id != "" {
 			return map[string]any{"server_id": target, "status": "running", "background": true, "job_id": id, "task_id": id, "idempotency_key": key}, http.StatusOK
@@ -6855,6 +6938,10 @@ func (s *Server) mcpRelayShellExec(w http.ResponseWriter, r *http.Request) {
 	}
 	if source, exists := req["stdin"]; exists {
 		args["stdin"] = source
+	}
+	if err := validateShellQueueEnvironment(req["env"]); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+		return
 	}
 	if raw, ok := req["secret_env"]; ok {
 		args["secret_env"] = raw
@@ -7560,6 +7647,9 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		if err := validateShellExecArguments(args); err != nil {
 			return map[string]any{"server_id": target, "status": "failed", "error": err.Error()}
 		}
+		if err := validateShellQueueEnvironment(args["env"]); err != nil {
+			return map[string]any{"server_id": target, "status": "failed", "error": err.Error()}
+		}
 		job.Cmd = firstString(args, "cmd", "command")
 		job.Cwd = firstString(args, "cwd")
 		job.Timeout = intFromAny(args["timeout"])
@@ -7601,7 +7691,30 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		s.mu.Unlock()
 		return unavailableExecutorQueue(err.Error())
 	}
-	fenced, releaseMember := s.lockOrderedMemberAdmissionLocked("shell:" + server)
+	// Freeze enrollment through queue publication, including the durable
+	// mutation. Any earlier verification is only preliminary.
+	var sequenceLocked bool
+	if r != nil {
+		if binding, ok := r.Context().Value(nativeOperationSequenceKey{}).(nativeOperationSequenceBinding); ok {
+			s.membershipMu.Lock()
+			sequenceLocked = true
+			current := s.sequenceExecutorIdentityBothLocked(target, job.MachineID)
+			if current == "" || binding.machine != current || binding.target != target || binding.operation != job.RequestKey || !s.sequenceAdmissionBindings.matches(binding.admissionSelector, target, current, job.Caller) {
+				s.membershipMu.Unlock()
+				s.mu.Unlock()
+				return sequenceExecutorRefusal()
+			}
+			job.sequenceAdmissionSelector = binding.admissionSelector
+		}
+	}
+	var fenced bool
+	var releaseMember func()
+	if sequenceLocked {
+		fenced = s.orderedMemberAdmissionFencedBothLocked("shell:" + server)
+		releaseMember = s.membershipMu.Unlock
+	} else {
+		fenced, releaseMember = s.lockOrderedMemberAdmissionLocked("shell:" + server)
+	}
 	if fenced {
 		releaseMember()
 		s.mu.Unlock()
@@ -10992,6 +11105,17 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				return nil, map[string]any{"code": -32602, "message": err.Error()}, false
 			}
 		}
+		meta := mapValue(params["_meta"])
+		if _, present := meta["com.gptadmin/sealedLocalOriginalV1"]; present {
+			// Reserve this marker before any generic argument decoding. The
+			// local rehearsal codec is not a native authorization contract.
+			return nil, map[string]any{"code": -32602, "message": "sealed local original is not supported on native MCP", "data": map[string]any{"executed": false}}, false
+		}
+		var envelopeErr error
+		args, envelopeErr = nativeSequencedArguments(meta, args, strings.HasPrefix(agent.AgentID, "shell:") && name == "shell_exec")
+		if envelopeErr != nil {
+			return nil, map[string]any{"code": -32602, "message": envelopeErr.Error(), "data": map[string]any{"executed": false}}, false
+		}
 		var authErr error
 		if agent.AgentID == "hub" {
 			authErr = s.authorizePublicFacade(r, name, args)
@@ -11033,11 +11157,42 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		defer permit.close()
 		asTask := mcpTasksOptedIn(params)
 		shellExec := strings.HasPrefix(agent.AgentID, "shell:") && name == "shell_exec"
+		if _, requested := meta[nativeOperationSequenceField]; requested {
+			if !shellExec || offlineShellMCP(r) {
+				return nil, map[string]any{"code": -32602, "message": "operationSequence is only supported on the opted-in native shell_exec route", "data": map[string]any{"executed": false}}, false
+			}
+			claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+			s.mu.Lock()
+			machine := s.taskMachineIdentityLocked(agent.AgentID)
+			s.membershipMu.Lock()
+			verified := s.sequenceExecutorIdentityBothLocked(agent.AgentID, machine)
+			selectorAllowed := s.sequenceAdmissionBindings.matches(firstString(meta, nativeSequenceAdmissionSelectorField), agent.AgentID, verified, taskCallerFromRequest(r))
+			s.membershipMu.Unlock()
+			s.mu.Unlock()
+			if verified == "" || !selectorAllowed {
+				return nil, map[string]any{"code": -32000, "message": "sequenced operation executor is not verified for admission", "data": map[string]any{"code": sequenceExecutorUnverified, "executed": false}}, false
+			}
+			binding, err := nativeOperationSequence(meta, claims, s.cfg.OperationSequenceV1, agent.AgentID, machine)
+			if err != nil {
+				return nil, map[string]any{"code": -32602, "message": err.Error(), "data": map[string]any{"executed": false}}, false
+			}
+			r = r.WithContext(context.WithValue(r.Context(), nativeOperationSequenceKey{}, binding))
+		}
 		if shellExec || asTask && isChildMCPAgent(agent) {
-			key := firstString(mapValue(params["_meta"]), "com.gptadmin/idempotencyKey")
+			key := firstString(meta, "com.gptadmin/idempotencyKey")
+			if shellExec {
+				claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
+				var err error
+				if key, err = nativeOperationKey(meta, claims); err != nil {
+					return nil, map[string]any{"code": -32602, "message": err.Error(), "data": map[string]any{"executed": false}}, false
+				}
+			}
 			raw, status := s.executeMCPTool(r, agent.AgentID, name, args, asTask, s.cfg.DefaultTimeout, key, permit)
 			if status == http.StatusPreconditionRequired && firstString(raw, "status") == "approval_required" {
-				if asTask && shellExec {
+				// Deferred legacy approval tasks cannot recover the sequenced
+				// envelope. Keep approval explicit on the original request.
+				_, sequenced := meta[nativeOperationSequenceField]
+				if asTask && shellExec && !sequenced {
 					callArgs, _ := approvalArguments(args)
 					return s.createApprovalShellTask(r, agent.AgentID, name, callArgs, raw), nil, false
 				}
@@ -11747,6 +11902,10 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			}
 			params["name"] = tool
 			result, rpcErr, _ = s.agentMCPJSONRPC(r, child, body)
+			break
+		}
+		if _, requested := mapValue(params["_meta"])[nativeOperationSequenceField]; requested {
+			rpcErr = map[string]any{"code": -32602, "message": "operationSequence is only supported on the opted-in native shell_exec route", "data": map[string]any{"executed": false}}
 			break
 		}
 		if name == "code_exec" {
@@ -12745,6 +12904,9 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 	}
 	if name == "resource_receipt" {
 		return s.appsSDKResourceReceipt(r, firstString(args, "uri"))
+	}
+	if nodePeerJobTool(name) && args["verify_outcome"] == true {
+		return s.verifyNativeEffectOutcome(r, args)
 	}
 	if nodePeerJobTool(name) && !legacyJobTarget(args) {
 		reply := s.lookupJob(r, args)

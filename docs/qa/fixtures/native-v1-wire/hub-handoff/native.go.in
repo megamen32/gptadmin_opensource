@@ -1,0 +1,132 @@
+//go:build gptadmin_v06_rehearsal && gptadmin_v06_native_v1_qa
+
+package hub
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	rt "github.com/megamen32/gptadmin/go-shellmcp/runtime"
+	wireqa "github.com/megamen32/gptadmin/qatests/nativev1wire"
+)
+
+// Verify exact locally enrolled recipient and independently pinned
+// synthetic OAuth operator; the envelope may not select this pin.
+func TestQANativeSignedArgvMCPOriginalCustody(t *testing.T) {
+	runNativeSignedArgvFixture(t, false)
+}
+
+func TestQANativeSignedArgvMCPJoinedOriginalReceipt(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin")
+	runNativeSignedArgvFixture(t, true)
+}
+
+func runNativeSignedArgvFixture(t *testing.T, joined bool) {
+	t.Helper()
+	var want wireqa.TrustedExpected
+	var join fixtureNativeJoin
+	if joined {
+		join = func(t *testing.T, router *Server, executor *rt.Server, dir, name, token string, offer privateOriginalOffer) {
+			ctx := context.Background()
+			owner, signingKey, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			anchor := rt.V06RehearsalAnchor{Domain: want.Domain, Executor: want.Executor, Owner: rt.V06RehearsalPublicKey(owner)}
+			consumer, err := executor.NewNativeV1QAConsumer(anchor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rights := rt.V06RehearsalRights{Domain: want.Domain, Executor: want.Executor, Subject: rt.V06RehearsalPublicKey(want.Subject), Version: 1,
+				Allow: []rt.V06RehearsalPermission{{Tool: "shell_exec", Action: "bza-native-v1:literal_argv"}}, EffectClasses: []string{"idempotent"}}
+			grant, err := rt.V06RehearsalRightsSigningBytes(rights)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := consumer.InstallLocalRights(rt.V06RehearsalSignedRights{Record: rights, Signature: ed25519.Sign(signingKey, grant)}); err != nil {
+				t.Fatal(err)
+			}
+			terminal, err := consumer.Consume(ctx, offer.ReceiptID, offer.Envelope, want)
+			if err != nil || terminal.ReceiptID != offer.ReceiptID || terminal.Result != "v06 <& café\n🌍" {
+				t.Fatalf("bound local executor did not produce the original receipt: %v", err)
+			}
+			again, err := consumer.Consume(ctx, offer.ReceiptID, offer.Envelope, want)
+			if err != nil || again.ReceiptID != terminal.ReceiptID || again.Result != terminal.Result {
+				t.Fatal("original executor did not replay the exact retained receipt")
+			}
+			if err := router.commitPrivateOriginalReceipt(ctx, name, token, offer.ReceiptID, sha256.Sum256(offer.Envelope), terminal); err != nil {
+				t.Fatalf("original Hub owner could not finish its receipt: %v", err)
+			}
+			row, err := router.readPrivateOriginalRow(ctx, offer.ReceiptID)
+			if err != nil || row.ID != offer.ReceiptID || row.OwnerID != router.taskOwner.id || row.Status != "completed" ||
+				row.Result != terminal.Result || row.Error != nil || len(row.SealedPending) != 0 || row.Caller == nil || row.Caller.Subject != "rehearsal-operator" {
+				t.Fatal("durable original receipt changed ID, caller, terminal result or owner")
+			}
+			audit, err := os.ReadFile(filepath.Join(dir, "execution-audit.jsonl"))
+			if err != nil || strings.Count(string(audit), `"execution_started"`) != 1 {
+				t.Fatal("literal argv process was not observed exactly once")
+			}
+		}
+	}
+
+	runRehearsalAuthenticatedMCPOriginalCustody(t, func(t *testing.T, executor, requestID string) ([]byte, func(context.Context, string, []byte) ([]string, error)) {
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idBytes, err := hex.DecodeString(requestID)
+		if err != nil || len(idBytes) != 16 {
+			t.Fatal("wrong fixture request id")
+		}
+		args := []byte(`{"argv":["printf","%s","v06 <& café\n🌍"]}`)
+		expected := wireqa.TrustedExpected{Subject: [32]byte(pub), Domain: "local-test",
+			Executor: executor, ID: [16]byte(idBytes), Sequence: 1, CanonicalArgs: args}
+		record := map[string]any{"type": "bza/native-op-v1", "profile": "native-shell-argv/jcs-1", "domain": expected.Domain,
+			"executor": executor, "subject": hex.EncodeToString(pub), "tool": "shell_exec", "action": "literal_argv",
+			"id": requestID, "client_seq": "1", "command_hash": "", "args": json.RawMessage(args)}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record["command_hash"] = wireqa.FixtureCommandDigest(raw)
+		raw, err = json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := wireqa.FixtureCanonicalRecord(raw)
+		if len(op) == 0 {
+			t.Fatal("shared QA codec failed to encode fixture")
+		}
+		b64 := base64.StdEncoding.EncodeToString
+		// encoding/json emits these two ASCII member names in lexical order.
+		outer, err := json.Marshal(map[string]string{"operation_b64": b64(op), "signature_b64": b64(ed25519.Sign(key, op))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := func(ctx context.Context, id string, original []byte) ([]string, error) {
+			if ctx.Err() != nil || id != requestID {
+				return nil, errors.New("unmatched pinned QA request")
+			}
+			v, err := wireqa.VerifyOuterEnvelope(original, expected)
+			if err != nil {
+				return nil, err
+			}
+			return v.Argv(), nil
+		}
+		if _, err := verify(context.Background(), requestID, outer); err != nil {
+			t.Fatalf("shared independent verifier denied the generated QA fixture before ingress: %v", err)
+		}
+		want = expected
+		return outer, verify
+	}, join)
+}

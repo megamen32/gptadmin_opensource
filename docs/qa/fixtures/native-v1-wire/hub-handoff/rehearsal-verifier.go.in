@@ -1,0 +1,33 @@
+//go:build gptadmin_v06_rehearsal
+
+package server
+
+import (
+	"context"
+	"encoding/hex"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+)
+
+// VerifyFixtureOffer is a read-only rehearsal check. It never claims or runs
+// an operation. The authenticated operator's key is independently pinned by
+// the fixture, not taken from the envelope.
+func (c *V06RehearsalConsumer) VerifyFixtureOffer(ctx context.Context, operator originalenvelope.PublicKey, requestID string, raw []byte) error {
+	if c == nil || ctx.Err() != nil || c.tool.Tool != "fixture" || c.tool.Action != "create-once" {
+		return authority.ErrDenied
+	}
+	envelope, err := originalenvelope.DecodeRehearsalEnvelope(raw)
+	if err != nil {
+		return authority.ErrDenied
+	}
+	op := envelope.Operation.Record
+	if op.ID == ([16]byte{}) || hex.EncodeToString(op.ID[:]) != requestID {
+		return authority.ErrDenied
+	}
+	expected := originalenvelope.Expected{Subject: operator, ID: op.ID, ClientSequence: op.ClientSequence,
+		Tool: c.tool.Tool, Action: c.tool.Action, EffectClass: "idempotent", Arguments: c.tool.Arguments}
+	return c.store.WithVerifiedV06Claim(c.executor.identity.ServerID, time.Now, expected, envelope,
+		func(originalenvelope.Verified) error { return ctx.Err() })
+}

@@ -220,10 +220,23 @@ func (s *Server) exactLocalHistoryReader(name, id string) exactLocalHistoryReade
 	if err != nil || !scoped || h.Kind != "task" || !strings.HasSuffix(id, historySuffix(name)) {
 		return nil
 	}
+	// Match drain lock ordering (drainMu before mu). A concurrent undrain
+	// cannot expand authority: the exact read still goes through the same
+	// owner, live local executor pin, persisted spool and caller ACL checks.
+	draining := s.nodeDrainBlocked()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ordered == nil || s.effectiveAuthMode() != "reader" ||
-		h.OwnerID != s.localReadbackOwnerIDLocked() || s.localShellIdentityLocked("shell:"+name) == nil {
+	pin := s.localShellIdentityLocked("shell:" + name)
+	if pin == nil || h.OwnerID != s.localReadbackOwnerIDLocked() {
+		return nil
+	}
+	mode := s.effectiveAuthMode()
+	orderedReader := s.ordered != nil && mode == "reader"
+	standaloneDrainedWriter := draining && s.ordered == nil && s.quorumNode == nil &&
+		mode == "writer" && s.authInitialized && s.authRuntimeLock != nil &&
+		!s.authState.Pending && !s.authState.ReadOnly && s.authLocalID == h.OwnerID &&
+		pin.ID == s.authLocalID
+	if !orderedReader && !standaloneDrainedWriter {
 		return nil
 	}
 	reader, _ := s.nodeRuntime.(exactLocalHistoryReader)

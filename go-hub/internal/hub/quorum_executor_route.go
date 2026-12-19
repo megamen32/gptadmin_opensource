@@ -36,6 +36,11 @@ var errExecutorUnavailable = errors.New("quorum executor is not available for ne
 func (s *Server) executorEnrollmentLocked(target string) (*executorEnrollment, error) {
 	s.membershipMu.Lock()
 	defer s.membershipMu.Unlock()
+	return s.executorEnrollmentBothLocked(target)
+}
+
+// The caller holds both s.mu and s.membershipMu, in that order.
+func (s *Server) executorEnrollmentBothLocked(target string) (*executorEnrollment, error) {
 	var members map[string]*nodeMember
 	memberView := false
 	if s.membership != nil {

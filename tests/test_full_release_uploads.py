@@ -246,3 +246,122 @@ def test_release_body_uses_only_exact_checked_changelog_section():
 def test_release_body_rejects_missing_ambiguous_or_forged_notes(changes):
     with pytest.raises(ValueError):
         release.format_release_body(changes, "a" * 40, "b" * 40, 1251, 123, "withheld", "")
+
+
+def test_channel_head_is_pending_during_full_publish_and_confirmed_after(monkeypatch, tmp_path):
+    from tools import release_channel_head
+    assets, state = publisher_fixture(monkeypatch, tmp_path)
+    real = release.node.gh
+    store = ChannelStore()
+    pointer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
+    def gh(*args):
+        if '--method' in args:
+            current = store.read(release.REPOSITORY, 'fleet')
+            assert current['state'] == 'pending'
+            assert pointer.observe(release.REPOSITORY, 'fleet') is None
+        response = real(*args)
+        if 'PATCH' in args:
+            return json.dumps(json.loads(response) | {'prerelease': False, 'published_at': '2026-01-01T00:00:00Z'}).encode()
+        return response
+    monkeypatch.setattr(release.node, 'gh', gh)
+    publish(tmp_path, channel_head=pointer)
+    assert pointer.observe(release.REPOSITORY, 'fleet')['version'] == 1078
+    assert pointer.observe(release.REPOSITORY, 'stable') is None
+
+
+class ChannelStore:
+    def __init__(self):
+        self.rows = {}
+
+    def read(self, repo, channel):
+        return self.rows.get((repo, channel))
+
+    def compare_and_swap(self, repo, channel, expected, replacement):
+        if self.read(repo, channel) != expected:
+            return False
+        self.rows[(repo, channel)] = replacement
+        return True
+
+
+def test_channel_head_unknown_patch_keeps_old_head_hidden(monkeypatch, tmp_path):
+    from tools import release_channel_head
+    assets, _ = publisher_fixture(monkeypatch, tmp_path)
+    real = release.node.gh
+    store = ChannelStore()
+    pointer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
+    older = pointer.begin(release.REPOSITORY, 'fleet', 1077, 'v1077', SOURCE)
+    old_receipt = {'tag_name': 'v1077', 'draft': False, 'prerelease': False,
+                   'published_at': '2026-01-01T00:00:00Z',
+                   'assets': [{'name': item.name} for item in assets]}
+    pointer.confirm(older, old_receipt, assets, lambda *_: True)
+    def gh(*args):
+        if 'PATCH' in args:
+            raise OSError('publish outcome unknown')
+        return real(*args)
+    monkeypatch.setattr(release.node, 'gh', gh)
+    with pytest.raises(OSError, match='outcome unknown'):
+        publish(tmp_path, channel_head=pointer)
+    assert pointer.observe(release.REPOSITORY, 'fleet') is None
+    with pytest.raises(ValueError, match='already pending'):
+        pointer.begin(release.REPOSITORY, 'fleet', 1079, 'v1079', SOURCE)
+
+
+def test_historical_node_publisher_uses_same_protocol_without_advancing_fleet(monkeypatch, tmp_path):
+    from tools import release_channel_head
+    from test_node_release_publisher import package, SOURCE as NODE_SOURCE
+    node = release.node
+    store = ChannelStore()
+    pointer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
+    paths = [package(tmp_path, arch, platform, build_version=1253)
+             for platform in ('linux', 'darwin') for arch in ('amd64', 'arm64')]
+    paths += [p.with_name(p.name + '.sha256') for p in paths]
+    tag = 'node-v1253-' + NODE_SOURCE[:12]
+    fixture = {'id': 42, 'tag_name': tag, 'draft': True,
+               'assets': [{'name': p.name, 'size': p.stat().st_size,
+                           'digest': 'sha256:' + node.digest(p)} for p in paths]}
+    monkeypatch.setattr(node, 'tag_commit', lambda *_args, **_kw: NODE_SOURCE)
+    monkeypatch.setattr(node, 'public_mirror_commit', lambda *_: NODE_SOURCE)
+    monkeypatch.setattr(node, 'verify_tag', lambda *_: None)
+    def gh(*args):
+        assert pointer.observe(release.REPOSITORY, 'stable') is None
+        assert store.read(release.REPOSITORY, 'stable')['state'] == 'pending'
+        if 'PATCH' in args:
+            return json.dumps(fixture | {'draft': False, 'prerelease': False,
+                                         'published_at': '2026-01-01T00:00:00Z'}).encode()
+        return json.dumps([fixture]).encode()
+    monkeypatch.setattr(node, 'gh', gh)
+    node.publish(tmp_path, NODE_SOURCE, release.REPOSITORY, channel_head=pointer)
+    assert pointer.observe(release.REPOSITORY, 'stable')['version'] == 1253
+    assert pointer.observe(release.REPOSITORY, 'fleet') is None
+
+
+def test_channel_head_monotonic_and_stale_observation(monkeypatch, tmp_path):
+    from tools import release_channel_head
+    repo = release.REPOSITORY
+    store = ChannelStore()
+    clock = [100]
+    pointer = release_channel_head.Producer(store, now=lambda: clock[0], validity_seconds=30)
+    pending = pointer.begin(repo, 'fleet', 1253, 'v1253', SOURCE)
+    path = tmp_path / 'fixture.bin'
+    path.write_bytes(b'checked by fixture')
+    receipt = {'tag_name': 'v1253', 'draft': False, 'prerelease': False,
+               'published_at': '2026-01-01T00:00:00Z', 'assets': [{'name': path.name}]}
+    with pytest.raises(ValueError, match='publication time'):
+        pointer.confirm(pending, receipt | {'published_at': 'broken'}, [path], lambda *_: True)
+    assert pointer.observe(repo, 'fleet') is None
+    pointer.confirm(pending, receipt, [path], lambda *_: True)
+    for older in (1252, 1253):
+        with pytest.raises(ValueError, match='nonmonotonic'):
+            pointer.begin(repo, 'fleet', older, f'v{older}', SOURCE)
+    clock[0] = 130
+    assert pointer.observe(repo, 'fleet') is None
+    real = store.compare_and_swap
+    def raced(repository, channel, expected, replacement):
+        winner = release_channel_head.pending_state(expected, repo, 'fleet', 1255, 'v1255', SOURCE)
+        assert real(repository, channel, expected, winner)
+        return real(repository, channel, expected, replacement)
+    monkeypatch.setattr(store, 'compare_and_swap', raced)
+    with pytest.raises(ValueError, match='changed before publication'):
+        pointer.begin(repo, 'fleet', 1254, 'v1254', SOURCE)
+    assert store.read(repo, 'fleet')['version'] == 1255
+    assert pointer.observe(repo, 'fleet') is None

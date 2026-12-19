@@ -126,20 +126,24 @@ def ci_state():
            "event": "push", "head_branch": "main", "status": "completed",
            "conclusion": "success", "run_attempt": ATTEMPT}
     jobs = [{"name": f"Release bundles ({pair})", "run_id": 456, "status": "completed",
-             "conclusion": "success", "steps": []} for pair in release.CI_RELEASE_PAIRS]
+             "conclusion": "success", "steps": [], "run_attempt": ATTEMPT, "head_sha": SOURCE}
+            for pair in release.CI_RELEASE_PAIRS]
     jobs[0]["steps"] = [{"name": release.CI_RELEASE_LIFECYCLE, "status": "completed", "conclusion": "success"}]
-    jobs.extend({"name": name, "run_id": 456, "status": "completed", "conclusion": "success"}
+    jobs.extend({"name": name, "run_id": 456, "status": "completed", "conclusion": "success",
+                 "run_attempt": ATTEMPT, "head_sha": SOURCE}
                 for name in desktop.DESKTOP_JOB_NAMES)
     return {"run": run, "jobs": jobs}
 
 
-@pytest.mark.parametrize("fault", [None, "missing", "failed", "skipped", "duplicate", "foreign_run", "wrong_parent"])
+@pytest.mark.parametrize("fault", [None, "missing", "failed", "skipped", "duplicate", "foreign_run", "foreign_attempt", "foreign_source", "wrong_parent"])
 def test_new_release_requires_both_exact_reusable_desktop_jobs(fault):
     state = ci_state()
     if fault == "missing": state["jobs"].pop()
     elif fault in {"failed", "skipped"}: state["jobs"][-1]["conclusion"] = "failure" if fault == "failed" else "skipped"
     elif fault == "duplicate": state["jobs"].append(dict(state["jobs"][-1]))
     elif fault == "foreign_run": state["jobs"][-1]["run_id"] += 1
+    elif fault == "foreign_attempt": state["jobs"][-1]["run_attempt"] += 1
+    elif fault == "foreign_source": state["jobs"][-1]["head_sha"] = "0" * 40
     elif fault == "wrong_parent": state["jobs"][-1]["name"] = "Untrusted / macOS native installer"
     if fault:
         with pytest.raises(ValueError, match="exact desktop installer job"):

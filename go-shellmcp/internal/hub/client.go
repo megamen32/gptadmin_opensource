@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 	"io"
 	"net"
 	"net/http"
@@ -30,17 +31,18 @@ import (
 )
 
 type Client struct {
-	LocalFilter  bool
-	BaseURL      string
-	HTTP         *http.Client
-	Identity     *security.Identity
-	Token        string
-	LocalReceipt http.Handler
-	LocalQueue   http.Handler
-	routes       hubroute.Origins
-	unpinned     *http.Client
-	routeMu      sync.Mutex
-	cache        string
+	OperationSequenceV1 bool
+	LocalFilter         bool
+	BaseURL             string
+	HTTP                *http.Client
+	Identity            *security.Identity
+	Token               string
+	LocalReceipt        http.Handler
+	LocalQueue          http.Handler
+	routes              hubroute.Origins
+	unpinned            *http.Client
+	routeMu             sync.Mutex
+	cache               string
 }
 
 // Queue arguments may use the Hub's existing 64 MiB request envelope.
@@ -220,6 +222,7 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	OriginalCommand   []byte                   `json:"original_command,omitempty"`
 	LocalDrain        bool                     `json:"local_drain,omitempty"`
 	History           *HistoryQuery            `json:"history_query,omitempty"`
 	Record            *HistoryRow              `json:"history_record,omitempty"`
@@ -306,6 +309,11 @@ func (c *Client) PollQueueDurable(ctx context.Context, beat Beat, timeout int) (
 	return c.pollQueue(ctx, beat, timeout, "", durable, origin)
 }
 
+var (
+	ErrDurableQueueUnauthorized = errors.New("Hub rejected durable queue authentication (HTTP 401)")
+	ErrDurableQueueForbidden    = errors.New("Hub denied durable queue capability (HTTP 403)")
+)
+
 // The dedicated path cannot lease a job on an older Hub.
 func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string) (bool, error) {
 	q := url.Values{"server_id": {beat.ServerID}, "fingerprint": {beat.Fingerprint}, "public_key": {beat.PublicKey}}
@@ -317,6 +325,14 @@ func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string
 	defer resp.Body.Close()
 	if c.LocalReceipt != nil && origin == c.BaseURL && resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GPTAdmin-Legacy-Ordered-Writer") == "1228" {
 		return false, nil
+	}
+	// Authentication is not an optional feature negotiation. Report the
+	// status without the raw body or request credentials and do not poll.
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return false, ErrDurableQueueUnauthorized
+	case http.StatusForbidden:
+		return false, ErrDurableQueueForbidden
 	}
 	var status struct {
 		Durable int `json:"durable_accept"`
@@ -351,6 +367,9 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	}
 	if durable {
 		q.Set("durable_accept", "1")
+		if c.OperationSequenceV1 {
+			q.Set(operationwire.Capability, "1")
+		}
 	}
 	if timeout > 0 {
 		q.Set("timeout", fmt.Sprintf("%d", timeout))
@@ -465,14 +484,7 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 	if resp.TLS != nil && len(resp.TLS.VerifiedChains) > 0 {
 		c.learnQuorumRoutes(resp.Header.Get(hubroute.Header))
 	}
-	if len(bytes.TrimSpace(body)) == 0 || string(bytes.TrimSpace(body)) == "{}" {
-		return QueueJob{}, false, nil
-	}
-	var job QueueJob
-	if err := json.Unmarshal(body, &job); err != nil {
-		return QueueJob{}, false, err
-	}
-	return job, job.ID != "" && (job.Cmd != "" || job.ToolName != ""), nil
+	return decodeQueueReply(body)
 }
 
 func (c *Client) CheckFilesystemACL(ctx context.Context, name string, check FilesystemACLCheck) (FilesystemACL, error) {
@@ -548,6 +560,16 @@ func (c *Client) RefuseOversizedQueueJob(ctx context.Context, name, id string) e
 		return err
 	}
 	return c.postQueueEvent(ctx, name, id, "/reject", body)
+}
+
+// RefuseInvalidQueueEnv reports an unaccepted offer without requesting execution.
+// Older Hubs may not support this reason-specific route; never fall back.
+func (c *Client) RefuseInvalidQueueEnv(ctx context.Context, name, id string) error {
+	body, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return err
+	}
+	return c.postQueueEvent(ctx, name, id, "/reject-invalid-env", body)
 }
 
 func (c *Client) postQueueEvent(ctx context.Context, name, id, suffix string, body []byte) error {

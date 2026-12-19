@@ -1,0 +1,188 @@
+//go:build gptadmin_v06_native_v1_qa && gptadmin_v06_rehearsal
+
+package server
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+	qa "github.com/megamen32/gptadmin/qatests/nativev1wire"
+)
+
+func TestNativeV1QARightsGateExactAuthorAndOneProcessReceipt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("isolated unprivileged ShellMCP fixture")
+	}
+	t.Setenv("PATH", "/usr/bin")
+	if p, e := exec.LookPath("printf"); e != nil || p != "/usr/bin/printf" {
+		t.Skip("known local fixture printf missing")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Name: "native-v1-qa", IdentityDir: dir, OutboxDir: filepath.Join(dir, "out"), OperationSequenceV1: true, DisableSelfUpdate: true}
+	s := New(cfg)
+	defer func() { s.Close() }()
+	owner, ownerSK, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	author, authorSK, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		t.Fatal(e)
+	}
+	anchor := originalenvelope.Anchor{Domain: "native-v1-qa", Executor: s.identity.ServerID, Owner: originalenvelope.PublicKey(owner)}
+	install := func(version uint64, action string) originalenvelope.SignedRights {
+		t.Helper()
+		r := originalenvelope.Rights{Domain: anchor.Domain, Executor: anchor.Executor, Subject: originalenvelope.PublicKey(author), Version: version, EffectClasses: []string{"idempotent"}}
+		if action != "" {
+			r.Allow = []originalenvelope.Permission{{Tool: "shell_exec", Action: action}}
+		}
+		body, e := originalenvelope.RightsSigningBytes(r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		store, e := authority.OpenV06Rights(dir, anchor, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		grant := originalenvelope.SignedRights{Record: r, Signature: ed25519.Sign(ownerSK, body)}
+		if e = store.Apply(anchor.Executor, grant); e != nil {
+			t.Fatal(e)
+		}
+		return grant
+	}
+	fixture := func(seq uint64) (qa.TrustedExpected, []byte, []byte) {
+		t.Helper()
+		argv := []string{"printf", "%s", "v06 <& café\n🌍"}
+		// This trusted expectation is independent of the presented record.
+		expected := qa.TrustedExpected{Subject: [32]byte(author), Domain: anchor.Domain, Executor: anchor.Executor,
+			ID: [16]byte{byte(seq)}, Sequence: seq, CanonicalArgs: []byte(`{"argv":["printf","%s","v06 <& café\n🌍"]}`)}
+		m := map[string]any{"type": "bza/native-op-v1", "profile": "native-shell-argv/jcs-1", "domain": expected.Domain, "executor": expected.Executor,
+			"subject": hex.EncodeToString(author), "tool": "shell_exec", "action": "literal_argv",
+			"id": hex.EncodeToString(expected.ID[:]), "client_seq": strconv.FormatUint(seq, 10), "args": map[string]any{"argv": argv}, "command_hash": ""}
+		raw, _ := json.Marshal(m)
+		m["command_hash"] = qa.FixtureCommandDigest(raw)
+		raw, _ = json.Marshal(m)
+		raw = qa.FixtureCanonicalRecord(raw)
+		sig := ed25519.Sign(authorSK, raw)
+		if _, e := qa.VerifySignedRecord(raw, sig, expected); e != nil {
+			t.Fatalf("shared canonical native vector did not verify: %v", e)
+		}
+		return expected, raw, sig
+	}
+	outer := func(raw, sig []byte) []byte {
+		b, e := json.Marshal(nativeV1QAOuter{base64.StdEncoding.EncodeToString(raw), base64.StdEncoding.EncodeToString(sig)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	claim := func(want qa.TrustedExpected, raw, sig []byte, id string) (V06RehearsalResult, error) {
+		t.Helper()
+		c, e := s.NewNativeV1QAConsumer(anchor)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return c.Consume(context.Background(), id, outer(raw, sig), want)
+	}
+	want, raw, sig := fixture(1)
+	install(1, "literal_argv")
+	if _, e = claim(want, raw, sig, "qa-native-01"); !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("ordinary draft grant admitted native v1: %v", e)
+	}
+	nativeGrant := install(2, authority.NativeV1QAPermission)
+	badSignature := append([]byte(nil), sig...)
+	badSignature[0] ^= 1
+	if _, e = claim(want, raw, badSignature, "qa-native-01"); !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("invalid detached native signature admitted: %v", e)
+	}
+	differentDomain := want
+	differentDomain.Domain = "another-domain"
+	if _, e = claim(differentDomain, raw, sig, "qa-native-01"); !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("wrong native-v1 domain admitted: %v", e)
+	}
+	draftStore, e := authority.OpenV06Rights(dir, anchor, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	draftArgs, _ := json.Marshal(map[string]any{"argv": []string{"printf", "%s", "v06 <& café\n🌍"}})
+	draft := originalenvelope.Operation{Domain: anchor.Domain, Executor: anchor.Executor, Subject: originalenvelope.PublicKey(author),
+		ID: want.ID, ClientSequence: want.Sequence, Tool: "shell_exec", Action: "literal_argv", Arguments: draftArgs}
+	draft.CommandHash, e = originalenvelope.CommandHash(draft)
+	if e != nil {
+		t.Fatal(e)
+	}
+	draftBytes, e := originalenvelope.OperationSigningBytes(draft)
+	if e != nil {
+		t.Fatal(e)
+	}
+	draftEnvelope := originalenvelope.Envelope{Rights: nativeGrant, Operation: originalenvelope.SignedOperation{
+		Record: draft, Signature: ed25519.Sign(authorSK, draftBytes)}}
+	draftWant := originalenvelope.Expected{Subject: draft.Subject, ID: draft.ID, ClientSequence: draft.ClientSequence,
+		Tool: draft.Tool, Action: draft.Action, EffectClass: "idempotent", Arguments: draftArgs}
+	e = draftStore.WithVerifiedV06Claim(anchor.Executor, time.Now, draftWant, draftEnvelope, func(originalenvelope.Verified) error {
+		t.Error("versioned native grant admitted a valid ordinary draft command")
+		return nil
+	})
+	if !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("native fixture grant leaked to the draft verifier: %v", e)
+	}
+	wrong := want
+	wrong.Subject[0] ^= 1
+	if _, e = claim(wrong, raw, sig, "qa-native-01"); !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("wrong authenticated key admitted: %v", e)
+	}
+	install(3, "")
+	if _, e = claim(want, raw, sig, "qa-native-01"); !errors.Is(e, authority.ErrDenied) {
+		t.Fatalf("revoked right admitted before claim: %v", e)
+	}
+	if _, e = os.Stat(filepath.Join(dir, "shellmcp-operations")); !os.IsNotExist(e) {
+		t.Fatal("denied requests opened claim journal")
+	}
+	install(4, authority.NativeV1QAPermission)
+	r, e := claim(want, raw, sig, "qa-native-01")
+	if e != nil || r.ReceiptID != "qa-native-01" || r.Result != "v06 <& café\n🌍" {
+		t.Fatalf("authentic native v1 missed durable literal argv receipt: %v", e)
+	}
+	original := sha256.Sum256(outer(raw, sig))
+	if b := r.BoundLocalTerminal(s.identity.ServerID, s.identity.Fingerprint, s.identity.PublicKey, r.ReceiptID, original); len(b) == 0 {
+		t.Fatal("missing durable exact original terminal proof")
+	}
+	wrongOriginal := original
+	wrongOriginal[0] ^= 1
+	if b := r.BoundLocalTerminal(s.identity.ServerID, s.identity.Fingerprint, s.identity.PublicKey, r.ReceiptID, wrongOriginal); len(b) != 0 {
+		t.Fatal("original terminal proof bound to changed serialized envelope")
+	}
+	if _, e := claim(want, raw, sig, "qa-native-02"); e == nil {
+		t.Fatal("original operation gained a second Hub receipt association")
+	}
+	if e = s.Close(); e != nil {
+		t.Fatal(e)
+	}
+	s = New(cfg)
+	again, e := claim(want, raw, sig, "qa-native-01")
+	if e != nil || again.ReceiptID != r.ReceiptID || again.Result != r.Result {
+		t.Fatalf("native receipt replay changed: %v", e)
+	}
+	audit, e := os.ReadFile(filepath.Join(dir, "execution-audit.jsonl"))
+	if e != nil || strings.Count(string(audit), `"execution_started"`) != 1 {
+		t.Fatal("native argv was launched other than exactly once")
+	}
+}

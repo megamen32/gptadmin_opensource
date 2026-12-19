@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"sort"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 )
 
 // Non-native pending input is encrypted locally and excluded from replication.
@@ -21,17 +23,24 @@ const pendingShellRecoveryIndex = "INDEXED BY task_records_status"
 const pendingShellRecoveryWhere = "kind IN ('shell','relay') AND kind='shell' AND json_extract(payload,'$.server')=? AND json_extract(payload,'$.status')='queued' AND COALESCE(json_extract(payload,'$.started_at'),0)=0 AND json_type(payload,'$.sealed_pending')='object' AND COALESCE(json_extract(payload,'$.owner_id'),'')<>? ORDER BY json_extract(payload,'$.created_at'),key LIMIT 100"
 
 type quorumPendingShellInput struct {
-	Arguments     map[string]any       `json:"arguments,omitempty"`
-	Cmd           string               `json:"cmd,omitempty"`
-	Cwd           string               `json:"cwd,omitempty"`
-	Env           map[string]any       `json:"env,omitempty"`
-	SecretValues  []string             `json:"secret_values,omitempty"`
-	FilesystemACL *filesystemACLPolicy `json:"filesystem_acl,omitempty"`
+	OriginalCommand []byte               `json:"original_command,omitempty"`
+	Arguments       map[string]any       `json:"arguments,omitempty"`
+	Cmd             string               `json:"cmd,omitempty"`
+	Cwd             string               `json:"cwd,omitempty"`
+	Env             map[string]any       `json:"env,omitempty"`
+	SecretValues    []string             `json:"secret_values,omitempty"`
+	FilesystemACL   *filesystemACLPolicy `json:"filesystem_acl,omitempty"`
 }
 
 func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 	if s.cfg.ConfigDir == "" || job == nil || job.ClientOperation || job.Status != "queued" || job.StartedAt != 0 {
 		return nil, nil
+	}
+	if !operationwire.OriginalCommandSizeAllowed(job.originalCommand) {
+		return nil, errors.New("queued original command exceeds transport budget")
+	}
+	if job.originalCommandStored != ([32]byte{}) && sha256.Sum256(job.originalCommand) != job.originalCommandStored {
+		return nil, errors.New("queued original command identity conflict")
 	}
 	if job.quorumPendingUnmaterialized {
 		if len(job.quorumPendingSealed) == 0 {
@@ -40,7 +49,7 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 		return append(json.RawMessage(nil), job.quorumPendingSealed...), nil
 	}
 
-	payload := quorumPendingShellInput{Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
+	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
 	plain, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -55,6 +64,9 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 	}
 	job.quorumPendingSealed = append(json.RawMessage(nil), sealed...)
 	job.quorumPendingDigest = digest
+	if len(job.originalCommand) != 0 {
+		job.originalCommandStored = sha256.Sum256(job.originalCommand)
+	}
 	return sealed, nil
 }
 
@@ -144,8 +156,15 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		if err := decoder.Decode(&extra); err != io.EOF {
 			return errors.New("invalid trailing queued quorum task input")
 		}
+		if !operationwire.OriginalCommandSizeAllowed(input.OriginalCommand) {
+			return errors.New("queued original command exceeds transport budget")
+		}
 		change := s.beginTaskMutationLocked(p.ID)
 		job.OwnerID = owner
+		job.originalCommand = bytes.Clone(input.OriginalCommand)
+		if len(job.originalCommand) != 0 {
+			job.originalCommandStored = sha256.Sum256(job.originalCommand)
+		}
 		job.Arguments = input.Arguments
 		job.Cmd = input.Cmd
 		job.Cwd = input.Cwd

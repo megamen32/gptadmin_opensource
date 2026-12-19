@@ -1,5 +1,16 @@
 # Executor operation retry contract
 
+Native `shell_exec` callers may generate an opaque ID before the first
+delivery and pass it in `params._meta["com.gptadmin/operationID"]`. It
+is a client transport field, never an extra tool argument or a source of
+rights. Reuse it only for another delivery of the exact same invocation.
+During mixed deployments also send the same ID as
+`params._meta["com.gptadmin/idempotencyKey"]`; older hubs ignore the new
+metadata field. New hubs reject disagreeing values and require a verified
+OAuth connection ID for the new field. Separate grant lineages stay isolated.
+This ingress does not establish client rollout, automatic retries for
+unkeyed calls, Code Mode batching, or retention beyond the existing journal.
+
 For a keyed target operation, a Hub derives an opaque identifier from the verified subject, client, stable authorization grant, target, tool and client key. Bearer bytes, token rotation, profile/display names and launcher attribution are not the identity. Each retry still passes the current access and receipt checks. OAuth refresh and managed-token rotation carry forward the original grant identifier; separately issued grants remain distinct. Legacy OAuth access tokens without a grant identifier must refresh before submitting a keyed operation; the Hub refuses them before execution rather than conflating siblings.
 
 The executor claims the operation in durable target-local storage before claiming the delivery job or starting an effect. Different Hubs may supply different job IDs. Matching live retries wait for the original execution; conflicting payloads are refused. On completion a durable outbox receipt and bounded replay record are written before delivery. The original PID and start time belong to that receipt. A missing result after a crash is **unknown**, not permission to repeat a command.

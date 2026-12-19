@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"net/http"
 	"strings"
 	"sync"
@@ -536,7 +537,7 @@ func searchChildToolMaps(value any) []map[string]any {
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		if tool := mapValue(row); len(tool) > 0 {
-			out = append(out, tool)
+			out = append(out, effectschema.StripNativeHint(tool))
 		}
 	}
 	return out

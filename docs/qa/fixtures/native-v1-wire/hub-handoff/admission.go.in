@@ -1,0 +1,125 @@
+//go:build gptadmin_v06_rehearsal
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
+	rt "github.com/megamen32/gptadmin/go-shellmcp/runtime"
+)
+
+// Only test code constructs this registration. No config, external API,
+// or runtime option can install it.
+type privateOriginalAdmissionHarness struct {
+	caller              taskCaller
+	name                string
+	executor            localShellExecutorIdentity
+	publicKey           string
+	operator            rt.V06RehearsalPublicKey
+	consumer            *rt.V06RehearsalConsumer
+	verifyNativeFixture func(context.Context, string, []byte) ([]string, error)
+}
+
+func (s *Server) admitPrivateOriginalFixture(r *http.Request, agent Agent, tool string, args map[string]any, value any) (string, bool) {
+	h := s.privateOriginalHarness
+	caller := taskCallerFromRequest(r)
+	if h == nil || caller == nil || caller.Subject == "" || caller.ClientID == "" || caller.TokenID == "" ||
+		!sameTaskCaller(&h.caller, caller) || caller.ProfileID != h.caller.ProfileID || caller.ProfileVersion != h.caller.ProfileVersion ||
+		tool != "shell_exec" || agent.AgentID != "shell:"+h.name || len(args) != 0 ||
+		offlineShellMCP(r) || h.consumer == nil && h.verifyNativeFixture == nil {
+		return "", false
+	}
+	fields, ok := value.(map[string]any)
+	id, idOK := fields["request_id"].(string)
+	encoded, encodedOK := fields["original_b64"].(string)
+	if !ok || !idOK || !encodedOK || len(fields) != 2 || len(id) != 32 || len(encoded) > base64.StdEncoding.EncodedLen(operationwire.OriginalCommandMaxBytes) {
+		return "", false
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(raw) == 0 || !operationwire.OriginalCommandSizeAllowed(raw) || base64.StdEncoding.EncodeToString(raw) != encoded {
+		return "", false
+	}
+	projection := map[string]any{}
+	if h.verifyNativeFixture != nil {
+		// The QA verifier uses fixture-owned expected claims; no key, audience
+		// or unsigned action values come from this generic metadata.
+		argv, verifyErr := h.verifyNativeFixture(r.Context(), id, raw)
+		if verifyErr != nil {
+			return "", false
+		}
+		projection["argv"] = argv
+		if validateShellExecArguments(projection) != nil {
+			return "", false
+		}
+	} else if h.consumer.VerifyFixtureOffer(r.Context(), h.operator, id, raw) != nil {
+		return "", false
+	}
+	if authorizeToolAction(r, agent.AgentID, tool, projection) != nil {
+		return "", false
+	}
+	requestKey := privateOriginalCompletionKey(id, sha256.Sum256(raw))
+	// Use the ordinary durable idempotency reservation before persisting a
+	// job. reserveDurableTaskRequest owns the Hub lock itself.
+	stable := caller.ConnectionID
+	if stable == "" {
+		stable = caller.TokenID
+	}
+	tuple, err := json.Marshal([]any{caller.Subject, caller.ClientID, stable, caller.ProfileID, caller.ProfileVersion, agent.AgentID, requestKey})
+	if err != nil {
+		return "", false
+	}
+	reservation, err := s.reserveDurableTaskRequest(requestKey, sha256Hex(tuple))
+	if err != nil {
+		return "", false
+	}
+	// These checks do not authorize a shell command; the only consumer of this
+	// sealed record is the locally pinned rehearsal-capability verifier.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pinned := s.localShellIdentityLocked(agent.AgentID)
+	if !s.privateOriginalLocalOnlyLocked() || pinned == nil || *pinned != h.executor ||
+		s.localExecutors[agent.AgentID]["public_key"] != h.publicKey || r.Context().Err() != nil {
+		return "", false
+	}
+	p, err := s.readPrivateOriginalRow(r.Context(), id)
+	if err == nil {
+		decoded, openErr := s.openLocalPendingValue(quorumPendingShellNamespace, id, p.SealedPending)
+		var existing quorumPendingShellInput
+		if openErr != nil || json.Unmarshal(decoded, &existing) != nil ||
+			!sameTaskCaller(p.Caller, caller) || p.Server != h.name || p.ReceiptTarget != agent.AgentID ||
+			p.LocalExecutor == nil || *p.LocalExecutor != h.executor || p.RequestKey != privateOriginalCompletionKey(id, sha256.Sum256(raw)) ||
+			!bytes.Equal(existing.OriginalCommand, raw) {
+			return "", false
+		}
+		return id, true
+	}
+	if reservation.replay || !errors.Is(err, sql.ErrNoRows) {
+		return "", false
+	}
+	var exists bool
+	if err := s.withTaskReadDatabaseContext(r.Context(), func(tx *sql.Tx) error {
+		return tx.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM task_records WHERE kind='shell' AND key=?)", id).Scan(&exists)
+	}); err != nil || exists {
+		return "", false
+	}
+	if _, exists := s.shellJobs[id]; exists {
+		return "", false
+	}
+	job := &shellJob{ID: id, OwnerID: s.taskOwner.id, Caller: caller, CreatedAt: nowFloat(), Server: h.name,
+		ReceiptTarget: agent.AgentID, LocalExecutor: pinned, ToolName: "shell_exec", Status: "queued",
+		RequestKey: privateOriginalCompletionKey(id, sha256.Sum256(raw)), originalCommand: bytes.Clone(raw)}
+	s.shellJobs[id] = job
+	if err := s.saveTaskStateLocked(id); err != nil {
+		delete(s.shellJobs, id)
+		return "", false
+	}
+	return id, true
+}

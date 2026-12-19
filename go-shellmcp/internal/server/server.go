@@ -41,11 +41,13 @@ var BuildVersion = "3"
 var GitCommit = "go-shellmcp"
 
 type Config struct {
-	OutputFilter       func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
-	outputLimitInvalid bool
-	childLimitInvalid  bool
+	OperationSequenceV1 bool
+	OutputFilter        func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	outputLimitInvalid  bool
+	childLimitInvalid   bool
 	// Embedded executors are updated only with their containing node binary.
 	DisableSelfUpdate        bool
+	LocalAuthorityConfig     string
 	Addr                     string
 	Token                    string
 	LogLimit                 int64
@@ -149,7 +151,7 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
 }
 func (c Config) Validate() error {
 	if c.outputLimitInvalid || c.LogLimit < 0 || c.LogLimit > output.MaximumInlineTailBytes {
@@ -313,6 +315,9 @@ type Server struct {
 	queueDraining         bool
 	queueDrainPending     bool
 	queuePollsInFlight    int
+
+	detachedWorkerExecutable string
+
 	callbackCancels       map[string]context.CancelFunc
 	operationCallbacks    int
 	pendingClaim          *pendingDispatchClaim
@@ -336,6 +341,9 @@ type Server struct {
 }
 
 func New(cfg Config) *Server {
+	if os.Getenv("SHELLMCP_OPERATION_SEQUENCE_V1") == "1" {
+		cfg.OperationSequenceV1 = true
+	}
 	if cfg.ReplayWindow <= 0 {
 		cfg.ReplayWindow = parseSecondsEnvWithDefault("SHELLMCP_REPLAY_WINDOW_SECS", 900)
 	}
@@ -355,7 +363,11 @@ func New(cfg Config) *Server {
 		connectionInstance = hex.EncodeToString(instanceBytes[:])
 	}
 	var ident *security.Identity
-	if cfg.IdentityDir != "" {
+	if cfg.LocalAuthorityConfig != "" {
+		// Opt-in consumes only the preexisting public local identity. Never create
+		// a new identity or load private key bytes merely to admit local commands.
+		ident, _ = loadExistingStandaloneIdentity(cfg.IdentityDir)
+	} else if cfg.IdentityDir != "" {
 		if id, err := security.LoadIdentity(cfg.IdentityDir, cfg.Name); err == nil {
 			ident = id
 		} else {
@@ -377,6 +389,7 @@ func New(cfg Config) *Server {
 	var hc *hub.Client
 	if cfg.HubURL != "" {
 		hc = hub.New(cfg.HubURL, ident, cfg.Token, cfg.HubDNSServer, cfg.HubResolveTo)
+		hc.OperationSequenceV1 = cfg.OperationSequenceV1
 		hc.LocalFilter = cfg.OutputFilter != nil && !cfg.sshConfigured()
 		hc.RestoreQuorumRoutes(cfg.IdentityDir)
 	}
@@ -578,6 +591,10 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.cfg.LocalAuthorityConfig != "" {
+		a, _ := s.openStandaloneAuthority()
+		return s.standaloneAuthorityHandler(a)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/version", s.version)
 	mux.HandleFunc("/system/info", s.authed(s.systemInfo))
@@ -600,6 +617,13 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) ListenAndServe() error { return s.ListenAndServeContext(context.Background()) }
 
 func (s *Server) ListenAndServeContext(ctx context.Context) error {
+	if s.cfg.LocalAuthorityConfig != "" {
+		a, err := s.openStandaloneAuthority()
+		if err != nil {
+			return err
+		}
+		return s.serveHTTPContext(ctx, s.standaloneAuthorityHandler(a))
+	}
 	if s.cfg.HeartbeatEnabled {
 		go s.heartbeatLoop(ctx)
 	}
@@ -631,7 +655,11 @@ func (s *Server) ListenAndServeContext(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
-	srv := &http.Server{Addr: s.cfg.Addr, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	return s.serveHTTPContext(ctx, s.Handler())
+}
+
+func (s *Server) serveHTTPContext(ctx context.Context, handler http.Handler) error {
+	srv := &http.Server{Addr: s.cfg.Addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	log.Printf("shellmcp-go listening addr=%s name=%s heartbeat=%v queue=%v", s.cfg.Addr, s.cfg.Name, s.cfg.HeartbeatEnabled, s.cfg.QueueEnabled)
@@ -679,11 +707,22 @@ func (s *Server) authorized(r *http.Request, body []byte) bool {
 	if r.Header.Get("X-GPTAdmin-Signature") == "" {
 		return false
 	}
+	return s.authorizedSignatureWithKey(r, body, s.legacySigningKey())
+}
+
+func (s *Server) legacySigningKey() string {
 	pub := s.cfg.HubPublicKey
 	if pub == "" && s.cfg.HubPublicKeyFile != "" {
 		if loaded, err := security.LoadPublicKey(s.cfg.HubPublicKeyFile); err == nil {
 			pub = loaded
 		}
+	}
+	return pub
+}
+
+func (s *Server) authorizedSignatureWithKey(r *http.Request, body []byte, pub string) bool {
+	if pub == "" || r.Header.Get("X-GPTAdmin-Signature") == "" {
+		return false
 	}
 	if err := security.Verify(pub, r.Method, r.URL.Path, r.Header.Get("X-GPTAdmin-Timestamp"), r.Header.Get("X-GPTAdmin-Nonce"), body, r.Header.Get("X-GPTAdmin-Signature"), 5*time.Minute); err != nil {
 		return false
@@ -1557,6 +1596,14 @@ func (s *Server) queueLoop(ctx context.Context) {
 				}
 			}
 		}
+		if errors.Is(err, hub.ErrInvalidQueueEnv) && ctx.Err() == nil {
+			if rejectionErr := s.rejectInvalidQueueEnvironment(ctx, q); rejectionErr == nil {
+				log.Print("queue entry rejected: queue_invalid_env (expected string environment values)")
+				s.endQueuePoll()
+				continue
+			}
+			log.Print("queue entry rejection not yet recorded: queue_invalid_env")
+		}
 		if err != nil {
 			s.endQueuePoll()
 			if ctx.Err() != nil {
@@ -1573,6 +1620,12 @@ func (s *Server) queueLoop(ctx context.Context) {
 			continue
 		}
 		if ok {
+			if len(q.OriginalCommand) != 0 {
+				// No current runtime can authorize these bytes. Never ACK them
+				// or fall back to the ordinary queue dispatch.
+				s.endQueuePoll()
+				continue
+			}
 			if q.History != nil && q.ToolName == "__gptadmin_task_history" {
 				s.answerHistory(ctx, q)
 				s.endQueuePoll()
@@ -1660,6 +1713,9 @@ func shellRequestFromQueueJob(q hub.QueueJob, spillDir string) shell.Request {
 }
 
 func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
+	if len(q.OriginalCommand) != 0 {
+		return errOriginalCommandNotAdmitted
+	}
 	var run func(context.Context)
 	if q.ToolName != "" && q.ToolName != "shell_exec" {
 		run = func(ctx context.Context) {
@@ -1774,6 +1830,7 @@ func (s *Server) cancelCallbackJob(jobID string) {
 		s.callbackCancelled[jobID] = true
 	}
 	s.callbackMu.Unlock()
+	s.cancelDetachedWorkerByJob(jobID)
 	if cancel != nil {
 		cancel()
 	}
@@ -1805,6 +1862,9 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 			}
 			if ctx.Err() != nil {
 				return operationFailure(hub.TaskResult{ID: jobID}, "cancelled")
+			}
+			if out, handled := s.runDetachedShellCallback(ctx, op, jobID, req, origin...); handled {
+				return out
 			}
 			return s.runCallbackJob(withExecutionTask(ctx, jobID, req.TraceID, origin...), jobID, req)
 		}, nil, func(plain hub.TaskResult) (hub.TaskResult, error) {

@@ -1,6 +1,11 @@
 package hub
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
+)
 
 // Only an embedded executor can take ownership before a planned stop.
 // The Server recovers the response route, never the executable envelope.
@@ -19,7 +24,7 @@ func (s *Server) stageLocalDrain(hook NodeRuntimeCounters) {
 	defer s.mu.Unlock()
 	for _, j := range s.shellJobs {
 		if j == nil || j.Status != "queued" || j.StartedAt != 0 || j.DoneAt != 0 || j.drainOperation != "" ||
-			j.ToolName != "shell_exec" || j.RequestKey == "" || !j.ClientOperation || j.ClientHistory ||
+			j.ToolName != "shell_exec" || j.RequestKey == "" || strings.HasPrefix(j.RequestKey, operationwire.Prefix) || !j.ClientOperation || j.ClientHistory ||
 			j.FilesystemACL != nil || len(j.SecretValues) != 0 || j.ApprovalID != "" || j.ParentTaskID != "" ||
 			s.taskOwner == nil || j.OwnerID != s.taskOwner.id || j.ReceiptTarget != "shell:"+j.Server {
 			continue

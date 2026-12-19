@@ -496,6 +496,9 @@ func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputRe
 		if err != nil {
 			return nil, map[string]any{"code": -32003, "message": err.Error()}
 		}
+		if err := validateShellQueueEnvironment(resolvedArgs["env"]); err != nil {
+			return nil, map[string]any{"code": -32602, "message": err.Error()}
+		}
 	}
 	digestBytes, err := json.Marshal(originalArgs)
 	if err != nil {

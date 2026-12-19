@@ -45,6 +45,11 @@ type codeModeShellHost struct {
 // startCodeModeShellHost registers one shell host and starts its executor.
 func startCodeModeShellHost(t *testing.T, handler func(tool string, args map[string]any) (any, error)) *codeModeShellHost {
 	t.Helper()
+	return startNamedCodeModeShellHost(t, "fixture", handler)
+}
+
+func startNamedCodeModeShellHost(t *testing.T, name string, handler func(tool string, args map[string]any) (any, error)) *codeModeShellHost {
+	t.Helper()
 	s := New(Config{
 		ConfigDir:      t.TempDir(),
 		CtlToken:       "ctl",
@@ -55,15 +60,15 @@ func startCodeModeShellHost(t *testing.T, handler func(tool string, args map[str
 	})
 	t.Cleanup(func() { _ = s.Close() })
 	token := strings.Repeat("f", 32)
-	if err := s.RegisterLocalExecutor("fixture", map[string]string{"server_id": "fixture", "public_key": "fixture-key", "fingerprint": "fixture-fingerprint"}, token); err != nil {
+	if err := s.RegisterLocalExecutor(name, map[string]string{"server_id": "fixture", "public_key": "fixture-key", "fingerprint": "fixture-fingerprint"}, token); err != nil {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	s.agents["shell:fixture"].Meta["build_version"] = 1074
+	s.agents["shell:"+name].Meta["build_version"] = 1074
 	s.mu.Unlock()
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	agent := &codeModeShellAgent{name: "fixture", token: token, base: ts.URL, stop: make(chan struct{}), handler: handler}
+	agent := &codeModeShellAgent{name: name, token: token, base: ts.URL, stop: make(chan struct{}), handler: handler}
 	go agent.run()
 	t.Cleanup(agent.close)
 	return &codeModeShellHost{server: s, http: ts, agent: agent}

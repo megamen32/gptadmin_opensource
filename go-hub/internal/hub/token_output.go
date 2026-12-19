@@ -96,7 +96,7 @@ func jobToolDefinition(security []map[string]any, meta map[string]any) map[strin
 		"name":            "job",
 		"title":           "Job",
 		"description":     "Read a long call's state/result without replay. Scoped IDs identify storage owners; legacy jobs need the receipt's owner hint.",
-		"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "owner_target": map[string]any{"type": "string"}, "owner_endpoint": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "ack": map[string]any{"type": "boolean"}, "detail": toolOutputDetailSchema()}, "required": []string{"id"}, "additionalProperties": false},
+		"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "owner_target": map[string]any{"type": "string"}, "owner_endpoint": map[string]any{"type": "string"}, "owner_id": map[string]any{"type": "string"}, "ack": map[string]any{"type": "boolean"}, "verify_outcome": map[string]any{"type": "boolean", "description": "Read only a bounded native effect outcome on the original authorized owner; never acknowledge or replay."}, "detail": toolOutputDetailSchema()}, "required": []string{"id"}, "additionalProperties": false},
 		"outputSchema":    map[string]any{"type": "object", "additionalProperties": true},
 		"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
 		"securitySchemes": security,
@@ -686,7 +686,7 @@ func hasMediaOrFailure(value any) bool {
 // name alone. Without this rule a host query returns the host and every
 // surface of that host, and the caller cannot tell them apart.
 func exactDiscoveryMatch(row map[string]any, query string) bool {
-	return query != "" && (strings.EqualFold(firstString(row, "server_id"), query) || strings.EqualFold(firstString(row, "name"), query) || strings.EqualFold(firstString(row, "ref"), query) || strings.EqualFold(firstString(mapValue(row["meta"]), "child_ref"), query))
+	return query != "" && (fleetShortShellNameFromRow(row) == query || strings.EqualFold(firstString(row, "server_id"), query) || strings.EqualFold(firstString(row, "name"), query) || strings.EqualFold(firstString(row, "ref"), query) || strings.EqualFold(firstString(mapValue(row["meta"]), "child_ref"), query))
 }
 
 func discoveryRowMatchesQuery(row map[string]any, query string) bool {

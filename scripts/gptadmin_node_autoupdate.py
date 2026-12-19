@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
 import time
@@ -668,6 +669,307 @@ def one_published_release(releases, installed_version, fleet):
     return candidates[selected]
 
 
+def channel_update_availability(channel, installed_version, now, observation):
+    """Compare only an externally verified, fresh head of this exact channel."""
+    if (channel not in CHANNELS or not isinstance(observation, dict)
+            or observation.get('authoritative') is not True
+            or observation.get('channel') != channel
+            or type(observation.get('fresh_until')) is not int
+            or observation['fresh_until'] <= now
+            or type(observation.get('version')) is not int
+            or observation['version'] < installed_version):
+        return 'unknown'
+    return 'current' if observation['version'] == installed_version else 'newer'
+
+
+def plan_channel_update(channel, installed_version, now, check_head, select_successor):
+    """Prototype adapter; check_head must validate provenance before returning evidence.
+
+    select_successor must use the authoritative complete history of this channel.
+    A head identifies availability only; it is never an install target.
+    No production provider is wired until publication can prove this head.
+    """
+    try:
+        observation = check_head()
+    except OSError:
+        return 'unknown', None
+    availability = channel_update_availability(channel, installed_version, now, observation)
+    if availability != 'newer':
+        return availability, None
+    return 'update', select_successor()
+
+
+def _ordered_channel_identity(channel, row):
+    if (not isinstance(row, dict) or type(row.get('version')) is not int
+            or row['version'] <= 0 or not isinstance(row.get('source'), str)
+            or not re.fullmatch(r'[0-9a-f]{40}', row['source'])):
+        raise ValueError('malformed ordered channel release identity')
+    version, source = row['version'], row['source']
+    tag = f'v{version}' if channel == 'fleet' else f'node-v{version}-{source[:12]}'
+    return version, source, tag
+
+
+def select_ordered_channel_successor(channel, installed, *, head_version, snapshot,
+                                     order_verified, pages):
+    """Stop only at a complete page including the exact verified installed source.
+
+    A caller must first validate a canonical provider's guarantee that this
+    snapshot enumerates this channel without omissions in strictly descending
+    version order. Neither GitHub /releases nor Atom provides that guarantee.
+    """
+    if (channel not in CHANNELS or order_verified is not True
+            or not isinstance(snapshot, str) or not snapshot
+            or type(head_version) is not int):
+        raise ValueError('unverified ordered channel history')
+    installed_version, installed_source, _ = _ordered_channel_identity(channel, installed)
+    if head_version <= installed_version:
+        raise ValueError('ordered channel history requires a newer verified head')
+    previous_version = candidate = None
+    for page_number, page in enumerate(pages, 1):
+        if (not isinstance(page, dict) or page.get('channel') != channel
+                or page.get('snapshot') != snapshot or page.get('complete') is not True
+                or type(page.get('page')) is not int or page['page'] != page_number
+                or type(page.get('more')) is not bool
+                or not isinstance(page.get('rows'), list) or not page['rows']):
+            raise ValueError('invalid ordered channel page boundary')
+        anchor = False
+        for row in page['rows']:
+            version, source, tag = _ordered_channel_identity(channel, row)
+            if (row.get('tag') != tag
+                    or (version != head_version if previous_version is None else version >= previous_version)):
+                raise ValueError('ordered channel release identity or order disagrees')
+            previous_version = version
+            if version > installed_version:
+                candidate = row
+            elif version == installed_version:
+                if source != installed_source:
+                    raise ValueError('ordered channel installed source disagrees')
+                anchor = True
+        if anchor:
+            return candidate
+        if previous_version < installed_version or page['more'] is False:
+            break
+    raise ValueError('ordered channel history lacks the verified installed anchor')
+
+
+class ReleaseIndexDeferred(ValueError):
+    """The updater must wait for complete public successor evidence."""
+
+    def __init__(self, retry_after):
+        super().__init__('cannot confirm the next published Node release from a latest-only fallback')
+        self.retry_after = retry_after
+
+
+def release_index_deferred_receipt(retry_after):
+    result = {'complete': False, 'updated': False, 'deferred': True,
+              'reason': 'release_index_rate_limited', 'retryable': True, 'retry': 'next_timer'}
+    if isinstance(retry_after, str) and re.fullmatch(r'[0-9]{1,5}', retry_after):
+        result['retry_after_seconds'] = int(retry_after)
+    return result
+
+
+def _rate_limited(error):
+    if error.code not in (403, 429):
+        return False
+    if error.code == 429:
+        return True
+    try:
+        body = error.read(4096).lower()
+    except Exception:
+        return False
+    return b'rate limit exceeded' in body
+
+
+def _shadow_package_identity(release, asset, source):
+    return (release['tag_name'], source, asset['name'], asset['digest'],
+            asset['size'], asset['browser_download_url'])
+
+
+def shadow_update_selection(*, channel, installed, arch, now, probe, read_page, reference):
+    """Read-only comparison against the complete index, never an update plan.
+
+    The provider authenticates the head, its source, and the complete ordered
+    snapshot. Every probe/page call is one observation request (or cache read).
+    Reference is the existing complete selector, which may make multiple HTTP
+    calls internally; the receipt counts its invocations, not those requests.
+    """
+    calls = {'probe': 0, 'ordered_pages': 0, 'reference_selector': 0}
+
+    def receipt(status, reason):
+        return {'mode': 'shadow', 'status': status, 'reason': reason,
+                'calls': calls, 'installed': False}
+
+    def defer(reason):
+        return receipt('deferred', reason)
+
+    def deferred_error(error, reason):
+        if isinstance(error, ReleaseIndexDeferred):
+            return defer('release_index_rate_limited')
+        if isinstance(error, urllib.error.HTTPError):
+            try:
+                if _rate_limited(error):
+                    return defer('release_index_rate_limited')
+            finally:
+                error.close()
+        return defer(reason)
+
+    invalid = (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError,
+               http.client.HTTPException, RecursionError)
+    try:
+        version, source, _ = _ordered_channel_identity(channel, installed)
+        if channel not in CHANNELS:
+            return defer('head_unverified')
+        calls['probe'] += 1
+        head = probe(channel)
+        availability = channel_update_availability(channel, version, now, head)
+    except invalid as error:
+        return deferred_error(error, 'head_unverified')
+    if availability == 'unknown' or not isinstance(head.get('source'), str) or not re.fullmatch(
+            r'[0-9a-f]{40}', head['source']):
+        return defer('head_unverified')
+    if availability == 'current':
+        return receipt('current', 'verified_head') if head['source'] == source else defer('head_unverified')
+
+    def pages():
+        for number in range(1, MAX_RELEASE_PAGES + 1):
+            calls['ordered_pages'] += 1
+            page = read_page(channel, head['snapshot'], number)
+            if (number == 1 and isinstance(page, dict) and isinstance(page.get('rows'), list)
+                    and page['rows'] and isinstance(page['rows'][0], dict)
+                    and page['rows'][0].get('source') != head['source']):
+                raise ValueError('ordered channel head source disagrees with snapshot')
+            yield page
+            if page['more'] is False:
+                return
+
+    try:
+        row = select_ordered_channel_successor(
+            channel, installed, head_version=head['version'], snapshot=head['snapshot'],
+            order_verified=head.get('order_verified'), pages=pages())
+        select = select_full_release if channel == 'fleet' else select_release
+        release, asset, _ = select([row['release']], arch)
+        if release['tag_name'] != row['tag']:
+            raise ValueError('ordered channel asset tag differs from successor')
+        proposed = _shadow_package_identity(release, asset, row['source'])
+    except invalid as error:
+        return deferred_error(error, 'successor_unavailable')
+
+    calls['reference_selector'] += 1
+    try:
+        old_release, old_asset, old_source, used_fallback = reference()
+        baseline = _shadow_package_identity(old_release, old_asset, old_source)
+    except invalid as error:
+        return deferred_error(error, 'reference_unavailable')
+    if used_fallback is not False or baseline != proposed:
+        return defer('selector_mismatch')
+    return receipt('match', 'same_successor')
+
+
+class _NoChannelRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _unique_channel_object(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError('duplicate key in channel response')
+    return row
+
+
+def _channel_origin(origin, allow_loopback):
+    if not isinstance(origin, str) or any(ord(char) < 33 for char in origin):
+        raise ValueError('invalid channel authority origin')
+    parts = urllib.parse.urlsplit(origin)
+    local_test = (allow_loopback is True and parts.scheme == 'http'
+                  and parts.hostname == '127.0.0.1' and parts.port is not None)
+    if (not parts.hostname or parts.path not in ('', '/') or parts.query or parts.fragment
+            or parts.username is not None or parts.password is not None
+            or (parts.scheme != 'https' and not local_test)):
+        raise ValueError('invalid channel authority origin')
+    return origin.rstrip('/')
+
+
+def _channel_http_get(opener, url, byte_limit, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError('channel request budget expired')
+    request = urllib.request.Request(url, headers={'Accept': 'application/json',
+                                                   'Cache-Control': 'no-cache'})
+    with opener.open(request, timeout=min(remaining, 2)) as result:
+        if result.status != 200 or result.headers.get_content_type() != 'application/json':
+            raise ValueError('channel response requires a single JSON record')
+        if (result.headers.get('Transfer-Encoding') is not None
+                or result.headers.get('Content-Encoding', 'identity').lower() != 'identity'):
+            raise ValueError('unsupported channel response framing')
+        headers = result.headers.get_all('Content-Length', [])
+        if len(headers) != 1 or not re.fullmatch(r'[0-9]{1,6}', headers[0]):
+            raise ValueError('channel response length is not bounded')
+        length = int(headers[0])
+        if not 0 < length <= byte_limit:
+            raise ValueError('channel response exceeds byte budget')
+        chunks = bytearray()
+        while len(chunks) < length:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('channel response budget expired')
+            chunk = result.read1(min(4096, length - len(chunks)))
+            if not chunk:
+                raise ValueError('incomplete channel response')
+            chunks.extend(chunk)
+        if time.monotonic() >= deadline:
+            raise TimeoutError('channel response budget expired')
+    value = json.loads(chunks, object_pairs_hook=_unique_channel_object)
+    if not isinstance(value, dict):
+        raise ValueError('channel response must be an object')
+    return value
+
+
+def run_http_update_shadow(*, origin, channel, installed, arch, now, deadline, reference,
+                           allow_loopback=False, tls_context=None):
+    """Use one explicitly trusted publisher origin, never a generic release feed.
+
+    No CLI or timer selects this adapter. In application, the exact approved
+    HTTPS origin must come from the deployment authority, not user input,
+    release metadata or a fallback. Only tests can opt into loopback HTTP.
+    """
+    base = _channel_origin(origin, allow_loopback)
+    handlers = [urllib.request.ProxyHandler({}), _NoChannelRedirect()]
+    if tls_context is not None:
+        if (not isinstance(tls_context, ssl.SSLContext)
+                or tls_context.verify_mode != ssl.CERT_REQUIRED or not tls_context.check_hostname):
+            raise ValueError('channel TLS must verify certificate and hostname')
+        handlers.append(urllib.request.HTTPSHandler(context=tls_context))
+    opener = urllib.request.build_opener(*handlers)
+    prefix = base + '/gptadmin/channel/v1/'
+
+    def read(request_channel, suffix, byte_limit):
+        if request_channel not in CHANNELS:
+            raise ValueError('unknown channel pointer scope')
+        result = _channel_http_get(opener, prefix + request_channel + '/' + suffix, byte_limit, deadline)
+        if result.get('repository') != REPOSITORY or result.get('channel') != request_channel:
+            raise ValueError('channel pointer is bound to a different publication scope')
+        return result
+
+    def probe(request_channel):
+        result = read(request_channel, 'head.json', 4096)
+        snapshot = result.get('snapshot')
+        if (result.get('state') != 'confirmed' or not isinstance(snapshot, str)
+                or not re.fullmatch(r'[0-9a-f]{40}', snapshot)):
+            return None
+        # The approved publisher serves this protocol, and binds head and
+        # immutable ordered pages to this generation over the pinned origin.
+        return result | {'authoritative': True, 'order_verified': True}
+
+    def page(request_channel, snapshot, number):
+        if (not isinstance(snapshot, str) or not re.fullmatch(r'[0-9a-f]{40}', snapshot)
+                or type(number) is not int or not 1 <= number <= MAX_RELEASE_PAGES):
+            raise ValueError('invalid ordered channel page locator')
+        return read(request_channel, f'{snapshot}/ordered-{number}.json', 64 * 1024)
+
+    return shadow_update_selection(channel=channel, installed=installed, arch=arch, now=now,
+                                   probe=probe, read_page=page, reference=reference)
+
+
 def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None, *, installed_version=None):
     if isinstance(channel, str):
         if channel not in CHANNELS:
@@ -714,7 +1016,7 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
         if error.code != 403 or b'rate limit exceeded' not in body:
             raise
         if installed_version is not None:
-            raise ValueError('cannot confirm the next published Node release from a latest-only fallback') from error
+            raise ReleaseIndexDeferred(error.headers.get('Retry-After') if error.headers else None) from error
     if fleet:
         tag, version = latest_public_full_release_from_atom(deadline)
         source, sha, size = full_release_identity(tag, version, arch, deadline)
@@ -944,7 +1246,12 @@ def site_upgrade_receipt(raw,source):
     return {k:result[k] for k in ('ok','command','target_revision','readers','writers') if k in result}
 
 
-def main():
+def main(*, shadow=None):
+    if shadow is not None:
+        # In-process only until authority and adapters are deployed. Return
+        # before config, updater state, manager, downloads, or installation.
+        print(json.dumps(shadow_update_selection(**shadow), sort_keys=True))
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='verify the public package without restarting a service')
@@ -1018,9 +1325,15 @@ def main():
         if set(live_versions) != set(names) or len(installed) != 1:
             raise ValueError('managed Node instances do not share one verified installed release')
         installed_version, _ = installed.pop()
-        release, asset, source, used_fallback = select_release_with_fallback(
-            arch, deadline, minimum_version=baseline_version,
-            channel=config.get('channel', 'stable'), installed_version=installed_version)
+        try:
+            release, asset, source, used_fallback = select_release_with_fallback(
+                arch, deadline, minimum_version=baseline_version,
+                channel=config.get('channel', 'stable'), installed_version=installed_version)
+        except ReleaseIndexDeferred as error:
+            # Leave any prior install receipt/hold alone. The regular timer,
+            # not this run, can try again with a fresh complete release index.
+            print(json.dumps(release_index_deferred_receipt(error.retry_after), sort_keys=True))
+            return
         version = release.get('build_version')
         if version is None:
             version = int(release['tag_name'].split('-')[1][1:])

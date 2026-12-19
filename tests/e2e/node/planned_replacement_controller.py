@@ -155,7 +155,7 @@ def listening_socket(process, expected_inherited_inode, executable):
             "inherited_listener": expected_inherited_inode is not None}
 
 
-def exercise(previous, candidate, revision, previous_version, topology, expect_refusal=False,
+def exercise(previous, candidate, revision, previous_version, candidate_version, topology, expect_refusal=False,
              *, candidate_type=PreparedNode, verify_detach=False, exercise_rollback=False):
     with tempfile.TemporaryDirectory(prefix="planned-native-") as work, ExitStack() as stack:
         root = Path(work)
@@ -258,7 +258,9 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
             return time.monotonic() - started < 3
 
         def prove_candidate(prepared):
-            assert wait_version(prepared.origin)["git_commit"] == revision and prepared.alive()
+            version = wait_version(prepared.origin)
+            assert version["git_commit"] == revision and version["build_version"] == candidate_version
+            assert prepared.alive()
             require_owned_lock(lock)
             verify_public_mcp(prepared.origin)
             if exercise_rollback:
@@ -297,7 +299,7 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
             for pending in known:
                 received, duration = pending.result(timeout=4)
                 new_receipt = dict(received, _meta=dict(received["_meta"]))
-                assert new_receipt["_meta"].pop(information)["version"] == "1251"
+                assert new_receipt["_meta"].pop(information)["version"] == candidate_version
                 assert old_receipt == new_receipt
                 elapsed.append(round(duration * 1000))
             # Probe version after the three held connections give back their
@@ -367,6 +369,7 @@ if __name__ == "__main__":
     cli.add_argument("candidate")
     cli.add_argument("revision")
     cli.add_argument("--previous-version", default="1250", help="numeric build from the published baseline tag")
+    cli.add_argument("--candidate-version", required=True, help="numeric build from the candidate package manifest")
     cli.add_argument("--expect-refusal", action="store_true")
     cli.add_argument("--supervised-fixture", action="store_true",
                      help="requires existing user systemd; transient private fixture units only")
@@ -375,6 +378,8 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if not args.previous_version.isascii() or not args.previous_version.isdecimal():
         cli.error("--previous-version must be a numeric build")
+    if not args.candidate_version.isascii() or not args.candidate_version.isdecimal():
+        cli.error("--candidate-version must be a numeric build")
     if args.exercise_rollback and args.expect_refusal:
         cli.error("choose either preparation failure or activation rollback")
     candidate_type = PreparedNode
@@ -383,5 +388,5 @@ if __name__ == "__main__":
         candidate_type = SupervisedFixtureNode
     for topology in ("socket-activated", "process-owned"):
         exercise(args.previous, args.candidate, args.revision, args.previous_version,
-                 topology, args.expect_refusal, candidate_type=candidate_type,
+                 args.candidate_version, topology, args.expect_refusal, candidate_type=candidate_type,
                  verify_detach=args.supervised_fixture, exercise_rollback=args.exercise_rollback)

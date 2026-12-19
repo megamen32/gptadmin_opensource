@@ -1,0 +1,230 @@
+//go:build gptadmin_v06_rehearsal
+
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	rt "github.com/megamen32/gptadmin/go-shellmcp/runtime"
+)
+
+func TestRehearsalAuthenticatedMCPOriginalCustody(t *testing.T) {
+	runRehearsalAuthenticatedMCPOriginalCustody(t, nil, nil)
+}
+
+type fixtureNativeProjection func(*testing.T, string, string) ([]byte, func(context.Context, string, []byte) ([]string, error))
+
+type fixtureNativeJoin func(*testing.T, *Server, *rt.Server, string, string, string, privateOriginalOffer)
+
+type fixtureRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f fixtureRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func runRehearsalAuthenticatedMCPOriginalCustody(t *testing.T, native fixtureNativeProjection, join fixtureNativeJoin) {
+	t.Helper()
+	ctx := context.Background()
+	hubDir := t.TempDir()
+
+	cfgHub := Config{ConfigDir: hubDir, OAuthClientSecret: "rehearsal-oauth-fixture-signing",
+		PublicOrigin: "https://sealed-local.example", MCPResource: "https://sealed-local.example"}
+	router := New(cfgHub)
+	defer func() { _ = router.Close() }()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := rt.Config{Name: "local", IdentityDir: dir, OutboxDir: filepath.Join(dir, "outbox"), OperationSequenceV1: true, DisableSelfUpdate: true}
+	executor := rt.New(cfg)
+	name, id, err := executor.LocalIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("x", 32)
+	if err := router.RegisterLocalExecutor(name, id, token); err != nil {
+		t.Fatal(err)
+	}
+	_, err = router.ensureTaskOwnerLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerPub, ownerSK, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorPub, authorSK, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := rt.V06RehearsalAnchor{Domain: "local-test", Executor: id["server_id"], Owner: rt.V06RehearsalPublicKey(ownerPub)}
+	rights := rt.V06RehearsalRights{Domain: anchor.Domain, Executor: anchor.Executor, Subject: rt.V06RehearsalPublicKey(authorPub), Version: 1,
+		Allow: []rt.V06RehearsalPermission{{Tool: "fixture", Action: "create-once"}}, EffectClasses: []string{"idempotent"}}
+	rightsBytes, err := rt.V06RehearsalRightsSigningBytes(rights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedRights := rt.V06RehearsalSignedRights{Record: rights, Signature: ed25519.Sign(ownerSK, rightsBytes)}
+	args := []byte(`{"marker":"present"}`)
+	op := rt.V06RehearsalOperation{Domain: anchor.Domain, Executor: anchor.Executor, Subject: rights.Subject, ID: [16]byte{0x71}, ClientSequence: 1, Tool: "fixture", Action: "create-once", Arguments: args}
+	op.CommandHash, err = rt.V06RehearsalCommandHash(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opBytes, err := rt.V06RehearsalOperationSigningBytes(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := ed25519.Sign(authorSK, opBytes)
+	signed := rt.V06RehearsalEnvelope{Rights: signedRights, Operation: rt.V06RehearsalSignedOperation{Record: op, Signature: signature}}
+	defer executor.Close()
+	var consumer *rt.V06RehearsalConsumer
+	// Do not install the rehearsal owner anchor when the native fixture
+	// will provision its independent owner on the same local executor.
+	if native == nil {
+		tool := rt.V06RehearsalTool{Tool: op.Tool, Action: op.Action, Arguments: args, Run: func([]byte) (any, error) {
+			t.Fatal("custody verification must not execute a fixture")
+			return nil, nil
+		}}
+		consumer, err = executor.NewV06RehearsalConsumer(anchor, tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := consumer.InstallLocalRights(signedRights); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wire, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const requestID = "71000000000000000000000000000000"
+	targetID := "shell:" + name
+	profile := AccessProfile{ID: "rehearsal-fixture-profile", Version: 1, AccessMode: accessModeFull, AllowedTargets: []string{targetID}, AllowedTools: []string{"shell_exec"}}
+	if _, err := router.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+		profiles[profile.ID] = profile
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const subject, client, tokenID = "rehearsal-operator", "rehearsal-client", "rehearsal-token"
+	bearer, err := router.signJWT(map[string]any{"sub": subject, "client_id": client, "jti": tokenID, "profile_id": profile.ID,
+		"scope": "gptadmin.read gptadmin.exec", "aud": cfgHub.MCPResource, "resource": cfgHub.MCPResource,
+		"kid": defaultJWTKeyID, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := router.withTaskDatabase(func(*taskTransaction) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	router.privateOriginalHarness = &privateOriginalAdmissionHarness{
+		caller: taskCaller{Subject: subject, ClientID: client, TokenID: tokenID, ProfileID: profile.ID, ProfileVersion: 1},
+		name:   name, executor: *router.localShellIdentityLocked(targetID), publicKey: id["public_key"], operator: rights.Subject, consumer: consumer,
+	}
+	if native != nil {
+		wire, router.privateOriginalHarness.verifyNativeFixture = native(t, id["server_id"], requestID)
+	}
+	params := map[string]any{"name": "shell_exec", "arguments": map[string]any{}, "_meta": map[string]any{
+		"com.gptadmin/sealedLocalOriginalV1": map[string]any{"request_id": requestID, "original_b64": base64.StdEncoding.EncodeToString(wire)},
+	}}
+	payload, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := *router.agents["shell:"+name]
+	newRequest := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/server/"+exposedAgentSlug(target)+"/mcp", bytes.NewReader(payload))
+		// Client.Do requires a URL scheme; the fixture transport never dials it.
+		r.URL.Scheme, r.URL.Host = "https", "sealed-local.example"
+		r.RequestURI = ""
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Accept", "application/json")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		r.Header.Set("Mcp-Method", "tools/call")
+		r.Header.Set("Mcp-Name", "shell_exec")
+		return r
+	}
+	w := httptest.NewRecorder()
+	if join == nil {
+		router.Handler().ServeHTTP(w, newRequest())
+	} else {
+		submissions := 0
+		transport := fixtureRoundTrip(func(r *http.Request) (*http.Response, error) {
+			submissions++
+			recorder := httptest.NewRecorder()
+			router.Handler().ServeHTTP(recorder, r)
+			if submissions == 1 {
+				if recorder.Code != http.StatusOK || !bytes.Contains(recorder.Body.Bytes(), []byte("fixture_sealed_local")) {
+					t.Fatal("cannot drop an admission response that was never generated")
+				}
+				return nil, io.ErrUnexpectedEOF
+			}
+			w = recorder
+			return recorder.Result(), nil
+		})
+		client := &http.Client{Transport: transport}
+		if _, err := client.Do(newRequest()); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatal("fixture did not lose exactly the first complete response")
+		}
+		response, err := client.Do(newRequest())
+		if err != nil || submissions != 2 {
+			t.Fatal("same signed request was not retried exactly once")
+		}
+		response.Body.Close()
+	}
+	var reply struct {
+		Result json.RawMessage
+		Error  json.RawMessage
+	}
+	if json.Unmarshal(w.Body.Bytes(), &reply) != nil || w.Code != http.StatusOK || len(reply.Error) != 0 || !bytes.Contains(reply.Result, []byte("fixture_sealed_local")) || !bytes.Contains(reply.Result, []byte(requestID)) {
+		t.Fatalf("valid OAuth-authenticated sealed MCP request was not accepted: HTTP %d, RPC error present=%t", w.Code, len(reply.Error) != 0)
+	}
+	before, err := router.newPrivateOriginalPoll(name, token, requestID, sha256.Sum256(wire))(ctx)
+	if err != nil || before.ReceiptID != requestID || !bytes.Equal(before.Envelope, wire) {
+		t.Fatal("original lease cannot read its exact admitted offer")
+	}
+	if join != nil {
+		join(t, router, executor, dir, name, token, before)
+		return
+	}
+	admittedOwner := router.taskOwner.id
+	if err := router.Close(); err != nil {
+		t.Fatal(err)
+	}
+	router = New(cfgHub)
+	if err := router.RegisterLocalExecutor(name, id, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := router.ensureTaskOwnerLocked(); err != nil {
+		t.Fatal(err)
+	}
+	row, err := router.readPrivateOriginalRow(ctx, requestID)
+	if err != nil || row.Caller == nil || row.Caller.Subject != subject || row.Caller.ClientID != client || row.Caller.TokenID != tokenID {
+		t.Fatal("reopened row lacks the exact authenticated caller")
+	}
+	plain, err := router.openLocalPendingValue(quorumPendingShellNamespace, requestID, row.SealedPending)
+	var sealed quorumPendingShellInput
+	if err != nil || json.Unmarshal(plain, &sealed) != nil || !bytes.Equal(sealed.OriginalCommand, wire) ||
+		row.OwnerID != admittedOwner || router.taskOwner.id == admittedOwner {
+		t.Fatal("reopened durable row lost exact custody or original lease identity")
+	}
+	got, err := router.newPrivateOriginalPoll(name, token, requestID, sha256.Sum256(wire))(ctx)
+	if err == nil || got.ReceiptID != "" || len(got.Envelope) != 0 {
+		t.Fatal("fresh runtime must not offer any previous-lease operation")
+	}
+}

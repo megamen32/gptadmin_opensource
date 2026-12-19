@@ -131,7 +131,7 @@ the candidate. An unconfirmed hold forbids further changes. Recovery opens
 the gate only after the old route is proven, and is never reported as a
 successful update.
 
-Use `python3 -B tests/e2e/node/planned_replacement_controller.py PREVIOUS CANDIDATE REVISION`
+Use `python3 -B tests/e2e/node/planned_replacement_controller.py PREVIOUS CANDIDATE REVISION --candidate-version BUILD`
 with the unpacked previous 1250 package binary and the 1251 candidate.
 REVISION is the full Git SHA embedded in CANDIDATE. The Linux fixture always
 runs both socket-activated compatibility and process-owned modes. For the

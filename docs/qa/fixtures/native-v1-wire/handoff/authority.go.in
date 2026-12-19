@@ -1,0 +1,54 @@
+//go:build gptadmin_v06_native_v1_qa
+
+package authority
+
+import (
+	"bytes"
+	"slices"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+	qa "github.com/megamen32/gptadmin/qatests/nativev1wire"
+)
+
+// NativeV1QAPermission is explicitly distinct from the ordinary draft argv
+// action. Its typed version is signed as part of the complete owner grant;
+// the addressed domain and executor are already fields of that grant.
+const NativeV1QAPermission = "bza-native-v1:literal_argv"
+
+// WithNativeV1QAClaim is only for the finite native-v1 fixture. It neither
+// installs grants nor defines a release endpoint. The callback may only
+// reserve a durable operation; execution waits until after the Rights lock.
+func (s *V06RightsStore) WithNativeV1QAClaim(executor string, now func() time.Time, expected qa.TrustedExpected, raw, sig []byte, claim func(qa.VerifiedNativeV1) error) error {
+	if s == nil || executor == "" || executor != s.anchor.Executor || expected.Executor != executor || expected.Domain != s.anchor.Domain ||
+		expected.Subject == ([32]byte{}) || now == nil || claim == nil || len(raw) == 0 || len(raw) > 16<<10 || len(sig) != 64 {
+		return ErrDenied
+	}
+	expected.CanonicalArgs = bytes.Clone(expected.CanonicalArgs)
+	raw, sig = bytes.Clone(raw), bytes.Clone(sig)
+	subject := originalenvelope.PublicKey(expected.Subject)
+	return s.files.withLock(func() error {
+		state, err := s.readLocked()
+		if err != nil {
+			return err
+		}
+		existing, ok := state.Rights[subjectIndex(subject)]
+		grant := existing.SignedRights
+		r := grant.Record
+		at := now()
+		if !ok || existing.Conflict || at.IsZero() || r.Domain != s.anchor.Domain || r.Executor != executor || r.Subject != subject ||
+			r.Version != existing.CurrentVersion || r.NotAfter != nil && !at.Before(*r.NotAfter) ||
+			!slices.Contains(r.Allow, originalenvelope.Permission{Tool: "shell_exec", Action: NativeV1QAPermission}) ||
+			!slices.Contains(r.EffectClasses, "idempotent") {
+			return ErrDenied
+		}
+		if _, err := originalenvelope.AuthenticateRights(s.anchor, grant); err != nil {
+			return ErrDenied
+		}
+		signed, err := qa.VerifySignedRecord(raw, sig, expected)
+		if err != nil || signed.SubjectKey() != expected.Subject || signed.Domain() != r.Domain || signed.Executor() != r.Executor {
+			return ErrDenied
+		}
+		return claim(signed)
+	})
+}

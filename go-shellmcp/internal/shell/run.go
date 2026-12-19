@@ -29,26 +29,27 @@ const DefaultSpillThresholdBytes int64 = 1024 * 1024
 const DefaultTimeout = 300 * time.Second
 
 type Request struct {
-	OutputKey         []byte                           `json:"-"`
-	SealedStreamLimit int64                            `json:"-"`
-	WithholdOutput    bool                             `json:"-"`
-	MaskChunk         func(string, bool) (string, int) `json:"-"`
-	ReceiptRedaction  *receiptredaction.Policy         `json:"-"`
-	Cmd               string                           `json:"cmd,omitempty"`
-	Argv              []string                         `json:"argv,omitempty"`
-	Stdin             string                           `json:"stdin,omitempty"`
-	TraceID           string                           `json:"trace_id,omitempty"`
-	TraceParent       string                           `json:"traceparent,omitempty"`
-	Env               map[string]string                `json:"env,omitempty"`
-	Cwd               string                           `json:"cwd,omitempty"`
-	Timeout           int                              `json:"timeout,omitempty"`
-	SpillDir          string                           `json:"spill_dir,omitempty"`
-	Background        bool                             `json:"background,omitempty"`
-	RunAsUser         string                           `json:"run_as_user,omitempty"`
-	User              string                           `json:"user,omitempty"`
-	DefaultUser       string                           `json:"-"`
-	DefaultCwd        string                           `json:"-"`
-	OnStarted         func(int) error                  `json:"-"`
+	OutputKey            []byte                           `json:"-"`
+	SealedStreamLimit    int64                            `json:"-"`
+	WithholdOutput       bool                             `json:"-"`
+	MaskChunk            func(string, bool) (string, int) `json:"-"`
+	ReceiptRedaction     *receiptredaction.Policy         `json:"-"`
+	Cmd                  string                           `json:"cmd,omitempty"`
+	Argv                 []string                         `json:"argv,omitempty"`
+	Stdin                string                           `json:"stdin,omitempty"`
+	TraceID              string                           `json:"trace_id,omitempty"`
+	TraceParent          string                           `json:"traceparent,omitempty"`
+	Env                  map[string]string                `json:"env,omitempty"`
+	Cwd                  string                           `json:"cwd,omitempty"`
+	Timeout              int                              `json:"timeout,omitempty"`
+	SpillDir             string                           `json:"spill_dir,omitempty"`
+	Background           bool                             `json:"background,omitempty"`
+	RunAsUser            string                           `json:"run_as_user,omitempty"`
+	User                 string                           `json:"user,omitempty"`
+	DefaultUser          string                           `json:"-"`
+	DefaultCwd           string                           `json:"-"`
+	OnStarted            func(int) error                  `json:"-"`
+	InheritedEnvironment []string                         `json:"-"` // protected worker bootstrap only
 }
 
 type Result struct {
@@ -152,6 +153,9 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 		cmd.Dir = req.DefaultCwd
 	}
 	env := os.Environ()
+	if req.InheritedEnvironment != nil {
+		env = append([]string(nil), req.InheritedEnvironment...)
+	}
 	for k, v := range req.Env {
 		env = append(env, k+"="+v)
 	}

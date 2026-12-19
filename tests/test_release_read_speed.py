@@ -155,7 +155,8 @@ def _publication_fixture(tmp_path, monkeypatch, fault=None, fault_phase=0):
                                'conclusion': 'success', 'run_attempt': ATTEMPT}).encode()
         if '/jobs?' in endpoint:
             jobs = [{'name': f'Release bundles ({pair})', 'run_id': RUN, 'status': 'completed',
-                     'conclusion': 'success', 'steps': []} for pair in full.CI_RELEASE_PAIRS]
+                     'conclusion': 'success', 'steps': [], 'run_attempt': ATTEMPT, 'head_sha': SOURCE}
+                    for pair in full.CI_RELEASE_PAIRS]
             jobs[0]['steps'] = [{'name': full.CI_RELEASE_LIFECYCLE, 'status': 'completed', 'conclusion': 'success'}]
             jobs += [{'name': name, 'conclusion': 'success'} for name in
                      ('Public product CI gate', 'Verify both macOS ShellMCP release packages')]

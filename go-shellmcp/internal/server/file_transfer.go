@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"io"
 	"os"
 	"path/filepath"
@@ -48,17 +49,18 @@ type binaryTransfers struct {
 	chunkBytes, concurrency, expirySeconds int
 }
 type transferArgs struct {
-	Action   string `json:"action"`
-	Path     string `json:"path"`
-	ID       string `json:"transfer_id"`
-	Size     int64  `json:"size"`
-	SHA256   string `json:"sha256"`
-	Offset   int64  `json:"offset"`
-	Data     string `json:"data_base64"`
-	MaxBytes int    `json:"max_bytes"`
-	Pattern  string `json:"pattern"`
-	Expected string `json:"expected_sha256"`
-	Hash     bool   `json:"hash"`
+	Action              string `json:"action"`
+	Path                string `json:"path"`
+	ID                  string `json:"transfer_id"`
+	Size                int64  `json:"size"`
+	SHA256              string `json:"sha256"`
+	Offset              int64  `json:"offset"`
+	Data                string `json:"data_base64"`
+	MaxBytes            int    `json:"max_bytes"`
+	Pattern             string `json:"pattern"`
+	Expected            string `json:"expected_sha256"`
+	Hash                bool   `json:"hash"`
+	RecordEffectReceipt bool   `json:"record_effect_receipt"`
 }
 
 // A transfer handle is not an authorization grant. Every operation rechecks
@@ -443,7 +445,11 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		receipt["data_base64"] = base64.StdEncoding.EncodeToString(data)
 		receipt["chunk_sha256"] = transferDigest(data)
 	}
-	return mcpText("Private file transfer operation completed.", map[string]any{"transfer": receipt}), nil
+	structured := map[string]any{"transfer": receipt}
+	if req.Action == "upload_commit" && req.RecordEffectReceipt && t.completed {
+		structured["effect_receipt"] = "native_file_commit/v1"
+	}
+	return mcpText("Private file transfer operation completed.", structured), nil
 }
 
 // Publish with an atomic no-replace hard link. A destination is never
@@ -675,18 +681,19 @@ func (s *Server) transferList(policy *fsacl.Policy, req transferArgs) (map[strin
 }
 
 func fileTransferToolDefinition() map[string]any {
-	return map[string]any{"name": "file_transfer", "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space; concurrency and expiry are configurable, and the begin receipt gives the effective chunk size. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.",
+	return map[string]any{"name": "file_transfer", "_meta": effectschema.NativeFileTransfer(), "description": "Private binary file exchange through existing authenticated MCP, without public URLs. Paths must stay in configured roots. File size is bounded by available disk space; concurrency and expiry are configurable, and the begin receipt gives the effective chunk size. Upload begin declares size and SHA256; chunk retries are idempotent; commit atomically creates a NEW file (never overwrites). upload_replace instead atomically replaces an existing file at commit, and only while its digest still equals expected_sha256. Download begin snapshots and hashes the file. stat and list are stateless metadata reads within the same roots; stat can hash with hash=true. Resume after transport loss using transfer_id and offsets, not after node restart. Abort to release disk space. Binary data is base64; do not print it into chat.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-			"action":          map[string]any{"type": "string", "enum": []string{"upload_begin", "upload_replace", "upload_chunk", "upload_status", "upload_commit", "upload_abort", "download_begin", "download_chunk", "download_abort", "stat", "list"}},
-			"path":            map[string]any{"type": "string"},
-			"transfer_id":     map[string]any{"type": "string"},
-			"size":            map[string]any{"type": "integer", "minimum": 0},
-			"sha256":          map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
-			"expected_sha256": map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "upload_replace: current destination digest; commit aborts when it no longer matches"},
-			"pattern":         map[string]any{"type": "string", "maxLength": 256, "description": "list: glob matched against entry names"},
-			"hash":            map[string]any{"type": "boolean", "description": "stat: include sha256 of a regular file"},
-			"offset":          map[string]any{"type": "integer", "minimum": 0},
-			"data_base64":     map[string]any{"type": "string", "maxLength": base64.StdEncoding.EncodedLen(transferChunkLimit)},
-			"max_bytes":       map[string]any{"type": "integer", "minimum": 1, "maximum": transferChunkLimit},
+			"action":                map[string]any{"type": "string", "enum": []string{"upload_begin", "upload_replace", "upload_chunk", "upload_status", "upload_commit", "upload_abort", "download_begin", "download_chunk", "download_abort", "stat", "list"}},
+			"path":                  map[string]any{"type": "string"},
+			"transfer_id":           map[string]any{"type": "string"},
+			"record_effect_receipt": map[string]any{"type": "boolean", "description": "Opt in to a checkable operation receipt for upload_commit."},
+			"size":                  map[string]any{"type": "integer", "minimum": 0},
+			"sha256":                map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$"},
+			"expected_sha256":       map[string]any{"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "upload_replace: current destination digest; commit aborts when it no longer matches"},
+			"pattern":               map[string]any{"type": "string", "maxLength": 256, "description": "list: glob matched against entry names"},
+			"hash":                  map[string]any{"type": "boolean", "description": "stat: include sha256 of a regular file"},
+			"offset":                map[string]any{"type": "integer", "minimum": 0},
+			"data_base64":           map[string]any{"type": "string", "maxLength": base64.StdEncoding.EncodedLen(transferChunkLimit)},
+			"max_bytes":             map[string]any{"type": "integer", "minimum": 1, "maximum": transferChunkLimit},
 		}, "required": []string{"action", "path"}, "additionalProperties": false}}
 }

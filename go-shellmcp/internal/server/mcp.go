@@ -960,6 +960,9 @@ func (s *Server) readMCPResource(uri string) ([]map[string]any, error) {
 // The generic GPTAdmin relay can select stdio_format=ndjson for this transport;
 // HTTP users get the same protocol through POST /mcp plus GET /mcp polling.
 func (s *Server) ServeMCPStdio(ctx context.Context, in io.Reader, out io.Writer) error {
+	if s.cfg.LocalAuthorityConfig != "" {
+		return errStandaloneAuthority
+	}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	enc := json.NewEncoder(out)

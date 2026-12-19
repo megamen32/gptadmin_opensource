@@ -380,12 +380,13 @@ def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
     extraction = 'tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node'
     assert script.index(verification) < script.index(extraction)
     assert """.git_commit | select(test("^[0-9a-f]{40}$"))""" in script
+    assert """.build_version | tostring | select(test("^[0-9]+$"))""" in script
     commands = script.replace('\\\n', " ").splitlines()
     calls = [shlex.split(line) for line in commands if 'planned_replacement_controller.py' in line]
     warmed = [
         "python3", "-B", "tests/e2e/node/planned_replacement_controller.py",
         "$old/bin/gptadmin-node", "$fixture/bin/gptadmin-node", "$candidate",
-        "--previous-version", "${tag##*v}",
+        "--previous-version", "${tag##*v}", "--candidate-version", "$candidate_version",
     ]
     assert calls == [warmed, [*warmed, "--exercise-rollback"]]
     assert script.index(extraction) < script.index("planned_replacement_controller.py")

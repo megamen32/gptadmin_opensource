@@ -178,7 +178,7 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
     if _state is None:
         _state = node.parallel_reads({
             'run': lambda: json.loads(node.gh('api', f'repos/{repository}/actions/runs/{ci_run}')),
-            'jobs': lambda: json.loads(node.gh('api', f'repos/{repository}/actions/runs/{ci_run}/jobs?per_page=100'))['jobs'],
+            'jobs': lambda: json.loads(node.gh('api', f'repos/{repository}/actions/runs/{ci_run}/attempts/{attempt}/jobs?per_page=100'))['jobs'],
         })
     run = _state['run']
     if (run.get('name') != 'Public Product CI' or run.get('head_sha') != source
@@ -188,13 +188,17 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
             or run.get('run_attempt') != attempt):
         raise ValueError('release artifacts do not belong to the successful exact CI attempt')
     jobs = _state['jobs']
+
+    def exact_success(job):
+        return (job.get('status') == 'completed' and job.get('conclusion') == 'success'
+                and job.get('run_id') == ci_run and job.get('head_sha') == source
+                and type(job.get('run_attempt')) is int and job['run_attempt'] == attempt)
+
     verified = {}
     for pair in CI_RELEASE_PAIRS:
         name = f'Release bundles ({pair})'
         matches = [job for job in jobs if job.get('name') == name]
-        if (len(matches) != 1 or matches[0].get('status') != 'completed'
-                or matches[0].get('conclusion') != 'success'
-                or matches[0].get('run_id') != ci_run):
+        if len(matches) != 1 or not exact_success(matches[0]):
             raise ValueError('CI did not pass exact release job: ' + name)
         verified[pair] = matches[0]
     lifecycle = [step for step in verified['linux_amd64'].get('steps', [])
@@ -206,9 +210,7 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
     if version is not None and version >= desktop.MIN_DESKTOP_VERSION:
         for name in desktop.DESKTOP_JOB_NAMES:
             matches = [job for job in jobs if job.get('name') == name]
-            if (len(matches) != 1 or matches[0].get('status') != 'completed'
-                    or matches[0].get('conclusion') != 'success'
-                    or matches[0].get('run_id') != ci_run):
+            if len(matches) != 1 or not exact_success(matches[0]):
                 raise ValueError('CI did not pass exact desktop installer job: ' + name)
 
 
@@ -279,7 +281,8 @@ def read_checked_changelog(source: str) -> str:
 
 def publish(directory: Path, source: str, private_source: str, version: int,
             ci_run: int, node_dir: Path, *, ci_artifact_attempt: int | None = None,
-            desktop_directory: Path | None = None, node_release: str = 'published') -> None:
+            desktop_directory: Path | None = None, node_release: str = 'published',
+            channel_head=None) -> None:
     if node_release not in ('published', 'withheld'):
         raise ValueError('invalid Node release policy')
     if version < 1074:
@@ -324,6 +327,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         raise ValueError('full release tag already exists; reconcile it without replay')
     if tag in before['releases']:
         raise ValueError('full release or draft already exists; reconcile it without replay')
+    pending_head = channel_head.begin(repository, 'fleet', version, tag, source) if channel_head else None
     # Exact refs are created once. A failed/unknown mutation is never replayed.
     node.gh('api', f'repos/{repository}/git/refs', '--method', 'POST',
             '-f', 'ref=refs/tags/' + tag, '-f', 'sha=' + source)
@@ -374,6 +378,9 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     latest_after = latest_release_tag(repository)
     if latest_after != latest_before:
         raise ValueError('GitHub latest changed despite make_latest=false; publication is complete but latest requires reconciliation')
+    if channel_head:
+        node.verify_tag(repository, tag, source)
+        channel_head.confirm(pending_head, final, assets, node.asset_matches)
     print(json.dumps({'published': True, 'tag': tag, 'public_source': source,
                       'private_source': private_source, 'node_release': node_release,
                       'latest_requested': False,

@@ -44,3 +44,34 @@ func TestDrainingExactRemoteChildCannotEnterOrdinaryQueue(t *testing.T) {
 		t.Fatalf("fresh B write after recovery was not admitted exactly once: %v", result)
 	}
 }
+
+func TestOrderedMemberAdmissionReusesMembershipLockHeldForSequence(t *testing.T) {
+	s := New(Config{CtlToken: "test", DefaultTimeout: 1})
+	defer s.Close()
+	s.ordered = &orderedControl{}
+	s.membership = &nodeMembershipState{WriterID: "node-a", Nodes: map[string]*nodeMember{
+		"node-b": {NodeID: "node-b", KeyHash: "hash-b", Name: "shell:b", LocalID: "executor-b",
+			LocalFingerprint: "fp-b", State: nodeStateDraining, LeaseExpires: s.now().Add(time.Minute),
+			Capabilities: []string{"executor"}},
+	}}
+	type result struct{ draining, resumed bool }
+	done := make(chan result, 1)
+	go func() {
+		s.mu.Lock()
+		s.membershipMu.Lock() // The native sequence gate already owns this lock.
+		draining := s.orderedMemberAdmissionFencedBothLocked("shell:b")
+		s.membership.Nodes["node-b"].State = nodeStateReady
+		resumed := s.orderedMemberAdmissionFencedBothLocked("shell:b")
+		s.membershipMu.Unlock()
+		s.mu.Unlock()
+		done <- result{draining, resumed}
+	}()
+	select {
+	case got := <-done:
+		if !got.draining || got.resumed {
+			t.Fatalf("wrong drain state under shared membership lock: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ordered member gate attempted to lock the held membership mutex again")
+	}
+}

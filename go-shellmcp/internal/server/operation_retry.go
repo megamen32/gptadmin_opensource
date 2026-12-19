@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 )
 
 // Each shard has fixed slot locks. The shard lock is never held during execution or POST.
@@ -28,13 +28,15 @@ var errOperationOversized = errors.New("oversized operation record")
 type operationRecord struct {
 	Key, Digest, Job string
 	Expires          int64
-	Receipt          json.RawMessage `json:",omitempty"`
-	Portable         []byte          `json:",omitempty"`
-	Delivered        bool            `json:",omitempty"`
+	Receipt          json.RawMessage    `json:",omitempty"`
+	Portable         []byte             `json:",omitempty"`
+	Delivered        bool               `json:",omitempty"`
+	Worker           *workerReservation `json:",omitempty"`
 }
 type operationShard struct {
 	Slots   [operationSlots]operationRecord
 	Unknown dispatchFilter
+	Retired map[string]operationRetirement `json:",omitempty"`
 }
 
 func readOperationJSON(path string, limit int64, v any) error {
@@ -54,6 +56,10 @@ func readOperationJSON(path string, limit int64, v any) error {
 }
 
 func (s *Server) operationShard(index byte, create bool, change func(string, *operationShard) (bool, error)) error {
+	return s.operationLocationShard(operationLocation{index: index}, create, change)
+}
+
+func (s *Server) operationLocationShard(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
 	root := s.cfg.IdentityDir
 	if root == "" {
 		root = s.cfg.OutboxDir
@@ -62,7 +68,12 @@ func (s *Server) operationShard(index byte, create bool, change func(string, *op
 		return errors.New("no executor storage")
 	}
 	dir := filepath.Join(root, "shellmcp-operations")
-	path := filepath.Join(dir, fmt.Sprintf("%02x", index))
+	limit := int64(1 << 20)
+	if location.sequenced {
+		dir = filepath.Join(dir, "sequence-v1")
+		limit = 2 << 20
+	}
+	path := filepath.Join(dir, fmt.Sprintf("%02x", location.index))
 	if !create {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
 			return nil
@@ -77,14 +88,23 @@ func (s *Server) operationShard(index byte, create bool, change func(string, *op
 	}
 	defer lock.Unlock()
 	var b operationShard
-	if err := readOperationJSON(path, 1<<20, &b); err != nil && !os.IsNotExist(err) {
+	if err := readOperationJSON(path, limit, &b); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	if len(b.Unknown) != 0 && len(b.Unknown) != legacyFilterBytes {
 		return errors.New("invalid operation filter")
 	}
+	if (!location.sequenced && len(b.Retired) != 0) || len(b.Retired) > maxRetiredOperationStreams {
+		return errors.New("invalid operation retirement limits")
+	}
+	for stream, retired := range b.Retired {
+		if !operationwire.Digest(stream) || (operationwire.Envelope{Stream: stream}).Shard() != location.index || !retired.valid(maxOperationRetirementRanges) {
+			return errors.New("invalid operation retirement record")
+		}
+	}
 	for _, r := range b.Slots {
-		if len(r.Key) > 64 || len(r.Digest) > 64 || !safeOperationJob(r.Job) || len(r.Receipt) > replayBytes || len(r.Portable) > replayBytes {
+		address, _, valid := operationAddress(r.Key)
+		if (r.Key != "" && (!valid || address != location)) || len(r.Digest) > 64 || !safeOperationJob(r.Job) || len(r.Receipt) > replayBytes || len(r.Portable) > replayBytes {
 			return errors.New("invalid operation record")
 		}
 	}
@@ -233,8 +253,11 @@ func (s *Server) ackOperation(out hub.TaskResult) error {
 	if out.OperationID == "" {
 		return nil
 	}
-	key := sha256.Sum256([]byte(out.OperationID))
-	return s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+	location, _, valid := operationAddress(out.OperationID)
+	if !valid {
+		return errInvalidDispatch
+	}
+	return s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		for i, r := range b.Slots {
 			if r.Key == out.OperationID && r.Job == out.ID && !r.Delivered {
 				b.Slots[i].Delivered = true
@@ -280,7 +303,11 @@ func (s *Server) recoverAcknowledgedOperation(r operationRecord) bool {
 // A released slot lock proves the callback owner is gone, not that its command had no effect.
 // Preserve ambiguous effects in a fixed-size fail-closed filter, never a TTL retry.
 func (s *Server) pruneOperations(index byte, now time.Time) error {
-	return s.operationShard(index, false, func(path string, b *operationShard) (bool, error) {
+	return s.pruneOperationLocation(operationLocation{index: index}, now)
+}
+
+func (s *Server) pruneOperationLocation(location operationLocation, now time.Time) error {
+	return s.operationLocationShard(location, false, func(path string, b *operationShard) (bool, error) {
 		dirty := false
 		for i, r := range b.Slots {
 			if r.Expires != 0 && !r.Delivered && s.recoverAcknowledgedOperation(r) {
@@ -303,6 +330,23 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 				defer l.Unlock()
 				if !safeReceiptID(r.Job) {
 					return false, errors.New("bad orphan job")
+				}
+				if r.Worker != nil {
+					recovered, state, workerErr := s.reconcileDetachedOperation(r, now)
+					if workerErr != nil {
+						return false, workerErr
+					}
+					switch state {
+					case workerAwaitRunning:
+						continue
+					case workerReplayTerminal:
+						if err := s.storeProtectedOutbox(recovered.Receipt); err != nil {
+							return false, err
+						}
+						b.Slots[i] = completedOperation(r, recovered.Receipt, recovered.Portable, now.Add(s.cfg.ReplayWindow))
+						dirty = true
+						continue
+					}
 				}
 				var receipt outboxReceipt
 				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
@@ -334,6 +378,9 @@ func (s *Server) pruneOperations(index byte, now time.Time) error {
 				dirty = true
 				continue
 			}
+			if location.sequenced && !retireSequencedReceipt(b, r) {
+				continue
+			}
 			b.Slots[i] = operationRecord{}
 			dirty = true
 		}
@@ -363,8 +410,12 @@ func (s *Server) CompletedShellOperation(op string, payload []byte) string {
 		return ""
 	}
 	key := sha256.Sum256([]byte(op))
+	location, _, valid := operationAddress(op)
+	if !valid || location.sequenced {
+		return ""
+	}
 	var id string
-	err = s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+	err = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		now := time.Now().UnixNano()
 		if !b.Unknown.match(key, false) {
 			for _, r := range b.Slots {
@@ -390,7 +441,9 @@ func (s *Server) performOperationContext(ctx context.Context, op string, to hub.
 	s.performObservedOperation(ctx, op, to, input, run, nil, nil)
 }
 
-func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind) {
+type operationClaimGate func(claim func() error) error
+
+func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind, gates ...operationClaimGate) {
 	report := func(out hub.TaskResult) hub.TaskResult {
 		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
 			completed := *row
@@ -405,11 +458,14 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		return out
 	}
 	if op == "" {
+		if len(gates) != 0 {
+			return // A gated operation must have an existing durable journal address.
+		}
 		s.deliverCallbackResult(report(run()))
 		return
 	}
-	raw, err := hex.DecodeString(op)
-	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != op {
+	location, envelope, valid := operationAddress(op)
+	if !valid || location.sequenced && !s.cfg.OperationSequenceV1 {
 		s.deliverOperationReplay(report(operationFailure(to, "invalid_operation_id")), "")
 		return
 	}
@@ -425,14 +481,50 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	var original bool
 	slot := -1
 	capacity := false
-	err = s.operationShard(key[0], true, func(path string, b *operationShard) (bool, error) {
+	claimShard := s.operationLocationShard
+	if len(gates) != 0 {
+		if len(gates) != 1 || gates[0] == nil {
+			return
+		}
+		claimShard = func(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
+			return gates[0](func() error {
+				return s.operationLocationShard(location, create, change)
+			})
+		}
+	}
+	err = claimShard(location, true, func(path string, b *operationShard) (bool, error) {
 		now := time.Now().UnixNano()
+		dirty := false
+		if location.sequenced && b.Retired[envelope.Stream].tooOld(envelope.Sequence) {
+			replay = operationFailure(to, "TOO_OLD")
+			return false, nil
+		}
 		if b.Unknown.match(key, false) {
 			replay = operationFailure(to, "task_outcome_unknown")
 			return false, nil
 		}
 		for i, r := range b.Slots {
-			if r.Key == "" || r.Expires != 0 && r.Expires <= now && r.Job != to.ID {
+			if location.sequenced && r.Key != "" {
+				prev, _ := operationwire.Parse(r.Key)
+				sameSequence := prev.Stream == envelope.Stream && prev.Sequence == envelope.Sequence
+				if len(gates) != 0 && prev.Stream == envelope.Stream && prev.Request == envelope.Request && !sameSequence {
+					replay = operationFailure(to, "idempotency_conflict")
+					return dirty, nil
+				}
+				if operationReclaimable(r, now) && retireSequencedReceipt(b, r) {
+					b.Slots[i] = operationRecord{}
+					r = operationRecord{}
+					dirty = true
+					if sameSequence {
+						replay = operationFailure(to, "TOO_OLD")
+						return true, nil
+					}
+				} else if sameSequence && r.Key != op {
+					replay = operationFailure(to, "idempotency_conflict")
+					return dirty, nil
+				}
+			}
+			if r.Key == "" || !location.sequenced && r.Expires != 0 && r.Expires <= now && r.Job != to.ID {
 				if slot < 0 {
 					if r.Key == "" || operationReclaimable(r, now) {
 						slot = i
@@ -459,7 +551,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 				}
 				replay.ID, replay.TraceID, replay.TraceParent = to.ID, to.TraceID, to.TraceParent
 			}
-			return false, nil
+			return dirty, nil
 		}
 		if slot < 0 {
 			capacity = true
@@ -492,14 +584,22 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 			return
 		}
 		waiting.Unlock()
-		if err := s.pruneOperations(key[0], time.Now()); err != nil {
+		if err := s.pruneOperationLocation(location, time.Now()); err != nil {
 			s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
 			return
 		}
 		if original {
 			return
 		}
-		s.performObservedOperation(ctx, op, to, input, run, observe, rebind)
+		if err := s.waitForDetachedTerminal(ctx, key[0], op); err != nil {
+			code := "operation_journal_unavailable"
+			if ctx.Err() != nil {
+				code = "task_outcome_unknown"
+			}
+			s.deliverOperationReplay(report(operationFailure(to, code)), op)
+			return
+		}
+		s.performObservedOperation(ctx, op, to, input, run, observe, rebind, gates...)
 		return
 	}
 	if lease == nil {
@@ -522,7 +622,13 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		s.deliverOperationReplay(report(replay), op)
 		return
 	}
-	out := s.protectReceipt(report(run()))
+	rawResult := run()
+	if _, deferred := rawResult.Error.(detachedReceiptPending); deferred {
+		// The separate worker owns the live effect and the operation journal
+		// still points at it. Reconciliation, not this daemon, owns completion.
+		return
+	}
+	out := s.protectReceipt(report(rawResult))
 	out.OperationID = op
 	aead, cipherErr := s.handoffCipher()
 	stored, _ := sealPortableReceipt(aead, hub.TaskResult{Result: out.Portable, Error: out.Error, Process: out.Process, RedactionVersion: out.RedactionVersion})
@@ -533,7 +639,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	if err := s.storeProtectedOutbox(out); err != nil {
 		return
 	}
-	err = s.operationShard(key[0], false, func(_ string, b *operationShard) (bool, error) {
+	err = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		r := b.Slots[slot]
 		if r.Job != to.ID || r.Key != op {
 			return false, errors.New("operation claim lost")
@@ -561,7 +667,7 @@ func (s *Server) startOperationDispatch(ctx context.Context, op, id string, acce
 		}
 		return seen, err
 	}
-	if raw, err := hex.DecodeString(op); err != nil || len(raw) != 32 || hex.EncodeToString(raw) != op {
+	if location, _, valid := operationAddress(op); !valid || location.sequenced && (!accepted || !s.cfg.OperationSequenceV1) {
 		return false, errInvalidDispatch
 	}
 	if !safeReceiptID(id) {
