@@ -331,6 +331,7 @@ type Server struct {
 	selfRepairPolicySeen  atomic.Bool
 	selfRepairDesired     atomic.Int64
 	selfRepairLastAttempt atomic.Int64
+	selfRepairLastCeiling atomic.Int64
 	selfRepairState       atomic.Value // string
 }
 
@@ -1948,7 +1949,7 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 		if enabled {
 			desired := intAny(v["desired_build_version"])
 			repo, _ := v["release_repo"].(string)
-			s.triggerGitHubSelfRepair(desired, repo)
+			s.triggerGitHubSelfRepair(desired, repo, false)
 		}
 	}
 }

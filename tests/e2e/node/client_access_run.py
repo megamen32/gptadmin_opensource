@@ -22,7 +22,7 @@ from oauth_onboarding_run import relay
 from topology_fixture import Hub, secret, wait
 
 
-def main(node, executor):
+def main(node, executor, *, include_jobs=True):
     assert {name for _, name in socket.if_nameindex()} == {"lo"}, "isolated loopback-only network required"
     with tempfile.TemporaryDirectory(prefix="client-access-", dir=node.parent) as tmp, sync_playwright() as pw, ExitStack() as stack:
         root = Path(tmp)
@@ -185,7 +185,7 @@ def main(node, executor):
 
         # OAuth credentials are issued by the real PKCE flow and browser owner
         # consent. A legacy registration is a pre-existing store fixture only.
-        def oauth(id=None, full_owner=False):
+        def oauth(id=None, full_owner=False, alias=None, reconnect=False):
             if id is None:
                 registered = guest.request.post(hub.origin + "/register", data={"redirect_uris": [callback]})
                 assert registered.status == 201
@@ -201,11 +201,17 @@ def main(node, executor):
                 location = response.headers["location"]
             else:
                 page.goto(hub.origin + "/oauth/authorize?" + urlencode(query))
+                if reconnect:
+                    page.get_by_text("Выберите существующее подключение", exact=True).click()
+                    page.get_by_role("link", name=alias, exact=True).click()
+                    expect(page.locator('[name=reconnect_choice][value=keep]')).to_be_checked()
+                elif alias is not None:
+                    page.locator('[name=connection_alias]').fill(alias)
                 if full_owner:
                     page.locator('[name=first_choice][value=profile]').check()
                     page.locator('[name=existing_profile]').select_option('owner-full')
                     page.locator('[name=existing_fleet_ack]').check()
-                else:
+                elif not reconnect:
                     page.locator('[name=first_choice][value=custom]').check()
                 page.get_by_role("button", name="Подтвердить и подключить", exact=True).click()
                 page.wait_for_url(callback + "?*")
@@ -213,7 +219,7 @@ def main(node, executor):
             response = guest.request.post(hub.origin + "/oauth/token", form={
                 "grant_type": "authorization_code", "client_id": id, "redirect_uri": callback,
                 "code": parse_qs(urlsplit(location).query)["code"][0], "code_verifier": verifier, "resource": hub.origin})
-            assert response.status == 200, ("token exchange", response.status)
+            assert response.status == 200, ("token exchange", response.status, response.json().get("error"), response.json().get("error_description"))
             return id, response.json()
 
         def mcp(token, name, arguments):
@@ -262,9 +268,13 @@ def main(node, executor):
         assert owner_tools(consent_tokens["access_token"]).keys() == reference.keys()
         validate_owner_tools(consent_tokens["access_token"], reference)
         print("First consent: owner identity, complete owner schema and per-tool validation passed", flush=True)
-        registration, first_tokens = oauth()
-        first = json.loads(base64.urlsafe_b64decode(first_tokens['access_token'].split('.')[1] + '=='))['oauth_binding_id']
-        second, second_tokens = oauth()
+        def binding_id(tokens):
+            claims = json.loads(base64.urlsafe_b64decode(tokens["access_token"].split(".")[1] + "=="))
+            return claims["oauth_binding_id"]
+
+        registration, first_tokens = oauth(alias="Рабочее подключение")
+        first = binding_id(first_tokens)
+        second, second_tokens = oauth(alias="Личное подключение")
         _, legacy_tokens = oauth(legacy)
 
         def initialize(tokens, expected):
@@ -288,6 +298,30 @@ def main(node, executor):
         unused = hub.api("/admin/api/mcp/issue-token", {"client_id": "Unused native connection", "role": "client", "ttl_days": 1})
         unused_row = next(row for row in hub.api("/admin/api/clients?view=connections")["clients"] if row["id"] == unused["token_id"])
         assert unused_row["last_seen_at"] is None, "issuance was mislabeled as last contact"
+
+        moved = "Переименовано в браузере"
+        open_connection(first)
+        expect(page.get_by_role("heading", name="Рабочее подключение", exact=True)).to_be_visible()
+        before = current(first)
+        sibling_id = binding_id(second_tokens)
+        other_before = current(sibling_id)
+        assert before["alias"] == "Рабочее подключение" and other_before["alias"] == "Личное подключение"
+        attempted = dict(alias="Чужая правка", expected_alias=before["alias"], confirm=True,
+                         binding_revision=before["binding_revision"], request_key=secret())
+        denied, _ = hub.request("/admin/api/client-access/" + first, attempted, method="PUT",
+                                token=second_tokens["access_token"])
+        assert denied in (401, 403), denied
+        page.get_by_role("button", name="Переименовать", exact=True).click()
+        page.get_by_role("textbox", name="Название подключения", exact=True).fill(moved)
+        expect_atomic(lambda: page.get_by_role("button", name="Сохранить имя", exact=True).click(), "PUT", first)
+        page.reload()
+        expect(page.get_by_role("heading", name=moved, exact=True)).to_be_visible()
+        assert current(first) == dict(before, alias=moved)
+        assert current(sibling_id) == other_before
+        initialize(first_tokens, 200)
+        _, first_tokens = oauth(registration, alias=moved, reconnect=True)
+        assert binding_id(first_tokens) == first
+        print("Native alias: create, owner-only WebUI rename, reload and same-identity OAuth reconnect passed", flush=True)
 
         first_page = hub.api("/admin/api/clients?view=connections&limit=2")
         cursor = first_page["next_cursor"]
@@ -361,13 +395,21 @@ def main(node, executor):
         assert restored["operation_id"] == operation and current()["profile_id"] == copied["id"]
         initialize(first_tokens, 401)
         initialize(second_tokens, 200)
+        surviving = guest.request.post(hub.origin + "/oauth/token", form={
+            "grant_type": "refresh_token", "client_id": second, "resource": hub.origin,
+            "refresh_token": second_tokens["refresh_token"]})
+        assert surviving.status == 200 and binding_id(surviving.json()) == sibling_id
+        initialize(surviving.json(), 200)
+        assert current(sibling_id)["alias"] == "Личное подключение"
+        print("Native post-restart isolation: unaffected registration rotated refresh and initialized MCP", flush=True)
         login()
         open_connection(cid)
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="Подключения", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "390px horizontal overflow"
-        from admin_machines_jobs_run import run as run_machines_jobs
-        run_machines_jobs(hub, worker, root, owner, page)
+        if include_jobs:
+            from admin_machines_jobs_run import run as run_machines_jobs
+            run_machines_jobs(hub, worker, root, owner, page)
         version = hub.api("/version")
         print(json.dumps({"ok": True, "build_version": version.get("build_version"), "git_commit": version.get("git_commit"),
                           "receipt_survives_restart": True, "mobile_width": 390, "agents_started": 0}), flush=True)
@@ -375,5 +417,9 @@ def main(node, executor):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    assert len(sys.argv) == 3, "usage: client_access_run.py NODE SHELLMCP"
-    main(Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve(strict=True))
+    args = sys.argv[1:]
+    include_jobs = args[-1:] != ["--oauth-access-only"]
+    if not include_jobs:
+        args.pop()
+    assert len(args) == 2, "usage: client_access_run.py NODE SHELLMCP [--oauth-access-only]"
+    main(Path(args[0]).resolve(strict=True), Path(args[1]).resolve(strict=True), include_jobs=include_jobs)

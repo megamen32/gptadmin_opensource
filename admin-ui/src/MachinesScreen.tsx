@@ -5,6 +5,7 @@ import AttachMcpPanel from "./AttachMcpPanel";
 import V2Dialog from "./V2Dialog";
 import { filterMachineMcps, machineStatusLabel, machineToolCount, mergeMachineMcps, parseMachineMcpInventory, parseMachineOverview, resourceGauges, runningMachineJobs, type MachineMcpInventory, type MachineOverview, type ResourceGauge } from "./machineData";
 import { formatTimestamp } from "./ui/format";
+import { groupPhysicalMachines } from "./physicalMachines";
 import "./MachinesScreen.css";
 
 type InventoryState = { machineId: string; loading: boolean; data: MachineMcpInventory | null; error: string | null };
@@ -194,12 +195,17 @@ export default function MachinesScreen() {
   const summary = resource?.result && resource.result.status !== "pending" ? resource.result : null;
   const running = runningMachineJobs(overviewError ? null : overview?.jobs ?? null, selected, machines, [...mcps, ...(overview?.registered ?? [])]);
   const selectTab = (next: string) => { setSelected(next); setQuery(""); window.history.replaceState(null, "", "#agents?machine_id=" + encodeURIComponent(next)); };
+  const groups = groupPhysicalMachines(machines);
+  const selectedGroup = groups.find((group) => group.instances.some((instance) => instance.id === selected));
+  const selectGroup = (group: (typeof groups)[number]) => {
+    if (group.id !== selectedGroup?.id) selectTab(group.instances[0].id);
+  };
   const tabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const next = event.key === "ArrowRight" ? (index + 1) % machines.length : event.key === "ArrowLeft" ? (index - 1 + machines.length) % machines.length : event.key === "Home" ? 0 : event.key === "End" ? machines.length - 1 : -1;
+    const next = event.key === "ArrowRight" ? (index + 1) % groups.length : event.key === "ArrowLeft" ? (index - 1 + groups.length) % groups.length : event.key === "Home" ? 0 : event.key === "End" ? groups.length - 1 : -1;
     if (next < 0) return;
     event.preventDefault();
-    selectTab(machines[next].id);
-    tabRefs.current.get(machines[next].id)?.focus();
+    selectGroup(groups[next]);
+    tabRefs.current.get(groups[next].id)?.focus();
   };
   const closeAdd = () => { if (!attachBusy) { setAdd(null); if (canonical) setRevision((value) => value + 1); else setInventoryRevision((value) => value + 1); } };
 
@@ -209,8 +215,12 @@ export default function MachinesScreen() {
     {overviewLoading && !overview && <div className="v2-loading" role="status">Загружаем машины…</div>}
     {!overviewLoading && machines.length === 0 && <div className="v2-card v2-empty">{overview ? "Машины пока не подключены." : "нет данных"}</div>}
     {machines.length > 0 && <>
-      <div className="v2-machine-tabs" role="tablist" aria-label="Машина">{machines.map((item, index) => <button key={item.id} id={`machine-tab-${encodeURIComponent(item.id)}`} ref={(element) => { if (element) tabRefs.current.set(item.id, element); else tabRefs.current.delete(item.id); }} type="button" role="tab" aria-selected={selected === item.id} aria-controls="machine-panel" tabIndex={selected === item.id ? 0 : -1} onClick={() => selectTab(item.id)} onKeyDown={(event) => tabKey(event, index)} title={machineStatusLabel(item.status)}><span className={`v2-machine-dot is-${item.status === "online" ? "online" : "offline"}`} aria-hidden="true" />{item.name}<span className="v2-visually-hidden"> · {machineStatusLabel(item.status)}</span></button>)}</div>
-      {machine && <div id="machine-panel" role="tabpanel" aria-labelledby={`machine-tab-${encodeURIComponent(machine.id)}`}>
+      <div className="v2-machine-tabs" role="tablist" aria-label="Машина">{groups.map((group, index) => <button key={group.id} id={`machine-tab-${encodeURIComponent(group.id)}`} ref={(element) => { if (element) tabRefs.current.set(group.id, element); else tabRefs.current.delete(group.id); }} type="button" role="tab" aria-selected={selectedGroup?.id === group.id} aria-controls="machine-panel" tabIndex={selectedGroup?.id === group.id ? 0 : -1} onClick={() => selectGroup(group)} onKeyDown={(event) => tabKey(event, index)} title={machineStatusLabel(group.status)}><span className={`v2-machine-dot is-${group.status === "online" ? "online" : "offline"}`} aria-hidden="true" />{group.name}<span className="v2-visually-hidden"> · {machineStatusLabel(group.status)}</span></button>)}</div>
+      {machine && selectedGroup && <div id="machine-panel" role="tabpanel" aria-labelledby={`machine-tab-${encodeURIComponent(selectedGroup.id)}`}>
+        {selectedGroup.instances.length > 1 && <section aria-label="Экземпляры машины" className="v2-machine-identity">
+          <h2>Экземпляры машины · {selectedGroup.instances.length}</h2>
+          <div className="v2-machine-tabs">{selectedGroup.instances.map((instance) => <button key={instance.id} type="button" className="v2-button" aria-pressed={selected === instance.id} onClick={() => selectTab(instance.id)}>{instance.name} · {machineStatusLabel(instance.status)}</button>)}</div>
+        </section>}
         <div className="v2-machine-resource-heading"><span className="v2-muted">{machineStatusLabel(machine.status)}{summary?.sampled_at ? ` · Измерено ${formatTimestamp(summary.sampled_at)}` : ""}</span><button type="button" className="v2-text-button" disabled={resource?.busy || machine.status !== "online" || machine.primaryAvailable === false} onClick={() => void sampleResources()}>{resource?.busy ? "Измеряем…" : resource?.result?.status === "pending" ? "Проверить измерение" : summary ? "Обновить измерение" : "Измерить ресурсы"}</button></div>
         {canonical && <div className="v2-machine-identity">
           {machine.hostname && <p className="v2-muted">Имя хоста: <code>{machine.hostname}</code></p>}

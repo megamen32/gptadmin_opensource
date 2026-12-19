@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"runtime"
@@ -87,12 +86,7 @@ func (s *Server) startGitHubLatestLoop(ctx context.Context) {
 		defer ticker.Stop()
 		for {
 			if !s.selfRepairPolicySeen.Load() {
-				latest, err := resolveDesiredBuild(ctx, update.DefaultGitHubReleaseRepo)
-				if err != nil {
-					log.Printf("self-repair: desired build check failed: %v", err)
-				} else if latest > 0 {
-					s.triggerGitHubSelfRepair(latest, update.DefaultGitHubReleaseRepo)
-				}
+				s.triggerGitHubSelfRepair(0, update.DefaultGitHubReleaseRepo, true)
 			}
 			select {
 			case <-ctx.Done():
@@ -103,21 +97,16 @@ func (s *Server) startGitHubLatestLoop(ctx context.Context) {
 	}()
 }
 
-// resolveDesiredBuild prefers the SHELLMCP_LATEST_BUILD env pin when set
-// (operators can override GitHub without rebuilding), otherwise falls back
-// to a GitHub "latest release" lookup. Returns 0 (and a non-nil error)
-// only when both sources are unavailable.
+// A local pin limits the autonomous path. It cannot authorize skipping a
+// release, just like the desired version sent by the authoritative Hub.
 func resolveDesiredBuild(ctx context.Context, repo string) (int, error) {
-	if pinned := update.LatestBuildFromEnv(); pinned > 0 {
-		return pinned, nil
-	}
+	return resolveDesiredBuildBelow(ctx, repo, update.LatestBuildFromEnv())
+}
+
+func resolveDesiredBuildBelow(ctx context.Context, repo string, ceiling int) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	latest, err := update.LatestGitHubBuild(cctx, repo, nil)
-	if err != nil {
-		return 0, fmt.Errorf("GitHub: %w", err)
-	}
-	return latest, nil
+	return update.NextGitHubBuild(cctx, repo, nil, parseBuildVersion(BuildVersion), ceiling)
 }
 
 func legacyManifestUpdateEnabled() bool {
@@ -125,28 +114,53 @@ func legacyManifestUpdateEnabled() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-func (s *Server) triggerGitHubSelfRepair(desired int, repo string) {
-	if desired <= 0 || s.cfg.DisableSelfUpdate || selfRepairDisabled() {
+func (s *Server) triggerGitHubSelfRepair(ceiling int, repo string, autonomous bool) {
+	if (!autonomous && ceiling <= 0) || s.cfg.DisableSelfUpdate || selfRepairDisabled() {
 		return
 	}
 	current := parseBuildVersion(BuildVersion)
-	previousDesired := s.selfRepairDesired.Swap(int64(desired))
-	if desired <= current {
+	if !autonomous && ceiling <= current {
+		s.selfRepairDesired.Store(int64(ceiling))
 		s.selfRepairState.Store("up_to_date")
 		return
 	}
 	now := time.Now().Unix()
 	last := s.selfRepairLastAttempt.Load()
-	if int(previousDesired) == desired && last > 0 && now-last < 600 {
+	if s.selfRepairLastCeiling.Load() == int64(ceiling) && last > 0 && now-last < 600 {
 		return
 	}
 	if !s.selfRepairBusy.CompareAndSwap(false, true) {
 		return
 	}
+	s.selfRepairLastCeiling.Store(int64(ceiling))
 	s.selfRepairLastAttempt.Store(now)
+	s.selfRepairDesired.Store(int64(ceiling))
 	s.selfRepairState.Store("pending")
 	go func() {
 		defer s.selfRepairBusy.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), update.SelfRepairTimeout())
+		defer cancel()
+		var desired int
+		var err error
+		if autonomous {
+			desired, err = resolveDesiredBuild(ctx, repo)
+			if s.selfRepairPolicySeen.Load() {
+				s.selfRepairState.Store("policy_seen")
+				return
+			}
+		} else {
+			desired, err = resolveDesiredBuildBelow(ctx, repo, ceiling)
+		}
+		if err != nil {
+			s.selfRepairState.Store("failed")
+			log.Printf("self-repair: next published build check deferred: %v", err)
+			return
+		}
+		if desired <= current {
+			s.selfRepairState.Store("up_to_date")
+			return
+		}
+		s.selfRepairDesired.Store(int64(desired))
 		s.selfRepairState.Store("updating")
 		launch, err := currentUpdateLaunch()
 		if err != nil {
@@ -154,8 +168,6 @@ func (s *Server) triggerGitHubSelfRepair(desired int, repo string) {
 			log.Printf("self-repair: executable: %v", err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), update.SelfRepairTimeout())
-		defer cancel()
 		cfg := update.GitHubReleaseConfig{Repo: repo, DesiredBuild: desired, CurrentBuild: parseBuildVersion(BuildVersion), CurrentExe: launch.binary}
 		var resume func()
 		defer func() {
