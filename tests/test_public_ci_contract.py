@@ -374,7 +374,20 @@ def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
     step, = [step for step in steps if "rolling upgrade from" in step.get("name", "")]
     assert step["if"] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
     script = step["run"]
-    assert "tools/select_node_upgrade_base.py" in script and "VERSION" in script
-    assert "sha256sum --check" in script and "ordered_mesh.py" in script
-    assert '--upgrade-from "$old/bin/gptadmin-node"' in script
-    assert "v1247" not in script and "v1249" not in script
+    assert 'tools/select_node_upgrade_base.py "$(cat VERSION)"' in script
+    assert 'releases/download/$tag/gptadmin-node-linux-amd64.tar.gz' in script
+    verification = r"""printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check"""
+    extraction = 'tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node'
+    assert script.index(verification) < script.index(extraction)
+    assert """.git_commit | select(test("^[0-9a-f]{40}$"))""" in script
+    commands = script.replace('\\\n', " ").splitlines()
+    calls = [shlex.split(line) for line in commands if 'planned_replacement_controller.py' in line]
+    warmed = [
+        "python3", "-B", "tests/e2e/node/planned_replacement_controller.py",
+        "$old/bin/gptadmin-node", "$fixture/bin/gptadmin-node", "$candidate",
+        "--previous-version", "${tag##*v}",
+    ]
+    assert calls == [warmed, [*warmed, "--exercise-rollback"]]
+    assert script.index(extraction) < script.index("planned_replacement_controller.py")
+    assert "--upgrade-from" not in script and "ordered_mesh.py" not in script
+    assert not re.search(r"v[0-9]{4}", script)
