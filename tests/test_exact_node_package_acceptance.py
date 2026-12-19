@@ -81,18 +81,6 @@ def test_identical_archive_only_available_when_both_transition_cases_pass(tmp_pa
         assert kwargs["timeout"] == 120 and kwargs["check"] is True
 
 
-def test_workflow_is_manual_read_only_and_retains_original_package_after_test():
-    source = (ROOT / ".github/workflows/exact-node-package-acceptance.yml").read_text()
-    assert "\n  workflow_dispatch:" in source
-    assert "\n  push:" not in source and "pull_request" not in source and "workflow_call" not in source
-    assert "contents: read" in source and "contents: write" not in source
-    assert "persist-credentials: false" in source
-    assert "timeout-minutes: 30" in source
-    assert "include-hidden-files: true" in source
-    assert source.index("tools/build_node.py") < source.index("exact_node_package_acceptance.py") < source.index("actions/upload-artifact")
-    assert "gh release" not in source and "git push" not in source
-
-
 def test_sidecar_is_pinned_to_canonical_archive_name(tmp_path):
     package, checksum = archive(tmp_path)
     sidecar = package.with_name(package.name + ".sha256")

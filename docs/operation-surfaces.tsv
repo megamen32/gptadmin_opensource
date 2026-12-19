@@ -86,7 +86,7 @@ CLI	scripts/gptadmin_node_manage.py	node instruction-set show	operator; installa
 CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --join-grant-stdin --identity-file --bind-port --endpoint --connect-to	cmd_join	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
-CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --expected-revision --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node shellmcp rollback	operator; installation scoped	--to	cmd_shellmcp_rollback	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node shellmcp status	operator; installation scoped		cmd_shellmcp_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node shellmcp update	operator; installation scoped	--package!	cmd_shellmcp_update	no verified counterpart
