@@ -452,3 +452,14 @@ def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs()
     assert 'TestWindowsNativeSelfRepairRestart' in str(native['steps'])
     assert all('inputs.windows_updater_only != true' in jobs[name]['if']
                for name in ('windows-package', 'windows', 'macos'))
+
+
+def test_release_tests_warmed_successor_against_exact_published_predecessor():
+    steps = _workflow("public-ci.yml")["jobs"]["node-artifact"]["steps"]
+    rolling = next(step for step in steps if "from the previous published Node" in step.get("name", ""))
+    script = rolling["run"]
+    assert "select_node_upgrade_base.py" in script and "sha256sum --check" in script
+    assert script.count("planned_replacement_controller.py") == 2
+    assert '--exercise-rollback' in script
+    assert "GPTADMIN_QA_OFFICIAL_BRIDGE=both" not in script
+    assert "--node-replacement" not in script

@@ -366,13 +366,15 @@ if __name__ == "__main__":
     cli.add_argument("previous")
     cli.add_argument("candidate")
     cli.add_argument("revision")
-    cli.add_argument("--previous-version", choices=("1249", "1250"), default="1250")
+    cli.add_argument("--previous-version", default="1250", help="numeric build from the published baseline tag")
     cli.add_argument("--expect-refusal", action="store_true")
     cli.add_argument("--supervised-fixture", action="store_true",
                      help="requires existing user systemd; transient private fixture units only")
     cli.add_argument("--exercise-rollback", action="store_true",
                      help="reject the prepared candidate at checked cutover and verify old route")
     args = cli.parse_args()
+    if not args.previous_version.isascii() or not args.previous_version.isdecimal():
+        cli.error("--previous-version must be a numeric build")
     if args.exercise_rollback and args.expect_refusal:
         cli.error("choose either preparation failure or activation rollback")
     candidate_type = PreparedNode

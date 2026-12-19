@@ -256,6 +256,17 @@ The controller consumes two separately issued fresh proofs, before staging and i
 - Supported single-writer installed CLI through native systemd, nginx and the ordered ingress bridge: the warmed process retained its PID, six first-attempt original receipts returned in 521–541 ms, and the original command had one effect. An injected post-activation refusal restored the previous revision and returned six first-attempt original receipts in 1015–1026 ms with one effect.
 - Separate ordered-reader test with the same exact packages: the old reader was refused with a typed result before changing drain, slot, bridge or PID. Three original receipts returned on their first attempts, one effect. This is safe refusal only; it is not ordered-reader upgrade support or fresh fleet evidence.
 
+### Public CI: exact previous reader does not fit the hold window
+
+The full staging run 50460872955 used the official 1.2.5.0 Linux Node with
+the expected digest. Before shutdown, its three first reads returned the
+original receipt in 6, 7 and 11 ms. The 3 s ingress hold expired before the
+old reader exited at 3.223 s. The next reader was not started. The log shows
+that both ingress hold queues were already empty when the old reader exited.
+It does not attribute the full shutdown time to an individual component.
+The rollout gate remains red; the earlier writer-only pass does not cover
+this route.
+
 ### Manual ordered-reader maintenance: no runtime result
 
 The stock updater refused the non-installed user fixture before any
@@ -264,7 +275,13 @@ A separate rootless KVM experiment with a signed Linux guest and the exact
 same packages reached an isolated systemd test unit, but did not produce a
 terminal record that the updater started. The guest was stopped and its
 disposable disks removed. This is a fixture failure, neither success nor
-product failure for manual maintenance.
+product failure for manual maintenance. A follow-up dependency-only guest
+used a validated diagnostic watchdog: it booted without a NIC, mounted the
+read-only input, verified 36 package digests and started the dependency
+installer with 10 selected packages. The host stopped it at the outer
+deadline without receiving installer output or a child/guest exit code.
+This does not establish a dependency error or success. No application
+installer, updater or rollback ran.
 
 A future test must prove serial checkpoint and exit reporting with a trivial
 guest unit before adding the updater. Then run the stock supported

@@ -337,13 +337,14 @@ jobs:
         tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         candidate="$(jq -er '.git_commit | select(test("^[0-9a-f]{40}$"))' "$fixture/manifest.json")"
-        # Cover the compatible bounded pre-dispatch bridge, not an unbuffered
-        # stop-before-start topology. First-attempt receipt checks use real MCP.
-        sudo unshare -n env GPTADMIN_QA_REAL_BRIDGE=1 GPTADMIN_QA_OFFICIAL_BRIDGE=both \
-          GPTADMIN_QA_BRIDGE_REQUEST_TIMEOUT=4 GPTADMIN_QA_CANARY_COMMIT="$candidate" \
-          python3 tests/e2e/node/ordered_mesh.py \
-          "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery \
-          --upgrade-from "$old/bin/gptadmin-node" --node-replacement
+        # The previous executable owns the live input until the successor is
+        # prepared. Exercise both listener modes, original MCP reads and rollback.
+        python3 -B tests/e2e/node/planned_replacement_controller.py \
+          "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
+          --previous-version "${tag##*v}"
+        python3 -B tests/e2e/node/planned_replacement_controller.py \
+          "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
+          --previous-version "${tag##*v}" --exercise-rollback
     - name: Gate publication on browser OAuth, delegated issuance and atomic access recovery
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 5
