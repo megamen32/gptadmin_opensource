@@ -1749,7 +1749,8 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 			if runCtx.Err() != nil {
 				return operationFailure(payload, "cancelled")
 			}
-			payload.Result, err = s.callMCPTool(runCtx, name, args)
+			toolCtx := context.WithValue(runCtx, childTaskJobKey{}, jobID)
+			payload.Result, err = s.callMCPTool(toolCtx, name, args)
 			if err != nil {
 				payload.Result = map[string]any{"error": err.Error()}
 			}

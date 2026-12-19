@@ -65,6 +65,8 @@ type Agent struct {
 	// server/discover and request-scoped MCP metadata. Remote transports
 	// negotiate their protocol independently.
 	ProtocolVersion string `json:"protocol_version,omitempty"`
+	// TaskBridge opts a managed remote child into bounded, poll-only Tasks.
+	TaskBridge bool `json:"task_bridge,omitempty"`
 	// ConnectionMode permits audited stateless sharing; empty defaults to session isolation.
 	ConnectionMode string `json:"connection_mode,omitempty"`
 	// OwnerProfileID fences a personal upstream credential to one verified Hub
@@ -370,6 +372,10 @@ func normalizeAgent(agent Agent) Agent {
 }
 
 func validateAgent(agent Agent) error {
+	if agent.TaskBridge && (agent.OwnerProfileID == "" || agent.Transport != "streamable-http" ||
+		agent.ProtocolVersion != "2026-07-28" || agent.ProtocolAdapter != "") {
+		return errors.New("supervisor: task_bridge requires an owner-bound modern streamable HTTP MCP without an adapter")
+	}
 	if agent.ProtocolAdapter != "" && (agent.ProtocolAdapter != "agentmemory-rest-v1" || agent.Transport != "streamable-http") {
 		return errors.New("supervisor: unsupported MCP HTTP protocol adapter")
 	}

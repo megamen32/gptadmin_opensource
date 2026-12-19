@@ -63,6 +63,7 @@ func (s *Server) storeProtectedOutbox(payload hub.TaskResult) error {
 	// leftover from its earlier life must neither delay it nor count against it.
 	_ = os.Remove(retryPath(path))
 	s.forgetOutbox(path)
+	s.removeChildTaskCheckpoint(payload.ID)
 	return nil
 }
 
@@ -106,6 +107,7 @@ func (s *Server) outboxLoop(ctx context.Context) {
 	cleanup := time.NewTicker(15 * time.Second)
 	defer cleanup.Stop()
 	for {
+		s.scanChildTaskCheckpoints(ctx)
 		s.flushOutbox(ctx)
 		select {
 		case <-ctx.Done():

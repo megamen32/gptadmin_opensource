@@ -432,9 +432,7 @@ func (s *Server) adminMachines(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 		return
 	}
-	claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
-	_, bound := AccessProfileFromRequest(r)
-	if len(claims) > 0 && (bound || !s.requestHasAdminRole(r)) {
+	if !s.canManageMachineInventory(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "machine inventory requires unscoped administrator access"})
 		return
 	}
@@ -467,5 +465,13 @@ func (s *Server) adminMachines(w http.ResponseWriter, r *http.Request) {
 		}
 		accessTargets = append(accessTargets, entry)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schema": "gptadmin.machines/v1", "observed_at": now, "machines": rows, "target_to_machine": targets, "targets": accessTargets, "coverage": map[string]any{"scope": "local_registry_and_enrolled_membership", "complete": true, "target_catalog_complete": true, "total_records": len(rows), "verified_machines": verified, "unverified_registrations": len(rows) - verified, "complete_catalogs": completeCatalogs}})
+	out := map[string]any{"schema": "gptadmin.machines/v1", "observed_at": now, "machines": rows, "target_to_machine": targets, "targets": accessTargets, "coverage": map[string]any{"scope": "local_registry_and_enrolled_membership", "complete": true, "target_catalog_complete": true, "total_records": len(rows), "verified_machines": verified, "unverified_registrations": len(rows) - verified, "complete_catalogs": completeCatalogs}}
+	if path := s.machineDisplayPath(); path != "" {
+		var display machineDisplayState
+		if err := readAccessStateJSON(path, machineDisplayLimit, &display); err == nil {
+			applyMachineDisplay(rows, display)
+			out["display_revision"] = display.Revision
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

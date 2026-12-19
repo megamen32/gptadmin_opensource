@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGitHubAssetNameMatrix(t *testing.T) {
@@ -77,22 +78,41 @@ func TestArchiveExtractors(t *testing.T) {
 }
 
 func TestApplyGitHubReleaseFromFixture(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("fixture uses linux asset selected by runtime")
+	asset, err := GitHubAssetName(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("updater unavailable: %v", err)
 	}
-	payload := []byte("new-linux-shellmcp")
+	payload := []byte("new-standalone-shellmcp")
 	var archive bytes.Buffer
-	gz := gzip.NewWriter(&archive)
-	tw := tar.NewWriter(gz)
-	_ = tw.WriteHeader(&tar.Header{Name: "bin/shellmcp", Mode: 0755, Size: int64(len(payload))})
-	_, _ = tw.Write(payload)
-	_ = tw.Close()
-	_ = gz.Close()
-	sum := sha256.Sum256(archive.Bytes())
-	asset := "gptadmin-ubuntu-x64-client.tar.gz"
-	if runtime.GOARCH == "arm64" {
-		asset = "gptadmin-ubuntu-arm64-client.tar.gz"
+	if runtime.GOOS == "windows" {
+		zw := zip.NewWriter(&archive)
+		entry, err := zw.Create("bin/shellmcp.exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		gz := gzip.NewWriter(&archive)
+		tw := tar.NewWriter(gz)
+		if err := tw.WriteHeader(&tar.Header{Name: "bin/shellmcp", Mode: 0755, Size: int64(len(payload))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := gz.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
+	sum := sha256.Sum256(archive.Bytes())
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v9/gptadmin-checksums.txt", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "%s  %s\n", hex.EncodeToString(sum[:]), asset)
@@ -104,12 +124,27 @@ func TestApplyGitHubReleaseFromFixture(t *testing.T) {
 	if err := os.WriteFile(exe, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	// A writable install must not depend on a usable shared temporary
-	// directory (for example when a VPS cleanup job removes download files).
-	t.Setenv("TMPDIR", filepath.Join(filepath.Dir(exe), "unavailable-tmp"))
-	// A refused drain must leave the live executable untouched and discard
-	// staged artifacts so that the next repair attempt can safely retry.
 	cfg := GitHubReleaseConfig{DesiredBuild: 9, CurrentBuild: 8, CurrentExe: exe, ReleaseBaseURL: srv.URL}
+	if runtime.GOOS == "windows" {
+		cfg.BeforeReplace = func(context.Context) error { t.Error("Windows must defer replacement to its helper"); return nil }
+		res, err := ApplyGitHubRelease(context.Background(), cfg)
+		if res.StagedPath != "" {
+			defer os.Remove(res.StagedPath)
+		}
+		if err != nil || !res.Updated || !res.NeedsHelper || res.Build != 9 || res.Asset != asset {
+			t.Fatalf("Windows must stage the selected client package: %+v, %v", res, err)
+		}
+		if got, err := os.ReadFile(res.StagedPath); err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("Windows staged executable: %q, %v", got, err)
+		}
+		if got, err := os.ReadFile(exe); err != nil || string(got) != "old" {
+			t.Fatalf("Windows live binary changed before its helper: %q, %v", got, err)
+		}
+		return
+	}
+	// A refused drain must leave the live executable untouched. A writable
+	// install must not depend on a usable shared temporary directory.
+	t.Setenv("TMPDIR", filepath.Join(filepath.Dir(exe), "unavailable-tmp"))
 	cfg.BeforeReplace = func(context.Context) error { return fmt.Errorf("executor still busy") }
 	if res, err := ApplyGitHubRelease(context.Background(), cfg); err == nil || res.Updated {
 		t.Fatalf("replacement was not refused: %+v, %v", res, err)
@@ -327,8 +362,12 @@ func TestWindowsOwnedTaskRejectsAnotherInstallation(t *testing.T) {
 }
 
 func TestWindowsGeneratedScriptsParse(t *testing.T) {
+	shell := "powershell.exe"
 	if runtime.GOOS != "windows" {
-		t.Skip("native PowerShell parser unit test")
+		shell = "pwsh"
+	}
+	if _, err := exec.LookPath(shell); err != nil {
+		t.Skip("PowerShell parser unavailable")
 	}
 	dir := t.TempDir()
 	exe := "C:\\ProgramData\\gptadmin-green\\bin\\shellmcp.exe"
@@ -342,8 +381,70 @@ func TestWindowsGeneratedScriptsParse(t *testing.T) {
 			t.Fatal(err)
 		}
 		check := "$tokens=$null; $errors=$null; [System.Management.Automation.Language.Parser]::ParseFile(" + powershellQuote(path) + ",[ref]$tokens,[ref]$errors) | Out-Null; if ($errors.Count) { $errors | Out-String | Write-Output; exit 1 }"
-		if out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check).CombinedOutput(); err != nil {
+		if out, err := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", check).CombinedOutput(); err != nil {
 			t.Fatalf("PowerShell parser rejected generated script %d: %v %s", i, err, out)
 		}
+	}
+}
+
+func TestWindowsRepairPreservesRollbackUntilRestartIsVerified(t *testing.T) {
+	script := windowsReplaceScript(123, "gptadmin-shellmcp-green", "gptadmin-shellmcp-green-repair", `C:\ProgramData\gptadmin-green\bin\shellmcp.exe`, `D:\Temp\new.exe`, `D:\Temp\helper.ps1`, nil)
+	first := strings.Index(script, "[IO.File]::Replace($candidate, $current, $backup)")
+	restart := strings.Index(script, "if (-not (Start-VerifiedInstallation))")
+	rollback := strings.Index(script, "[IO.File]::Replace($backup, $current, $rejected)")
+	if first < 0 || restart <= first || rollback <= restart {
+		t.Fatal("repair must preserve the previous bytes until the owned installation restarts, and restore them on failure")
+	}
+}
+
+func TestWindowsRepairScriptRestoresBytesWhenNewProcessNeverStabilizes(t *testing.T) {
+	shell := "powershell.exe"
+	if runtime.GOOS != "windows" {
+		shell = "pwsh"
+	}
+	if _, err := exec.LookPath(shell); err != nil {
+		t.Skip("PowerShell unavailable for rollback script fixture")
+	}
+	d := t.TempDir()
+	current := filepath.Join(d, "shellmcp.exe")
+	stage := filepath.Join(d, "stage.new")
+	helper := filepath.Join(d, "owned-helper.ps1")
+	for path, contents := range map[string]string{current: "original", stage: "candidate"} {
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Real PowerShell and same-volume byte replacement; only Scheduler and
+	// CIM are synthetic here. The dedicated Windows CI step uses both live.
+	fixture := fmt.Sprintf(`$script:ready=$false
+function Get-ScheduledTask {
+    [pscustomobject]@{ Actions=@([pscustomobject]@{Execute=%s; Arguments='' }); State='Ready' }
+}
+function Start-ScheduledTask {
+    $script:ready=([IO.File]::ReadAllText(%s) -ceq 'original')
+}
+function Get-CimInstance {
+    if ($script:ready) { [pscustomobject]@{ExecutablePath=%s; ProcessId=456} }
+}
+function Wait-Process {}
+function Start-Sleep {}
+function Stop-ScheduledTask {}
+function Unregister-ScheduledTask {}
+`, powershellQuote(strings.ReplaceAll(current, "/", "\\")), powershellQuote(current), powershellQuote(current))
+	fixture += windowsReplaceScript(123, "fixture-task", "fixture-helper", current, stage, helper, nil)
+	if err := os.WriteFile(helper, []byte(fixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-File", helper).CombinedOutput()
+	if err == nil || !bytes.Contains(out, []byte("previous executable restored")) {
+		t.Fatalf("helper did not report rollback: %v: %s", err, out)
+	}
+	if got, err := os.ReadFile(current); err != nil || string(got) != "original" {
+		t.Fatalf("previous executable not restored exactly: %q, %v", got, err)
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatalf("private stage leaked: %v", err)
 	}
 }

@@ -750,17 +750,26 @@ jobs:
       run: |
         ./tests/e2e/install/windows_roles.ps1
         ./tests/e2e/install/windows_release_resolution.ps1
-    - name: Exercise Windows polling configuration contract
+    - name: Exercise Windows standalone polling and successor policy
       shell: pwsh
       run: |
         Set-Location go-shellmcp
-        go test ./internal/server -run '^(TestFromEnvUsesWindowsInstallerPollingContract|TestQueueTransportNeverNeedsLocalListener)$' -count=1
+        go test ./internal/server -run '^(TestFromEnvUsesWindowsInstallerPollingContract|TestQueueTransportNeverNeedsLocalListener|TestInstalledShellRuntimeElectsOnlyNextPublishedBuild|TestHubDesiredBuildCannotSkipAnInterveningRelease)$' -count=1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Verify Windows updater task ownership and PowerShell parsing
       shell: pwsh
       run: |
         Set-Location go-shellmcp
-        go test ./internal/update -run Windows -count=1
+        go test ./internal/update -run 'Windows|^TestApplyGitHubReleaseFromFixture$|^TestPublishedSuccessor' -count=1
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    - name: Prove Windows standalone update and rollback via native Scheduled Tasks
+      shell: pwsh
+      timeout-minutes: 5
+      env:
+        GPTADMIN_WINDOWS_NATIVE_UPDATER_TEST: '1'
+      run: |
+        Set-Location go-shellmcp
+        go test ./internal/update -run '^TestWindowsNativeSelfRepairRestart$' -v -count=1 -timeout 4m
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   public-python:
     name: Public Python and CLI regressions (shard ${{ matrix.shard }})

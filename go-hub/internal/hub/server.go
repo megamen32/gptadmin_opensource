@@ -2182,6 +2182,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/overview", s.requireCtl(s.adminOverview))
 	mux.HandleFunc("/admin/api/secrets", s.adminSecrets)
 	mux.HandleFunc("/admin/api/machines", s.requireCtl(s.adminMachines))
+	mux.HandleFunc("/admin/api/machine-display", s.requireCtl(s.adminMachineDisplay))
 	mux.HandleFunc("/admin/api/servers/resources", s.requireCtl(s.adminServerResources))
 	mux.HandleFunc("/admin/api/instruction-sets/default", s.requireCtl(s.adminDefaultInstructionSet))
 	mux.HandleFunc("/admin/api/instruction-sets", s.requireCtl(s.adminInstructionSets))
@@ -4248,14 +4249,14 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if origin != "" && len(parts) == 2 && r.Method == http.MethodPost &&
-		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check") && s.proxyMemberResult(w, r, name, origin) {
+		(parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check" || parts[1] == "child-task-resume") && s.proxyMemberResult(w, r, name, origin) {
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
 		s.pollShellQueue(w, r, name)
 		return
 	}
-	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject") && r.Method == http.MethodPost {
+	if len(parts) == 2 && (parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "child-task-resume") && r.Method == http.MethodPost {
 		s.shellQueueResult(w, r, name)
 		return
 	}
@@ -4799,6 +4800,10 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		Process      *launchProcess `json:"process,omitempty"`
 		ID           string         `json:"id"`
 		Result       any            `json:"result"`
+		ChildRef     string         `json:"child_ref"`
+		ChildTool    string         `json:"child_tool"`
+		Scope        string         `json:"scope"`
+		Profile      string         `json:"profile"`
 		Error        any            `json:"error"`
 	}
 	if err := readJSON(r, &res); err != nil {
@@ -4838,6 +4843,25 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	if !s.executorOwnsReceiptLocked(r, job.Server) || !s.localShellReceiptMatchesLocked(r, job) {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "executor credential does not own job"})
+		return
+	}
+	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/child-task-resume") {
+		defer s.mu.Unlock()
+		if !scoped || job.Caller == nil || job.Caller.ProfileID == "" || job.Caller.ProfileID != res.Profile ||
+			job.ToolName != "mcp_call" || res.ChildRef == "" || res.ChildRef != firstString(job.Arguments, "ref") ||
+			res.ChildTool == "" || res.ChildTool != firstString(job.Arguments, "name") ||
+			len(res.Scope) != 64 || res.Scope != firstString(job.Arguments, "_connection_scope") ||
+			job.ReceiptTarget != "mcp:shell:"+job.Server+":"+res.ChildRef ||
+			res.Result != nil || res.Error != nil || res.Process != nil || res.SealedOutput != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "child Tasks continuation does not match the original Job"})
+			return
+		}
+		ack["terminal"] = job.Status == "completed" || job.Status == "failed" || job.Status == "cancelled"
+		if job.Status != "running" && ack["terminal"] != true {
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "original Job was not dispatched"})
+			return
+		}
+		writeJSON(w, http.StatusOK, ack)
 		return
 	}
 	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/reject") {
@@ -11358,7 +11382,7 @@ func (s *Server) agentToolCall(r *http.Request, agent Agent, name string, args m
 			if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok && scope.AppsMeta != nil {
 				childArgs["_mcp_apps_meta"] = scope.AppsMeta
 			}
-			raw = s.callShellToolWithFilesystemACLForRequest(r, parent, "mcp_call", childArgs, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
+			raw = s.callShellToolWithReceiptTargetForRequest(r, parent, agent.AgentID, "mcp_call", childArgs, false, s.cfg.DefaultTimeout, requestTraceID(r), requestTraceParent(r), nil, nil)
 		}
 		if firstString(raw, "status") == "failed" || truthy(raw["background"]) {
 			return unwrapMCPUpstream(raw)

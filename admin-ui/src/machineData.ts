@@ -2,10 +2,10 @@ import type { ProfileToolCatalog, ServerResourceSummary } from "./api";
 import { friendlyServerName } from "./ui/format";
 
 export type MachineCounts = Record<"configured" | "enabled" | "registered" | "ready" | "failed" | "auth_required", number | null>;
-export type Machine = { id: string; name: string; hostname?: string; physicalId?: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
+export type Machine = { id: string; name: string; hostname?: string; physicalId?: string; physicalSource?: string; displayAlias?: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
 export type MachineJob = { id: string; target: string; status: string; tool: string; createdAt?: string | number };
 export type MachineMcp = { target: string; ref: string; name: string; status: string; parentId?: string; enabled?: boolean; transport?: string; machineId?: string; configured?: boolean; registered?: boolean };
-export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null; canonical?: boolean; complete?: boolean };
+export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null; canonical?: boolean; complete?: boolean; displayRevision?: number };
 export type MachineMcpInventory = { servers: MachineMcp[]; complete: boolean };
 export type ResourceGauge = { label: string; percent: number | null; value: string; detail: string };
 
@@ -82,13 +82,17 @@ function parseCanonicalMachines(body: Record<string, unknown>): MachineOverview 
     return { id, name: text(row.name) || primary, status: text(row.status) || "unknown",
       ...(text(row.hostname) ? { hostname: text(row.hostname) } : {}),
       ...(row.identity_verified === true && /^p[0-9a-f]{64}$/.test(text(row.physical_machine_id)) ? { physicalId: text(row.physical_machine_id) } : {}),
+      ...(row.identity_verified === true && row.physical_machine_source === "owner_confirmed" ? { physicalSource: "owner_confirmed" } : {}),
+      ...(row.identity_verified === true && text(row.display_alias) ? { displayAlias: text(row.display_alias) } : {}),
       primaryTarget: primary, primaryAvailable: row.primary_available === true, identityVerified: row.identity_verified === true, targets,
       aliases: Array.isArray(row.aliases) ? row.aliases.map((item) => text(record(item)?.target)).filter(Boolean) : [],
       counts, countsComplete: Object.fromEntries(Object.keys(counts).map((key) => [key, completeBody?.[key] === true])),
       catalogComplete: catalog?.complete === true, catalogFresh: catalog?.fresh === true,
       ...(finite(row.last_seen) && row.last_seen > 0 ? { lastSeen: row.last_seen } : {}), statusSource: text(row.status_source) };
   });
-  return { machines, registered, jobs: null, canonical: true, complete: record(body.coverage)?.complete === true };
+  const rev = body.display_revision;
+  return { machines, registered, jobs: null, canonical: true, complete: record(body.coverage)?.complete === true,
+    ...(finite(rev) && Number.isSafeInteger(rev) && rev >= 0 ? { displayRevision: rev } : {}) };
 }
 
 /** Preserve unavailable jobs separately from a confirmed empty array. */

@@ -236,6 +236,47 @@ def latest_release_tag(repository: str) -> str | None:
     return tag
 
 
+def exact_changelog_section(changelog: str, version: int) -> str:
+    lines = changelog.splitlines()
+    dotted = '.'.join(str(version))
+    marker = re.compile(r'^## \[(?:' + re.escape(dotted) + '|' + str(version) + r')\](?:\s|$)')
+    heads = [i for i, line in enumerate(lines) if marker.match(line)]
+    if len(heads) != 1:
+        raise ValueError('release requires exactly one changelog section for VERSION')
+    start = heads[0] + 1
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith('## ')), len(lines))
+    section = '\n'.join(lines[start:end]).strip()
+    if not section or len(section.encode('utf-8')) > 48 * 1024:
+        raise ValueError('release changelog must be nonempty and bounded')
+    reserved = ('Public source:', 'Source-Commit:', 'Public CI run:', 'Node packages ship inside')
+    if any(line.startswith(reserved) for line in section.splitlines()):
+        raise ValueError('changelog contains reserved release provenance')
+    return section
+
+
+def format_release_body(changelog: str | None, source: str, private_source: str, version: int,
+                        ci_run: int, node_release: str, desktop_note: str) -> str:
+    section = exact_changelog_section(changelog, version) if changelog is not None else ''
+    node_note = ('Node packages ship inside this full release; there is no node-v'
+                 + str(version) + ' release for it.' if node_release == 'withheld' else
+                 'Node packages ship inside this full release; the separate Node release is node-v'
+                 + str(version) + '-' + source[:12] + '.')
+    provenance = ('Public source: ' + source + '\nSource-Commit: ' + private_source
+                  + '\nPublic CI run: ' + str(ci_run) + '\n' + node_note
+                  + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.'
+                  + desktop_note)
+    return (section + '\n\n---\n\n' if section else '') + provenance
+
+
+def read_checked_changelog(source: str) -> str:
+    if not re.fullmatch(r'[0-9a-f]{40}', source):
+        raise ValueError('invalid source commit for release changelog')
+    return subprocess.check_output(
+        ['git', '-C', str(Path(__file__).resolve().parents[1]), '--no-replace-objects',
+         'show', source + ':CHANGELOG.md'], stderr=subprocess.PIPE, timeout=15,
+    ).decode('utf-8')
+
+
 def publish(directory: Path, source: str, private_source: str, version: int,
             ci_run: int, node_dir: Path, *, ci_artifact_attempt: int | None = None,
             desktop_directory: Path | None = None, node_release: str = 'published') -> None:
@@ -267,6 +308,8 @@ def publish(directory: Path, source: str, private_source: str, version: int,
                                   node_release=node_release)
     if ci_artifact_attempt is not None:
         verify_ci_release_artifacts(repository, source, ci_run, ci_artifact_attempt, version=version, _state=ci_state)
+    changelog = read_checked_changelog(source) if version >= 1251 else None
+    body = format_release_body(changelog, source, private_source, version, ci_run, node_release, desktop_note)
     tag = f'v{version}'
     # These reads all precede the first mutation. Keep complete pagination,
     # but use the maximum page size as release history grows.
@@ -285,22 +328,13 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     node.gh('api', f'repos/{repository}/git/refs', '--method', 'POST',
             '-f', 'ref=refs/tags/' + tag, '-f', 'sha=' + source)
     node.verify_tag(repository, tag, source)
-    node_note = ('\nNode packages ship inside this full release; there is no node-v'
-                 + str(version) + ' release for it.' if node_release == 'withheld' else
-                 '\nNode packages ship inside this full release; the separate Node release is node-v'
-                 + str(version) + '-' + source[:12] + '.')
-    suspension = ('\nAutomatic updates and the manual `gptadmin update` discovery of 1.2.4.7 are suspended for this version.'
-                  '\nSupported install and update route: curl -fsSL https://became.bezrabotnyi.com/install.sh | sudo bash'
-                  if node_release == 'withheld' else '')
     release = json.loads(node.gh('api', f'repos/{repository}/releases', '--method', 'POST',
         '-f', 'tag_name=' + tag, '-f', 'target_commitish=' + source, '-F', 'draft=true',
         '-f', 'make_latest=false', '-f', 'name=Bez Hands ' + tag,
-        '-f', 'body=Public source: ' + source + '\nSource-Commit: ' + private_source
-        + '\nPublic CI run: ' + str(ci_run)
-        + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.'
-        + suspension + node_note + desktop_note))
+        '-f', 'body=' + body))
     if (type(release.get('id')) is not int or release.get('tag_name') != tag or not release.get('draft')
-            or release.get('name') != 'Bez Hands ' + tag):
+            or release.get('name') != 'Bez Hands ' + tag
+            or (changelog is not None and release.get('body') != body)):
         raise ValueError('unexpected draft release response')
 
     def upload_asset(path: Path) -> dict:
@@ -334,6 +368,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     remote = {asset['name']: asset for asset in final.get('assets', [])}
     if (final.get('id') != release['id'] or final.get('tag_name') != tag or final.get('draft') is not False
             or final.get('name') != 'Bez Hands ' + tag
+            or (changelog is not None and final.get('body') != body)
             or set(remote) != set(uploaded) or not all(node.asset_matches(remote[p.name], p) for p in assets)):
         raise ValueError('published release identity or asset closure was not confirmed; do not retry blindly')
     latest_after = latest_release_tag(repository)

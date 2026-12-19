@@ -15,6 +15,6 @@ export function groupPhysicalMachines(machines: readonly Machine[]): PhysicalMac
   return [...groups.entries()].map(([id, instances]) => {
     const representative = instances.find(instance => instance.status === "online") ?? instances[0];
     return { id, instances, status: representative.status,
-      name: instances.length > 1 ? representative.hostname || representative.name : representative.name };
+      name: representative.displayAlias || (instances.length > 1 ? representative.hostname || representative.name : representative.name) };
   });
 }

@@ -1192,6 +1192,19 @@ export async function getAccessAudit(since: number, offset = 0, signal?: AbortSi
   return { events, total: typeof body.total === "number" && Number.isFinite(body.total) && body.total >= 0 ? body.total : null, total_exact: body.total_exact === true && body.coverage !== null && typeof body.coverage === "object" && (body.coverage as Record<string, unknown>).complete === true };
 }
 
+export type MachineDisplayAction = { action: "rename"; alias: string }
+  | { action: "associate"; peer_machine_id: string; confirmed: true }
+  | { action: "disassociate"; confirmed: true };
+
+export async function putMachineDisplay(revision: number, machineId: string, action: MachineDisplayAction): Promise<void> {
+  const response = await request("/admin/api/machine-display", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...action, machine_id: machineId, revision }),
+  });
+  await responseJSON(response);
+}
+
 export type FilesystemRoots = Record<string, string[]>;
 
 export async function getFilesystemRoots(): Promise<FilesystemRoots> {

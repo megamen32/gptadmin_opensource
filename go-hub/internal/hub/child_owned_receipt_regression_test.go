@@ -63,6 +63,17 @@ func TestChildOnlyProfileCanReadItsOwnReceipt(t *testing.T) {
 	if _, rpcErr := s.mcpTaskGetForRequest(r, id, ""); rpcErr != nil {
 		t.Fatalf("tasks/get: %v", rpcErr)
 	}
+	// Same authorized bearer is insufficient when the caller approaches through a sibling MCP address.
+	sibling := "mcp:shell:" + j.Server + ":different-child"
+	if _, rpcErr := s.mcpTaskGetForRequest(r, id, sibling); rpcErr == nil {
+		t.Fatal("sibling MCP got task")
+	}
+	if _, rpcErr := s.mcpTaskCancel(id, sibling); rpcErr == nil {
+		t.Fatal("sibling MCP cancelled task")
+	}
+	if _, rpcErr := s.mcpTaskUpdate(r, id, map[string]any{}, sibling); rpcErr == nil {
+		t.Fatal("sibling MCP updated task")
+	}
 	if _, rpcErr := s.mcpTaskGetForRequest(foreign, id, ""); rpcErr == nil {
 		t.Fatal("foreign token got task")
 	}

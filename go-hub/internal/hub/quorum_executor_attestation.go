@@ -27,7 +27,7 @@ func quorumExecutorTarget(r *http.Request) (string, error) {
 		if len(parts) == 0 || len(parts) > 2 {
 			return "", nil
 		}
-		if !(len(parts) == 1 && r.Method == http.MethodGet || len(parts) == 2 && r.Method == http.MethodGet && parts[1] == "durable-capability" || len(parts) == 2 && r.Method == http.MethodPost && (parts[1] == "history" || parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check")) {
+		if !(len(parts) == 1 && r.Method == http.MethodGet || len(parts) == 2 && r.Method == http.MethodGet && parts[1] == "durable-capability" || len(parts) == 2 && r.Method == http.MethodPost && (parts[1] == "history" || parts[1] == "result" || parts[1] == "progress" || parts[1] == "accept" || parts[1] == "reject" || parts[1] == "acl-check" || parts[1] == "child-task-resume")) {
 			return "", nil
 		}
 		var err error

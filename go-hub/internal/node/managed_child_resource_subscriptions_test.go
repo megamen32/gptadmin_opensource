@@ -37,6 +37,8 @@ func TestManagedResourceChildProcess(t *testing.T) {
 	}
 	var subscriptions atomic.Int64
 	var reads, toolCalls atomic.Int64
+	var attempts, starts, polls atomic.Int64
+	var taskRelease atomic.Bool
 	var unsupportedReady atomic.Bool
 	var listenersMu sync.Mutex
 	listeners := make(map[int64]chan string)
@@ -48,7 +50,12 @@ func TestManagedResourceChildProcess(t *testing.T) {
 			listenersMu.Lock()
 			active := len(listeners)
 			listenersMu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": subscriptions.Load(), "reads": reads.Load(), "toolCalls": toolCalls.Load(), "active": active, "inheritedMarker": os.Getenv("GPTADMIN_TEST_INHERITED_MARKER") == "benign"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"subscriptions": subscriptions.Load(), "reads": reads.Load(), "toolCalls": toolCalls.Load(), "taskAttempts": attempts.Load(), "taskStarts": starts.Load(), "taskPolls": polls.Load(), "active": active, "inheritedMarker": os.Getenv("GPTADMIN_TEST_INHERITED_MARKER") == "benign"})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/fixture-task-release" {
+			taskRelease.Store(true)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if r.Method == http.MethodPost && r.URL.Path == "/fixture-emit" {
@@ -179,8 +186,28 @@ func TestManagedResourceChildProcess(t *testing.T) {
 			result = map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"resources": map[string]any{"subscribe": true}}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}}
 		case "tools/list":
 			result["tools"] = []any{map[string]any{"name": "fixture_tool", "inputSchema": map[string]any{"type": "object"}}}
+		case "server/discover":
+			result = map[string]any{"resultType": "complete", "supportedVersions": []string{"2026-07-28"}, "capabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}}, "serverInfo": map[string]any{"name": "fixture", "version": "1"}}
 		case "tools/call":
 			toolCalls.Add(1)
+			if arguments, _ := req.Params["arguments"].(map[string]any); arguments["requires_tasks"] == true {
+				attempts.Add(1)
+				meta, _ := req.Params["_meta"].(map[string]any)
+				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+				extensions, _ := caps["extensions"].(map[string]any)
+				if _, ok := extensions["io.modelcontextprotocol/tasks"].(map[string]any); !ok {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{
+						"code": -32021, "message": "Missing required client capability", "data": map[string]any{
+							"requiredCapabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}},
+						},
+					}})
+					return
+				}
+				starts.Add(1)
+				result = map[string]any{"resultType": "task", "taskId": "fixture-upstream-id", "status": "working", "createdAt": "2026-12-18T00:00:00Z", "lastUpdatedAt": "2026-12-18T00:00:00Z", "ttlMs": nil, "pollIntervalMs": 50}
+				break
+			}
 			if arguments, _ := req.Params["arguments"].(map[string]any); arguments["unsolicited_task"] == true {
 				meta, _ := req.Params["_meta"].(map[string]any)
 				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
@@ -193,6 +220,18 @@ func TestManagedResourceChildProcess(t *testing.T) {
 				break
 			}
 			result["content"] = []any{map[string]any{"type": "text", "text": "fixture task completed"}}
+		case "tasks/get":
+			polls.Add(1)
+			if req.Params["taskId"] != "fixture-upstream-id" || r.Header.Get("Mcp-Name") != "fixture-upstream-id" || starts.Load() != 1 {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32602, "message": "unknown fixture task"}})
+				return
+			}
+			result = map[string]any{"resultType": "complete", "taskId": "fixture-upstream-id", "status": "working", "createdAt": "2026-12-18T00:00:00Z", "lastUpdatedAt": "2026-12-18T00:00:00Z", "ttlMs": nil, "pollIntervalMs": 50}
+			if taskRelease.Load() {
+				result["status"] = "completed"
+				result["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "fixture-original-terminal"}}, "isError": false}
+			}
 		case "resources/list":
 			result["resources"] = []any{map[string]any{"uri": "fixture://inbox", "name": "inbox"}}
 		case "resources/templates/list":
@@ -267,7 +306,7 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 	}
 	offlineURL := "http://" + offlineListener.Addr().String()
 	offlineListener.Close()
-	if err := os.WriteFile(registry, []byte(fmt.Sprintf(`[{"ref":"resource-fixture","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-fixture-b","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner-b"},{"ref":"resource-unsupported","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-denied","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-offline","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-legacy","transport":"streamable-http","url":%q,"connection_mode":"stateless","enabled":true,"owner_profile_id":"fixture-owner"}]`, childURL, childURL, childURL+"/unsupported", childURL+"/denied", offlineURL, childURL)), 0600); err != nil {
+	if err := os.WriteFile(registry, []byte(fmt.Sprintf(`[{"ref":"resource-fixture","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-fixture-b","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner-b"},{"ref":"resource-unsupported","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-denied","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-offline","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-legacy","transport":"streamable-http","url":%q,"connection_mode":"stateless","enabled":true,"owner_profile_id":"fixture-owner"},{"ref":"resource-task-fixture","transport":"streamable-http","url":%q,"protocol_version":"2026-07-28","connection_mode":"stateless","enabled":true,"owner_profile_id":"fixture-owner","task_bridge":true}]`, childURL, childURL, childURL+"/unsupported", childURL+"/denied", offlineURL, childURL, childURL)), 0600); err != nil {
 		t.Fatal(err)
 	}
 	hubDir := filepath.Join(dir, "hub")
@@ -295,9 +334,15 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 	if os.Getenv("GPTADMIN_RESOURCE_SLOW_TEST") == "1" {
 		hubTimeout = 45 * time.Second
 	}
-	go func() {
-		done <- Run(ctx, listener, hub.Config{ConfigDir: filepath.Join(dir, "hub"), CtlToken: "fixture-control", ShellToken: "fixture-shell", OAuthClientSecret: signingSecret, PublicOrigin: base, MCPResource: base, DefaultTimeout: hubTimeout}, shell.Config{Name: "resource-node", BaseURL: base, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), MCPConfig: registry, QueueTimeout: 1, PollInterval: time.Second, HeartbeatInterval: time.Second, DefaultHome: dir, DefaultCwd: dir})
-	}()
+	cfg := hub.Config{ConfigDir: filepath.Join(dir, "hub"), CtlToken: "fixture-control", ShellToken: "fixture-shell", OAuthClientSecret: signingSecret, PublicOrigin: base, MCPResource: base, DefaultTimeout: hubTimeout}
+	var restartExecutor func()
+	if os.Getenv("GPTADMIN_OPEN_MCP_TASK_BRIDGE_RESTART_TEST") == "1" {
+		restartExecutor = runExternalTaskFixture(t, ctx, listener, cfg, dir, registry, done)
+	} else {
+		go func() {
+			done <- Run(ctx, listener, cfg, shell.Config{Name: "resource-node", BaseURL: base, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), MCPConfig: registry, QueueTimeout: 1, PollInterval: time.Second, HeartbeatInterval: time.Second, DefaultHome: dir, DefaultCwd: dir})
+		}()
+	}
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -420,6 +465,156 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 			t.Fatalf("legacy synchronous call regressed: %s", got)
 		}
 	})
+	if os.Getenv("GPTADMIN_OPEN_MCP_TASK_BRIDGE_TEST") == "1" {
+		t.Run("legacy retrieves original child task via canonical job after disconnect", func(t *testing.T) {
+			connectionPath = "/connection/resource-task-fixture/mcp"
+			bindingGeneration = ""
+			init, err := request(`{"jsonrpc":"2.0","id":"init-task","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"fixture-client","version":"1"}}}`, "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			init.Body.Close()
+			sid := init.Header.Get("Mcp-Session-Id")
+			if init.StatusCode != http.StatusOK || sid == "" {
+				t.Fatalf("task connection initialization unavailable: %d", init.StatusCode)
+			}
+			bindingGeneration = init.Header.Get("Gptadmin-Connection-Binding")
+			stats := func() (int, int) {
+				r, err := client.Get(childURL + "/fixture-stats")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer r.Body.Close()
+				var state struct{ TaskAttempts, TaskStarts int }
+				if err := json.NewDecoder(r.Body).Decode(&state); err != nil {
+					t.Fatal(err)
+				}
+				return state.TaskAttempts, state.TaskStarts
+			}
+			r, err := request(`{"jsonrpc":"2.0","id":"legacy-required-task","method":"tools/call","params":{"name":"fixture_tool","arguments":{"requires_tasks":true}}}`, sid, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := io.ReadAll(r.Body)
+			r.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempts, started := stats()
+			if attempts != 1 || started != 1 {
+				t.Fatalf("expected one negotiated upstream start from legacy caller; attempts=%d starts=%d response=%s", attempts, started, raw)
+			}
+			var receipt struct {
+				Result struct {
+					JobID string `json:"job_id"`
+				} `json:"result"`
+				Error struct {
+					Data struct {
+						JobID string `json:"job_id"`
+					} `json:"data"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			id := receipt.Result.JobID
+			if id == "" {
+				id = receipt.Error.Data.JobID
+			}
+			if id == "" || bytes.Contains(raw, []byte("fixture-upstream-id")) {
+				t.Fatalf("no owning Job receipt or upstream ID exposed: %s", raw)
+			}
+			otherClaims, _ := json.Marshal(map[string]any{"sub": "fixture-owner-b", "client_id": "other-client", "profile_id": "fixture-owner-b", "iss": base, "aud": base, "resource": base, "scope": "gptadmin.read gptadmin.exec", "kid": "gptadmin-hs256-v1", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
+			otherUnsigned := encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + encode(otherClaims)
+			otherMAC := hmac.New(sha256.New, []byte(signingSecret))
+			_, _ = otherMAC.Write([]byte(otherUnsigned))
+			otherToken := otherUnsigned + "." + encode(otherMAC.Sum(nil))
+			foreign, _ := http.NewRequest(http.MethodGet, base+"/mcp-relay/job/"+id+"?detail=full", nil)
+			foreign.Header.Set("Authorization", "Bearer "+otherToken)
+			denied, err := client.Do(foreign)
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied.Body.Close()
+			if denied.StatusCode != http.StatusForbidden && denied.StatusCode != http.StatusNotFound {
+				t.Fatalf("foreign read reached the owner's Job: HTTP %d", denied.StatusCode)
+			}
+			cancelBody, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0", "id": "foreign-task-cancel", "method": "tasks/cancel",
+				"params": map[string]any{"taskId": id, "_meta": map[string]any{
+					"io.modelcontextprotocol/protocolVersion":    "2026-07-28",
+					"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "other-client", "version": "1"},
+					"io.modelcontextprotocol/clientCapabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/tasks": map[string]any{}}},
+				}},
+			})
+			foreignCancel, _ := http.NewRequest(http.MethodPost, base+"/mcp", bytes.NewReader(cancelBody))
+			foreignCancel.Header.Set("Authorization", "Bearer "+otherToken)
+			foreignCancel.Header.Set("Content-Type", "application/json")
+			foreignCancel.Header.Set("Accept", "application/json")
+			foreignCancel.Header.Set("MCP-Protocol-Version", "2026-07-28")
+			foreignCancel.Header.Set("Mcp-Method", "tasks/cancel")
+			foreignCancel.Header.Set("Mcp-Name", id)
+			cancelled, err := client.Do(foreignCancel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var deniedRPC struct {
+				Error  map[string]any
+				Result map[string]any
+			}
+			err = json.NewDecoder(cancelled.Body).Decode(&deniedRPC)
+			cancelled.Body.Close()
+			if err != nil || len(deniedRPC.Error) == 0 || len(deniedRPC.Result) != 0 {
+				t.Fatalf("foreign cancel did not return an RPC denial: HTTP %d, error=%v", cancelled.StatusCode, err)
+			}
+			// Close the legacy client's transport, then release the original upstream operation.
+			client.CloseIdleConnections()
+			if restartExecutor != nil {
+				read, err := client.Get(childURL + "/fixture-stats")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var childState struct{ TaskPolls int }
+				err = json.NewDecoder(read.Body).Decode(&childState)
+				read.Body.Close()
+				if err != nil || childState.TaskPolls == 0 {
+					t.Fatalf("must observe the first upstream poll before crashing executor, polls=%d err=%v", childState.TaskPolls, err)
+				}
+				restartExecutor()
+			}
+			res, err := client.Post(childURL+"/fixture-task-release", "application/json", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			reconnected := &http.Client{Transport: &http.Transport{}, Timeout: 3 * time.Second}
+			defer reconnected.CloseIdleConnections()
+			var lastOwnerReply string
+			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+				read, _ := http.NewRequest(http.MethodGet, base+"/mcp-relay/job/"+id+"?detail=full", nil)
+				read.Header.Set("Authorization", "Bearer "+token)
+				reply, err := reconnected.Do(read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(reply.Body)
+				reply.Body.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				lastOwnerReply = string(body)
+				if bytes.Contains(body, []byte("fixture-original-terminal")) && bytes.Contains(body, []byte(id)) {
+					if a, b := stats(); a != 1 || b != 1 {
+						t.Fatalf("invocation replayed: %d attempts, %d starts", a, b)
+					}
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			t.Fatalf("original terminal result unavailable from the same canonical receipt after disconnect: %s", lastOwnerReply)
+		})
+		return
+	}
 	target := "mcp:shell:resource-node:resource-fixture"
 	discoveryPayload, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "root-discover", "method": "tools/call", "params": map[string]any{"name": "discover", "arguments": map[string]any{"query": target, "detail": "full"}}})
 	discoveryRequest, _ := http.NewRequest(http.MethodPost, base+"/mcp", bytes.NewReader(discoveryPayload))

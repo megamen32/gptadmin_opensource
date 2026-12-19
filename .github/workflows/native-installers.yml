@@ -4,6 +4,11 @@ name: Native desktop installer acceptance
   push:
     branches: ['qa/native-installers-*']
   workflow_dispatch:
+    inputs:
+      windows_updater_only:
+        description: Run only the standalone Windows Scheduler update and rollback acceptance
+        type: boolean
+        default: false
   workflow_call:
     secrets:
       MACOS_CERTIFICATE_P12_BASE64:
@@ -27,7 +32,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  windows-updater-only:
+    name: Windows standalone Scheduler update and rollback
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_updater_only == true
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout the exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up repository Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: 1.27.2
+          cache: false
+      - name: Run real Task Scheduler update and rollback
+        shell: pwsh
+        env:
+          GPTADMIN_WINDOWS_NATIVE_UPDATER_TEST: '1'
+          GOFLAGS: -p=2
+        run: |
+          Set-Location go-shellmcp
+          go test ./internal/update -run '^TestWindowsNativeSelfRepairRestart$' -v -count=1 -timeout 4m
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   windows-package:
+    if: inputs.windows_updater_only != true
     name: Package Windows installer
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -59,6 +88,7 @@ jobs:
           compression-level: 0
 
   windows:
+    if: inputs.windows_updater_only != true
     name: Windows native installer
     needs: windows-package
     runs-on: windows-latest
@@ -109,6 +139,7 @@ jobs:
           retention-days: 14
 
   macos:
+    if: inputs.windows_updater_only != true
     name: macOS native installer
     runs-on: macos-26-intel
     timeout-minutes: 20

@@ -415,37 +415,6 @@ if (-not $owned) { throw 'self-repair: configured task belongs to a different in
 `, powershellQuote(canonicalTask), powershellQuote(exe), powershellQuote(psLauncher), powershellQuote(cmdLauncher), powershellQuote(cmdLauncher))
 }
 
-func windowsReplaceScript(pid int, canonicalTask, helperTask, currentExe, stagedPath, scriptPath string, _ []string) string {
-	return "$ErrorActionPreference='Stop';\n" +
-		windowsOwnedTaskScript(canonicalTask, currentExe) +
-		fmt.Sprintf(`
-Wait-Process -Id %d -ErrorAction SilentlyContinue
-for ($i=0; $i -lt 80; $i++) {
-    $t = Get-ScheduledTask -TaskName %s -TaskPath '\' -ErrorAction Stop
-    if ($t.State -ne 'Running') { break }
-    Start-Sleep -Milliseconds 250
-}
-$ok = $false
-for ($i=0; $i -lt 80; $i++) {
-    try { Move-Item -Force -LiteralPath %s -Destination %s; $ok=$true; break } catch { Start-Sleep -Milliseconds 250 }
-}
-if (-not $ok) { exit 31 }
-$started = $false
-try { Start-ScheduledTask -TaskName %s -TaskPath '\' -ErrorAction Stop } catch { }
-for ($i=0; $i -lt 80; $i++) {
-    Start-Sleep -Milliseconds 250
-    $p = Get-CimInstance Win32_Process -Filter "Name='shellmcp.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals(%s, [StringComparison]::OrdinalIgnoreCase) }
-    if ($p) { $started=$true; break }
-}
-if (-not $started) {
-    if (-not $launcherFallback) { throw 'self-repair: task restart failed; refusing bare executable fallback without installation configuration' }
-    Start-Process -FilePath $ownedAction.Execute -ArgumentList $ownedAction.Arguments -WindowStyle Hidden -ErrorAction Stop
-}
-try { Unregister-ScheduledTask -TaskName %s -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
-try { Remove-Item -LiteralPath %s -Force -ErrorAction SilentlyContinue } catch { }
-`, pid, powershellQuote(canonicalTask), powershellQuote(stagedPath), powershellQuote(currentExe), powershellQuote(canonicalTask), powershellQuote(currentExe), powershellQuote(helperTask), powershellQuote(scriptPath))
-}
-
 func windowsRegisterHelperScript(helperTask, scriptPath string) string {
 	arg := "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath + "\""
 	return "$ErrorActionPreference='Stop'; " +

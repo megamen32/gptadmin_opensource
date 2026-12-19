@@ -439,3 +439,17 @@ def test_full_release_accepts_only_exact_trusted_full_attempt(monkeypatch, event
             release.verify_ci_release_artifacts(release.REPOSITORY, SOURCE, RUN, ATTEMPT, version=1251)
     else:
         release.verify_ci_release_artifacts(release.REPOSITORY, SOURCE, RUN, ATTEMPT, version=1251)
+
+
+def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs():
+    path = Path(__file__).resolve().parents[1] / '.gitpublic/public/.github/workflows/native-installers.yml'
+    config = yaml.safe_load(path.read_text())
+    option = config['on']['workflow_dispatch']['inputs']['windows_updater_only']
+    assert option['type'] == 'boolean' and option['default'] is False
+    jobs = config['jobs']
+    native = jobs['windows-updater-only']
+    assert native['runs-on'] == 'windows-latest' and 'needs' not in native
+    assert 'github.event_name' in native['if'] and 'inputs.windows_updater_only' in native['if']
+    assert 'TestWindowsNativeSelfRepairRestart' in str(native['steps'])
+    assert all('inputs.windows_updater_only != true' in jobs[name]['if']
+               for name in ('windows-package', 'windows', 'macos'))

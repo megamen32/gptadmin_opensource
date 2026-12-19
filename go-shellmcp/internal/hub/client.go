@@ -532,6 +532,16 @@ func (c *Client) AcceptQueueJob(ctx context.Context, name, id string) (bool, err
 	return c.postQueueEventAck(ctx, name, id, "/accept", body)
 }
 
+// VerifyChildTaskResume is read-only. An executor may attach only to its
+// already-running, exact owner-bound Job; this endpoint never queues work.
+func (c *Client) VerifyChildTaskResume(ctx context.Context, name, id, childRef, tool, scope, profile string) (bool, error) {
+	body, err := json.Marshal(map[string]string{"id": id, "child_ref": childRef, "child_tool": tool, "scope": scope, "profile": profile})
+	if err != nil {
+		return false, err
+	}
+	return c.postQueueEventAck(ctx, name, id, "/child-task-resume", body)
+}
+
 func (c *Client) RefuseOversizedQueueJob(ctx context.Context, name, id string) error {
 	body, err := json.Marshal(map[string]string{"id": id})
 	if err != nil {

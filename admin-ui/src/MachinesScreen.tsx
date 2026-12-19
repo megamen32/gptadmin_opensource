@@ -6,6 +6,7 @@ import V2Dialog from "./V2Dialog";
 import { filterMachineMcps, machineStatusLabel, machineToolCount, mergeMachineMcps, parseMachineMcpInventory, parseMachineOverview, resourceGauges, runningMachineJobs, type MachineMcpInventory, type MachineOverview, type ResourceGauge } from "./machineData";
 import { formatTimestamp } from "./ui/format";
 import { groupPhysicalMachines } from "./physicalMachines";
+import MachineDisplayControls from "./MachineDisplayControls";
 import "./MachinesScreen.css";
 
 type InventoryState = { machineId: string; loading: boolean; data: MachineMcpInventory | null; error: string | null };
@@ -222,6 +223,10 @@ export default function MachinesScreen() {
           <div className="v2-machine-tabs">{selectedGroup.instances.map((instance) => <button key={instance.id} type="button" className="v2-button" aria-pressed={selected === instance.id} onClick={() => selectTab(instance.id)}>{instance.name} · {machineStatusLabel(instance.status)}</button>)}</div>
         </section>}
         <div className="v2-machine-resource-heading"><span className="v2-muted">{machineStatusLabel(machine.status)}{summary?.sampled_at ? ` · Измерено ${formatTimestamp(summary.sampled_at)}` : ""}</span><button type="button" className="v2-text-button" disabled={resource?.busy || machine.status !== "online" || machine.primaryAvailable === false} onClick={() => void sampleResources()}>{resource?.busy ? "Измеряем…" : resource?.result?.status === "pending" ? "Проверить измерение" : summary ? "Обновить измерение" : "Измерить ресурсы"}</button></div>
+        {overview?.displayRevision !== undefined && machine.identityVerified && machine.primaryAvailable &&
+          <MachineDisplayControls key={`${machine.id}:${overview.displayRevision}`} machine={machine} revision={overview.displayRevision}
+            candidates={machines.filter((item) => item.id !== machine.id && item.identityVerified && item.primaryAvailable && !item.physicalId)}
+            onSave={() => setRevision((value) => value + 1)} />}
         {canonical && <div className="v2-machine-identity">
           {machine.hostname && <p className="v2-muted">Имя хоста: <code>{machine.hostname}</code></p>}
           <p className="v2-muted">{machine.identityVerified ? "Идентичность машины подтверждена." : "Регистрация без подтверждённой аппаратной идентичности."} {machine.lastSeen ? "Последний контакт: " + formatTimestamp(machine.lastSeen) + "." : "Время последнего контакта неизвестно."}</p>

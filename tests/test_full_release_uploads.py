@@ -191,12 +191,12 @@ def test_release_keeps_its_created_name_through_the_final_readback(monkeypatch, 
         publish(tmp_path)
 
 
-def test_release_body_suspends_the_1247_routes_and_names_the_full_release_as_the_node_source(monkeypatch, tmp_path):
+def test_release_body_omits_old_suspension_and_names_the_full_release_as_the_node_source(monkeypatch, tmp_path):
     _, state = publisher_fixture(monkeypatch, tmp_path)
     publish(tmp_path, node_release="withheld")
     body = _field(_create_args(state), "body")
-    assert "Automatic updates and the manual `gptadmin update` discovery of 1.2.4.7 are suspended for this version." in body
-    assert "Supported install and update route: curl -fsSL https://became.bezrabotnyi.com/install.sh | sudo bash" in body
+    assert "discovery of 1.2.4.7 are suspended" not in body
+    assert "Supported install and update route:" not in body
     assert "Node packages ship inside this full release; there is no node-v1078 release for it." in body
 
 
@@ -224,3 +224,25 @@ def test_previous_latest_release_must_survive_publication(monkeypatch, tmp_path)
     with pytest.raises(ValueError, match="latest"):
         publish(tmp_path)
     assert any("make_latest=false" in args for _, _, args in state["calls"])
+
+
+def test_release_body_uses_only_exact_checked_changelog_section():
+    changes = "# Changelog\n\n## [1.2.5.1] — не выпущен\n\n- Fix the new update path.\n\n### Compatibility\n- Kept.\n\n## [1.2.5.0]\n\n- Older note.\n"
+    body = release.format_release_body(changes, "a" * 40, "b" * 40, 1251, 123, "withheld", "")
+    assert body.startswith("- Fix the new update path.\n")
+    assert "### Compatibility" in body
+    assert "Older note" not in body and "1.2.4.7" not in body
+    assert body.splitlines().count("Node packages ship inside this full release; there is no node-v1251 release for it.") == 1
+    assert body.splitlines().count("Public CI run: 123") == 1
+    assert body.splitlines().count("Source-Commit: " + "b" * 40) == 1
+
+
+@pytest.mark.parametrize("changes", [
+    "## [1.2.5.0]\n- wrong version\n",
+    "## [1.2.5.1]\n\n## [1.2.5.0]\n- wrong section\n",
+    "## [1.2.5.1]\n- one\n## [1.2.5.1]\n- two\n",
+    "## [1.2.5.1]\nPublic CI run: 7\n",
+])
+def test_release_body_rejects_missing_ambiguous_or_forged_notes(changes):
+    with pytest.raises(ValueError):
+        release.format_release_body(changes, "a" * 40, "b" * 40, 1251, 123, "withheld", "")

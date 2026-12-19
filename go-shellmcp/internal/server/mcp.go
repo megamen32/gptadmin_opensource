@@ -1182,7 +1182,17 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 			meta[k] = v
 		}
 	}
-	result, err := s.childMCP.CallToolScopedWithMeta(callCtx, agent, name, arguments, meta, scope)
+	var result map[string]any
+	jobID, _ := ctx.Value(childTaskJobKey{}).(string)
+	if jobID != "" && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
+		agent.Transport == "streamable-http" && agent.ProtocolVersion == mcpProtocolVersion {
+		result, err = s.childMCP.CallToolBoundWithTasks(callCtx, agent, name, arguments, meta, scope,
+			func(continuation mcpclient.ChildTaskContinuation) error {
+				return s.saveChildTaskCheckpoint(ctx, jobID, agent.Ref, name, scope, agent.OwnerProfileID, continuation)
+			})
+	} else {
+		result, err = s.childMCP.CallToolScopedWithMeta(callCtx, agent, name, arguments, meta, scope)
+	}
 	if err != nil {
 		return s.childAuthorizationAction(callCtx, agent, err)
 	}

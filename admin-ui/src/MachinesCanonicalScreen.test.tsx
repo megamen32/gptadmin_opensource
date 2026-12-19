@@ -60,3 +60,39 @@ it("shows one machine tab for verified local siblings and retains instance task 
  expect(screen.getByRole("link", {name: "Все задачи"})).toHaveAttribute("href", "#jobs?machine_id=pin-one");
  expect(window.location.hash).toBe("#agents?machine_id=pin-one");
 });
+
+it("edits a persisted machine alias without changing its hostname or task identity", async () => {
+ let alias = "";
+ let revision = 0;
+ const writes: unknown[] = [];
+ vi.spyOn(globalThis,"fetch").mockImplementation(async(input,init)=>{
+  const path=String(input);
+  if(path==="/admin/api/machine-display" && init?.method==="PUT"){
+   const value=JSON.parse(String(init.body));
+   writes.push(value);
+   expect(value).toEqual({action:"rename",machine_id:"pin-active",alias:"Мой Mac",revision:0});
+   alias=value.alias;
+   revision++;
+   return response({revision});
+  }
+  if(path==="/admin/api/machines")return response({schema:"gptadmin.machines/v1",display_revision:revision,machines:[{
+   machine_id:"pin-active",name:"Active machine",hostname:"renamed-host.local",display_alias:alias,
+   primary_target:"shell:active",primary_available:true,identity_verified:true,status:"online",targets:["shell:active"],children:[],
+  }],target_to_machine:{"shell:active":"pin-active"}});
+  if(path==="/admin/api/filesystem-roots")return response({});
+  if(path==="/admin/api/access-profiles?tool_tree=1")return response({sources:[],truncated:false,default_root_tools:[],eligible_default_root_tools:[]});
+  if(path.startsWith("/admin/api/jobs?"))return response({schema:"gptadmin.jobs/v2",tasks:[],total:0,complete:true,coverage:{scope:"node_task_ledger",complete:true,active:{total:0,complete:true},queued:{total:0,complete:true},history:{total:0,complete:true}}});
+  throw new Error("Unexpected request "+path);
+ });
+ const {unmount}=render(<MachinesScreen/>);
+ await screen.findByRole("tab",{name:/Active machine/});
+ fireEvent.change(screen.getByRole("textbox",{name:"Алиас машины"}),{target:{value:"Мой Mac"}});
+ fireEvent.click(screen.getByRole("button",{name:"Сохранить алиас"}));
+ expect(await screen.findByRole("tab",{name:/Мой Mac/})).toBeInTheDocument();
+ expect(screen.getByText("renamed-host.local")).toBeInTheDocument();
+ expect(screen.getByRole("link",{name:"Все задачи"})).toHaveAttribute("href","#jobs?machine_id=pin-active");
+ unmount();
+ render(<MachinesScreen/>);
+ expect(await screen.findByRole("tab",{name:/Мой Mac/})).toBeInTheDocument();
+ expect(writes).toHaveLength(1);
+});

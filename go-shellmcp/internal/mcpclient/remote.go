@@ -334,6 +334,7 @@ func (s *streamableSession) initialize(ctx context.Context) error {
 
 func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state streamableRequestState) (map[string]any, string, error) {
 	payload.Params = remoteRequestParams(payload.Method, payload.Params, s.agent)
+	payload.Params = withChildTaskCapability(ctx, s.agent, payload.Method, payload.Params)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, state.sessionID, err
