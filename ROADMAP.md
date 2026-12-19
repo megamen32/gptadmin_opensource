@@ -69,6 +69,8 @@ Status: incremental implementation; see docs/ACCESS_OPERATIONS.md
 
 ## Proposed
 
+- Executor outbox must not retry forever what the Hub intentionally rejects (2026-12-19). On node-100 five receipts from 9-17 Dec (member-44 and an old local job) got 503 "original redaction key unavailable; retain executor receipt" every ~10 minutes for days and were mistaken for lost live results. Give such rejections a terminal status in the Hub reply and let the executor archive the receipt (beside the outbox, reversible) instead of retrying; keep the dead-letter path and an audit line. The five were parked by hand in `spool/outbox-parked-20261219`. The same pattern exists on mac-mini-2012.lan.
+
 <!-- Add new requests here before work starts. Name priority tradeoff. -->
 
 - [ ] Health Incident Autopilot: monitor current hosts, failed services, and
