@@ -909,3 +909,44 @@ def test_deployment_target_lock_released_by_process_exit(tmp_path, monkeypatch):
         proc.wait(timeout=5)
     released = bootstrap.deployment_target_lock(unit)
     os.close(released)
+
+
+def test_expired_bridge_dial_never_dispatches(monkeypatch, tmp_path):
+    bridge = bootstrap.Bridge("127.0.0.1:1", "127.0.0.1:2", str(tmp_path / "c"),
+                              4096, 3, 8, 1024)
+    bridge.mode = "forward"
+    now = [100.0]
+    forwarded = []
+    client, caller = socket.socketpair()
+    peer, successor = socket.socketpair()
+
+    def dial(_):
+        now[0] = 103.0
+        return peer
+
+    monkeypatch.setattr(bootstrap.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(bridge, "_dial", dial)
+    monkeypatch.setattr(bridge, "_copy", lambda *args, **kwargs: forwarded.append(True))
+    with client, caller, peer, successor:
+        assert bridge.slots.acquire(blocking=False)
+        bridge._connection(client)
+    assert forwarded == [], "an expired request crossed into the successor"
+    assert bridge.held == bridge.dialing == bridge.forwarding == 0
+
+
+def test_bridge_cli_accepts_explicit_three_second_budget(monkeypatch, tmp_path):
+    limits = []
+    monkeypatch.setattr(bootstrap.signal, "signal", lambda *args: None)
+    monkeypatch.setattr(bootstrap.Bridge, "run", lambda self: limits.append(
+        (self.deadline, self.max_connections, self.max_buffer, self.per_connection_buffer)))
+    args = bootstrap.build_parser().parse_args([
+        "bridge-serve", "--deadline", "3", "--max-connections", "16",
+        "--max-buffer", "32768", "--per-connection-buffer", "4096",
+        "--control", str(tmp_path / "c"),
+    ])
+    assert args.func(args) == 0
+    assert limits == [(3, 16, 32768, 4096)]
+    for invalid in ("0", "nan", "301"):
+        args.deadline = float(invalid)
+        with pytest.raises(bootstrap.BootstrapFailure, match="outside safe bounds"):
+            args.func(args)

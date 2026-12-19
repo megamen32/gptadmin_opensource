@@ -587,7 +587,7 @@ def refresh_installed_helpers(verified_root):
             temp.unlink(missing_ok=True)
 
 
-def get_release_index(deadline):
+def get_release_index(deadline, *, require_complete=False):
     # Keep the existing 100-release selection window without requiring all of
     # its asset metadata to fit in one response. Every read shares the original
     # deadline; malformed or incomplete later pages never yield a partial index.
@@ -610,7 +610,19 @@ def get_release_index(deadline):
         releases.extend(entries)
         if len(entries) < RELEASE_PAGE_SIZE:
             break
+    else:
+        if require_complete:
+            raise ValueError('published Node release index is incomplete within its page budget')
+    if require_complete:
+        validate_complete_release_rows(releases)
     return json.dumps(releases, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+
+
+def validate_complete_release_rows(releases):
+    """Reject malformed or overlapping pages before selecting an installed step."""
+    tags = [entry.get('tag_name') for entry in releases]
+    if any(not isinstance(tag, str) or not tag for tag in tags) or len(set(tags)) != len(tags):
+        raise ValueError('published Node release index contains invalid or repeated tags')
 
 
 def release_from_immutable_tag(tag, source, version, arch, deadline):
@@ -628,7 +640,35 @@ def release_from_immutable_tag(tag, source, version, arch, deadline):
              'digest': 'sha256:' + checksum, 'size': None}, source, True)
 
 
-def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None):
+def one_published_release(releases, installed_version, fleet):
+    """Choose one published step before checking any architecture assets."""
+    if type(installed_version) is not int or installed_version < 1:
+        raise ValueError('installed Node release identity is unavailable')
+    candidates = {}
+    pattern = r'v([1-9][0-9]*)' if fleet else r'node-v([1-9][0-9]*)-[0-9a-f]{12}'
+    for row in releases:
+        if row.get('draft') or row.get('prerelease'):
+            continue
+        match = re.fullmatch(pattern, row['tag_name'])
+        if not match:
+            continue
+        if fleet and row.get('name') not in ('Bez Hands v' + match[1], 'GPTAdmin v' + match[1]):
+            continue
+        if row.get('draft') is not False or row.get('prerelease') is not False or not row.get('published_at'):
+            raise ValueError('installed Node channel has an unverifiable release publication')
+        candidates.setdefault(int(match[1]), []).append(row)
+    if not candidates:
+        raise ValueError('installed Node channel has no published release')
+    newer = [version for version in candidates if version > installed_version]
+    if newer and installed_version not in candidates:
+        raise ValueError('installed Node release is absent from the complete published channel index')
+    selected = min(newer) if newer else max(candidates)
+    if len(candidates[selected]) != 1 or len(candidates.get(installed_version, [])) > 1:
+        raise ValueError('installed Node channel has an ambiguous published release version')
+    return candidates[selected]
+
+
+def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None, *, installed_version=None):
     if isinstance(channel, str):
         if channel not in CHANNELS:
             raise ValueError('unknown Node update channel')
@@ -636,7 +676,10 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
     rule = (channel or CHANNELS['stable']).get('rule')
     fleet = rule == RELEASE_RULE_STABLE_FULL_RELEASE
     try:
-        releases = json.loads(get_release_index(deadline))
+        releases = json.loads(get_release_index(deadline, require_complete=True)
+                              if installed_version is not None else get_release_index(deadline))
+        if installed_version is not None:
+            releases = one_published_release(releases, installed_version, fleet)
         if fleet:
             release, asset, version = select_full_release(releases, arch)
             source, sha, size = full_release_identity(release['tag_name'], version, arch, deadline)
@@ -654,7 +697,7 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
         # newest candidate is older than a live node, consult immutable refs
         # before refusing the update. The refs path is bounded and verifies the
         # public mirror provenance just like the normal path.
-        if minimum_version is not None and version < minimum_version:
+        if installed_version is None and minimum_version is not None and version < minimum_version:
             tag, source, version = latest_public_tag_from_refs(deadline)
             if version < minimum_version:
                 raise ValueError('public Node release is older than an active Node')
@@ -670,6 +713,8 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
             body = b''
         if error.code != 403 or b'rate limit exceeded' not in body:
             raise
+        if installed_version is not None:
+            raise ValueError('cannot confirm the next published Node release from a latest-only fallback') from error
     if fleet:
         tag, version = latest_public_full_release_from_atom(deadline)
         source, sha, size = full_release_identity(tag, version, arch, deadline)
@@ -969,9 +1014,13 @@ def main():
             NODE_UPDATE_BUDGET_SECS * len(names) + UPDATE_FINALIZATION_MARGIN_SECS
         arch = manager.host_arch()
         baseline_version, baseline_sources = freshness_baseline(config, live_versions)
+        installed = {(entry['build_version'], entry['git_commit']) for entry in live_versions.values()}
+        if set(live_versions) != set(names) or len(installed) != 1:
+            raise ValueError('managed Node instances do not share one verified installed release')
+        installed_version, _ = installed.pop()
         release, asset, source, used_fallback = select_release_with_fallback(
             arch, deadline, minimum_version=baseline_version,
-            channel=config.get('channel', 'stable'))
+            channel=config.get('channel', 'stable'), installed_version=installed_version)
         version = release.get('build_version')
         if version is None:
             version = int(release['tag_name'].split('-')[1][1:])

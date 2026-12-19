@@ -35,8 +35,9 @@ type rpcResponse struct {
 	ID      json.RawMessage `json:"id"`
 	Result  map[string]any  `json:"result"`
 	Error   *struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int             `json:"code"`
+		Message string          `json:"message"`
+		Data    json.RawMessage `json:"data"`
 	} `json:"error"`
 }
 
