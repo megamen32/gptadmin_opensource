@@ -42,6 +42,7 @@ func (s *Server) taskMachineIdentityLocked(target string) string {
 type machineObservation struct {
 	Agent                     Agent
 	Source, Lifecycle, NodeID string
+	PhysicalID                string
 	CatalogObserved           bool
 	CatalogComplete           bool
 	CatalogFresh              bool
@@ -124,6 +125,10 @@ func membershipMachineState(m nodeMember, now time.Time) (string, bool, bool) {
 	return status, complete, complete && status == "online"
 }
 func (s *Server) adminMachineObservations() ([]machineObservation, map[string]Agent) {
+	return s.machineObservationsWithPhysicalID("")
+}
+
+func (s *Server) machineObservationsWithPhysicalID(physicalID string) ([]machineObservation, map[string]Agent) {
 	// Membership and runtime have different locks. Copy membership first, and
 	// never hold both while projecting the inventory.
 	members := []nodeMember{}
@@ -164,7 +169,15 @@ func (s *Server) adminMachineObservations() ([]machineObservation, map[string]Ag
 		catalogStatus := firstString(copy.Meta, "membership_catalog_status")
 		known := machineCatalogKnown(copy.Meta)
 		complete := known && catalogStatus != "incomplete"
-		observations = append(observations, machineObservation{Agent: copy, Source: "registry", Lifecycle: copy.Status, CatalogObserved: known || catalogStatus == "incomplete", CatalogComplete: complete, CatalogFresh: complete && copy.Status == "online"})
+		// A remote registration can claim arbitrary metadata; only an exact
+		// match with an in-process executor pin is proof of locality.
+		localPhysicalID := ""
+		pin := s.localExecutors[copy.AgentID]
+		if pin["server_id"] != "" && pin["server_id"] == firstString(copy.Meta, "server_id") &&
+			pin["fingerprint"] != "" && pin["fingerprint"] == firstString(copy.Meta, "fingerprint") {
+			localPhysicalID = physicalID
+		}
+		observations = append(observations, machineObservation{Agent: copy, Source: "registry", Lifecycle: copy.Status, PhysicalID: localPhysicalID, CatalogObserved: known || catalogStatus == "incomplete", CatalogComplete: complete, CatalogFresh: complete && copy.Status == "online"})
 	}
 	now := time.Now()
 	for _, m := range members {
@@ -399,6 +412,14 @@ func projectAdminMachines(observations []machineObservation, registered map[stri
 		if host.LastSeen > 0 {
 			row["age_seconds"] = max(float64(0), now-host.LastSeen)
 		}
+		if verified[id] {
+			for _, o := range candidates {
+				if o.Agent.AgentID == host.AgentID && o.PhysicalID != "" {
+					row["physical_machine_id"] = o.PhysicalID
+					break
+				}
+			}
+		}
 		rows = append(rows, row)
 	}
 	return rows, targetMachines
@@ -417,7 +438,7 @@ func (s *Server) adminMachines(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "machine inventory requires unscoped administrator access"})
 		return
 	}
-	observations, registered := s.adminMachineObservations()
+	observations, registered := s.machineObservationsWithPhysicalID(localPhysicalMachineID())
 	now := nowFloat()
 	rows, targets := projectAdminMachines(observations, registered, now)
 	verified, completeCatalogs := 0, 0

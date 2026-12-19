@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 import ctypes
 import base64
 import http.client
+from importlib import import_module
 import json
 import ssl
 import os
@@ -18,7 +19,6 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-
 
 def run(*args, **kw):
     return sp.run(args, check=True, capture_output=True, **kw).stdout
@@ -554,7 +554,7 @@ http {{
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return
         if node_replacement:
-            from ordered_node_replacement import exercise
+            exercise = import_module({"1": "official_bridge_probe", "both": "official_combined_bridge_probe"}.get(os.environ.get("GPTADMIN_QA_OFFICIAL_BRIDGE"), "ordered_node_replacement")).exercise
             exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return
