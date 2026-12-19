@@ -477,20 +477,21 @@ def test_manual_full_release_honors_the_node_release_lever():
     run = identity["run"]
     assert "node_release=withheld" in run
     assert '[[ "${GPTADMIN_NODE_RELEASE:-}" == \'true\' ]]' in run
+    withheld_download = ("gh run download \"$CI_RUN_ID\" --repo \"$GITHUB_REPOSITORY\" "
+                         "--pattern 'gptadmin-node-*' --dir .tmp/full-release-node-evidence")
     node_download = ('gh release download "node-v${version}-${public_sha:0:12}" '
-                     '--repo "$GITHUB_REPOSITORY" --dir .tmp/full-release-node-evidence')
+                     "--repo \"$GITHUB_REPOSITORY\" --dir .tmp/full-release-node-evidence")
+    assert withheld_download in run and node_download in run
+    published_branch = run.split("if [[ \"$node_release\" == 'published' ]]; then", 1)[1].split("else", 1)[0]
+    assert node_download in published_branch and withheld_download not in published_branch
+    assert "node_release=sys.argv[5]" in run and "verify_ci_and_node(" in run
     assert 'echo "node_release=$node_release" >> "$GITHUB_OUTPUT"' in run
     publish_job = jobs["publish"]
     assert publish_job["env"]["NODE_RELEASE"] == "${{ needs.preflight.outputs.node_release }}"
-    steps = publish_job["steps"]
-    commands = "\n".join(step.get("run", "") for step in steps)
-    withheld_download = next(step for step in steps if "Node packages from CI" in step.get("name", ""))
-    assert withheld_download["if"] == "env.NODE_RELEASE == 'withheld'"
-    assert withheld_download["with"]["artifact-ids"] == "${{ needs.preflight.outputs.node_ids }}"
-    assert withheld_download["with"]["path"] == ".tmp/full-release-node-evidence"
-    published_branch = commands.split('if [[ "$NODE_RELEASE" == \'published\' ]]; then', 1)[1].split("fi", 1)[0]
-    assert node_download in published_branch
-    assert "node_release=sys.argv[5]" in commands and "verify_ci_and_node(" in commands
+    commands = "\n".join(step.get("run", "") for step in publish_job["steps"])
+    assert withheld_download in commands and node_download in commands
+    assert "if [[ \"$NODE_RELEASE\" == 'published' ]]; then" in commands
+    assert "node_release=sys.argv[5]" in commands
     assert '--node-release "$NODE_RELEASE"' in commands
     assemble = next(step for step in publish_job["steps"] if "merge_release_shards.py" in step.get("run", ""))
     assert "--node-directory .tmp/full-release-node-evidence" in assemble["run"]

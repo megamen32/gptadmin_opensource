@@ -128,11 +128,11 @@ class Bridge:
         host, port = upstream.rsplit(":", 1)
         return socket.create_connection((host, int(port)), min(0.5, self.deadline))
 
-    def _finish_dial(self, peer, upstream, generation, deadline):
+    def _finish_dial(self, peer, upstream, generation):
         """Atomically finish dialing and cross (or reject at) the HOLD barrier."""
         with self.lock:
             self.dialing -= 1
-            if (peer is None or time.monotonic() >= deadline or self.mode != "forward"
+            if (peer is None or self.mode != "forward"
                     or self.generation != generation or self.upstream != upstream):
                 return False
             self.connections.add(peer)
@@ -178,10 +178,6 @@ class Bridge:
             client.settimeout(0.25)
             deadline = time.monotonic() + self.deadline
             while not self.stop.is_set():
-                if time.monotonic() >= deadline:
-                    with self.lock:
-                        self.errors += 1
-                    return
                 with self.lock:
                     ready = self.mode == "forward"
                     upstream = self.upstream
@@ -202,7 +198,7 @@ class Bridge:
                         peer = self._dial(upstream)
                     except OSError:
                         peer = None
-                    if self._finish_dial(peer, upstream, generation, deadline):
+                    if self._finish_dial(peer, upstream, generation):
                         forwarding_accounted = True
                         break
                     if peer is not None:
@@ -2220,7 +2216,7 @@ def cmd_bridge_serve(args):
     if not valid_host_port(args.listen) or not valid_host_port(args.upstream):
         raise BootstrapFailure("bridge listen/upstream must be loopback host:port")
     if not (0 < args.per_connection_buffer <= args.max_buffer <= 16 * 1024 * 1024
-            and 1 <= args.deadline <= 300 and 0 < args.max_connections <= 4096):
+            and 120 <= args.deadline <= 300 and 0 < args.max_connections <= 4096):
         raise BootstrapFailure("bridge limits are outside safe bounds")
     bridge = Bridge(args.listen, args.upstream, args.control, args.max_buffer,
                     args.deadline, args.max_connections, args.per_connection_buffer)

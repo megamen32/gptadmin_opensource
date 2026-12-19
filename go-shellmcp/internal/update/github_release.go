@@ -498,8 +498,8 @@ func SelfRepairTimeout() time.Duration  { return 3 * time.Minute }
 
 // LatestBuildFromEnv returns a pinned build number from
 // SHELLMCP_LATEST_BUILD when set, otherwise 0 (meaning "use GitHub").
-// Operators can cap the autonomous channel without
-// skipping an intervening published release or rebuilding the binary. Validates that the env value is a positive
+// Operators can use this to bypass a broken release tag without
+// rebuilding the binary. Validates that the env value is a positive
 // integer; an unparseable value is treated as 0 and surfaces in the
 // caller logs.
 func LatestBuildFromEnv() int {
@@ -513,6 +513,40 @@ func LatestBuildFromEnv() int {
 		return 0
 	}
 	return n
+}
+
+func LatestGitHubBuild(ctx context.Context, repo string, client *http.Client) (int, error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		repo = DefaultGitHubReleaseRepo
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	url := "https://github.com/" + repo + "/releases/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", UserAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("self-repair: latest release: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("self-repair: latest release HTTP %d", resp.StatusCode)
+	}
+	parts := strings.Split(strings.Trim(resp.Request.URL.Path, "/"), "/")
+	if len(parts) == 0 {
+		return 0, fmt.Errorf("self-repair: latest release redirect missing tag")
+	}
+	tag := parts[len(parts)-1]
+	build, err := ParseTagBuild(tag)
+	if err != nil {
+		return 0, err
+	}
+	return build, nil
 }
 
 // ParseTagBuild parses a GitHub release tag into a build number. The

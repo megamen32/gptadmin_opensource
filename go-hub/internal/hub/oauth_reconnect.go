@@ -35,31 +35,9 @@ func oauthReconnectFingerprint(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 
-// The consent snapshot copies profiles; the commit reads durable rows. Three
-// plain lists have the same semantics when empty or nil, but marshal as []
-// versus null. Do not normalize permission pointers: unset and explicit deny
-// are different for filesystem roots and root-tool selection.
-func canonicalOAuthReconnectProfile(profile AccessProfile) AccessProfile {
-	if len(profile.AllowedTargets) == 0 {
-		profile.AllowedTargets = nil
-	}
-	if len(profile.AllowedTools) == 0 {
-		profile.AllowedTools = nil
-	}
-	if len(profile.WorkspaceRefs) == 0 {
-		profile.WorkspaceRefs = nil
-	}
-	return profile
-}
-
-func oauthReconnectProfileFingerprint(profile AccessProfile) string {
-	return oauthReconnectFingerprint(canonicalOAuthReconnectProfile(profile))
-}
-
 func oauthReconnectBefore(client oauthClientMetadata, profiles map[string]AccessProfile) string {
 	client.Alias = "" // A presentation rename does not invalidate reviewed access.
-	return oauthReconnectFingerprint([]any{client, canonicalOAuthReconnectProfile(profiles[client.ProfileID]),
-		canonicalOAuthReconnectProfile(profiles[oauthReconnectDelegateID(client.Delegate)])})
+	return oauthReconnectFingerprint([]any{client, profiles[client.ProfileID], profiles[oauthReconnectDelegateID(client.Delegate)]})
 }
 
 func oauthReconnectDelegateID(delegate *oauthDelegation) string {
@@ -452,7 +430,7 @@ func (s *Server) oauthReconnectPost(w http.ResponseWriter, r *http.Request, scop
 		if choice.Grant.Profile.ApprovedFleet && form.Get("reconnect_fleet_ack") != "on" && form.Get("future_machines_ack") != "on" {
 			return nil, errors.New("confirm that the fleet grant includes newly approved machines")
 		}
-		if choice.Existing && oauthReconnectProfileFingerprint(profiles[choice.Grant.Profile.ID]) != oauthReconnectProfileFingerprint(choice.Grant.Profile) {
+		if choice.Existing && oauthReconnectFingerprint(profiles[choice.Grant.Profile.ID]) != oauthReconnectFingerprint(choice.Grant.Profile) {
 			return nil, errOAuthReconnectChanged
 		}
 		return &choice, nil
@@ -639,7 +617,7 @@ func (s *Server) bindOAuthReconnect(code oauthCode) error {
 		return s.saveOAuthClientsStateLocked()
 	}
 	p := grant.Profile
-	if oauthReconnectProfileFingerprint(profiles[p.ID]) != oauthReconnectProfileFingerprint(p) {
+	if oauthReconnectFingerprint(profiles[p.ID]) != oauthReconnectFingerprint(p) {
 		return errOAuthReconnectChanged
 	}
 	if grant.Delegate != nil && grant.Delegate.ProfileID != "" {

@@ -872,11 +872,7 @@ func responseIDMatches(raw json.RawMessage, expected any) bool {
 
 func responseResult(ref string, decoded rpcResponse) (map[string]any, error) {
 	if decoded.Error != nil {
-		err := fmt.Errorf("mcp child %q RPC %d: %s", ref, decoded.Error.Code, decoded.Error.Message)
-		if decoded.Error.Code == -32021 && requiresTasksExtension(decoded.Error.Data) {
-			return nil, &childTasksRequirementError{err}
-		}
-		return nil, err
+		return nil, fmt.Errorf("mcp child %q RPC %d: %s", ref, decoded.Error.Code, decoded.Error.Message)
 	}
 	return decoded.Result, nil
 }

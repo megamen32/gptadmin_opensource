@@ -13,8 +13,6 @@ def test_concurrent_service_start_is_never_interrupted(tmp_path):
     scripts = tmp_path / 'scripts'
     scripts.mkdir()
     shutil.copy(ROOT / 'scripts/gptadmin_node_macos_autoupdate.py', scripts)
-    # The shipped Darwin package includes the shared successor decision.
-    shutil.copy(ROOT / 'scripts/gptadmin_node_autoupdate.py', scripts)
     manager = scripts / 'gptadmin_node_macos_manage.py'
     manager.write_text('''
 import os

@@ -10,7 +10,7 @@ import (
 )
 
 func TestHistoryQuotaKeepsActiveAndNewest(t *testing.T) {
-	s := New(Config{OutboxDir: t.TempDir(), StorageLimitBytes: 80, SpoolRetention: time.Hour})
+	s := New(Config{OutboxDir: t.TempDir(), StorageLimitBytes: 80, SpoolRetention: 24 * time.Hour})
 	defer s.Close()
 	if err := os.MkdirAll(s.historyDir(), 0700); err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestHistoryQuotaKeepsActiveAndNewest(t *testing.T) {
 			if err := os.WriteFile(path, make([]byte, 20), 0600); err != nil {
 				t.Fatal(err)
 			}
-			stamp := now.Add(time.Duration(i-3) * time.Minute)
+			stamp := now.Add(time.Duration(i-3) * 2 * time.Hour)
 			if err := os.Chtimes(path, stamp, stamp); err != nil {
 				t.Fatal(err)
 			}
@@ -136,5 +136,38 @@ func TestPendingReceiptAndSpillSurviveAllStorageCleanup(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHistoryQuotaNeverEvictsFreshReceipts(t *testing.T) {
+	now := time.Now()
+	if quotaMayEvictHistory(now, now.Add(-time.Minute), 1<<30) {
+		t.Fatal("a minute-old receipt must survive a permanent overflow")
+	}
+	if !quotaMayEvictHistory(now, now.Add(-2*historyQuotaFloor), 1) {
+		t.Fatal("an old receipt may be reclaimed while over budget")
+	}
+	if quotaMayEvictHistory(now, now.Add(-2*historyQuotaFloor), 0) {
+		t.Fatal("nothing is reclaimed within budget")
+	}
+	s := New(Config{OutboxDir: t.TempDir(), StorageLimitBytes: 10, SpoolRetention: 24 * time.Hour})
+	defer s.Close()
+	if err := os.MkdirAll(s.historyDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".meta", ".result"} {
+		if err := os.WriteFile(filepath.Join(s.historyDir(), "fresh"+suffix), make([]byte, 50), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.enforceStorage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pruneHistory(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(s.historyDir())
+	if err != nil || len(files) != 2 {
+		t.Fatalf("fresh receipt evicted under overflow: %v %v", files, err)
 	}
 }

@@ -22,53 +22,6 @@ import gptadmin_node_macos_manage as manager
 
 
 class MacNodeUpdaterTests(unittest.TestCase):
-    def test_installed_mac_updater_never_jumps_a_published_successor(self):
-        class PackageSelected(Exception):
-            pass
-
-        def release(version, package=True):
-            tag = f"node-v{version}-" + 'a' * 12
-            name = 'gptadmin-node-darwin-amd64.tar.gz'
-            return {'tag_name': tag, 'draft': False, 'prerelease': False, 'published_at': '2026-12-18T21:15:00Z',
-                    'assets': [{'name': name, 'digest': 'sha256:' + 'f' * 64,
-                                'browser_download_url': f'https://github.com/{updater.REPO}/releases/download/{tag}/{name}'}] if package else []}
-
-        for package in (True, False):
-            with self.subTest(package=package), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                (root / 'state.json').write_text(json.dumps({'build_version': 1249, 'git_commit': 'a' * 40}))
-                (root / 'autoupdate.json').write_text('{"enabled":true}')
-
-                def fetch(url, limit):
-                    if url.startswith(updater.API + '&page='):
-                        return json.dumps([release(1251), release(1249), release(1250, package)]).encode()
-                    raise PackageSelected(url)
-
-                with patch.object(updater, 'ROOT', root), patch.object(updater, 'arch', return_value='amd64'), \
-                     patch.object(updater, 'ensure_service', return_value=False), patch.object(updater, 'fetch', side_effect=fetch):
-                    if package:
-                        with self.assertRaisesRegex(PackageSelected, '/releases/download/node-v1250-'):
-                            updater.update()
-                    else:
-                        with self.assertRaisesRegex(ValueError, 'Darwin asset missing'):
-                            updater.update()
-
-    def test_installed_mac_updater_refuses_rate_limited_latest_only_fallback(self):
-        error = urllib.error.HTTPError(updater.API, 403, 'rate limited', {},
-                                       BytesIO(b'rate limit exceeded'))
-        with patch.object(updater, 'fetch', side_effect=error) as fetch:
-            with self.assertRaisesRegex(ValueError, 'latest-only fallback'):
-                updater.select_public_release(installed_version=1249)
-        self.assertEqual(fetch.call_count, 1)
-        self.assertNotEqual(fetch.call_args.args[0], updater.ATOM)
-
-    def test_installed_mac_updater_refuses_incomplete_index(self):
-        rows = [{'tag_name': f'v{n}'} for n in range(updater.RELEASE_PAGE_SIZE)]
-        with patch.object(updater, 'fetch', return_value=json.dumps(rows).encode()) as fetch:
-            with self.assertRaisesRegex(ValueError, 'incomplete within its page budget'):
-                updater.select_public_release(installed_version=1249)
-        self.assertEqual(fetch.call_count, updater.MAX_RELEASE_PAGES)
-
     def test_bootstrap_race_never_boots_out_a_now_running_service(self):
         with patch.object(manager.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stderr='already loaded')) as run, \
              patch.object(manager, 'loaded', return_value=True):
@@ -194,8 +147,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
             root = Path(temp)
             (root/'state.json').write_text(json.dumps({'build_version':1083,'git_commit':'a'*40}))
             (root/'autoupdate.json').write_text('{"enabled":true}')
-            complete = json.dumps([{'tag_name':'node-v1083-'+('a'*12),'draft':False,'prerelease':False,
-                                    'published_at':'2026-12-18T21:15:00Z'}]).encode()
+            complete = json.dumps([{'tag_name':'node-v1083-'+('a'*12),'draft':False,'prerelease':False}]).encode()
             with patch.object(updater, 'ROOT', root), patch.object(updater, 'fetch', side_effect=[http.client.IncompleteRead(b'partial'), complete]) as fetch:
                 updater.update()
             self.assertEqual(fetch.call_count, 2)

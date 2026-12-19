@@ -22,8 +22,8 @@ It generates separate credentials and state, refuses existing targets, and
 supports -NoStart. Self-repair is disabled by default in isolated mode. Enable
 it only after verifying the installed candidate is build 1156 or newer, with
 the task-isolated Windows updater; older public packages may target Blue.
--LatestBuild caps the normal GitHub update channel without skipping a published
-release; -DisableSelfRepair stages the installation with self-repair disabled.
+-LatestBuild pins the normal GitHub update target; -DisableSelfRepair stages
+the installation with automatic self-repair disabled.
 
 Usage:
   iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex

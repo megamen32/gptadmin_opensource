@@ -21,11 +21,6 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	standby := os.Getenv("GPTADMIN_NODE_STANDBY")
-	if standby != "" && (standby != "1" || os.Getenv("BEZHANDS_READER_PROVISIONAL") != "" ||
-		!provisionalPipes(os.Stdin, os.Stdout)) {
-		log.Fatal("standby requires an exclusive local activation controller")
-	}
 	if mode := os.Getenv("BEZHANDS_READER_PROVISIONAL"); mode != "" {
 		if mode != "1" || os.Getenv("BEZHANDS_MANAGED_READER_IDENTITY_DIR") == "" || !provisionalPipes(os.Stdin, os.Stdout) {
 			log.Fatal("invalid provisional Reader configuration")
@@ -53,17 +48,6 @@ func main() {
 	if !activated {
 		listener, err = net.Listen("tcp", cfg.Addr)
 		if err != nil {
-			log.Fatal(err)
-		}
-	}
-	if standby == "1" {
-		if !standbyListenerAllowed(listener) {
-			log.Fatal("standby requires a loopback listener")
-		}
-		if err := executor.Validate(); err != nil {
-			log.Fatalf("validate standby executor: %v", err)
-		}
-		if err := awaitStandbyActivation(ctx, os.Stdin, os.Stdout, listener.Addr().String()); err != nil {
 			log.Fatal(err)
 		}
 	}

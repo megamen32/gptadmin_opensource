@@ -36,6 +36,18 @@ func (s *Server) startHistory(id string, row hub.HistoryRow) error {
 
 func (s *Server) historyDir() string { return filepath.Join(s.cfg.OutboxDir, "history") }
 
+// historyQuotaFloor protects fresh receipts from quota eviction. Mandatory data
+// (spills, pending receipts, audit) can keep the node over budget permanently;
+// without a floor every completed job's receipt was deleted on the next 15 s
+// cleanup, and the caller's follow-up read failed with owner_unavailable.
+const historyQuotaFloor = time.Hour
+
+// quotaMayEvictHistory reports whether the storage quota alone may remove an
+// unexpired receipt: only when over budget and the receipt is older than the floor.
+func quotaMayEvictHistory(now, modified time.Time, over int64) bool {
+	return over > 0 && modified.Before(now.Add(-historyQuotaFloor))
+}
+
 // Reclaim only history pairs. Pending delivery and replay journals have their
 // own lifetimes. Keep at most one directory batch of quota candidates in RAM.
 func (s *Server) pruneHistory(now time.Time) error {
@@ -111,7 +123,7 @@ func (s *Server) pruneHistory(now time.Time) error {
 				return err
 			}
 			expired := info.ModTime().Before(now.Add(-ttl))
-			if !expired && over <= 0 {
+			if !expired && !quotaMayEvictHistory(now, info.ModTime(), over) {
 				continue
 			}
 			c := candidate{id, info.ModTime(), info.Size()}

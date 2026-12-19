@@ -15,15 +15,6 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 
-# Both native package closures already contain this sibling. Do not write a
-# Python cache into the verified installed package just to read pure rules.
-saved_bytecode = sys.dont_write_bytecode
-try:
-    sys.dont_write_bytecode = True
-    from gptadmin_node_autoupdate import one_published_release, validate_complete_release_rows
-finally:
-    sys.dont_write_bytecode = saved_bytecode
-
 REPO = 'megamen32/gptadmin_opensource'
 ROOT = Path(os.environ.get('GPTADMIN_NODE_MACOS_ROOT', Path.home() / 'Library/Application Support/GPTAdmin/Node'))
 RELEASE_PAGE_SIZE = 20
@@ -60,7 +51,7 @@ def fetch(url, limit):
     if len(data) > limit: raise ValueError('release response exceeds limit')
     return data
 
-def release_index(*, require_complete=False):
+def release_index():
     # Preserve the 100-release selection window without requiring its entire
     # asset metadata to fit in one response. Never select from a partial scan.
     releases = []
@@ -82,22 +73,15 @@ def release_index(*, require_complete=False):
         releases.extend(rows)
         if len(rows) < RELEASE_PAGE_SIZE:
             break
-    else:
-        if require_complete:
-            raise ValueError('published Node release index is incomplete within its page budget')
-    if require_complete:
-        validate_complete_release_rows(releases)
     return json.dumps(releases, separators=(',', ':'), ensure_ascii=False).encode()
 
-def select_public_release(installed_version=None):
+def select_public_release():
     try:
-        releases = json.loads(release_index(require_complete=True) if installed_version is not None else release_index())
+        releases = json.loads(release_index())
     except urllib.error.HTTPError as error:
         body = error.read(4096).lower()
         if error.code != 403 or b'rate limit exceeded' not in body:
             raise
-        if installed_version is not None:
-            raise ValueError('cannot confirm the next published Node release from a latest-only fallback') from error
         feed = fetch(ATOM, 2 * 1024 * 1024)
         if b'<!DOCTYPE' in feed.upper() or b'<!ENTITY' in feed.upper():
             raise ValueError('invalid public Node release feed')
@@ -118,8 +102,6 @@ def select_public_release(installed_version=None):
         fallback = True
     else:
         if not isinstance(releases, list) or len(releases)>100: raise ValueError('invalid public Node release index')
-        if installed_version is not None:
-            releases = one_published_release(releases, installed_version, fleet=False)
         candidates=[]
         for release in releases:
             if not isinstance(release, dict): raise ValueError('invalid public Node release index')
@@ -180,8 +162,8 @@ def update():
     config = json.loads((ROOT / 'autoupdate.json').read_text())
     if config.get('enabled') is not True: raise ValueError('automatic updates are disabled')
     restored = ensure_service()
-    installed_version = state['build_version']
-    version, release, prefix, fallback = select_public_release(installed_version)
+    version, release, prefix, fallback = select_public_release()
+    installed_version = int(state['build_version'])
     if version < installed_version: raise ValueError('public release is older than installed Node')
     installed_commit = state.get('git_commit', '')
     if version == installed_version and not (isinstance(installed_commit, str) and installed_commit.startswith(prefix)):
