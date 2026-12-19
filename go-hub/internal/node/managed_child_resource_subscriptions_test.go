@@ -567,6 +567,26 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 			if err != nil || len(deniedRPC.Error) == 0 || len(deniedRPC.Result) != 0 {
 				t.Fatalf("foreign cancel did not return an RPC denial: HTTP %d, error=%v", cancelled.StatusCode, err)
 			}
+			for _, method := range []string{"tasks/cancel", "tasks/update"} {
+				ownerRequest, _ := http.NewRequest(http.MethodPost, base+"/mcp", bytes.NewReader(
+					bytes.ReplaceAll(cancelBody, []byte(`"method":"tasks/cancel"`), []byte(`"method":"`+method+`"`))))
+				ownerRequest.Header = foreignCancel.Header.Clone()
+				ownerRequest.Header.Set("Authorization", "Bearer "+token)
+				ownerRequest.Header.Set("Mcp-Method", method)
+				response, err := client.Do(ownerRequest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var control struct {
+					Error  map[string]any
+					Result map[string]any
+				}
+				err = json.NewDecoder(response.Body).Decode(&control)
+				response.Body.Close()
+				if err != nil || len(control.Result) != 0 || !strings.Contains(fmt.Sprint(control.Error["message"]), "not supported for bridged child Tasks") {
+					t.Fatalf("owner %s must fail closed instead of changing the Job: response=%+v err=%v", method, control, err)
+				}
+			}
 			// Close the legacy client's transport, then release the original upstream operation.
 			client.CloseIdleConnections()
 			if restartExecutor != nil {

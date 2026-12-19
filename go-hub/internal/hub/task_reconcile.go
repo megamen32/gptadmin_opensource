@@ -50,6 +50,7 @@ func (s *Server) refreshTaskRecordsLocked(ids ...string) error {
 					j.MachineID = p.MachineID
 					j.Server = p.Server
 					j.ReceiptTarget = p.ReceiptTarget
+					j.ChildTaskPollOnly = p.ChildTaskPollOnly
 					j.LocalExecutor = p.LocalExecutor
 					j.receiptRedactionSealed = p.ReceiptRedactionSealed
 					j.TraceID = p.TraceID

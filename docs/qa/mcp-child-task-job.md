@@ -25,7 +25,7 @@ GPTADMIN_OPEN_MCP_TASK_BRIDGE_TEST=1 go -C go-hub test ./internal/node \
 The acceptance fixture starts one upstream task, reads the original result
 from one authorized Job after closing the original client transport, and
 denies foreign receipt reads and task cancellation. The bridge does not
-translate interactive task updates or cancel an upstream task on request.
+translate interactive task updates or cancel an upstream task on request. The owning Hub rejects both controls rather than reporting local cancellation of a bridged child as child acknowledgement. Status reads retain the original Job, and local deadline expiry is reported as an unknown outcome, not upstream cancellation. Generic Jobs keep their existing controls.
 Do not enable it as a fleet default based on this control.
 
 ## Abrupt executor restart

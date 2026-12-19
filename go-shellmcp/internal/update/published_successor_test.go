@@ -71,3 +71,21 @@ func TestPublishedSuccessorIndexNeverFallsBackToLatest(t *testing.T) {
 		})
 	}
 }
+
+// Keep the evidence-bearing Windows Scheduler fixture usable on any test host
+// so missing publication metadata is caught before scheduling native CI.
+const nativeWindowsPublishedFixture = `[{"tag_name":"v1251","name":"Bez Hands v1251","published_at":"2026-12-18T19:00:00Z","draft":false,"prerelease":false},{"tag_name":"v1249","name":"Bez Hands v1249","published_at":"2026-12-18T19:00:00Z","draft":false,"prerelease":false},{"tag_name":"v1250","name":"Bez Hands v1250","published_at":"2026-12-18T19:00:00Z","draft":false,"prerelease":false}]`
+
+func TestNativeWindowsPublishedFixtureSelectsSuccessor(t *testing.T) {
+	client := &http.Client{Transport: successorIndexTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() != "api.github.com" || r.URL.Path != "/repos/owner/repo/releases" {
+			t.Fatalf("unexpected request: %s", r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Request: r,
+			Body: io.NopCloser(strings.NewReader(nativeWindowsPublishedFixture))}, nil
+	})}
+	next, err := NextGitHubBuild(context.Background(), "owner/repo", client, 1249, 1251)
+	if err != nil || next != 1250 {
+		t.Fatalf("expected Windows fixture to select 1250: got %d: %v", next, err)
+	}
+}

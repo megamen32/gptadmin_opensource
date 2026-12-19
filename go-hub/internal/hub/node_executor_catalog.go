@@ -18,6 +18,7 @@ type nodeExecutorDescriptor struct {
 	Name                    string `json:"name,omitempty"`
 	Transport               string `json:"transport,omitempty"`
 	Enabled                 bool   `json:"enabled"`
+	ChildTaskPollOnly       bool   `json:"child_task_poll_only,omitempty"`
 	OwnerProfileID          string `json:"owner_profile_id,omitempty"`
 	ConnectionMode          string `json:"connection_mode,omitempty"`
 	ConnectionScopesVersion int    `json:"connection_scopes_version,omitempty"`
@@ -129,7 +130,7 @@ func (s *Server) localNodeExecutorCatalog() (json.RawMessage, map[string]int, er
 		}
 		items = append(items, nodeExecutorDescriptor{
 			Ref: firstString(m, "ref"), Name: firstString(m, "name"), Transport: firstString(m, "transport"), Enabled: truthyAny(m["enabled"]),
-			OwnerProfileID: firstString(m, "owner_profile_id"), ConnectionMode: firstString(m, "connection_mode"),
+			ChildTaskPollOnly: truthyAny(m["child_task_poll_only"]), OwnerProfileID: firstString(m, "owner_profile_id"), ConnectionMode: firstString(m, "connection_mode"),
 			ConnectionScopesVersion: intFromAny(m["connection_scopes_version"]), ConnectionInstance: firstString(m, "connection_instance"),
 			ManagedStdioOwner: truthyAny(m["managed_stdio_owner"]), ManagedStdioPlatform: truthyAny(m["managed_stdio_platform"]),
 			ConfigDigest: firstString(m, "catalog_config_digest"), CatalogDigest: firstString(m, "catalog_digest"),

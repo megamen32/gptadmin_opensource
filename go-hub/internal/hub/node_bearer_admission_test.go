@@ -469,3 +469,52 @@ func TestNodeBearerAdmissionRefreshesChangedAuthorityBeforeDispatch(t *testing.T
 		})
 	}
 }
+
+// A timeout in the authenticated writer admission path is not a denied token
+// or a command receipt. After recovery the same authorization is checked again
+// and an explicit new request may dispatch once; the first request never did.
+func TestEnrolledMCPAdmission504FailsClosedAndRecovers(t *testing.T) {
+	_, member, token, _ := bearerAdmissionNodes(t)
+	originalWriter := member.nodeIdentity.WriterURL
+	slowWriter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(7 * time.Second):
+		}
+	}))
+	defer slowWriter.Close()
+	calls := 0
+	serve := func(bearer string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://member.example/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp := httptest.NewRecorder()
+		if member.mcpAuth(resp, req) {
+			if err := authorizeToolCall(req, "shell:member-a", "shell_exec"); err != nil {
+				t.Fatalf("caller lost originally authorized target: %v", err)
+			}
+			if err := authorizeToolCall(req, "shell:other", "shell_exec"); err == nil {
+				t.Fatal("authentication recovery expanded the original profile")
+			}
+			calls++
+			resp.WriteHeader(http.StatusNoContent)
+		}
+		return resp
+	}
+	member.nodeIdentity.WriterURL = slowWriter.URL
+	failed := serve(token)
+	var body map[string]any
+	if err := json.Unmarshal(failed.Body.Bytes(), &body); err != nil {
+		t.Fatalf("504 returned a non-JSON error: %v", err)
+	}
+	if failed.Code != http.StatusGatewayTimeout || body["code"] != "auth_writer_timeout" ||
+		body["executed"] != false || body["retryable"] != true || calls != 0 {
+		t.Fatalf("writer timeout did not fail before execution: %d %#v calls=%d", failed.Code, body, calls)
+	}
+	member.nodeIdentity.WriterURL = originalWriter
+	if denied := serve("not-a-jwt"); denied.Code != http.StatusUnauthorized || calls != 0 {
+		t.Fatalf("invalid token was not rejected after recovery: %d calls=%d", denied.Code, calls)
+	}
+	if ok := serve(token); ok.Code != http.StatusNoContent || calls != 1 {
+		t.Fatalf("authorized request did not recover: %d calls=%d", ok.Code, calls)
+	}
+}

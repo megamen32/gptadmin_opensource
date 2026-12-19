@@ -23,6 +23,12 @@ func (s *Server) expireRequestLocked(id string) {
 			s.expireRequestLocked(child)
 		}
 	}
+	if job := s.shellJobs[id]; job != nil && job.ChildTaskPollOnly && shellActive && job.StartedAt > 0 {
+		job.Status, job.DoneAt = "failed", nowFloat()
+		job.Error = map[string]any{"code": "child_task_outcome_unknown", "message": "Job request expired before child completion could be confirmed; do not retry"}
+		s.finishTaskRecordsLocked(id, job.Status, job.Error)
+		return
+	}
 	s.cancelTaskLocked(id)
 	detail := map[string]any{"code": "request_ttl_expired", "message": "Срок ожидания запроса истёк; повторное выполнение не запускалось", "ttl_seconds": s.hubSettingIntLocked("request_ttl_seconds")}
 	if j := s.shellJobs[id]; j != nil && shellActive && j.Status == "cancelled" {

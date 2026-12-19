@@ -1184,7 +1184,7 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 	}
 	var result map[string]any
 	jobID, _ := ctx.Value(childTaskJobKey{}).(string)
-	if jobID != "" && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
+	if jobID != "" && args["_child_task_poll_only"] == true && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
 		agent.Transport == "streamable-http" && agent.ProtocolVersion == mcpProtocolVersion {
 		result, err = s.childMCP.CallToolBoundWithTasks(callCtx, agent, name, arguments, meta, scope,
 			func(continuation mcpclient.ChildTaskContinuation) error {

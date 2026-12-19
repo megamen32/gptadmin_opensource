@@ -54,6 +54,7 @@ type persistedShellTask struct {
 	VaultUse               *vaultUseRecord             `json:"vault_use,omitempty"`
 	ReceiptRedactionSealed json.RawMessage             `json:"sealed_receipt_redaction,omitempty"`
 	LocalExecutor          *localShellExecutorIdentity `json:"local_executor,omitempty"`
+	ChildTaskPollOnly      bool                        `json:"child_task_poll_only,omitempty"`
 	ReceiptTarget          string                      `json:"receipt_target,omitempty"`
 	SealedPending          json.RawMessage             `json:"sealed_pending,omitempty"`
 	Timeout                int                         `json:"timeout,omitempty"`
@@ -202,7 +203,7 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		if err != nil {
 			return fmt.Errorf("bound shell result: %w", err)
 		}
-		state.Shell[id] = persistedShellTask{VaultUse: j.VaultUse, ReceiptRedactionSealed: sealedReceipt, LocalExecutor: j.LocalExecutor, ReceiptTarget: j.ReceiptTarget, SealedPending: sealedPending, Timeout: j.Timeout, ID: j.ID, RequestKey: j.RequestKey, Revision: j.Revision, OwnerID: j.OwnerID, Caller: j.Caller, MachineID: j.MachineID, Server: j.Server, TraceID: j.TraceID, TraceParent: j.TraceParent, ToolName: j.ToolName, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, Result: shellResult, Error: redactSecretValues(j.Error, j.SecretValues), ApprovalID: j.ApprovalID, ParentTaskID: j.ParentTaskID}
+		state.Shell[id] = persistedShellTask{VaultUse: j.VaultUse, ReceiptRedactionSealed: sealedReceipt, LocalExecutor: j.LocalExecutor, ReceiptTarget: j.ReceiptTarget, ChildTaskPollOnly: j.ChildTaskPollOnly, SealedPending: sealedPending, Timeout: j.Timeout, ID: j.ID, RequestKey: j.RequestKey, Revision: j.Revision, OwnerID: j.OwnerID, Caller: j.Caller, MachineID: j.MachineID, Server: j.Server, TraceID: j.TraceID, TraceParent: j.TraceParent, ToolName: j.ToolName, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, Result: shellResult, Error: redactSecretValues(j.Error, j.SecretValues), ApprovalID: j.ApprovalID, ParentTaskID: j.ParentTaskID}
 	}
 	nowTime := time.Now()
 	for key, entry := range s.idempotency {
@@ -465,7 +466,7 @@ func (s *Server) loadTaskState() error {
 			done = now
 			recoveredIDs = append(recoveredIDs, id)
 		}
-		s.shellJobs[id] = &shellJob{VaultUse: p.VaultUse, receiptRedactionSealed: p.ReceiptRedactionSealed, LocalExecutor: p.LocalExecutor, ReceiptTarget: p.ReceiptTarget, quorumPendingSealed: append(json.RawMessage(nil), p.SealedPending...), quorumPendingUnmaterialized: quorumPending, Timeout: p.Timeout, ID: p.ID, RequestKey: p.RequestKey, Revision: p.Revision, OwnerID: p.OwnerID, Caller: p.Caller, MachineID: p.MachineID, Server: p.Server, TraceID: p.TraceID, TraceParent: p.TraceParent, ToolName: p.ToolName, CreatedAt: p.CreatedAt, StartedAt: p.StartedAt, DoneAt: done, Status: status, Result: p.Result, Error: errVal, ApprovalID: p.ApprovalID, ParentTaskID: p.ParentTaskID}
+		s.shellJobs[id] = &shellJob{VaultUse: p.VaultUse, receiptRedactionSealed: p.ReceiptRedactionSealed, LocalExecutor: p.LocalExecutor, ReceiptTarget: p.ReceiptTarget, ChildTaskPollOnly: p.ChildTaskPollOnly, quorumPendingSealed: append(json.RawMessage(nil), p.SealedPending...), quorumPendingUnmaterialized: quorumPending, Timeout: p.Timeout, ID: p.ID, RequestKey: p.RequestKey, Revision: p.Revision, OwnerID: p.OwnerID, Caller: p.Caller, MachineID: p.MachineID, Server: p.Server, TraceID: p.TraceID, TraceParent: p.TraceParent, ToolName: p.ToolName, CreatedAt: p.CreatedAt, StartedAt: p.StartedAt, DoneAt: done, Status: status, Result: p.Result, Error: errVal, ApprovalID: p.ApprovalID, ParentTaskID: p.ParentTaskID}
 		if status == "cancelled" && p.StartedAt > 0 && p.Server != "" {
 			s.shellControls[p.Server] = append(s.shellControls[p.Server], shellControl{TaskID: p.ID})
 		}

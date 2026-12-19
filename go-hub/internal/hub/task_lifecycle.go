@@ -226,6 +226,24 @@ func shellTaskOwnedBy(j *shellJob, owner string) bool {
 	return j.ToolName == "mcp_call" && owner == "mcp:shell:"+j.Server+":"+firstString(j.Arguments, "ref")
 }
 
+func childTaskControlUnsupported() map[string]any {
+	return map[string]any{"code": -32000, "message": "Cancellation and interactive updates are not supported for bridged child Tasks; continue reading the original Job"}
+}
+
+func (s *Server) hasActivePollOnlyChildLocked(taskID string) bool {
+	if j := s.shellJobs[taskID]; j != nil && j.ChildTaskPollOnly && !taskTerminal(j.Status) {
+		return true
+	}
+	if group := s.relayJobs[taskID]; group != nil && group.Method == "task/group" {
+		for _, id := range taskGroupChildIDs(group) {
+			if j := s.shellJobs[id]; j != nil && j.ChildTaskPollOnly && !taskTerminal(j.Status) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) mcpTaskCancel(taskID, owner string) (any, any) {
 	return s.mcpTaskCancelAtRevision(taskID, owner, nil)
 }
@@ -253,10 +271,16 @@ func (s *Server) mcpTaskCancelAtRevision(taskID, owner string, expectedRevision 
 	if failure := taskCancellationPrecondition(s.taskCancelStateLocked(taskID), expectedRevision); failure != nil {
 		return nil, failure
 	}
+	if s.hasActivePollOnlyChildLocked(taskID) {
+		return nil, childTaskControlUnsupported()
+	}
 	if err := s.fenceCancelCopiesLocked(taskID); err != nil {
 		return nil, taskCancelPersistenceRPCError(err, expectedRevision != nil)
 	}
 	// Fencing can refresh the row or release the lock for a peer callback.
+	if s.hasActivePollOnlyChildLocked(taskID) {
+		return nil, childTaskControlUnsupported()
+	}
 	if failure := taskCancellationPrecondition(s.taskCancelStateLocked(taskID), expectedRevision); failure != nil {
 		return nil, failure
 	}
@@ -316,6 +340,10 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 			return nil, map[string]any{"code": -32602, "message": decisionErr.Error()}
 		}
 		if decision == "decline" {
+			if s.hasActivePollOnlyChildLocked(taskID) {
+				s.mu.Unlock()
+				return nil, childTaskControlUnsupported()
+			}
 			if err := s.fenceCancelCopiesLocked(group.ID); err != nil {
 				s.mu.Unlock()
 				return nil, taskCommitRPCError(err)
@@ -324,6 +352,10 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 			if group == nil || group.Status != "input_required" {
 				s.mu.Unlock()
 				return nil, taskCommitRPCError(errTaskConflict)
+			}
+			if s.hasActivePollOnlyChildLocked(taskID) {
+				s.mu.Unlock()
+				return nil, childTaskControlUnsupported()
 			}
 			change := s.beginTaskMutationLocked(group.ID)
 			for _, childID := range taskGroupChildIDs(group) {
@@ -379,6 +411,13 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 			return nil, err
 		}
 		return map[string]any{"resultType": "complete"}, nil
+	}
+	if job.ChildTaskPollOnly {
+		s.mu.Unlock()
+		if _, failure := s.mcpTaskGetForRequest(r, taskID, owner); failure != nil {
+			return nil, failure
+		}
+		return nil, childTaskControlUnsupported()
 	}
 	if owner != "" && owner != "shell:"+job.Server && owner != "hub" {
 		s.mu.Unlock()

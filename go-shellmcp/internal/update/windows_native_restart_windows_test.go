@@ -235,12 +235,11 @@ func runWindowsNativeRestartChild(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release := []byte(`[{"tag_name":"v1251","name":"Bez Hands v1251","published_at":"2026-12-18T19:00:00Z"},{"tag_name":"v1249","name":"Bez Hands v1249","published_at":"2026-12-18T19:00:00Z"},{"tag_name":"v1250","name":"Bez Hands v1250","published_at":"2026-12-18T19:00:00Z"}]`)
 	client := &http.Client{Transport: windowsNativeReleaseTransport(func(req *http.Request) (*http.Response, error) {
 		var body []byte
 		switch req.URL.Path {
 		case "/repos/owner/repo/releases":
-			body = release
+			body = []byte(nativeWindowsPublishedFixture)
 		case "/owner/repo/releases/download/v1250/gptadmin-checksums.txt":
 			body = []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(archive.Bytes()), name))
 		case "/owner/repo/releases/download/v1250/" + name:

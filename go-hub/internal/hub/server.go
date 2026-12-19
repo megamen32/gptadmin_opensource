@@ -541,6 +541,7 @@ type shellJob struct {
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
 	offlineShell                bool
 	LocalExecutor               *localShellExecutorIdentity `json:"-"`
+	ChildTaskPollOnly           bool                        `json:"-"`
 	ReceiptTarget               string                      `json:"receipt_target,omitempty"`
 	quorumPendingSealed         json.RawMessage
 	quorumPendingDigest         [32]byte
@@ -5719,6 +5720,7 @@ func childMCPAgents(parent Agent) []Agent {
 			"enabled":                   true,
 			"connection_mode":           firstString(descriptor, "connection_mode"),
 			"owner_profile_id":          firstString(descriptor, "owner_profile_id"),
+			"child_task_poll_only":      descriptor["child_task_poll_only"] == true,
 			"connection_scopes_version": intFromAny(descriptor["connection_scopes_version"]),
 			"connection_instance":       firstString(descriptor, "connection_instance"),
 			"managed_stdio_owner":       truthy(descriptor["managed_stdio_owner"]),
@@ -7521,7 +7523,22 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	}
 	id, createdAt := s.newOwnerTaskID(s.localReadbackOwnerID())
 	id = id[:len(id)-8] + historySuffix(server)
-	job := &shellJob{ID: id, Server: server, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	// Only the Hub can authorize poll-only dispatch for an exact, admitted managed child.
+	pollOnly := false
+	if toolName == "mcp_call" {
+		args = cloneMap(args)
+		delete(args, "_child_task_poll_only")
+		if ref := firstString(args, "ref"); ref != "" && receiptTarget == "mcp:shell:"+server+":"+ref && firstString(args, "_connection_scope") != "" && AccessProfileIDFromRequest(r) != "" {
+			s.mu.Lock()
+			child, ok := s.exposedAgentByIDLocked(receiptTarget)
+			s.mu.Unlock()
+			pollOnly = ok && child.Meta["child_task_poll_only"] == true && firstString(child.Meta, "owner_profile_id") == AccessProfileIDFromRequest(r)
+		}
+		if pollOnly {
+			args["_child_task_poll_only"] = true
+		}
+	}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
