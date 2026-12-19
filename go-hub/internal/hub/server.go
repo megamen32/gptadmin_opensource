@@ -2045,6 +2045,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/nodes/", s.nodeMembershipHTTP)
 	mux.HandleFunc(memberQueuePrefix, s.memberExecutorQueue)
 	mux.HandleFunc("/admin/api/node/drain", s.requireCtl(s.nodeDrainHTTP))
+	mux.HandleFunc(plannedCapabilityPath, s.plannedCapabilityHTTP)
 	mux.HandleFunc("/admin/api/node/handoff", s.requireCtl(s.nodeHandoffHTTP))
 	mux.HandleFunc("/admin/api/agents/connect-info", s.requireCtl(s.trackAccessOperation(s.adminAgentConnectInfo)))
 	mux.HandleFunc("/version", s.version)
@@ -7600,6 +7601,15 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		s.mu.Unlock()
 		return unavailableExecutorQueue(err.Error())
 	}
+	fenced, releaseMember := s.lockOrderedMemberAdmissionLocked("shell:" + server)
+	if fenced {
+		releaseMember()
+		s.mu.Unlock()
+		failure := unavailableExecutorQueue(nodeDrainRetryDetail)
+		failure["detail"] = nodeDrainRetryDetail
+		failure["executed"] = false
+		return failure
+	}
 	change := s.beginTaskMutationLocked(job.ID)
 	s.shellJobs[job.ID] = job
 	fields := map[string]any{"server": server, "job_id": job.ID}
@@ -7611,11 +7621,13 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	}
 	s.addAuditLocked("shell_enqueue", fields)
 	if err := change.commit(); err != nil {
+		releaseMember()
 		s.mu.Unlock()
 		return taskEnqueueFailure(err)
 	}
-	s.recordVaultUsesLocked(r, job.ID)
 	s.shellQueues[server] = append(s.shellQueues[server], job.ID)
+	releaseMember()
+	s.recordVaultUsesLocked(r, job.ID)
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	if background {
@@ -11006,6 +11018,13 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			args = withoutInstructionContext(args)
 		} else if failure := s.requireInstructionContext(r, agent.AgentID, name); failure != nil {
 			return mcpToolResult(failure), nil, false
+		}
+		// The catalog binds this child to one physical owner; never
+		// accept a delayed child write on the writer after that owner
+		// has advertised its enrolled drain.
+		if s.orderedChildWriteFenced(agent) {
+			return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail,
+				"data": map[string]any{"retryable": true, "executed": false, "owner_target": agent.AgentID}}, false
 		}
 		permit, admitted := s.beginNodeSubmissionPermit(agent.AgentID, name)
 		if !admitted {

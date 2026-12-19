@@ -53,8 +53,71 @@ def canonical_origin():
     return "http://" + CANONICAL_ADDR
 
 
+ROUTE_STATE_SCHEMA = "gptadmin.bridge-route/v1"
+
+
+def parse_bridge_route(raw):
+    """Pure: persisted routing is bounded, explicit and local."""
+    if len(raw) > 1024:
+        raise BootstrapFailure("bridge route state is oversized")
+    try:
+        value = json.loads(raw)
+    except ValueError as error:
+        raise BootstrapFailure("bridge route state is invalid JSON") from error
+    if (not isinstance(value, dict) or set(value) != {"schema", "mode", "upstream"}
+            or value["schema"] != ROUTE_STATE_SCHEMA or value["mode"] not in ("forward", "hold")
+            or not isinstance(value["upstream"], str) or not valid_host_port(value["upstream"])):
+        raise BootstrapFailure("bridge route state is invalid")
+    return value["mode"], value["upstream"]
+
+
+class BridgeRouteFile:
+    """One Bridge owns the protected state file; updates precede acknowledgement."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        parent = self.path.parent
+        if not self.path.is_absolute() or parent.is_symlink():
+            raise BootstrapFailure("bridge route state needs a protected absolute directory")
+        info = parent.stat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise BootstrapFailure("bridge route state directory is not owner-controlled")
+
+    def load(self, upstream):
+        import stat
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            self.save("forward", upstream)
+            return "forward", upstream
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise BootstrapFailure("bridge route state is not private")
+            return parse_bridge_route(stream.read(1025))
+
+    def save(self, mode, upstream):
+        import tempfile
+        data = (json.dumps({"schema": ROUTE_STATE_SCHEMA, "mode": mode, "upstream": upstream},
+                           sort_keys=True) + chr(10)).encode()
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix=".bridge-route-", delete=False) as stream:
+            temp = Path(stream.name)
+            try:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.replace(temp, self.path)
+                fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            finally:
+                temp.unlink(missing_ok=True)
+
+
 class Bridge:
-    def __init__(self, listen, upstream, control, max_buffer, deadline, max_connections, per_connection_buffer):
+    def __init__(self, listen, upstream, control, max_buffer, deadline, max_connections, per_connection_buffer, route_state=None):
         self.listen = listen
         self.upstream = upstream
         self.control = control
@@ -63,6 +126,10 @@ class Bridge:
         self.per_connection_buffer = per_connection_buffer
         self.deadline = deadline
         self.mode = "forward"
+        self.route_state = BridgeRouteFile(route_state) if route_state else None
+        self.route_committed = bool(self.route_state)
+        if self.route_state:
+            self.mode, self.upstream = self.route_state.load(upstream)
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.active = 0
@@ -85,6 +152,7 @@ class Bridge:
         with self.lock:
             return {"schema": "gptadmin.bootstrap-bridge/v1",
                     "mode": self.mode, "upstream": self.upstream,
+                    "route_committed": self.route_committed,
                     "held": self.held, "active": self.active,
                     "forwarding": self.forwarding, "dialing": self.dialing,
                     "buffered": self.total_buffer, "accepted": self.accepted,
@@ -284,6 +352,21 @@ class Bridge:
                     self.forwarding -= 1
             self.slots.release()
 
+    def _select_route(self, mode, upstream):
+        if self.route_state:
+            try:
+                self.route_state.save(mode, upstream)
+            except OSError:
+                # A failed persistence readback is not a successful cutover.
+                self.mode = "hold"
+                self.route_committed = False
+                self.errors += 1
+                self.generation += 1
+                return
+            self.route_committed = True
+        self.mode, self.upstream = mode, upstream
+        self.generation += 1
+
     def _control(self):
         if os.path.exists(self.control):
             os.unlink(self.control)
@@ -302,8 +385,7 @@ class Bridge:
                 command = conn.recv(64).decode("ascii", "strict").strip().lower()
                 with self.lock:
                     if command == "hold":
-                        self.mode = "hold"
-                        self.generation += 1
+                        self._select_route("hold", self.upstream)
                     elif command == "release":
                         probe = None
                         try:
@@ -314,16 +396,14 @@ class Bridge:
                             if probe:
                                 probe.close()
                         if probe:
-                            self.mode = "forward"
-                            self.generation += 1
+                            self._select_route("forward", self.upstream)
                     elif command.startswith("upstream "):
                         value = command.split(None, 1)[1]
                         if (self.mode != "hold" or self.forwarding or self.dialing
                                 or not valid_host_port(value)):
                             self.errors += 1
                         else:
-                            self.upstream = value
-                            self.generation += 1
+                            self._select_route("hold", value)
                     elif command not in ("status", ""):
                         self.errors += 1
                 conn.sendall((json.dumps(self._status(), sort_keys=True) + "\n").encode())
@@ -2223,7 +2303,7 @@ def cmd_bridge_serve(args):
             and 1 <= args.deadline <= 300 and 0 < args.max_connections <= 4096):
         raise BootstrapFailure("bridge limits are outside safe bounds")
     bridge = Bridge(args.listen, args.upstream, args.control, args.max_buffer,
-                    args.deadline, args.max_connections, args.per_connection_buffer)
+                    args.deadline, args.max_connections, args.per_connection_buffer, args.route_state)
     signal.signal(signal.SIGTERM, bridge.close)
     signal.signal(signal.SIGINT, bridge.close)
     bridge.run()
@@ -2238,6 +2318,7 @@ def build_parser():
     bridge.add_argument("--listen", default=BOOTSTRAP_BRIDGE_ADDR)
     bridge.add_argument("--upstream", default=CANONICAL_ADDR)
     bridge.add_argument("--control", default=str(BOOTSTRAP_CONTROL))
+    bridge.add_argument("--route-state", type=Path)
     bridge.add_argument("--max-buffer", type=int, default=8 * 1024 * 1024)
     bridge.add_argument("--deadline", type=float, default=180)
     bridge.add_argument("--max-connections", type=int, default=512)

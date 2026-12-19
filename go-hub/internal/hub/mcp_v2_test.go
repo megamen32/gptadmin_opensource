@@ -181,6 +181,18 @@ func TestPinnedShellTaskApprovalInputRequiredLifecycle(t *testing.T) {
 	approval.Status = "approved"
 	s.mu.Unlock()
 
+	s.EnableNodeDrain("test-approved-task-resume")
+	approvalInput := map[string]any{"approval": map[string]any{"action": "accept", "content": map[string]any{"approved": true}}}
+	if _, apiErr := s.mcpTaskUpdate(req, taskID, approvalInput, agent.AgentID); firstString(mapValue(apiErr), "message") != nodeDrainRetryDetail {
+		t.Fatalf("draining task resume was not refused: %v", apiErr)
+	}
+	s.mu.Lock()
+	if len(s.shellQueues["test"]) != 0 || s.approvals[approvalID].Status != "approved" || s.shellJobs[taskID].Status != "input_required" {
+		t.Error("draining resume changed approval, queue, or original task")
+	}
+	s.mu.Unlock()
+	s.CancelNodeDrain()
+
 	updated, err := s.mcpTaskUpdate(req, taskID, map[string]any{"approval": map[string]any{"action": "accept", "content": map[string]any{"approved": true}}}, agent.AgentID)
 	if err != nil {
 		t.Fatalf("approved update err=%v", err)

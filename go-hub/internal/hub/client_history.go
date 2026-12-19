@@ -157,14 +157,31 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 	if cursor != nil {
 		query["Before"], query["BeforeID"] = cursor.CreatedAt, cursor.TaskID
 	}
-	requestID := newID()
-	offer := map[string]any{"id": requestID, "tool_name": "__gptadmin_task_history", "history_query": query}
+	var outputKey []byte
 	if id != "" {
 		key, err := s.receiptOutputKey(id)
 		if err != nil {
 			return nil, false
 		}
-		offer["output_key"] = key.PublicKey().Bytes()
+		outputKey = key.PublicKey().Bytes()
+		if exact := s.exactLocalHistoryReader(name, id); exact != nil {
+			raw, err := exact.ReadExactLocalHistory(id, scope, outputKey)
+			var reply historyReply
+			if err == nil && len(raw) <= nodeConnBodyLimit && json.Unmarshal(raw, &reply.Rows) == nil {
+				return s.projectHistoryReply(r, name, id, scope, limit, reply)
+			}
+			// A prepared successor may become ready before its first poll.
+			// Exact completed receipts should not depend on that poll. Preserve
+			// legacy running-job lookup only while ordinary polling is allowed.
+			if s.nodeDrainBlocked() {
+				return nil, false
+			}
+		}
+	}
+	requestID := newID()
+	offer := map[string]any{"id": requestID, "tool_name": "__gptadmin_task_history", "history_query": query}
+	if len(outputKey) > 0 {
+		offer["output_key"] = outputKey
 	}
 	read := &historyRead{name: name, offer: offer, reply: make(chan historyReply, 1)}
 	// The callback needs admission too; a pending authority update must be able to run.
@@ -190,57 +207,80 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 		s.mu.Unlock()
 		return nil, false
 	case reply := <-read.reply:
-		if reply.Failed || len(reply.Rows) > limit {
+		return s.projectHistoryReply(r, name, id, scope, limit, reply)
+	}
+}
+
+type exactLocalHistoryReader interface {
+	ReadExactLocalHistory(id, scope string, key []byte) ([]byte, error)
+}
+
+func (s *Server) exactLocalHistoryReader(name, id string) exactLocalHistoryReader {
+	h, scoped, err := decodeOwnerHandle(id)
+	if err != nil || !scoped || h.Kind != "task" || !strings.HasSuffix(id, historySuffix(name)) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ordered == nil || s.effectiveAuthMode() != "reader" ||
+		h.OwnerID != s.localReadbackOwnerIDLocked() || s.localShellIdentityLocked("shell:"+name) == nil {
+		return nil
+	}
+	reader, _ := s.nodeRuntime.(exactLocalHistoryReader)
+	return reader
+}
+
+func (s *Server) projectHistoryReply(r *http.Request, name, id, scope string, limit int, reply historyReply) ([]shellJob, bool) {
+	if reply.Failed || len(reply.Rows) > limit {
+		return nil, false
+	}
+	var jobs []shellJob
+	for _, row := range reply.Rows {
+		j := row.Metadata
+		if j.ID != row.ID || !strings.HasSuffix(j.ID, historySuffix(j.Server)) || (id != "" && id != j.ID) || scope != "*" && historyScope(j.Caller) != scope || j.CreatedAt <= 0 || row.Done < 0 {
 			return nil, false
 		}
-		var jobs []shellJob
-		for _, row := range reply.Rows {
-			j := row.Metadata
-			if j.ID != row.ID || !strings.HasSuffix(j.ID, historySuffix(j.Server)) || (id != "" && id != j.ID) || scope != "*" && historyScope(j.Caller) != scope || j.CreatedAt <= 0 || row.Done < 0 {
+		if j.Server != name {
+			s.mu.Lock()
+			original := s.agents["shell:"+j.Server]
+			allowed := j.MachineID != "" && historyMachine(original) == j.MachineID && historyMachine(s.agents["shell:"+name]) == j.MachineID && profileAllowsTarget(r, original.AgentID) && agentOwnerConnectionAllowed(r, *original)
+			s.mu.Unlock()
+			if !allowed {
+				continue
+			}
+		}
+		if j.ReceiptTarget != "" && !profileAllowsTarget(r, j.ReceiptTarget) || s.authorizeTaskReceipt(r, j.Caller, j.FilesystemACL) != nil {
+			continue
+		}
+		j.Result = nil
+		j.Error = row.Output.Error
+		j.DoneAt = row.Done
+		if row.Done == 0 {
+			if j.Error != nil || len(row.Output.Sealed) != 0 {
 				return nil, false
 			}
-			if j.Server != name {
-				s.mu.Lock()
-				original := s.agents["shell:"+j.Server]
-				allowed := j.MachineID != "" && historyMachine(original) == j.MachineID && historyMachine(s.agents["shell:"+name]) == j.MachineID && profileAllowsTarget(r, original.AgentID) && agentOwnerConnectionAllowed(r, *original)
-				s.mu.Unlock()
-				if !allowed {
-					continue
-				}
-			}
-			if j.ReceiptTarget != "" && !profileAllowsTarget(r, j.ReceiptTarget) || s.authorizeTaskReceipt(r, j.Caller, j.FilesystemACL) != nil {
-				continue
-			}
-			j.Result = nil
-			j.Error = row.Output.Error
-			j.DoneAt = row.Done
-			if row.Done == 0 {
-				if j.Error != nil || len(row.Output.Sealed) != 0 {
-					return nil, false
-				}
-				j.Status = "running"
-				jobs = append(jobs, j)
-				continue
-			}
-			j.Status = "completed"
-			if j.Error != nil {
-				j.Status = "failed"
-			}
-			if row.Cancelled {
-				j.Status = "cancelled"
-			}
-			if id != "" && len(row.Output.Sealed) > 0 {
-				j.historyStreams = make(map[string][]byte)
-				v, err := s.openReceiptOutput(id, row.Output.Sealed, nil, j.historyStreams)
-				if err != nil {
-					return nil, false
-				}
-				j.Result = v
-			}
+			j.Status = "running"
 			jobs = append(jobs, j)
+			continue
 		}
-		return jobs, true
+		j.Status = "completed"
+		if j.Error != nil {
+			j.Status = "failed"
+		}
+		if row.Cancelled {
+			j.Status = "cancelled"
+		}
+		if id != "" && len(row.Output.Sealed) > 0 {
+			j.historyStreams = make(map[string][]byte)
+			v, err := s.openReceiptOutput(id, row.Output.Sealed, nil, j.historyStreams)
+			if err != nil {
+				return nil, false
+			}
+			j.Result = v
+		}
+		jobs = append(jobs, j)
 	}
+	return jobs, true
 }
 
 func (s *Server) completedRelayJob(r *http.Request, target string, job *shellJob) *shellJob {

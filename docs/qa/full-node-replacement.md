@@ -156,3 +156,137 @@ supported transfer seam on the actual installed authority mode. This
 rehearsal stops the old process while the queue is held, before lock transfer;
 it does not assert that the old process can keep proxying after the new
 instance activates.
+
+### Supervised local rehearsal and the installed update gate
+
+On Linux with an existing user systemd instance, add `--supervised-fixture`
+to the native controller rehearsal. The successor belongs to a disposable
+transient service under the current user, not the launcher command. The
+fixture verifies its exact MainPID, invocation, executable and loopback
+listener before activation, then kills the launcher and still reads the
+original authenticated MCP receipt from that same Node. It exercises both
+listener modes without editing installed units or routing.
+
+Add `--exercise-rollback` to refuse the active candidate's route proof while
+the Bridge holds requests. The fixture stops the candidate, restores and
+proves the previous Node on the unchanged ingress, and returns each held
+original receipt with one executor effect. The short unit TTL and request
+queue apply only to the fixture.
+
+This does not turn the installed updater into a two-slot supervisor. In
+`managed_planned_replacement.py`, public 1250 and a local 1251 candidate
+reach the actual manager's first retirement decision. The guard refuses to
+execute any stop and confirms that the only canary has already exited.
+Until that test is green on the real lifecycle, do not claim installed
+handoff. An installed solution needs authority-neutral durable slot ownership,
+a recoverable ingress target after controller or Bridge restart, and a
+managed rollback that restores both the service identity and ingress.
+
+### Opt-in installed process-owned transaction
+
+The Linux manager now accepts a private explicitly provisioned profile and
+the ID of an existing completed receipt on `node update` and `node rollback`.
+The profile has schema `gptadmin.managed-planned-profile/v1`, one protected
+local Bridge control socket (`bridge_control`) and an independently served
+loopback MCP ingress (`public_origin`). Its Bridge must run with a protected
+`--route-state` file. No default installation or existing socket-activated
+lifecycle is migrated automatically. The process owner and runtime identity
+must match the existing approved writer.
+
+The old read route remains open while the old executor drains. Existing 1250
+queue polls count as active callbacks; the manager does not guess whether a
+callback is idle or stop behind an outstanding callback. Normal new
+submissions may be refused by the existing drain fence during this stage.
+Only after readiness does the manager start the short-lived standby and
+then hold ingress. The client hold stays at three seconds in native
+acceptance, independent of the earlier drain. It verifies the old receipt
+through ordinary authenticated MCP after activation and via the original
+public route; it never invokes the underlying operation again. A candidate
+proof failure after retirement restores the old writer and its original
+receipts before reopening ingress. If recovery evidence is ambiguous, the
+manager preserves the journal and forbids an implicit second switch.
+
+The installed process-owned CI fixture invokes the manager's actual
+`update` dispatch with the verified previous artifact and exact candidate
+artifact, using its own transient user-systemd units and private Bridge.
+It covers two cohorts of three independent MCP receipt reads around the
+actual retirement and a post-activation refusal with the same workload.
+A missing user systemd instance is not green. The separate multi-peer
+compatibility test remains mandatory: this single-writer installed proof
+cannot establish that different reader/peer routes survive replacement.
+A host reboot or provisioning the persistent ingress on an existing live
+machine is outside the accepted topology.
+
+### Ordered reader, release evidence and refusal
+
+The installed planned updater currently refuses an ordered reader before
+extracting a package, holding an ingress, draining a runtime or changing a
+slot. The refusal is exit 3 with UTF-8 JSON code
+`planned_reader_history_fence_unverified` on stderr. A locally protected
+ingress profile names one ingress, not a proof of all independently
+reachable input permissions or receipt availability. The package's internal
+digest manifest verifies closure, not signed capabilities.
+
+The forward native QA scenario exercises two builds that include the new
+read lane. The original owner serves exact completed history while writes
+are fenced, using the existing request authorization, durable records and
+retention rules. The reader cutover and injected rollback use the original
+task and first attempts, not a resubmitted command. This is not evidence
+that the published 1.2.5.0 reader can be updated seamlessly: its history
+reader stops polling when drain reaches zero. A writer-only fence also does
+not fence independently authenticated direct reader ingress.
+
+To admit installed reader updates later, require the actual signed package
+and live enrolled owner to prove the same bounded exact-receipt capability,
+and prove that one write fence covers every input path to that owner. Keep
+the previous package eligible for rollback only if it can meet that same
+contract. Then run the installed CLI in both directions in the full native
+two-node fixture. Do not treat either a successful refusal or a successful
+forward-capability demonstration as the missing published-package gate.
+
+### What still prevents automatic reader replacement
+
+An authenticated member record identifies the enrolled node and its executor, not the exact live Hub process. The local CTL proof identifies a live PID, invocation, build and authority generation, but the writer's existing member connection does not attest that exact CTL instance. A recent stable member row marked draining is therefore insufficient. An ingress-terminated TLS connection is not an end-to-end channel proof between the Hub processes.
+
+The controller consumes two separately issued fresh proofs, before staging and immediately before retirement. Without them it undoes only its local drain, leaves the current process running and does not change the active slot. The native refusal check kept both PIDs and all three original MCP receipt routes unchanged. This protects the unsupported path; it does not make the older published package upgradeable without interruption or enable the installed reader transaction. Keep the published 1.2.5.0 compatibility gate separate from successful forward-only candidate tests.
+
+### Exact-package compatibility evidence
+
+- Previous published 1.2.5.0 Linux amd64 package SHA256: `4462ee8894961e7cafa75f40257530ab52a7e46a17cca8fa8f896a702ca01c5b`. Candidate 1.2.5.1 package from `fb065f5c95ce99e40dc72936ac9be7284e9d0eb8`: `d1914090384372d0863e7f94d4098a89e92158f5f9728e8ca92873017ddfa623`.
+- Supported single-writer installed CLI through native systemd, nginx and the ordered ingress bridge: the warmed process retained its PID, six first-attempt original receipts returned in 521–541 ms, and the original command had one effect. An injected post-activation refusal restored the previous revision and returned six first-attempt original receipts in 1015–1026 ms with one effect.
+- Separate ordered-reader test with the same exact packages: the old reader was refused with a typed result before changing drain, slot, bridge or PID. Three original receipts returned on their first attempts, one effect. This is safe refusal only; it is not ordered-reader upgrade support or fresh fleet evidence.
+
+### Manual ordered-reader maintenance: no runtime result
+
+The stock updater refused the non-installed user fixture before any
+mutation because the ordinary systemd ownership checks were not satisfied.
+A separate rootless KVM experiment with a signed Linux guest and the exact
+same packages reached an isolated systemd test unit, but did not produce a
+terminal record that the updater started. The guest was stopped and its
+disposable disks removed. This is a fixture failure, neither success nor
+product failure for manual maintenance.
+
+A future test must prove serial checkpoint and exit reporting with a trivial
+guest unit before adding the updater. Then run the stock supported
+require-drain path and ordinary rollback without bypasses, verify healthy
+writer traffic throughout, and report reader unavailability separately
+from the first authorized original receipt, effect count and rollback
+identity. This alternative never replaces the seamless release gate.
+
+The separate serial-only sentinel subsequently proved that a networkless
+disposable guest can report a systemd unit's start and terminal status
+before shutdown. The single follow-up maintenance guest reported the old
+archive verified, then exited with status 1 before reporting the candidate
+verification or invoking the stock updater. On the host, both archives
+extracted from that same boot ISO matched their pinned digests. The guest
+did not capture the precise candidate-stage error. This is still a fixture
+failure with no upgrade, rollback or availability receipt. Before starting
+another guest, the candidate verification step must emit complete bounded
+diagnostics and a terminal outcome on serial.
+
+The separate checksum-only guest later read both exact archives from
+read-only fixture media and checked each against its pinned SHA-256 digest.
+It emitted both check statuses and `SHA_TERMINAL status=0` on serial.
+This rules out an inherent integrity failure in those verified test bytes
+or media format. It does not identify the earlier interruption and did
+not install either package or run an updater.

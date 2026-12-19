@@ -358,19 +358,28 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
     for name in ("admin-ui-build", "installer-e2e-linux", "android-dns"):
         assert jobs[name]["needs"] == ["release-platform-critical"]
     assert jobs["desktop-installers"].get("needs"), "native jobs must not consume the publisher's initial reserved slot"
+    native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())
+    # Manual-only native troubleshooting is not part of the called CI graph.
+    assert "windows_updater_only" not in native["on"]["workflow_call"].get("inputs", {})
+    assert native["jobs"]["windows-updater-only"]["if"] == (
+        "github.event_name == 'workflow_dispatch' && inputs.windows_updater_only == true"
+    )
+    assert native["jobs"]["windows"]["needs"] == "windows-package"
     expanded_jobs = 0
     for job in jobs.values():
         children = [job]
         if job.get("uses", "").startswith("./.github/workflows/"):
-            nested = yaml.safe_load((WORKFLOWS / Path(job["uses"]).name).read_text())
-            children = list(nested["jobs"].values())
+            workflow = Path(job["uses"]).name
+            nested = yaml.safe_load((WORKFLOWS / workflow).read_text())
+            children = [
+                child for name, child in nested["jobs"].items()
+                if (workflow, name) != ("native-installers.yml", "windows-updater-only")
+            ]
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
     # 41 before the fast tier split the Linux Go (4->8) and Python (2->6) shards.
     assert expanded_jobs == 49
-    native = yaml.safe_load((WORKFLOWS / "native-installers.yml").read_text())["jobs"]
-    assert native["windows"]["needs"] == "windows-package"
 
     visiting, visited = set(), set()
 

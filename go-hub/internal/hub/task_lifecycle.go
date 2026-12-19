@@ -308,10 +308,26 @@ func (s *Server) mcpTaskCancelAtRevision(taskID, owner string, expectedRevision 
 }
 
 func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses map[string]any, owner string) (any, any) {
+	return s.mcpTaskUpdateWithPermit(r, taskID, inputResponses, owner, nil)
+}
+
+func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputResponses map[string]any, owner string, permit *nodeSubmissionPermit) (any, any) {
 	decision := firstString(mapValue(inputResponses["approval"]), "action")
 	if decision == "accept" || firstString(inputResponses, "approvalId", "approval_id") != "" {
 		if failure := s.requireInstructionContext(r, "hub", "tasks/update"); failure != nil {
 			return nil, map[string]any{"code": -32006, "message": "current instructions are required to resume this task", "data": failure}
+		}
+		// Accepting a previously approved input can enqueue fresh work.
+		// Keep the approval and task unchanged when draining. A group
+		// already admitted before drain retains its single lifecycle permit.
+		if permit == nil {
+			var admitted bool
+			permit, admitted = s.beginNodeSubmissionPermit("hub", "tasks/update")
+			if !admitted {
+				return nil, map[string]any{"code": -32000, "message": nodeDrainRetryDetail,
+					"data": map[string]any{"retryable": true, "executed": false}}
+			}
+			defer permit.close()
 		}
 	}
 
@@ -383,7 +399,7 @@ func (s *Server) mcpTaskUpdate(r *http.Request, taskID string, inputResponses ma
 		}
 		s.mu.Unlock()
 		for _, childID := range children {
-			if _, childErr := s.mcpTaskUpdate(r, childID, inputResponses, "hub"); childErr != nil {
+			if _, childErr := s.mcpTaskUpdateWithPermit(r, childID, inputResponses, "hub", permit); childErr != nil {
 				return nil, childErr
 			}
 		}

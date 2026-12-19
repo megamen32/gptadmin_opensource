@@ -41,7 +41,7 @@ def exact_read_once(url, bearer, accepted, rid):
 
 def exercise(root, stack, recovery, processes, configs, nodes, candidate, previous,
              launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings, *,
-             ingress_started=False):
+             ingress_started=False, strict=False):
     from ordered_ingress import start_ingress
     if not ingress_started:
         start_ingress(root, namespaces[1][0], nodes, stack, stop)
@@ -119,7 +119,10 @@ def exercise(root, stack, recovery, processes, configs, nodes, candidate, previo
             gate("open")
             gated=False
             for i,future in enumerate(cohorts):
-                print("FIRST-ATTEMPT RESPONSE",i,round(future.result(timeout=12)*1000),"ms, original receipt verified",flush=True)
+                duration = future.result(timeout=12)
+                if strict:
+                    assert duration < 3, ("writer first receipt budget", i, duration)
+                print("FIRST-ATTEMPT RESPONSE",i,round(duration*1000),"ms, original receipt verified",flush=True)
         finally:
             if gated:
                 gate("open")

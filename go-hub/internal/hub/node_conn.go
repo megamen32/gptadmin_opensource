@@ -57,15 +57,17 @@ type nodeConnResult struct {
 
 // nodeConn is one live member connection on the writer.
 type nodeConn struct {
-	name        string
-	managedHTTP bool
-	ws          *websocket.Conn
-	writeMu     sync.Mutex
-	pendingMu   sync.Mutex
-	pending     map[string]chan nodeConnResult
-	lastActive  atomic.Int64
-	done        chan struct{}
-	closeOnce   sync.Once
+	name          string
+	memberID      string
+	memberKeyHash string
+	managedHTTP   bool
+	ws            *websocket.Conn
+	writeMu       sync.Mutex
+	pendingMu     sync.Mutex
+	pending       map[string]chan nodeConnResult
+	lastActive    atomic.Int64
+	done          chan struct{}
+	closeOnce     sync.Once
 }
 
 func (c *nodeConn) write(frame nodeConnFrame) error {
@@ -216,7 +218,7 @@ func (s *Server) nodeConnectHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(nodeConnBodyLimit + (1 << 20))
-	conn := &nodeConn{name: member.Name, managedHTTP: r.Header.Get(managedNodeProtocolHeader) == managedNodeProtocol, ws: ws, pending: map[string]chan nodeConnResult{}, done: make(chan struct{})}
+	conn := &nodeConn{name: member.Name, memberID: member.NodeID, memberKeyHash: member.KeyHash, managedHTTP: r.Header.Get(managedNodeProtocolHeader) == managedNodeProtocol, ws: ws, pending: map[string]chan nodeConnResult{}, done: make(chan struct{})}
 	s.nodeConns.put(conn)
 	log.Printf("node connection established name=%s node_id=%s", member.Name, member.NodeID)
 	s.nodeConnReadLoop(conn, member.Name)
@@ -289,6 +291,12 @@ func (s *Server) forwardOverNodeConn(w http.ResponseWriter, r *http.Request, tar
 	if conn == nil {
 		return false
 	}
+	return s.forwardViaNodeConn(conn, w, r, target, origin, body, endpoint, readingJob)
+}
+
+// A bounded exact-read route may be pinned to the authenticated connection
+// selected under the enrolled owner ID, not looked up again by name.
+func (s *Server) forwardViaNodeConn(conn *nodeConn, w http.ResponseWriter, r *http.Request, target, origin string, body []byte, endpoint string, readingJob bool) bool {
 	seed := make([]byte, 12)
 	if _, err := rand.Read(seed); err != nil {
 		return false

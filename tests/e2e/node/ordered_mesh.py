@@ -128,6 +128,10 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         p=sp.Popen(namespaces[i if index is None else index][0]+args,cwd=d,env=env,stdout=log,stderr=log,pass_fds=fds)
         stack.callback(stop,p)
         return p
+    planned_reader = node_replacement and os.environ.get("GPTADMIN_QA_OFFICIAL_BRIDGE") == "planned"
+    if planned_reader:
+        from official_planned_reader import start_member_bridge
+        start_member_bridge(root, stack, in_node(1), namespaces[1][0], stop)
     processes = []
     configs = []
     for i, node in enumerate(nodes):
@@ -161,6 +165,16 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
                 from ordered_ws_recovery import child_config
                 env["SHELLMCP_MCP_CONFIG"] = str(child_config(d))
         env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="127.0.0.1" if third_member and i == 2 else "0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        if planned_reader and i == 1:
+            env.update(GPTADMIN_HUB_HOST="127.0.0.1", GPTADMIN_HUB_PORT="4311")
+            if os.environ.get("GPTADMIN_QA_TRACE_ENROLLED_CAPABILITY"):
+                # Simulate only the systemd invocation environment; the
+                # challenge still targets the actual native PID and enrolled peer.
+                env["INVOCATION_ID"] = secrets.token_hex(16)
+        if os.environ.get("GPTADMIN_QA_TRACE_WRITER_ACK") == "1":
+            # The disposable native pair is not run by the host unit manager.
+            # Supply distinct fixture InvocationIDs, but use real live PIDs.
+            env["INVOCATION_ID"] = secrets.token_hex(16)
         if member_recovery:
             env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
@@ -208,6 +222,12 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         link = UpgradeLink(("127.0.0.1", 4446), ("192.0.2.2", 4300))
         stack.callback(link.close)
         ws_location = "location = /admin/api/nodes/connect { proxy_pass http://127.0.0.1:4446; }"
+    # B's heartbeat and auth sync are not public MCP task traffic. The
+    # stable writer is reachable during this peer-only handoff.
+    peer_maintenance = ("location /admin/api/nodes/ { proxy_pass http://192.0.2.2:4300; } "
+                        "location /admin/api/auth-snapshot/ { proxy_pass http://192.0.2.2:4300; } "
+                        "location = /version { proxy_pass http://192.0.2.2:4300; }"
+                        if planned_reader else "")
     member_ingress_listen = "" if ws_recovery else "listen 192.0.2.1:4443 ssl;"
     writer_port = 4302 if node_replacement or legacy_transition or legacy_lifecycle else 4300
     staged_address = '127.0.0.1:4449' if node_replacement or legacy_transition or legacy_lifecycle else '192.0.2.3:4447'
@@ -239,6 +259,7 @@ http {{
   }}
   server {{ listen 127.0.0.1:4443 ssl; {member_ingress_listen} ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     {ws_location}
+    {peer_maintenance}
     location / {{ proxy_pass http://nodes; }}
   }}
   server {{ listen 127.0.0.1:4444 ssl; listen 192.0.2.1:4444 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
@@ -554,7 +575,7 @@ http {{
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return
         if node_replacement:
-            exercise = import_module({"1": "official_bridge_probe", "both": "official_combined_bridge_probe"}.get(os.environ.get("GPTADMIN_QA_OFFICIAL_BRIDGE"), "ordered_node_replacement")).exercise
+            exercise = import_module({"1": "official_bridge_probe", "both": "official_combined_bridge_probe", "planned": "official_planned_reader"}.get(os.environ.get("GPTADMIN_QA_OFFICIAL_BRIDGE"), "ordered_node_replacement")).exercise
             exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,
                      launch, stop, owner, auth_state, source, namespaces, retained, mesh, gate, settings)
             return

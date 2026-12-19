@@ -60,6 +60,7 @@ func main() {
 		if !standbyListenerAllowed(listener) {
 			log.Fatal("standby requires a loopback listener")
 		}
+		cfg = preparedListenerConfig(cfg, listener)
 		if err := executor.Validate(); err != nil {
 			log.Fatalf("validate standby executor: %v", err)
 		}
@@ -98,4 +99,11 @@ func applyExecutorDefaults(cfg hub.Config, executor shell.Config) shell.Config {
 		executor.MCPConfig = filepath.Join(cfg.ConfigDir, "shellmcp-mcp.json")
 	}
 	return executor
+}
+
+// A prepared process binds port zero, but owner WebSocket frames execute via
+// the Hub's concrete loopback address. Keep the two paths on the same socket.
+func preparedListenerConfig(cfg hub.Config, listener net.Listener) hub.Config {
+	cfg.Addr = listener.Addr().String()
+	return cfg
 }

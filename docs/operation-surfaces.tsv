@@ -86,7 +86,7 @@ CLI	scripts/gptadmin_node_manage.py	node instruction-set show	operator; installa
 CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --join-grant-stdin --identity-file --bind-port --endpoint --connect-to	cmd_join	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
-CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to	cmd_rollback	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node shellmcp rollback	operator; installation scoped	--to	cmd_shellmcp_rollback	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node shellmcp status	operator; installation scoped		cmd_shellmcp_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node shellmcp update	operator; installation scoped	--package!	cmd_shellmcp_update	no verified counterpart
@@ -95,7 +95,7 @@ CLI	scripts/gptadmin_node_manage.py	node socket-prepare	operator; installation s
 CLI	scripts/gptadmin_node_manage.py	node status	operator; installation scoped	--name	cmd_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node uninstall	operator; installation scoped	--name! --purge --purge-and-delete-data	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs	cmd_update	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs --planned-profile --planned-receipt	cmd_update	no verified counterpart
 Catalog	control:hub	deployment	caller filtered	access_tools,authorization,id,installations,intents,references,title,topologies,writable	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	failover	caller filtered	access,capabilities,id,notes,persistence,read_api,restart_required,schema,scope,title,writable,writer	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	hub-shellmcp	caller filtered	access,capabilities,definitions,id,notes,persistence,read_api,restart_required,schema,scope,title,values,writable,writer	control_catalog.go	metadata: control_catalog
@@ -125,6 +125,7 @@ HTTP	go-hub/internal/hub	* /admin	s.adminIndex)	server.go:adminIndex	b8755aadbd7
 HTTP	go-hub/internal/hub	* /admin/	s.adminStatic)	server.go:adminStatic	41d13164c0aa643a	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/clients	s.requireCtl(s.adminClients))	server.go:adminClients	12a91f4e2b0a9fc5	related: client inventory
 HTTP	go-hub/internal/hub	* /admin/api/jobs	s.requireCtl(s.adminJobs))	server.go:adminJobs	8eee0f1757499a28	no verified counterpart
+HTTP	go-hub/internal/hub	* /admin/api/node/planned-capability	s.plannedCapabilityHTTP)	planned_capability.go:plannedCapabilityHTTP	37094f914806438a	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/nodes/file-stream	s.acceptFileShareStream)	file_share_tunnel.go:acceptFileShareStream	3384ddbc375794e4	no verified counterpart
 HTTP	go-hub/internal/hub	* /admin/api/overview	s.requireCtl(s.adminOverview))	server.go:adminOverview	d3dffeb095a7c679	related: local vs remote status
 HTTP	go-hub/internal/hub	* /admin/expose-auth	s.exposeAuthHTTP)	expose.go:exposeAuthHTTP	a0784879049fdc78	no verified counterpart

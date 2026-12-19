@@ -442,8 +442,7 @@ def test_full_release_accepts_only_exact_trusted_full_attempt(monkeypatch, event
 
 
 def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs():
-    path = Path(__file__).resolve().parents[1] / '.gitpublic/public/.github/workflows/native-installers.yml'
-    config = yaml.safe_load(path.read_text())
+    config = _workflow("native-installers.yml")
     option = config['on']['workflow_dispatch']['inputs']['windows_updater_only']
     assert option['type'] == 'boolean' and option['default'] is False
     jobs = config['jobs']

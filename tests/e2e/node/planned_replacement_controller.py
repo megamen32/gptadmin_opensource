@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
-from gptadmin_node_manage import writer_handoff
+from gptadmin_node_manage import RuntimeFailure, managed_planned_transaction, persist_planned_phase, writer_handoff
 from gptadmin_planned_handoff import Handoff, HandoffFailure, PreparedNode, transition
 from gptadmin_socket_bootstrap import Bridge
 from planned_replacement_startup import prepare, require_owned_lock, stop, verify_public_mcp, wait_version
@@ -155,17 +155,18 @@ def listening_socket(process, expected_inherited_inode, executable):
             "inherited_listener": expected_inherited_inode is not None}
 
 
-def exercise(previous, candidate, revision, previous_version, topology, expect_refusal=False):
+def exercise(previous, candidate, revision, previous_version, topology, expect_refusal=False,
+             *, candidate_type=PreparedNode, verify_detach=False, exercise_rollback=False):
     with tempfile.TemporaryDirectory(prefix="planned-native-") as work, ExitStack() as stack:
         root = Path(work)
         old, inherited_inode = old_writer(previous, root, topology)
         # Drain the process log continuously; a full stderr pipe can block MCP.
         old_log = stack.enter_context((root / "old.log").open("w"))
-        def drain_old_log():
-            for line in old.stderr:
+        def drain_old_log(proc):
+            for line in proc.stderr:
                 old_log.write(line)
                 old_log.flush()
-        drain = Thread(target=drain_old_log, daemon=True)
+        drain = Thread(target=drain_old_log, args=(old,), daemon=True)
         drain.start()
         stack.callback(drain.join, 3)
         stack.callback(stop, old)
@@ -188,7 +189,8 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
         assert marker.read_text().splitlines() == ["effect"]
 
         path = root / "control.sock"
-        bridge = Bridge("127.0.0.1:0", old_upstream, str(path), 32768, 3, QUEUE_CAPACITY, 4096)
+        bridge = Bridge("127.0.0.1:0", old_upstream, str(path), 32768, 3, QUEUE_CAPACITY, 4096,
+                        root / "bridge-route.json" if verify_detach else None)
         thread = Thread(target=bridge.run, daemon=True)
         thread.start()
         stack.callback(thread.join, 5)
@@ -206,7 +208,7 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
                        GPTADMIN_CONFIG_DIR=str(root / "state"), GPTADMIN_AUTH_MODE="writer",
                        CTL_TOKEN=TOKEN, SHELL_TOKEN="fixture-only-shell", SHELL_NAME="planned-fixture",
                        GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
-            prepared = PreparedNode.launch(candidate, env)
+            prepared = candidate_type.launch(candidate, env)
             stack.callback(prepared.stop)
             active.append(prepared)
             require_owned_lock(lock)
@@ -219,7 +221,8 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
 
         def hold():
             status = control(path, "hold")
-            return status["mode"] == "hold" and status["dialing"] == status["forwarding"] == 0
+            return (status["mode"] == "hold" and status["dialing"] == status["forwarding"] == 0
+                    and (not verify_detach or status["route_committed"] is True))
 
         def timed_receipt(serial):
             started = time.monotonic()
@@ -258,11 +261,30 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
             assert wait_version(prepared.origin)["git_commit"] == revision and prepared.alive()
             require_owned_lock(lock)
             verify_public_mcp(prepared.origin)
+            if exercise_rollback:
+                # The candidate is alive/authenticated, but an independent
+                # route proof refuses it before the ingress opens.
+                return False
             upstream = prepared.origin.removeprefix("http://")
             return control(path, "upstream " + upstream)["upstream"] == upstream
 
+        def restore_old():
+            nonlocal old, old_url
+            old, inode = old_writer(previous, root, topology)
+            drain = Thread(target=drain_old_log, args=(old,), daemon=True)
+            drain.start()
+            stack.callback(drain.join, 3)
+            stack.callback(stop, old)
+            observation = wait(lambda: listening_socket(old, inode, previous))
+            upstream = observation["address"]
+            old_url = "http://" + upstream
+            assert wait_version(old_url) == old_version
+            verify_public_mcp(old_url)
+            return control(path, "upstream " + upstream)["upstream"] == upstream
+
         def release():
-            return control(path, "release")["mode"] == "forward"
+            status = control(path, "release")
+            return status["mode"] == "forward" and (not verify_detach or status["route_committed"] is True)
 
         def public_proof(prepared):
             assert prepared.alive()
@@ -285,8 +307,8 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
             print(f"{topology}: first MCP receipt ms={elapsed}; overflow rejected before dispatch", flush=True)
             return max(elapsed) < 3000 and marker.read_text().splitlines() == ["effect"]
 
-        ops = Handoff(create, old_serving, hold, retire, PreparedNode.activate, prove_candidate,
-                      release, public_proof, PreparedNode.stop, lambda: False)
+        ops = Handoff(create, old_serving, hold, retire, lambda node: node.activate(), prove_candidate,
+                      release, public_proof, lambda node: node.stop(), restore_old)
         if expect_refusal:
             try:
                 transition(ops)
@@ -299,7 +321,43 @@ def exercise(previous, candidate, revision, previous_version, topology, expect_r
                 print(f"PASS {topology} incompatible candidate refused; old MCP path and original result untouched")
                 return
             raise AssertionError("incompatible candidate was not refused")
-        assert transition(ops) is active[0]
+        journal = root / "planned-release.json"
+
+        def switch():
+            if verify_detach:
+                return managed_planned_transaction(
+                    ops, lambda phase, node: persist_planned_phase(
+                        journal, phase, node, previous_commit=old_version["git_commit"],
+                        target_commit=revision))
+            return transition(ops)
+
+        if exercise_rollback:
+            try:
+                switch()
+            except (HandoffFailure, RuntimeFailure) as failure:
+                assert str(failure) == "candidate proof failed", failure
+                assert len(active) == 1 and not active[0].alive()
+                assert old.poll() is None and control(path, "status")["mode"] == "forward"
+                assert all(item.result(timeout=4)[0] == original for item in known)
+                assert rpc_receipt(public, task_id, 300) == original
+                assert marker.read_text().splitlines() == ["effect"]
+                if verify_detach:
+                    assert json.loads(journal.read_text())["phase"] == "rolled-back"
+                print(f"PASS {topology} rejected public-route proof; original version and receipts restored",
+                      flush=True)
+                return
+            raise AssertionError("candidate with a failed route proof did not roll back")
+        activated = switch()
+        assert activated is active[0]
+        if verify_detach:
+            assert json.loads(journal.read_text())["phase"] == "committed"
+            activated.detach_controller()
+            recovered = rpc_receipt(public, task_id, 300)
+            assert recovered["taskId"] == task_id and recovered["status"] == "completed"
+            assert call(public, "/version")["git_commit"] == revision
+            assert activated.alive() and marker.read_text().splitlines() == ["effect"]
+            print(f"PASS {topology} detached fixture launcher; same supervised PID, original receipt",
+                  flush=True)
         print(f"PASS {topology}: previous Node → same prepared PID through real Bridge; first held original receipts, one executor effect")
 
 
@@ -310,7 +368,18 @@ if __name__ == "__main__":
     cli.add_argument("revision")
     cli.add_argument("--previous-version", choices=("1249", "1250"), default="1250")
     cli.add_argument("--expect-refusal", action="store_true")
+    cli.add_argument("--supervised-fixture", action="store_true",
+                     help="requires existing user systemd; transient private fixture units only")
+    cli.add_argument("--exercise-rollback", action="store_true",
+                     help="reject the prepared candidate at checked cutover and verify old route")
     args = cli.parse_args()
+    if args.exercise_rollback and args.expect_refusal:
+        cli.error("choose either preparation failure or activation rollback")
+    candidate_type = PreparedNode
+    if args.supervised_fixture:
+        from supervised_replacement_fixture import SupervisedFixtureNode
+        candidate_type = SupervisedFixtureNode
     for topology in ("socket-activated", "process-owned"):
         exercise(args.previous, args.candidate, args.revision, args.previous_version,
-                 topology, args.expect_refusal)
+                 topology, args.expect_refusal, candidate_type=candidate_type,
+                 verify_detach=args.supervised_fixture, exercise_rollback=args.exercise_rollback)
