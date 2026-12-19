@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 const windowsNativeFixtureRoot = "GPTADMIN_TEST_WINDOWS_RESTART_ROOT"
@@ -55,7 +57,11 @@ func TestWindowsNativeSelfRepairRestart(t *testing.T) {
 
 func runWindowsNativeRestartParent(t *testing.T, original []byte, mode string) {
 	t.Helper()
-	root := t.TempDir()
+	shortRoot := t.TempDir()
+	root := windowsFixtureLongPath(t, shortRoot)
+	if strings.EqualFold(root, shortRoot) {
+		t.Fatalf("native fixture requires a real Windows 8.3 alias to verify ownership normalization")
+	}
 	current := filepath.Join(root, "bin", "shellmcp.exe")
 	if err := os.Mkdir(filepath.Dir(current), 0700); err != nil {
 		t.Fatal(err)
@@ -136,6 +142,22 @@ Register-ScheduledTask -TaskName %s -TaskPath '\' -Action $a -Principal $p -Sett
 		inspect := "$task = Get-ScheduledTask -TaskName " + powershellQuote(name) + " -TaskPath '\\' -ErrorAction Stop; $task.Actions | Select-Object Execute,Arguments | ConvertTo-Json -Compress"
 		action, inspectErr := windowsFixturePowerShell(inspect, 10*time.Second)
 		t.Fatalf("native fixture ownership preflight: %v: %s; expected launcher %q for executable %q, got action %s (readback: %v)", err, out, launcher, current, action, inspectErr)
+	}
+	aliasExe := filepath.Join(shortRoot, "bin", "shellmcp.exe")
+	aliasOwnership := "$ErrorActionPreference = 'Stop';\n" + windowsOwnedTaskScript(name, aliasExe)
+	if out, err := windowsFixturePowerShell(aliasOwnership, 15*time.Second); err != nil {
+		t.Fatalf("owned Scheduled Task was rejected for an actual 8.3 executable path: %v: %s", err, out)
+	}
+	foreignRoot := filepath.Join(root, "other-installation")
+	foreignExe := filepath.Join(foreignRoot, "bin", "shellmcp.exe")
+	if err := os.MkdirAll(filepath.Dir(foreignExe), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeWindowsFixture(t, foreignExe, "foreign fixture")
+	writeWindowsFixture(t, filepath.Join(foreignRoot, "run_shellmcp.ps1"), "# foreign fixture")
+	foreignOwnership := "$ErrorActionPreference = 'Stop';\n" + windowsOwnedTaskScript(name, foreignExe)
+	if out, err := windowsFixturePowerShell(foreignOwnership, 15*time.Second); err == nil || !bytes.Contains(out, []byte("configured task belongs to a different installation")) {
+		t.Fatalf("ownership guard must explicitly reject an existing foreign installation: %v: %s", err, out)
 	}
 	start := "Start-ScheduledTask -TaskName " + powershellQuote(name) + " -TaskPath '\\' -ErrorAction Stop"
 	if out, err := windowsFixturePowerShell(start, 15*time.Second); err != nil {
@@ -307,6 +329,22 @@ func waitWindowsFixture(t *testing.T, root, name string, timeout time.Duration) 
 	log, _ := os.ReadFile(filepath.Join(root, "child.log"))
 	t.Fatalf("missing owned Windows fixture result %s: %s", name, log)
 	return ""
+}
+
+// Use the canonical spelling that Win32_Process can report. Keep t.TempDir's
+// original spelling as the actual short-alias ownership regression input.
+func windowsFixtureLongPath(t *testing.T, path string) string {
+	t.Helper()
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]uint16, 32768)
+	n, err := windows.GetLongPathName(name, &buffer[0], uint32(len(buffer)))
+	if err != nil || n == 0 || int(n) >= len(buffer) {
+		t.Fatalf("cannot resolve native Windows fixture directory: %v", err)
+	}
+	return windows.UTF16ToString(buffer[:n])
 }
 
 func windowsFixturePowerShell(script string, timeout time.Duration) ([]byte, error) {

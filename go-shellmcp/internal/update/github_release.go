@@ -419,7 +419,9 @@ if ($program -in @('powershell.exe', 'pwsh.exe')) {
     $fileArg = [regex]::Match($arguments, '(?i)(?:^|\s)-File\s+(?:"([^"]+)"|''([^'']+)''|(\S+))\s*$')
     if ($fileArg.Success) {
         $launcher = @($fileArg.Groups[1].Value, $fileArg.Groups[2].Value, $fileArg.Groups[3].Value) | Where-Object { $_ }
-        $owned = ([IO.Path]::GetFullPath([string]$launcher)).Equals(%s, [StringComparison]::OrdinalIgnoreCase)
+        # Windows may expand an existing 8.3 component in GetFullPath.
+        # Apply the same spelling normalization to both installation paths.
+        $owned = ([IO.Path]::GetFullPath([string]$launcher)).Equals([IO.Path]::GetFullPath(%s), [StringComparison]::OrdinalIgnoreCase)
         $launcherFallback = $owned -and (Test-Path -LiteralPath ([string]$launcher) -PathType Leaf)
     }
 } elseif ($program -eq 'cmd.exe') {
