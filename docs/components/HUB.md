@@ -15,3 +15,28 @@
 **Поиск целей:** `discover` и `mcp.discover` сначала учитывают точное совпадение, а в запросах из нескольких слов также находят разрешённые цели по отдельным значимым словам в имени или идентификаторе. Такой результат ограничен 20 целями и отмечается `truncated`, если есть ещё; права и маршрутизация вызовов не меняются.
 
 **Версии и пределы:** общего отдельного release-тега Hub относительно Node данный снимок не доказывает; см. [матрицу](VERSIONS.md). Организационная иерархия из примера требует отдельного сквозного теста. При изменении admission, схемы MCP, прав или модели очереди обновить эту страницу, [контракты](../ENGINEERING_CONTRACTS.md) и матрицу вместе с тестом потребителя.
+
+### Operational errors retained separately
+
+The Hub writes HTTP 5xx and classified writer-bearer admission failures to
+<code>ConfigDir/operational-errors/errors.jsonl</code>. Ordinary success
+requests do not write to this store and normal service log rotation cannot
+remove its contents. Each UTC JSON line has the service, an allowlisted
+stage and reason, HTTP status, and a Hub-generated ID returned in
+<code>X-GPTAdmin-Request-ID</code> on the failing response. It contains no
+incoming trace/header values, routes, query strings, payloads, or credentials.
+This is a local service-owner file, not a new HTTP endpoint.
+
+The store keeps an active segment and one previous segment
+(<code>errors.previous.jsonl</code>). Set
+<code>GPTADMIN_OPERATIONAL_ERROR_SEGMENT_BYTES</code> to a decimal number
+from 65536 through 67108864 bytes per segment; default 8388608. Invalid
+values use the default and emit a warning. A smaller setting applies at
+subsequent segment rotation. Only failure volume can exhaust this retention
+budget. The service requires private directory and file permissions
+(0700/0600); where these cannot be validated, it does not persist records.
+Storage failures do not change the original HTTP outcome. A rate-limited
+<code>operational_error_store write failed</code> message in the normal
+service log gives the generated request ID, a safe reason (including disk full),
+and cumulative failed writes since process start. This is not a substitute for collecting and monitoring
+failure records across multiple hosts.

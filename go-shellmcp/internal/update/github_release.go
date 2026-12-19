@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const DefaultGitHubReleaseRepo = "megamen32/gptadmin_opensource"
@@ -356,6 +359,18 @@ func powershellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+// Windows PowerShell -Command reparses a Windows command-line string. Feed
+// UTF-16LE via -EncodedCommand instead so the action's literal quotes and
+// the ownership regex reach the parser unchanged.
+func windowsPowerShellArgs(script string) []string {
+	units := utf16.Encode([]rune(script))
+	payload := make([]byte, len(units)*2)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(payload[2*i:], unit)
+	}
+	return []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", base64.StdEncoding.EncodeToString(payload)}
+}
+
 // Each installation owns a distinct restart task and helper. Never infer the
 // default task for a configured side-by-side install.
 func windowsRepairTaskNames(configured, currentExe string) (string, string, error) {
@@ -454,7 +469,7 @@ func ScheduleWindowsReplace(currentExe, stagedPath string, args []string) error 
 		return fmt.Errorf("self-repair: close Windows helper script: %w", err)
 	}
 	register := "$ErrorActionPreference='Stop';\n" + windowsOwnedTaskScript(canonicalTask, currentExe) + windowsRegisterHelperScript(helperTask, scriptPath)
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", register)
+	cmd := exec.Command("powershell.exe", windowsPowerShellArgs(register)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.Remove(scriptPath)
 		return fmt.Errorf("self-repair: register Windows helper task: %w: %s", err, strings.TrimSpace(string(out)))

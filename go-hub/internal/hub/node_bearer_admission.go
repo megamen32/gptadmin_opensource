@@ -410,6 +410,7 @@ func (s *Server) readerOfflineAuthReady() bool {
 // reconnection; proof or control-source conflicts must never downgrade auth.
 func writeNodeBearerUnavailable(w http.ResponseWriter, err error) {
 	reason, _ := nodeBearerUnavailableReasonCode(err)
+	markWriterBearerFailure(w, reason)
 	status, code, retry := http.StatusServiceUnavailable, "auth_admission_unavailable", false
 	switch nodeBearerUnavailableReason(reason) {
 	case nodeBearerReasonState:

@@ -58,12 +58,28 @@ func withRequestTrace(next http.Handler) http.Handler {
 // It deliberately records no header values or query/body content: callers can
 // correlate Custom GPT, FRP and Hub activity with X-Request-ID without turning
 // runtime logs into a credential store.
-func withIngressAudit(next http.Handler) http.Handler {
+func withIngressAudit(next http.Handler, errors *operationalErrorStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tracked := &ingressResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		tracked := &ingressResponseWriter{ResponseWriter: w, status: http.StatusOK, operational: errors != nil}
 		next.ServeHTTP(tracked, r)
+		errors.record(tracked.localID, tracked.status, tracked.failure)
 		log.Printf("ingress request_id=%s method=%s path=%s status=%d authorization_present=%t", requestTraceID(r), r.Method, ingressAuditPath(r.URL.Path), tracked.status, strings.TrimSpace(r.Header.Get("Authorization")) != "")
 	})
+}
+
+// Handle nested ResponseController-compatible writers without trusting any response header.
+func markWriterBearerFailure(w http.ResponseWriter, reason string) {
+	for range 8 {
+		switch next := w.(type) {
+		case *ingressResponseWriter:
+			next.failure = operationalFailure{"writer_bearer_admission", reason}
+			return
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = next.Unwrap()
+		default:
+			return
+		}
+	}
 }
 
 func ingressAuditPath(path string) string {
@@ -78,15 +94,37 @@ func ingressAuditPath(path string) string {
 
 type ingressResponseWriter struct {
 	http.ResponseWriter
-	status int
+	status      int
+	final       bool
+	operational bool
+	localID     string
+	failure     operationalFailure
 }
 
 // Preserve native request/response deadlines through the audit wrapper.
 func (w *ingressResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *ingressResponseWriter) WriteHeader(status int) {
-	w.status = status
+	if !w.final && (status == http.StatusSwitchingProtocols || status >= 200) {
+		w.final = true
+		w.status = status
+		if w.operational && (status >= 500 && status <= 599 ||
+			w.failure.Stage == "writer_bearer_admission" && (status == 409 || status == 429)) {
+			w.localID = newW3CTraceID()
+			if isW3CTraceID(w.localID) {
+				w.Header().Set(operationalRequestIDHeader, w.localID)
+			}
+		}
+	}
 	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *ingressResponseWriter) Write(data []byte) (int, error) {
+	if !w.final {
+		w.final = true
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(data)
 }
 
 // Hijack forwards connection upgrades (node WebSocket connections) to the
@@ -103,6 +141,10 @@ func (w *ingressResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // Flush forwards streaming responses (SSE) through the audit wrapper.
 func (w *ingressResponseWriter) Flush() {
 	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		if !w.final {
+			w.final = true
+			w.status = http.StatusOK
+		}
 		flusher.Flush()
 	}
 }

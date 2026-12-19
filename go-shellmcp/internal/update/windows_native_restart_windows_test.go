@@ -129,6 +129,14 @@ Register-ScheduledTask -TaskName %s -TaskPath '\' -Action $a -Principal $p -Sett
 	if out, err := windowsFixturePowerShell(register, 20*time.Second); err != nil {
 		t.Fatalf("native Windows acceptance requires an actual SYSTEM Scheduled Task: %v: %s", err, out)
 	}
+	// Exercise the product's exact ownership predicate against the live
+	// registered action before asking the child to stage or replace anything.
+	ownership := "$ErrorActionPreference = 'Stop';\n" + windowsOwnedTaskScript(name, current)
+	if out, err := windowsFixturePowerShell(ownership, 15*time.Second); err != nil {
+		inspect := "$task = Get-ScheduledTask -TaskName " + powershellQuote(name) + " -TaskPath '\\' -ErrorAction Stop; $task.Actions | Select-Object Execute,Arguments | ConvertTo-Json -Compress"
+		action, inspectErr := windowsFixturePowerShell(inspect, 10*time.Second)
+		t.Fatalf("native fixture ownership preflight: %v: %s; expected launcher %q for executable %q, got action %s (readback: %v)", err, out, launcher, current, action, inspectErr)
+	}
 	start := "Start-ScheduledTask -TaskName " + powershellQuote(name) + " -TaskPath '\\' -ErrorAction Stop"
 	if out, err := windowsFixturePowerShell(start, 15*time.Second); err != nil {
 		t.Fatalf("start owned Windows task: %v: %s", err, out)
@@ -304,5 +312,5 @@ func waitWindowsFixture(t *testing.T, root, name string, timeout time.Duration) 
 func windowsFixturePowerShell(script string, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script).CombinedOutput()
+	return exec.CommandContext(ctx, "powershell.exe", windowsPowerShellArgs(script)...).CombinedOutput()
 }

@@ -353,11 +353,32 @@ func TestWindowsOwnedTaskRejectsAnotherInstallation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			script := "$ErrorActionPreference='Stop'; function Get-ScheduledTask { [pscustomobject]@{ Actions=@([pscustomobject]@{Execute=" + powershellQuote(tc.execute) + "; Arguments=" + powershellQuote(tc.args) + "}) } };\n" + windowsOwnedTaskScript("gptadmin-shellmcp-green", exe)
-			out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+			out, err := exec.Command("powershell.exe", windowsPowerShellArgs(script)...).CombinedOutput()
 			if (err == nil) != tc.want {
 				t.Fatalf("owned=%v want=%v: %v %s", err == nil, tc.want, err, out)
 			}
 		})
+	}
+}
+
+func TestWindowsPowerShellEncodedCommandPreservesTaskActionQuotes(t *testing.T) {
+	shell := "powershell.exe"
+	if runtime.GOOS != "windows" {
+		shell = "pwsh"
+	}
+	if _, err := exec.LookPath(shell); err != nil {
+		t.Skip("PowerShell unavailable")
+	}
+	action := `-NoProfile -File "C:\Program Data\тест\run_shellmcp.ps1"`
+	script := "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " +
+		"[Console]::Write(" + powershellQuote(action) + ")"
+	args := windowsPowerShellArgs(script)
+	if len(args) != 6 || args[4] != "-EncodedCommand" || strings.ContainsAny(args[5], " \"'\r\n") {
+		t.Fatalf("PowerShell must receive script as one opaque encoded argument: %q", args)
+	}
+	got, err := exec.Command(shell, args...).CombinedOutput()
+	if err != nil || string(got) != action {
+		t.Fatalf("task action quoting changed across native argument transport: %q, %v", got, err)
 	}
 }
 

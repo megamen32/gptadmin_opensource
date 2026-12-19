@@ -2229,7 +2229,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/legacy/", s.adminLegacyStatic)
 	mux.HandleFunc("/admin/", s.adminStatic)
 	mux.HandleFunc("/admin", s.adminIndex)
-	handler := withRequestTrace(withIngressAudit(withCORS(s.withCloudOSAuth(s.withOwnerReceiptRouting(s.withQuorumAdmission(s.authSnapshotGate(mux)))))))
+	var operationalErrors *operationalErrorStore
+	if s.cfg.ConfigDir != "" {
+		segment, valid := operationalSegmentBytes(strings.TrimSpace(os.Getenv("GPTADMIN_OPERATIONAL_ERROR_SEGMENT_BYTES")))
+		if !valid {
+			log.Print("invalid GPTADMIN_OPERATIONAL_ERROR_SEGMENT_BYTES; using the documented default")
+		}
+		operationalErrors = &operationalErrorStore{dir: filepath.Join(s.cfg.ConfigDir, "operational-errors"), segmentBytes: segment, now: s.now}
+	}
+	handler := withRequestTrace(withIngressAudit(withCORS(s.withCloudOSAuth(s.withOwnerReceiptRouting(s.withQuorumAdmission(s.authSnapshotGate(mux))))), operationalErrors))
 	return s.withLocalIngressReadiness(s.withExposeIngress(handler))
 }
 
