@@ -64,6 +64,19 @@ func TestQueueOfferRecoverAfterLostAccept(t *testing.T) {
 	if err != nil || string(data) != "x" || results.Load() != 1 {
 		t.Fatalf("effect=%q results=%d err=%v", data, results.Load(), err)
 	}
+	// The result reaches the Hub before the dispatch acknowledges it in the
+	// journal. Let that write finish: removing the temporary directory while
+	// it is in flight fails the cleanup with ENOTEMPTY on APFS.
+	deadline = time.Now().Add(5 * time.Second)
+	for busy := true; busy; {
+		next.callbackMu.Lock()
+		busy = next.operationCallbacks != 0
+		next.callbackMu.Unlock()
+		if busy && time.Now().After(deadline) {
+			t.Fatal("dispatch did not settle after delivering its result")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestQueueOfferDoesNotPersistSecretsAsPlaintext(t *testing.T) {
