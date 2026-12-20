@@ -23,6 +23,7 @@ CLI	cli.py	indicator status	operator; installation scoped	--user --system <actio
 CLI	cli.py	instructions path	operator; installation scoped	--user --system	cmd_instructions	no verified counterpart
 CLI	cli.py	instructions set-file	operator; installation scoped	--user --system <source>!	cmd_instructions	related: default instructions
 CLI	cli.py	instructions show	operator; installation scoped	--user --system	cmd_instructions	related: default instructions; verified: default instruction read
+CLI	cli.py	invite	operator; installation scoped	--user --system <target>! --peer! --socket --ttl --json	cmd_mesh_pair	no verified counterpart
 CLI	cli.py	issue-token|token	operator; installation scoped	--user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
 CLI	cli.py	logs	operator; installation scoped	--user --system <service>?	cmd_logs	no verified counterpart
 CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <command>? <args>... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
@@ -44,6 +45,7 @@ CLI	cli.py	mcp token	operator; installation scoped	--user --system <name>? --ttl
 CLI	cli.py	notice-place install	operator; installation scoped	--user --system --client=opencode|codex|hermes|zcode|fast-agent --dry-run --refresh-plugin --json	cmd_notice_place	no verified counterpart
 CLI	cli.py	notice-place status	operator; installation scoped	--user --system --client=opencode|codex|hermes|zcode|fast-agent --json	cmd_notice_place	no verified counterpart
 CLI	cli.py	oauth-registration-status	operator; installation scoped	--user --system <client_id>!	cmd_oauth_registration_status	pair: owner OAuth registration status
+CLI	cli.py	pair	operator; installation scoped	--user --system <invitation>! --json	cmd_mesh_pair	no verified counterpart
 CLI	cli.py	port	operator; installation scoped	--user --system <port>!	cmd_port	no verified counterpart
 CLI	cli.py	restart	operator; installation scoped	--user --system	cmd_restart	no verified counterpart
 CLI	cli.py	rotate	operator; installation scoped	--user --system <which>!	cmd_rotate	no verified counterpart

@@ -9844,6 +9844,16 @@ def maybe_update_hint(args):
     )
 
 
+def cmd_mesh_pair(args):
+    node = str(BIN_DIR / 'gptadmin-node')
+    flags = [node, '--mesh-pair', args.cmd, str(ETC_DIR), 'json' if args.json else 'text']
+    if args.cmd == 'invite':
+        flags.extend([args.target, args.peer, args.socket or str(ETC_DIR / 'pair.sock'), str(args.ttl)])
+    elif args.invitation != '-':
+        raise SystemExit(subprocess.run(flags, input=args.invitation, text=True).returncode)
+    os.execv(node, flags)
+
+
 def cmd_connect(args):
     name = r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
     if not re.fullmatch(f'{name}/{name}', args.target):
@@ -10313,6 +10323,16 @@ def main():
     connect = sub.add_parser('connect', help='Подключить сохранённый сервис через MCP stdio')
     connect.add_argument('target', metavar='machine/service')
     connect.set_defaults(func=cmd_connect)
+    invite = sub.add_parser('invite', help='Одноразовое подключение к сервису между узлами MeshD')
+    invite.add_argument('target', metavar='machine/service')
+    invite.add_argument('--peer', required=True, help='Публичный ключ приглашённой машины')
+    invite.add_argument('--socket', help='Локальный сокет службы bezhands-pair в MeshD')
+    invite.add_argument('--ttl', type=int, default=300, help='Срок действия в секундах')
+    pair = sub.add_parser('pair', help='Принять приглашение и сохранить подключение')
+    pair.add_argument('invitation', help='Приглашение или - для чтения из stdin')
+    for command in (invite, pair):
+        command.add_argument('--json', action='store_true')
+        command.set_defaults(func=cmd_mesh_pair)
 
     ap_mcp_connect_top = sub.add_parser('connect-mcp', aliases=['mcp-connect'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
     ap_mcp_connect_top.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode'], help='Кого настроить; можно повторять. По умолчанию все найденные')
@@ -10453,6 +10473,8 @@ def main():
     args = ap.parse_args()
     if args.cmd == 'connect':
         return cmd_connect(args)
+    if args.cmd in ('invite', 'pair'):
+        return cmd_mesh_pair(args)
     if args.cmd == 'indicator':
         return run_indicator(args.action)
     if not getattr(args, 'cmd', None):

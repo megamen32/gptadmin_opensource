@@ -69,7 +69,7 @@ def run(root, mesh, binary, stack):
                    socket_path=str(root / (name + '.sock')), use_n0_public_relays=False, bind_addr=node['addrs_hint'][0])
         config = root / (name + '.toml')
         config.write_text(''.join(f'{k} = {json.dumps(v)}\n' for k, v in cfg.items()) +
-                          (f'[services]\necho = "{root}/echo.sock"\n' if name == 'qa' else ''))
+                          (f'[services]\necho = "{root}/echo.sock"\nbezhands-pair = "{root}/pair.sock"\n' if name == 'qa' else ''))
         proc = stack.enter_context(subprocess.Popen([mesh / 'meshd', '--config', config], cwd=root))
         stack.callback(proc.kill)
         deadline = time.monotonic() + 10
@@ -77,16 +77,49 @@ def run(root, mesh, binary, stack):
             if proc.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError('MeshD startup failed')
             time.sleep(.05)
-    target = root / 'connections/qa/echo.json'
-    target.parent.mkdir(parents=True)
-    target.write_text(json.dumps(dict(mesh_socket=str(root / 'client.sock'), peer=nodes[1]['node_id'])))
-    target.chmod(0o600)
     (root / 'bin').mkdir()
     (root / 'bin/gptadmin-node').symlink_to(binary.resolve())
     cli = root / 'bezhands'
     shutil.copyfile(Path(__file__).resolve().parents[3] / 'cli.py', cli)
     cli.chmod(0o700)
     env = dict(os.environ, HOME=str(root), GPTADMIN_HOME=str(root), GPTADMIN_CONFIG_DIR=str(root), GPTADMIN_INSTALL_MODE='user')
+    env['GPTADMIN_MESH_CORE_SOCKET'] = str(root / 'client.sock')
+    owner = dict(env, GPTADMIN_MESH_CORE_SOCKET=str(root / 'qa.sock'), GPTADMIN_CONFIG_DIR=str(root / 'owner'))
+    def issue(ttl=30):
+        proc = stack.enter_context(subprocess.Popen([cli, 'invite', 'qa/echo', '--peer', nodes[0]['node_id'],
+            '--socket', root / 'pair.sock', '--ttl', str(ttl), '--json'], env=owner, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True))
+        stack.callback(proc.kill)
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError('invite did not start')
+        offer = json.loads(line)
+        if offer['target'] != 'qa/echo' or offer['expires_ms'] < int(time.time()*1000) + ttl*1000 - 100:
+            raise RuntimeError('missing service or truncated invitation lifetime')
+        return proc, offer['invitation']
+    def pair(value, check=True):
+        return subprocess.run([cli, 'pair', '-', '--json'], input=value, env=env, capture_output=True,
+                              text=True, timeout=10, check=check)
+    expired, ticket = issue(1)
+    if expired.wait(timeout=4) == 0 or pair(ticket, False).returncode == 0:
+        raise RuntimeError('expired invitation accepted')
+    invite, ticket = issue()
+    if pair(ticket[:20] + ('A' if ticket[20] != 'A' else 'B') + ticket[21:], False).returncode == 0:
+        raise RuntimeError('modified invitation accepted')
+    joined = json.loads(pair(ticket).stdout)
+    accepted = json.loads(invite.communicate(timeout=10)[0])
+    if invite.returncode or len(joined['words']) != 3 or joined['words'] != accepted['words']:
+        raise RuntimeError('pairing confirmation mismatch')
+    if pair(ticket, False).returncode == 0:
+        raise RuntimeError('invitation reused')
+    path = root / 'connections/qa/echo.json'
+    saved = path.read_bytes()
+    path.write_bytes(b'{}')
+    conflict, ticket = issue()
+    rejected = pair(ticket, False)
+    if conflict.wait(timeout=4) or not rejected.returncode or 'connection_conflict' not in rejected.stderr or path.read_bytes() != b'{}':
+        raise RuntimeError('existing connection not protected')
+    path.write_bytes(saved)
     threading.Thread(target=echo, args=(listener, nodes[0]['node_id'], seen), daemon=True).start()
     subprocess.run([sys.executable, Path(__file__).with_name('bezhands_stdio_contract.py'),
                     '--binary', cli, '--target', 'qa/echo'], env=env, check=True, timeout=20)
