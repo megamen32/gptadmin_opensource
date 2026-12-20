@@ -442,7 +442,8 @@ def test_full_release_accepts_only_exact_trusted_full_attempt(monkeypatch, event
 
 
 def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs():
-    config = _workflow("native-installers.yml")
+    path = Path(__file__).resolve().parents[1] / '.gitpublic/public/.github/workflows/native-installers.yml'
+    config = yaml.safe_load(path.read_text())
     option = config['on']['workflow_dispatch']['inputs']['windows_updater_only']
     assert option['type'] == 'boolean' and option['default'] is False
     jobs = config['jobs']
@@ -452,14 +453,3 @@ def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs()
     assert 'TestWindowsNativeSelfRepairRestart' in str(native['steps'])
     assert all('inputs.windows_updater_only != true' in jobs[name]['if']
                for name in ('windows-package', 'windows', 'macos'))
-
-
-def test_release_tests_warmed_successor_against_exact_published_predecessor():
-    steps = _workflow("public-ci.yml")["jobs"]["node-artifact"]["steps"]
-    rolling = next(step for step in steps if "from the previous published Node" in step.get("name", ""))
-    script = rolling["run"]
-    assert "select_node_upgrade_base.py" in script and "sha256sum --check" in script
-    assert script.count("planned_replacement_controller.py") == 2
-    assert '--exercise-rollback' in script
-    assert "GPTADMIN_QA_OFFICIAL_BRIDGE=both" not in script
-    assert "--node-replacement" not in script

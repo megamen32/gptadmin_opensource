@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -94,6 +95,7 @@ func newNodeBearerAdmissionClient(pin string) *http.Client {
 	transport.MaxConnsPerHost = 8
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 5 * time.Second
+	transport.IdleConnTimeout = 20 * time.Second // below common proxy keep-alive, so pooled connections are not reused while dead
 	return &http.Client{Transport: transport, Timeout: 5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
@@ -312,14 +314,24 @@ func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, ma
 	body, _ := json.Marshal(map[string]string{"token": token})
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(identity.WriterURL, "/")+nodeBearerAdmissionPath, bytes.NewReader(body))
-	if err != nil {
-		return nil, unavailable(nodeBearerReasonState)
+	// Verification has no side effects, so one dead pooled keep-alive connection
+	// (the writer side closed it while idle) is retried once on a fresh one.
+	var response *http.Response
+	// err is declared above
+	for attempt := 0; attempt < 2; attempt++ {
+		request, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(identity.WriterURL, "/")+nodeBearerAdmissionPath, bytes.NewReader(body))
+		if reqErr != nil {
+			return nil, unavailable(nodeBearerReasonState)
+		}
+		request.Header.Set("Authorization", "Bearer "+identity.NodeKey)
+		request.Header.Set("Content-Type", "application/json")
+		request.GetBody = nil
+		response, err = s.nodeBearerAdmissionClient.Do(request)
+		if err == nil || !staleAdmissionConnection(err) || ctx.Err() != nil {
+			break
+		}
+		s.nodeBearerAdmissionClient.CloseIdleConnections()
 	}
-	request.Header.Set("Authorization", "Bearer "+identity.NodeKey)
-	request.Header.Set("Content-Type", "application/json")
-	request.GetBody = nil
-	response, err := s.nodeBearerAdmissionClient.Do(request)
 	if err != nil {
 		// A failed certificate, TLS protocol error, or malformed peer response is
 		// not an outage: never downgrade authentication after such failures.
@@ -497,4 +509,15 @@ func (s *Server) refreshNodeBearerSnapshot(r *http.Request, before authSnapshotS
 	s.mu.Unlock()
 	return current.WriterID == before.WriterID && !current.Pending &&
 		(current.Generation != before.Generation || current.Digest != before.Digest)
+}
+
+// staleAdmissionConnection recognises the failure of a pooled connection that
+// the peer closed while it was idle: no response was read, so a retry is safe.
+func staleAdmissionConnection(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		strings.Contains(err.Error(), "server closed idle connection")
 }

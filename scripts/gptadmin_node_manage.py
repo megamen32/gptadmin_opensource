@@ -24,7 +24,6 @@ import platform as platform_module
 import pwd
 import re
 import secrets
-import select
 import signal
 import shutil
 import socket
@@ -208,20 +207,6 @@ class UsageError(RuntimeError):
 
 class PreflightError(RuntimeError):
     """Fail-closed pre-install/update check; maps to exit code 3."""
-
-
-class PlannedReaderIncompatibility(PreflightError):
-    """No known safe ordered reader handoff for this installed topology."""
-
-    def diagnostic(self) -> dict:
-        return {
-            "ok": False,
-            "code": "planned_reader_history_fence_unverified",
-            "phase": "preflight",
-            "state_changed": False,
-            "message": str(self),
-            "required": "verified independent receipt read or complete write-only admission fence",
-        }
 
 
 class RuntimeFailure(RuntimeError):
@@ -1576,648 +1561,6 @@ def sync_cpu_budget(layout, runner, unit, version):
     systemctl(runner, 'daemon-reload')
 
 
-def require_planned(result, message):
-    if result is not True:
-        raise RuntimeFailure(message)
-
-
-class PlannedWriterDrainAck:
-    """Exact reader fence readback from a trusted current-writer transport.
-
-    The caller supplies immutable expectations from the already authenticated
-    local process and authority checks, and an authenticated writer observer.
-    This checker grants no access. There is deliberately no production provider
-    that converts a generic membership row or self-reported PID into proof.
-    """
-    def __init__(self, expected, observe, *, wall=time.time, monotonic=time.monotonic):
-        writer, member = expected.get("writer", {}), expected.get("member", {})
-        for identity in (writer, member):
-            if (not isinstance(identity, dict) or type(identity.get("pid")) is not int
-                    or identity["pid"] <= 0 or not re.fullmatch(r"[a-f0-9]{32}", str(identity.get("invocation")))
-                    or not re.fullmatch(r"[a-f0-9]{40}", str(identity.get("git_commit")))
-                    or type(identity.get("authority_generation")) is not int or identity["authority_generation"] <= 0
-                    or not identity.get("node_id")):
-                raise PreflightError("planned reader requires exact writer and member instance expectations")
-        if (writer["node_id"] == member["node_id"] or writer["authority_generation"] != member["authority_generation"]
-                or not member.get("executor_id") or not member.get("executor_fingerprint")
-                or not re.fullmatch(r"[a-f0-9]{32}", str(expected.get("drain_nonce")))):
-            raise PreflightError("planned reader requires an enrolled executor and one drain nonce in the writer generation")
-        self._expected = json.dumps(expected, sort_keys=True)
-        self._observe = observe
-        self._wall, self._monotonic = wall, monotonic
-
-    def verify(self):
-        message = "fresh exact writer drain acknowledgement is unavailable; keeping the old instance"
-        challenge = secrets.token_hex(16)
-        deadline = self._monotonic() + 2
-        try:
-            # A real provider must apply this deadline to its own
-            # authenticated transport; a timed-out/cancelled read never retries.
-            proof = self._observe({"challenge": challenge, "expected": json.loads(self._expected),
-                                   "deadline_monotonic": deadline})
-        except Exception as error:
-            raise RuntimeFailure(message) from error
-        now = self._wall()
-        if (self._monotonic() >= deadline or not isinstance(proof, dict)
-                or proof.get("schema") != "gptadmin.planned-writer-drain-ack/v1"
-                or proof.get("challenge") != challenge
-                or json.dumps(proof.get("expectation"), sort_keys=True) != self._expected
-                or proof.get("member_state") != "draining" or proof.get("write_admission_closed") is not True
-                or type(proof.get("observed_at")) is not int or not now-2 <= proof["observed_at"] <= now
-                or type(proof.get("lease_expires_at")) is not int or proof["lease_expires_at"] < now+3):
-            raise RuntimeFailure(message)
-
-
-def managed_reader_planned_transaction(steps, persist, writer_drain_ack):
-    """Controller-only reader lifecycle; not installed updater admission."""
-    if not isinstance(writer_drain_ack, PlannedWriterDrainAck):
-        raise PreflightError("planned reader requires a trusted writer proof verifier")
-    if not callable(getattr(steps, "pre_drain", None)) or not callable(getattr(steps, "undo_drain", None)):
-        raise PreflightError("planned reader requires reversible local admission drain")
-    return managed_planned_transaction(steps, persist, _reader_writer_ack=writer_drain_ack)
-
-
-def managed_planned_transaction(steps, persist, *, _reader_writer_ack=None):
-    """Drive an opted-in, supervised cutover; persist intent before each effect.
-
-    The caller holds the lifecycle lock and supplies one authorized old writer,
-    one independently supervised successor and a persistent ingress. A phase
-    journal permits conservative recovery after a lost controller; never retry
-    an uncertain retirement, activation, or operation through this function.
-    """
-    candidate = None
-    draining = holding = retiring = released = False
-    try:
-        require_planned(steps.old_serving(), "old route not serving before handoff")
-        if getattr(steps, "pre_drain", None) is not None:
-            persist("draining", candidate)
-            draining = True
-            require_planned(steps.pre_drain(), "previous planned writer did not drain before cutover")
-        if _reader_writer_ack is not None:
-            _reader_writer_ack.verify()
-        candidate = steps.prepare()
-        persist("prepared", candidate)
-        persist("holding", candidate)
-        holding = True
-        require_planned(steps.hold(), "durable ingress hold was not confirmed")
-        persist("retiring", candidate)
-        if _reader_writer_ack is not None:
-            # Recheck after a potentially slow preparation, ingress hold,
-            # and journal flush, immediately before stopping the old process.
-            _reader_writer_ack.verify()
-        retiring = True
-        require_planned(steps.retire_old(), "old runtime retirement was not confirmed")
-        persist("activating", candidate)
-        require_planned(steps.activate(candidate), "prepared runtime did not activate")
-        require_planned(steps.verify_candidate(candidate), "candidate proof failed")
-        persist("releasing", candidate)
-        released = True
-        require_planned(steps.release(), "candidate route release was not confirmed")
-        require_planned(steps.verify_public(candidate), "candidate public proof failed")
-        persist("committed", candidate)
-        return candidate
-    except Exception:
-        try:
-            if released:
-                require_planned(steps.hold(), "candidate route could not be re-fenced")
-            if candidate is not None:
-                require_planned(steps.cancel_candidate(candidate), "candidate shutdown not confirmed")
-            if retiring:
-                require_planned(steps.restore_old(), "old runtime could not be restored")
-            elif draining:
-                require_planned(steps.undo_drain(), "old drain cancellation could not be proven")
-            if holding:
-                require_planned(steps.old_serving(), "restored old route is not serving")
-                require_planned(steps.release(), "old route release was not confirmed")
-            persist("rolled-back", candidate)
-        except Exception as recovery_error:
-            persist("manual-required", candidate)
-            raise RuntimeFailure("managed planned handoff requires manual recovery") from recovery_error
-        raise
-
-
-class ManagedPreparedProcess:
-    """Track a real native unit by invocation/PID, not by the launcher's PID.
-
-    Callers own the service profile, activation policy, loopback route, and
-    state lock. Environment files are passed by path rather than disclosing
-    their values to the systemd-run command line or service metadata.
-    """
-
-    def __init__(self, process, binary, unit, systemd_scope):
-        self.process, self.binary, self.unit = process, binary, unit
-        self.systemd_scope = systemd_scope
-        self.pid, self.invocation, self.origin = 0, "", ""
-        self.activation_sent = False
-
-    @classmethod
-    def launch(cls, binary, env_files, *, user_scope=False, hostname="127.0.0.1",
-               port=0, working_dir=None, extra_properties=(), timeout=12):
-        binary = Path(binary).resolve(strict=True)
-        if hostname != "127.0.0.1" or not 0 <= port <= 65535:
-            raise PreflightError("managed planned candidate requires a loopback listener")
-        unit = "gptadmin-node-standby-" + secrets.token_hex(12) + ".service"
-        scope = ["--user"] if user_scope else []
-        properties = ["TimeoutStopSec=15", "KillMode=control-group", *(extra_properties or ())]
-        for env_file in env_files:
-            path = Path(env_file)
-            info = path.stat()
-            if path.is_symlink() or not path.is_file() or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-                raise PreflightError("managed standby environment must be a private owner file")
-            properties.append("EnvironmentFile=" + str(path.resolve()))
-        if working_dir is not None:
-            properties.append("WorkingDirectory=" + str(Path(working_dir).resolve(strict=True)))
-        command = ["systemd-run", *scope, "--pipe", "--wait", "--quiet",
-                   "--service-type=exec", "--unit=" + unit,
-                   *("--property=" + p for p in properties), "/usr/bin/env",
-                   "-u", "LISTEN_PID", "-u", "LISTEN_FDS", "-u", "LISTEN_FDNAMES",
-                   "GPTADMIN_NODE_STANDBY=1", "GPTADMIN_HUB_HOST=127.0.0.1",
-                   "GPTADMIN_HUB_PORT=" + str(port), str(binary)]
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        candidate = cls(process, binary, unit, scope)
-        try:
-            event = candidate._prepared_event(timeout)
-            candidate.pid, candidate.invocation = candidate.identity()
-            addr = event.get("addr")
-            if (event.get("state") != "prepared" or event.get("pid") != candidate.pid or
-                    not isinstance(addr, str) or re.fullmatch(r'127\.0\.0\.1:[1-9][0-9]{0,4}', addr) is None
-                    or int(addr.rsplit(":", 1)[1]) > 65535
-                    or (port and addr != f"127.0.0.1:{port}") or not candidate.alive()):
-                raise RuntimeFailure("prepared process identity does not match the supervised unit")
-            candidate.origin = "http://" + addr
-            return candidate
-        except Exception:
-            candidate.stop()
-            raise
-
-    def _prepared_event(self, timeout):
-        fd = self.process.stdout.fileno()
-        until = time.monotonic() + timeout
-        data = b""
-        while len(data) < 512:
-            available = until - time.monotonic()
-            if available <= 0 or not select.select([fd], [], [], available)[0]:
-                raise RuntimeFailure("managed standby did not report prepared")
-            chunk = os.read(fd, 512 - len(data))
-            if not chunk:
-                break
-            data += chunk
-            if data.endswith(b"\n"):
-                event = json.loads(data)
-                if isinstance(event, dict):
-                    return event
-                break
-        raise RuntimeFailure("managed standby returned an invalid prepared receipt")
-
-    def identity(self):
-        result = subprocess.run(["systemctl", *self.systemd_scope, "show", self.unit,
-                                 "-p", "MainPID", "-p", "InvocationID"],
-                                stdout=subprocess.PIPE, text=True, timeout=4, check=True)
-        values = dict(line.split("=", 1) for line in result.stdout.splitlines())
-        return int(values.get("MainPID", "0")), values.get("InvocationID", "")
-
-    def alive(self):
-        try:
-            return (self.pid > 0 and bool(re.fullmatch(r"[a-f0-9]{32}", self.invocation)) and
-                    (self.pid, self.invocation) == self.identity() and
-                    Path(f"/proc/{self.pid}/exe").resolve(strict=True) == self.binary)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return False
-
-    def activate(self):
-        if self.activation_sent or not self.alive():
-            return False
-        self.activation_sent = True
-        self.process.stdin.write(b"ACTIVATE\n")
-        self.process.stdin.close()
-        return True
-
-    def detach_controller(self):
-        if not self.activation_sent or not self.alive():
-            raise RuntimeFailure("cannot detach before successful activation")
-        self.process.terminate()
-        self.process.wait(timeout=4)
-        if not self.alive():
-            raise RuntimeFailure("managed Node did not survive launcher exit")
-
-    def stop(self):
-        result = subprocess.run(["systemctl", *self.systemd_scope, "stop", self.unit],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=19)
-        if self.process.poll() is None:
-            self.process.terminate()
-            self.process.wait(timeout=4)
-        self.process.stdin.close()
-        self.process.stdout.close()
-        return result.returncode == 0 and not self.alive()
-
-
-def persist_planned_phase(path, phase, candidate, *, previous_commit, target_commit, restored_slot=None):
-    """Durably record routing intent without leaking process environment or credentials."""
-    path = Path(path)
-    body = json.dumps({
-        "schema": "gptadmin.managed-planned/v1", "phase": phase,
-        "previous_commit": previous_commit, "target_commit": target_commit,
-        **{"candidate_" + key: getattr(candidate, key, None)
-           for key in ("pid", "unit", "invocation", "origin")},
-        "restored_slot": restored_slot,
-    }, sort_keys=True) + chr(10)
-    atomic_write(path, body, 0o600)
-    with path.open("rb") as stream:
-        os.fsync(stream.fileno())
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def read_planned_profile(path):
-    """Select only a preinstalled local, private ingress declared by its owner."""
-    path = Path(path)
-    if not path.is_absolute() or path.is_symlink() or not path.is_file():
-        raise PreflightError("managed planned profile must be an absolute regular file")
-    info = path.stat()
-    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 2048:
-        raise PreflightError("managed planned profile is not an owner-private bounded file")
-    try:
-        values = json.loads(path.read_bytes())
-        public = urllib.parse.urlsplit(values["public_origin"])
-        control = Path(values["bridge_control"])
-        if (set(values) != {"schema", "public_origin", "bridge_control"}
-                or values["schema"] != "gptadmin.managed-planned-profile/v1"
-                or public.geturl() != f"http://127.0.0.1:{public.port}"
-                or not 1 <= public.port <= 65535
-                or not control.is_absolute() or control.is_symlink() or not control.is_socket()
-                or control.stat().st_uid != os.geteuid()
-                or control.parent.is_symlink() or control.parent.stat().st_uid != os.geteuid()
-                or control.parent.stat().st_mode & 0o022):
-            raise ValueError()
-    except (ValueError, KeyError, TypeError, OSError):
-        raise PreflightError("managed planned profile must reference a local owner-controlled ingress") from None
-    return public.geturl(), control
-
-
-def planned_bridge_request(path, command):
-    import struct
-    with socket.socket(socket.AF_UNIX) as control:
-        control.settimeout(4)
-        control.connect(str(path))
-        _, uid, _ = struct.unpack("3i", control.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != os.geteuid():
-            raise PreflightError("unexpected planned bridge peer owner")
-        control.sendall(command.encode("ascii") + b"\n")
-        with control.makefile("rb") as stream:
-            raw = stream.readline(4097)
-    if len(raw) > 4096:
-        raise RuntimeFailure("planned bridge status is oversized")
-    value = json.loads(raw)
-    if value.get("schema") != "gptadmin.bootstrap-bridge/v1" or value.get("route_committed") is not True:
-        raise RuntimeFailure("planned bridge has not proven that route changes survived persistence")
-    return value
-
-
-def planned_mcp_receipt(origin, token, task_id):
-    protocol = "2026-07-28"
-    payload = {"jsonrpc": "2.0", "id": 1, "method": "tasks/get", "params": {
-        "taskId": task_id, "_meta": {"io.modelcontextprotocol/protocolVersion": protocol,
-        "io.modelcontextprotocol/clientInfo": {"name": "managed-node-updater", "version": "1"},
-        "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {}}}}}}
-    request = urllib.request.Request(origin + "/mcp", data=json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                 "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": protocol,
-                 "Mcp-Method": "tasks/get", "Mcp-Name": task_id})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=4) as response:
-        raw = response.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise RuntimeFailure("planned MCP receipt exceeds the admission proof budget")
-    reply = json.loads(raw)
-    result = reply.get("result")
-    if (reply.get("id") != 1 or not isinstance(result, dict) or result.get("taskId") != task_id
-            or result.get("status") != "completed"):
-        raise RuntimeFailure("planned MCP proof is not the existing completed receipt")
-    metadata = dict(result.get("_meta", {}))
-    metadata.pop("io.modelcontextprotocol/serverInfo", None)
-    return dict(result, _meta=metadata)
-
-
-class PlannedCapabilityChallenge:
-    """One-use correlation for an enrolled capability probe, not admission authority."""
-
-    def __init__(self, expected, *, wall=time.time, monotonic=time.monotonic):
-        self._expected = json.dumps(expected, sort_keys=True)
-        self._nonce = secrets.token_hex(16)
-        self._expires = int(wall()) + 8
-        self._deadline = monotonic() + 8
-        self._monotonic = monotonic
-        self._wall = wall
-        self._consumed = False
-
-    def request(self):
-        return {"nonce": self._nonce, "expires_unix": self._expires,
-                "expected": json.loads(self._expected)}
-
-    def consume(self, proof):
-        if self._consumed:
-            raise PreflightError("planned capability challenge was already consumed")
-        self._consumed = True
-        if (self._monotonic() >= self._deadline or self._wall() >= self._expires
-                or not isinstance(proof, dict)
-                or proof.get("schema") != "gptadmin.planned-capability/v1"
-                or proof.get("nonce") != self._nonce or proof.get("expires_unix") != self._expires
-                or json.dumps(proof.get("identity"), sort_keys=True) != self._expected
-                or proof.get("exact_local_completed_receipt") is not True
-                or proof.get("local_write_admission_fence") is not True):
-            raise PreflightError("planned capability proof does not match the live challenge")
-        return True
-
-
-def read_managed_planned_record(layout, name):
-    path = layout.state(name) / "managed-planned.json"
-    if not os.path.lexists(path):
-        return None
-    if path.is_symlink() or not path.is_file():
-        raise PreflightError("managed planned receipt is not a trusted file")
-    info = path.stat()
-    if info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 8192:
-        raise PreflightError("managed planned receipt is not owner-private")
-    try:
-        values = json.loads(path.read_bytes())
-        if values.get("schema") != "gptadmin.managed-planned/v1":
-            raise ValueError()
-        return values
-    except (ValueError, AttributeError):
-        raise PreflightError("managed planned receipt is invalid") from None
-
-
-def planned_active_slot(record, revision):
-    if not record:
-        return None
-    phase = record.get("phase")
-    if phase == "committed":
-        values = {k: record.get("candidate_" + k) for k in ("unit", "pid", "invocation", "origin")}
-        commit = record.get("target_commit")
-    elif phase == "rolled-back":
-        values = record.get("restored_slot")
-        commit = record.get("previous_commit")
-        if values is None:
-            return None
-    else:
-        raise PreflightError("unfinished planned handoff requires operator recovery; no automatic retry")
-    if (commit != revision or not isinstance(values, dict)
-            or not re.fullmatch(r"gptadmin-node-standby-[a-f0-9]{24}\.service", str(values.get("unit")))
-            or type(values.get("pid")) is not int or values["pid"] <= 0
-            or not re.fullmatch(r"[a-f0-9]{32}", str(values.get("invocation")))
-            or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}", str(values.get("origin")))):
-        raise PreflightError("managed active slot does not match the installed revision")
-    return values
-
-
-def inspect_planned_unit(runner, slot, binary):
-    current = service_identity(runner, slot["unit"])
-    invocation = systemctl(runner, "show", slot["unit"], "-p", "InvocationID", "--value").stdout.strip()
-    if (not current["active"] or current["pid"] != slot["pid"]
-            or current["executable"] != str(binary.resolve()) or invocation != slot["invocation"]):
-        raise PreflightError("managed slot identity changed; no implicit restart")
-    return current
-
-
-def check_planned_topology(layout, runner, name, current, previous_commit, env, token, profile, task_id):
-    public, control = read_planned_profile(profile)
-    if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", task_id):
-        raise PreflightError("planned update requires an existing receipt ID")
-    journal = layout.state(name) / "managed-planned.json"
-    record = read_managed_planned_record(layout, name)
-    slot = planned_active_slot(record, previous_commit)
-    if (layout.opt_root / "pending-previous").exists():
-        raise PreflightError("a prior legacy update owns the lifecycle")
-    origin = slot["origin"] if slot else origin_from_env(env)
-    unit = slot["unit"] if slot else layout.unit_instance(name)
-    identity = (inspect_planned_unit(runner, slot, current / "bin/gptadmin-node")
-                if slot else service_identity(runner, unit))
-    if (not identity["active"] or identity["executable"] != str((current / "bin/gptadmin-node").resolve())
-            or Path(f"/proc/{identity['pid']}").stat().st_uid != os.geteuid()
-            or origin == public):
-        raise PreflightError("installed writer does not match the owner-controlled process and slot")
-    mode = planned_bridge_request(control, "status")
-    if mode.get("mode") != "forward" or mode.get("upstream") != origin.removeprefix("http://"):
-        raise PreflightError("public ingress is not proven to forward to the installed writer")
-    status, version = http_json("GET", public + "/version", timeout=3)
-    if status != 200 or version.get("git_commit") != previous_commit:
-        raise PreflightError("public ingress does not prove the installed writer")
-    return public, control, journal, origin, identity, planned_mcp_receipt(public, token, task_id), unit, slot
-
-
-def planned_process_constraints(pid):
-    """Prove the prepared process did not widen the supported runtime's scope."""
-    root = Path(f"/proc/{pid}")
-    fields = dict(line.split(":", 1) for line in (root / "status").read_text().splitlines() if ":" in line)
-    keys = ("Uid", "Gid", "Groups", "CapInh", "CapPrm", "CapEff", "CapBnd",
-            "CapAmb", "NoNewPrivs", "Seccomp")
-    return (tuple(fields[key].strip() for key in keys),
-            tuple(os.readlink(root / "ns" / key) for key in ("mnt", "user", "net", "ipc")),
-            (root / "cwd").resolve(strict=True))
-
-
-def require_planned_update_role(env):
-    if env.get("GPTADMIN_AUTH_MODE", "writer") == "reader":
-        # A profile declares an ingress, not proof that all live reader
-        # ingress is exclusively gated or that its receipt path survives
-        # executor drain. Do not silently use the ordinary restart path.
-        raise PlannedReaderIncompatibility(
-            "planned update cannot safely retire this reader: the installed history lane "
-            "is not proven to survive drain and independent admission is not fenced"
-        )
-
-
-def update_planned_process_owned(layout, runner, *, name, staging, manifest, current, env,
-                                 token, profile, task_id, expected_revision, rollback=False):
-    """Explicit process-owned writer cutover behind an existing durable bridge.
-
-    This opt-in path never rewrites installed service definitions, coordinator
-    settings, admission, or privileges. Existing installers stay on their
-    historical lifecycle unless an administrator provisions the exact bridge.
-    """
-    require_planned_update_role(env)
-    if socket_unit_path(name).exists():
-        raise PreflightError("planned process-owned path cannot manage a socket-activated node")
-    previous = _manifest_for_dir(current).get("git_commit")
-    target = manifest.get("git_commit")
-    if (expected_revision != previous or not isinstance(target, str) or target == previous
-            or env.get("GPTADMIN_AUTH_MODE", "writer") != "writer"):
-        raise PreflightError("planned handoff requires the pinned previous writer revision")
-    public, control, journal, origin, old, original, unit, active_slot = check_planned_topology(
-        layout, runner, name, current, previous, env, token, profile, task_id)
-    env_files = [layout.env_file(name)]
-    if name == "primary" and PRIMARY_BASE_ENV_FILE.is_file():
-        env_files.insert(0, PRIMARY_BASE_ENV_FILE)
-    constraints = planned_process_constraints(old["pid"])
-    maximum = systemctl(runner, "show", unit, "-p", "MemoryMax", "--value").stdout.strip()
-    if maximum != "infinity" and (not maximum.isdecimal() or int(maximum) <= 0):
-        raise PreflightError("managed planned writer has an unsupported memory limit")
-    memory_limit = min(int(maximum), 1024**3) if maximum != "infinity" else 1024**3
-    # A release opts in through its own protected ingress profile. Preserve
-    # caller uid, original environment and working directory; no new sudo.
-    final = release_slot(layout, staging, target, rollback)
-    restored_slot = None
-    drain_reason = "managed-planned:" + target
-    drain_attempted = False
-    user_scope = getattr(runner, "planned_systemd_user_scope", False)
-
-    def verify_route(url, revision):
-        status, value = http_json("GET", url + "/version", timeout=3)
-        return status == 200 and value.get("git_commit") == revision
-
-    def hold():
-        status = planned_bridge_request(control, "hold")
-        end = time.monotonic() + 2
-        while status.get("dialing") or status.get("forwarding"):
-            if time.monotonic() >= end:
-                return False
-            time.sleep(.025)
-            status = planned_bridge_request(control, "status")
-        return status.get("mode") == "hold"
-
-    def start_supervised(binary):
-        node = ManagedPreparedProcess.launch(binary, env_files, user_scope=user_scope,
-                                            working_dir=constraints[2],
-                                            extra_properties=(f"MemoryMax={memory_limit}",))
-        try:
-            if planned_process_constraints(node.pid) != constraints:
-                raise PreflightError("prepared service does not match the existing credentials and isolation")
-            return node
-        except Exception:
-            node.stop()
-            raise
-
-    def prepare():
-        return start_supervised(final / "bin/gptadmin-node")
-
-    def old_serving():
-        return verify_route(origin, previous)
-
-    def pre_drain():
-        nonlocal drain_attempted
-        if service_identity(runner, unit) != old:
-            return False
-        status, drain = http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=1)
-        if status != 200 or drain.get("draining") is not False:
-            raise RuntimeFailure(f"previous planned writer drain admission is unavailable (HTTP {status})")
-        drain_attempted = True
-        status, drain = http_json("POST", origin + DRAIN_ENDPOINT, token=token, timeout=1,
-                                  body={"action": "begin", "reason": drain_reason})
-        # The old Node still serves ordinary receipt reads throughout drain.
-        # Start the short ingress queue only after the actual callback/task
-        # flush; never stretch the clients' three-second handoff allowance.
-        # This is deliberately before standby launch (whose own TTL is 30 s).
-        # An already admitted 1250 queue long poll counts as a callback.
-        end = time.monotonic() + 75
-        while status == 200 and drain.get("reason") == drain_reason:
-            if drain.get("ready_to_stop") is True:
-                return True
-            if time.monotonic() >= end:
-                break
-            time.sleep(.10)
-            status, drain = http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=.5)
-        counters = drain.get("counters", {}) if isinstance(drain, dict) else {}
-        visible = {key: value for key, value in counters.items()
-                   if isinstance(key, str) and type(value) is int and value > 0}
-        raise RuntimeFailure(f"previous planned writer has not drained (HTTP {status}, pending={visible!r})")
-
-    def undo_drain():
-        if not drain_attempted:
-            return True
-        if service_identity(runner, unit) != old:
-            return False
-        status, snapshot = http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=1)
-        if status != 200:
-            return False
-        if snapshot.get("draining") is False:
-            return True
-        return snapshot.get("reason") == drain_reason and drain_cancel(origin, token)
-
-    def retire():
-        if service_identity(runner, unit) != old:
-            raise RuntimeFailure("previous planned writer identity changed before retirement")
-        status, drain = http_json("GET", origin + DRAIN_ENDPOINT, token=token, timeout=.5)
-        if status != 200 or drain.get("reason") != drain_reason or drain.get("ready_to_stop") is not True:
-            raise RuntimeFailure("previous writer no longer proves the prepared drain")
-        return systemctl(runner, "stop", unit, timeout=15).returncode == 0
-
-    def activate(candidate):
-        if not candidate.alive():
-            return False
-        switch_current(layout, final, expected_revision=previous)
-        return candidate.activate()
-
-    def prove_candidate(candidate):
-        wait_healthy(candidate.origin, target, timeout=3)
-        if not candidate.alive() or planned_mcp_receipt(candidate.origin, token, task_id) != original:
-            return False
-        upstream = candidate.origin.removeprefix("http://")
-        return planned_bridge_request(control, "upstream " + upstream)["upstream"] == upstream
-
-    def release():
-        return planned_bridge_request(control, "release")["mode"] == "forward"
-
-    def public_proof(candidate):
-        if not (candidate.alive() and verify_route(public, target)
-                and planned_mcp_receipt(public, token, task_id) == original):
-            return False
-        candidate.detach_controller()
-        return candidate.alive()
-
-    def restore_old():
-        nonlocal origin, restored_slot
-        now = current_target(layout)
-        if now == final:
-            switch_current(layout, current, expected_revision=target)
-        elif now != current:
-            return False
-        if service_identity(runner, unit) == old:
-            # A refusal may occur after starting drain but before any stop.
-            # Do not cancel a different owner's drain or start a second writer.
-            if not undo_drain():
-                return False
-            restored_slot = active_slot
-        elif active_slot:
-            # The prior writer's own transient invocation cannot be restarted
-            # with a consumed activation pipe. Resume its verified binary as
-            # a new supervised invocation while ingress remains held.
-            restored = start_supervised(current / "bin/gptadmin-node")
-            try:
-                require_planned(restored.activate(), "previous planned writer did not activate")
-                wait_healthy(restored.origin, previous, timeout=3)
-                restored.detach_controller()
-                origin = restored.origin
-                restored_slot = {key: getattr(restored, key) for key in ("unit", "pid", "invocation", "origin")}
-            except Exception:
-                restored.stop()
-                raise
-        else:
-            systemctl(runner, "start", unit, timeout=15)
-        wait_healthy(origin, previous, timeout=3)
-        if planned_mcp_receipt(origin, token, task_id) != original:
-            return False
-        endpoint = origin.removeprefix("http://")
-        return planned_bridge_request(control, "upstream " + endpoint)["upstream"] == endpoint
-
-    from types import SimpleNamespace
-    steps = SimpleNamespace(prepare=prepare, old_serving=old_serving, pre_drain=pre_drain,
-                            undo_drain=undo_drain, hold=hold, retire_old=retire,
-                            activate=activate, verify_candidate=prove_candidate, release=release,
-                            verify_public=public_proof, cancel_candidate=lambda c: c.stop(),
-                            restore_old=restore_old)
-    candidate = managed_planned_transaction(
-        steps, lambda phase, node: persist_planned_phase(
-            journal, phase, node, previous_commit=previous, target_commit=target,
-            restored_slot=restored_slot or active_slot))
-    atomic_link(layout.previous_link(), current, versions_root=layout.versions_root())
-    return {"ok": True, "mode": "planned-process-owned", "name": name, "unit": candidate.unit,
-            "pid": candidate.pid, "git_commit": target, "version_dir": final.name,
-            "previous_dir": current.name}
-
-
 def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                      manifest: dict, env: dict, token: str,
                                      expected_revision: str | None = None, rollback: bool = False) -> dict:
@@ -3342,10 +2685,6 @@ def cmd_status(args, layout: Layout, runner: Runner) -> None:
                       if entry.is_dir() and not entry.name.startswith('.')) \
         if layout.versions_root().is_dir() else []
     current = current_target(layout)
-    record = read_managed_planned_record(layout, name)
-    slot = planned_active_slot(record, _manifest_for_dir(current).get('git_commit')) if record and current else None
-    if slot:
-        unit = slot['unit']
     active = enabled = 'unknown'
     result = systemctl(runner, 'is-active', unit, check=False)
     if result.returncode == 0:
@@ -3357,7 +2696,7 @@ def cmd_status(args, layout: Layout, runner: Runner) -> None:
     env = {}
     if layout.env_file(name).is_file():
         env = parse_env_file(layout.env_file(name))
-    origin = slot['origin'] if slot else origin_from_env(env)
+    origin = origin_from_env(env)
     health = {'origin': origin, 'healthz': None, 'version': None}
     try:
         status, _ = http_json('GET', origin + '/healthz')
@@ -3412,6 +2751,7 @@ def cmd_status(args, layout: Layout, runner: Runner) -> None:
         'membership': membership,
         'drain': drain,
     }, sort_keys=True))
+
 
 def verify_ui_payload(version_dir: Path) -> tuple[Path, dict]:
     """Verify the current version's packaged admin UI against its manifest."""
@@ -4155,18 +3495,8 @@ def run_channel_update(args) -> None:
     raise SystemExit(result.returncode)
 
 
-def require_planned_argument_pair(args):
-    has_profile = getattr(args, 'planned_profile', None) is not None
-    has_receipt = getattr(args, 'planned_receipt', None) is not None
-    if has_profile != has_receipt:
-        raise UsageError('planned updates require both --planned-profile and --planned-receipt')
-
-
 def cmd_update(args, layout: Layout, runner: Runner) -> None:
-    require_planned_argument_pair(args)
     if getattr(args, 'package', None) is None:
-        if getattr(args, 'planned_profile', None) is not None or getattr(args, 'planned_receipt', None) is not None:
-            raise UsageError('planned updates require an explicit --package; refusing channel fallback')
         run_channel_update(args)
         return
     require_root()
@@ -4181,12 +3511,6 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     require_current_revision(layout, expected_revision)
     name = resolve_instance_name(args.name, layout)
     env = read_installed_env(layout, name)
-    if getattr(args, 'planned_profile', None) is not None:
-        require_planned_update_role(env)
-    prior = read_managed_planned_record(layout, name)
-    if prior and getattr(args, 'planned_profile', None) is None:
-        if prior.get('phase') != 'rolled-back' or prior.get('restored_slot') is not None:
-            raise PreflightError('active planned slot requires the explicit planned lifecycle')
     requested_node_url = getattr(args, 'node_public_url', None)
     if requested_node_url is not None:
         requested_node_url = validate_node_public_url(requested_node_url)
@@ -4224,17 +3548,6 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
     if has_admin_ui:
         verify_ui_payload(staging)
-
-    planned_profile = getattr(args, 'planned_profile', None)
-    if planned_profile is not None:
-        if requested_node_url or requested_legacy_origins or requested_ordered_invitation:
-            raise PreflightError("planned update cannot change authorization, route URLs or the roster")
-        result = update_planned_process_owned(
-            layout, runner, name=name, staging=staging, manifest=manifest, current=current, env=env,
-            token=token, profile=planned_profile, task_id=getattr(args, 'planned_receipt', None),
-            expected_revision=expected_revision)
-        print(json.dumps(result, sort_keys=True))
-        return
 
     # The host's helpers must match the package that is about to become
     # current. Refresh them from the verified staging before any live
@@ -4355,7 +3668,6 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
 
 
 def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
-    require_planned_argument_pair(args)
     require_root()
     with lifecycle_lock(layout):
         return rollback_locked(args, layout, runner)
@@ -4364,8 +3676,6 @@ def cmd_rollback(args, layout: Layout, runner: Runner) -> None:
 def rollback_locked(args, layout, runner):
     name = resolve_instance_name(args.name, layout)
     env = read_installed_env(layout, name)
-    if getattr(args, 'planned_profile', None) is not None:
-        require_planned_update_role(env)
     token = read_admin_token(layout, name, env)
     origin = origin_from_env(env)
     current = current_target(layout)
@@ -4381,17 +3691,6 @@ def rollback_locked(args, layout, runner):
     if os.path.realpath(target) == os.path.realpath(current):
         raise UsageError(f'{target.name} is already the current version')
     target_manifest = manifest_summary(target) or {}
-    planned_profile = getattr(args, 'planned_profile', None)
-    if planned_profile is not None:
-        result = update_planned_process_owned(
-            layout, runner, name=name, staging=target, manifest=target_manifest, current=current, env=env,
-            token=token, profile=planned_profile, task_id=getattr(args, 'planned_receipt', None),
-            expected_revision=getattr(args, 'expected_revision', None), rollback=True)
-        print(json.dumps({**result, 'command': 'rollback'}, sort_keys=True))
-        return
-    prior = read_managed_planned_record(layout, name)
-    if prior and (prior.get('phase') != 'rolled-back' or prior.get('restored_slot') is not None):
-        raise PreflightError('active planned slot requires explicit planned rollback')
     unit = layout.unit_instance(name)
     if socket_unit_path(name).is_file():
         result = update_socket_controller(layout, runner, name=name, staging=target,
@@ -5212,8 +4511,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help='install a signed ordered-roster invitation before restarting this node')
     update.add_argument('--operation-deadline-secs', type=float, default=None,
                         help='catchable update deadline (1..180s), plus 80s rollback reserve')
-    update.add_argument('--planned-profile', type=Path, help='owner-private durable ingress profile (opt-in)')
-    update.add_argument('--planned-receipt', help='existing completed task to prove unchanged after cutover')
     update.set_defaults(func=cmd_update)
 
     site_upgrade = sub.add_parser('site-upgrade',
@@ -5254,8 +4551,6 @@ def build_parser() -> argparse.ArgumentParser:
     rollback = sub.add_parser('rollback', help='switch to the previous (or named) version and restart')
     rollback.add_argument('--name', default=None, metavar='NAME')
     rollback.add_argument('--to', default=None, metavar='VERSION-DIR')
-    rollback.add_argument('--planned-profile', type=Path, help='owner-private durable ingress profile (opt-in)')
-    rollback.add_argument('--planned-receipt', help='existing completed task to prove unchanged after cutover')
     rollback.set_defaults(func=cmd_rollback)
 
     uninstall = sub.add_parser('uninstall', help='stop and remove code; keep state/config unless purged')
@@ -5317,9 +4612,6 @@ def main(argv: list[str] | None = None) -> None:
         args.func(args, layout, runner)
     except UsageError as error:
         fail(f'{error}', EX_USAGE)
-    except PlannedReaderIncompatibility as error:
-        print(json.dumps(error.diagnostic(), sort_keys=True), file=sys.stderr)
-        raise SystemExit(EX_PREFLIGHT)
     except PreflightError as error:
         fail(f'preflight failed: {error}', EX_PREFLIGHT)
     except RuntimeFailure as error:

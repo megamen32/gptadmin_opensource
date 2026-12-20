@@ -210,20 +210,6 @@ func (s *Server) lookupOwner(r *http.Request, q ownerRead) ownerReadReply {
 	if offlineShellMCP(r) && !q.Hint.matches(here) {
 		return s.offlineRemoteRead(r, q)
 	}
-	// A draining member's exact owner route is distinct from the ordinary
-	// work route. Consult it before historySources interprets the missing
-	// work route as a writer-local polling candidate.
-	if r != nil && r.Header.Get("Authorization") != "" && r.Header.Get(nodePeerHopHeader) == "" &&
-		!q.Hint.matches(here) {
-		if peer, conn := s.drainingTaskOwner(q); conn != nil {
-			if s.meshCoreErr != nil || s.meshCore.Verify(r.Context(), strings.TrimPrefix(peer.target, "shell:")) != nil {
-				return ownerReadReply{Failure: &readOffline}
-			}
-			ctx, cancel := context.WithTimeout(r.Context(), ownerReadStageTimeout)
-			defer cancel()
-			return s.forwardOwnerReadVia(r.WithContext(ctx), q, peer, false, conn)
-		}
-	}
 	if q.kind() == "task" && clientHistoryID(q.ID) && len(s.historySources(r, q.ID)) > 0 {
 		reply := s.readAtOwner(r, q, here.id)
 		if reply.Failure == &readMissing && q.Hint == (ownerHint{}) {
@@ -313,51 +299,6 @@ func boundOwnerReadTransport(t *http.Transport) {
 }
 
 func (s *Server) forwardOwnerRead(r *http.Request, q ownerRead, peer lookupPeer, preferOwner bool) ownerReadReply {
-	return s.forwardOwnerReadVia(r, q, peer, preferOwner, nil)
-}
-
-// Only exact, scoped receipts can consult an independently verified draining
-// member. Mutations and discovery continue using the ordinary ready routes.
-func (s *Server) drainingTaskOwner(q ownerRead) (lookupPeer, *nodeConn) {
-	if s.ordered == nil || !s.ordered.coordinator() || s.quorumNode != nil || q.Action != "task" || q.Replica {
-		return lookupPeer{}, nil
-	}
-	h, scoped, err := decodeOwnerHandle(q.ID)
-	if err != nil || !scoped || h.Kind != "task" || h.OwnerID != q.Hint.OwnerID {
-		return lookupPeer{}, nil
-	}
-	now := s.now()
-	s.membershipMu.Lock()
-	defer s.membershipMu.Unlock()
-	if s.membership == nil || s.membership.WriterID == h.OwnerID {
-		return lookupPeer{}, nil
-	}
-	m := s.membership.Nodes[h.OwnerID]
-	peer, eligible := drainingReceiptPeer(m, q, now)
-	if !eligible {
-		return lookupPeer{}, nil
-	}
-	conn := s.nodeConns.get(m.Name)
-	if conn == nil || conn.memberID != m.NodeID || conn.memberKeyHash != m.KeyHash {
-		return lookupPeer{}, nil
-	}
-	return peer, conn
-}
-
-func drainingReceiptPeer(m *nodeMember, q ownerRead, now time.Time) (lookupPeer, bool) {
-	h, scoped, err := decodeOwnerHandle(q.ID)
-	if err != nil || !scoped || h.Kind != "task" || q.Action != "task" || q.Replica ||
-		m == nil || h.OwnerID != m.NodeID || h.OwnerID != q.Hint.OwnerID ||
-		m.State != nodeStateDraining || !m.LeaseExpires.After(now) ||
-		m.LocalID == "" || m.LocalFingerprint == "" || !m.OutboundWS ||
-		!containsString(m.Capabilities, "executor") || len(m.Endpoints) != 1 {
-		return lookupPeer{}, false
-	}
-	peer := lookupPeer{id: m.NodeID, target: m.Name, origin: m.Endpoints[0]}
-	return peer, q.Hint.matches(peer)
-}
-
-func (s *Server) forwardOwnerReadVia(r *http.Request, q ownerRead, peer lookupPeer, preferOwner bool, conn *nodeConn) ownerReadReply {
 	// Only a caller-provided endpoint is a continuity pin. A route's public
 	// alias can differ from the owner's local listener (e.g. behind NAT).
 	q.RO = readOnlyExecRequest(r)
@@ -406,11 +347,7 @@ func (s *Server) forwardOwnerReadVia(r *http.Request, q ownerRead, peer lookupPe
 		}
 	} else {
 		w := httptest.NewRecorder()
-		if conn != nil {
-			if !s.forwardViaNodeConn(conn, w, r, peer.target, peer.origin, body, ownerReadPath, true) {
-				return ownerReadReply{Failure: &readOffline}
-			}
-		} else if !s.forwardNodePeerRequest(w, r, peer.target, body, ownerReadPath) {
+		if !s.forwardNodePeerRequest(w, r, peer.target, body, ownerReadPath) {
 			return ownerReadReply{Failure: &readOffline}
 		}
 		status, data = w.Code, w.Body.Bytes()

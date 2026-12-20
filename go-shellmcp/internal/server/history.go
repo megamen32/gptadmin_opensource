@@ -327,27 +327,6 @@ func (s *Server) historyRows(q hub.HistoryQuery, key []byte, cutoff float64) ([]
 	}
 }
 
-// ReadExactLocalHistory is a trusted in-process adapter for the owning Hub.
-// It exposes neither a new endpoint nor queue admission. Retention and
-// deletion are evaluated on the original spool, not from a snapshot.
-func (s *Server) ReadExactLocalHistory(id, scope string, key []byte) ([]byte, error) {
-	if id == "" || scope == "" {
-		return nil, errors.New("exact history identity and scope are required")
-	}
-	s.callbackMu.Lock()
-	ttl := s.cfg.SpoolRetention
-	s.callbackMu.Unlock()
-	rows, err := s.historyRows(hub.HistoryQuery{ID: id, Scope: scope, Limit: 1}, key,
-		float64(time.Now().Add(-ttl).Unix()))
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 1 && rows[0].Done <= 0 {
-		return nil, errors.New("exact completed receipt is unavailable")
-	}
-	return json.Marshal(rows)
-}
-
 func (s *Server) answerHistory(ctx context.Context, q hub.QueueJob) {
 	s.callbackMu.Lock()
 	ttl := s.cfg.SpoolRetention

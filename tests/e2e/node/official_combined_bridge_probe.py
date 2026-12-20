@@ -1,7 +1,6 @@
 """Strict official upgrade rehearsal, reader then writer, with private lab buffering."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.error import HTTPError
 import hashlib
 import time
 from gptadmin_node_manage import http_json
@@ -9,27 +8,6 @@ from official_bridge_probe import exact_read_once, exercise as writer_exercise
 from ordered_ws_recovery import wait_event
 from ordered_ingress import start_ingress
 from ordered_node_replacement import validate_authority
-
-
-def assert_receipts_still_held(cohort, phase):
-    # The Bridge reports held sockets, not the identities or results of MCP
-    # reads. Observe the actual first attempts before waiting for a count that
-    # cannot be reached once the original requests have already expired.
-    finished = []
-    for index, result in enumerate(cohort):
-        if not result.done():
-            continue
-        if result.cancelled():
-            outcome = "cancelled"
-        else:
-            error = result.exception()
-            if isinstance(error, HTTPError):
-                outcome = f"HTTP_{error.code}"
-            else:
-                outcome = type(error).__name__ if error is not None else "completed"
-        finished.append(f"{index}:{outcome}")
-    if finished:
-        raise AssertionError(f"{phase}: first attempts ended while held: {', '.join(finished)}")
 
 
 def exercise(root, stack, recovery, processes, configs, nodes, candidate, previous,
@@ -72,15 +50,9 @@ def exercise(root, stack, recovery, processes, configs, nodes, candidate, previo
             old.terminate()
             assert old.wait(timeout=12)==0
             mark("official old reader exited")
-            assert_receipts_still_held(cohorts, "old reader exited")
             authority()
             cohorts += [pool.submit(exact_read_once,url,recovery.bearer,retained,93200+i) for i,url in enumerate(routes)]
-
-            def fresh_reads_primed():
-                assert_receipts_still_held(cohorts, "fresh reads waiting without reader")
-                return gate("pending") >= 6
-
-            wait_event("fresh requests primed while reader absent", fresh_reads_primed, 5)
+            wait_event("fresh requests primed while reader absent",lambda:gate("pending")>=6,5)
             mark("fresh reads waiting without reader")
             new=launch([candidate],root/"b",configs[1],index=1)
             processes[1]=(processes[1][0],new)

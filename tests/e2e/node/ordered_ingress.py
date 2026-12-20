@@ -1,6 +1,5 @@
 """Real nginx auth_request from the reader's loopback; no client retry."""
 import json
-import os
 import subprocess
 from pathlib import Path
 from urllib.error import HTTPError
@@ -24,17 +23,9 @@ def start_ingress(root, namespace, nodes, stack, stop):
         text = (templates/name).read_text().replace('@LOCAL_ADDR@', '127.0.0.1:4301')
         return render_map(text, members, '127.0.0.1:4301') if name == 'map.conf.in' else text
     config = root / 'writer.conf'
-    single_uid = os.geteuid() == 0 and Path('/proc/self/uid_map').read_text().split()[2] == '1'
     config.write_text(f'''pid {root}/writer.pid;
-error_log {root}/ordered-startup.log info;
-{'user root; master_process off;' if single_uid else ''}
 events {{ worker_connections 64; }}
 http {{
-  client_body_temp_path {root}/ordered-body;
-  proxy_temp_path {root}/ordered-proxy;
-  fastcgi_temp_path {root}/ordered-fastcgi;
-  uwsgi_temp_path {root}/ordered-uwsgi;
-  scgi_temp_path {root}/ordered-scgi;
   {render('map.conf.in')}
   log_format route '$upstream_addr $uri $status';
   access_log {root}/writer.log route;
