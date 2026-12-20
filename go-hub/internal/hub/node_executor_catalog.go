@@ -5,12 +5,85 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 )
 
 const nodeExecutorCatalogLimit = 256
 const nodeHeartbeatBodyLimit = 256 << 10
+
+func (s *Server) nodeCatalogOwner(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.ownerMayGrantFullInspection(r) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if s.writerRedirect(w, r) {
+		return
+	}
+	var input map[string]string
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	name, id, ref, owner := input["name"], input["local_id"], input["ref"], input["owner_profile_id"]
+	if id == "" || owner == "" || ref == "" || strings.TrimSpace(ref) != ref || strings.ContainsAny(ref, ":/\\") {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if s.replyAccessStateUnavailable(w, r, s.refreshAccessState()) {
+		return
+	}
+	status := s.pinCatalogOwner(name, id, ref, owner)
+	writeJSON(w, status, map[string]bool{"ok": status == http.StatusOK})
+}
+
+func (s *Server) pinCatalogOwner(name, id, ref, owner string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.membershipMu.Lock()
+	defer s.membershipMu.Unlock()
+	parent := s.agents[name]
+	if parent == nil || !truthyAny(parent.Meta["approved"]) || parent.Status == "awaiting_approval" || s.localExecutors[name] != nil || firstString(parent.Meta, "server_id") != id || s.accessProfiles[owner].ID != owner {
+		return http.StatusForbidden
+	}
+	matched := false
+	for _, member := range s.membership.Nodes {
+		if member.Name == name && member.State != nodeStateDisabled {
+			if matched || (member.LocalID != "" && member.LocalID != id) {
+				return http.StatusConflict
+			}
+			matched = true
+		}
+	}
+	if !matched {
+		return http.StatusForbidden
+	}
+	previous := parent.Meta["membership_catalog_owners"]
+	owners := map[string]any{}
+	for key, value := range mapValue(previous) {
+		owners[key] = value
+	}
+	for _, raw := range sliceValue(parent.Meta["mcp_agents"]) {
+		child := mapValue(raw)
+		if firstString(child, "ref") == ref && firstString(child, "owner_profile_id") != owner {
+			return http.StatusConflict
+		}
+	}
+	if owners[ref] == owner {
+		return http.StatusOK
+	}
+	if _, exists := owners[ref]; exists || len(owners) >= 1024 {
+		return http.StatusConflict
+	}
+	owners[ref] = owner
+	parent.Meta["membership_catalog_owners"] = owners
+	if err := s.saveRegistryStateLocked(); err != nil {
+		parent.Meta["membership_catalog_owners"] = previous
+		return http.StatusInternalServerError
+	}
+	return http.StatusOK
+}
 
 // The wire format intentionally has no endpoint, credentials or tool schemas.
 type nodeExecutorDescriptor struct {

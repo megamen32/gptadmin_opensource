@@ -82,7 +82,7 @@ func connectionPrincipal(r *http.Request) string {
 	if len(claims) == 0 {
 		return ""
 	}
-	profile, _ := AccessProfileFromRequest(r)
+	profile, _ := personalProfile(r)
 	return connectionDigest("principal-v1", claims["iss"], claims["aud"], claims["sub"],
 		claims["client_id"], r.Header.Get("Authorization"), profile.ID, profile.Version,
 		claims["scope"], claims["access_mode"])

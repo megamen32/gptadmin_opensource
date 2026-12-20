@@ -937,6 +937,7 @@ func (b *codeModeBridge) readSchema(this *qjs.This, inspect bool) (*qjs.Value, e
 		agent, exists := agents[target]
 		identity := fullTargetIdentityFromAgents(target, agents)
 		b.server.mu.Unlock()
+		schemaRequest = b.server.personalChildRequest(schemaRequest, agent)
 		if exists && !agentOwnerConnectionAllowed(schemaRequest, agent) {
 			return nil, b.fail("forbidden", "connection does not own this target", nil)
 		}

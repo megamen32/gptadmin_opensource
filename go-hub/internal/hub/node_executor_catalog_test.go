@@ -51,6 +51,37 @@ func TestMembershipExecutorCatalogHTTP(t *testing.T) {
 	}
 }
 
+func TestPersonalCatalogOwnerEnrollment(t *testing.T) {
+	s := membershipWriterNode(t, "writer")
+	key := strings.Repeat("cd", 32)
+	grant := membershipIssueGrant(t, s, "shell:peer")
+	if joined := membershipJoin(t, s, grant, strings.Repeat("ab", 16), key, "shell:peer", "http://peer.example"); joined["__status"] != 200 {
+		t.Fatal("join failed")
+	}
+	s.agents["shell:peer"] = &Agent{AgentID: "shell:peer", Kind: "virtual_shell", Status: "online", Meta: map[string]any{"approved": true, "server_id": "peer-identity"}}
+	s.accessProfiles["owner-superuser"] = AccessProfile{ID: "owner-superuser", AccessMode: accessModeFull, Version: 1}
+	s.accessProfiles["other"] = AccessProfile{ID: "other", AccessMode: accessModeFull, Version: 1}
+	if err := saveAccessProfilesState(s.accessProfilesStatePath(), s.accessProfiles); err != nil {
+		t.Fatal(err)
+	}
+	beat := func() int {
+		return membershipHTTP(s, "POST", "/admin/api/nodes/heartbeat", key, []byte(`{"state":"joining","executor_catalog":[{"ref":"UserIO","enabled":true,"owner_profile_id":"owner-superuser","transport":"streamable-http","connection_instance":"qa","connection_scopes_version":1}]}`)).Code
+	}
+	pin := func(token, identity, owner string) int {
+		body, _ := json.Marshal(map[string]string{"name": "shell:peer", "local_id": identity, "ref": "UserIO", "owner_profile_id": owner})
+		return membershipHTTP(s, "POST", "/admin/api/nodes/catalog-owner", token, body).Code
+	}
+	if beat() != 403 || pin(key, "peer-identity", "owner-superuser") == 200 || pin("fixture-owner", "wrong", "owner-superuser") == 200 || beat() != 403 {
+		t.Fatal("unapproved personal catalog accepted")
+	}
+	if code := pin("fixture-owner", "peer-identity", "owner-superuser"); code != 200 {
+		t.Fatalf("owner enrollment HTTP %d", code)
+	}
+	if beat() != 200 || pin("fixture-owner", "peer-identity", "owner-superuser") != 200 || pin("fixture-owner", "peer-identity", "other") == 200 || beat() != 200 {
+		t.Fatal("owner pin was not stable")
+	}
+}
+
 func TestMembershipExecutorCatalogValidation(t *testing.T) {
 	s := membershipWriterNode(t, "writer")
 	key := strings.Repeat("cd", 32)

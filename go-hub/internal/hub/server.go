@@ -6033,6 +6033,7 @@ func (s *Server) mcpRelayTools(w http.ResponseWriter, r *http.Request) {
 	child, isChild := s.exposedAgentByIDLocked(target)
 	s.mu.Unlock()
 	if isChild && isChildMCPAgent(child) {
+		r = s.personalChildRequest(r, child)
 		result, err := s.agentToolsListForRequest(r, child)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"server_id": target, "status": "failed", "error": err})
@@ -6224,6 +6225,12 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	}
 	if failure := s.requireInstructionContext(r, target, toolName); failure != nil {
 		return failure, http.StatusPreconditionRequired
+	}
+	if strings.HasPrefix(target, "mcp:") {
+		s.mu.Lock()
+		child, _ := s.exposedAgentByIDLocked(target)
+		s.mu.Unlock()
+		r = s.personalChildRequest(r, child)
 	}
 	if err := s.authorizeMCPConnectionOwner(r, target, toolName, args); err != nil {
 		return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
@@ -13015,6 +13022,7 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 		s.mu.Lock()
 		child, exists := s.exposedAgentByIDLocked(target)
 		s.mu.Unlock()
+		r = s.personalChildRequest(r, child)
 		if exists && !agentOwnerConnectionAllowed(r, child) {
 			return map[string]any{"server_id": target, "status": "failed", "error": "connection does not own this target"}
 		}

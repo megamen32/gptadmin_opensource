@@ -629,20 +629,23 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 	}
 	s.mu.Unlock()
 	children := make([]Agent, 0)
+	requests := make(map[string]*http.Request)
 	for _, child := range visible {
 		if !isChildMCPAgent(child) || (targetFilter != "" && targetFilter != child.AgentID && targetFilter != exposedAgentSlug(child) && targetFilter != "child:"+exposedAgentSlug(child)) {
 			continue
 		}
-		if !profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
+		childRequest := s.personalChildRequest(r, child)
+		if !profileAllowsTarget(childRequest, child.AgentID) || !agentOwnerConnectionAllowed(childRequest, child) {
 			continue
 		}
+		requests[child.AgentID] = childRequest
 		children = append(children, child)
 	}
 	cache := s.childSearchCache()
 	cache.subscribe(s, r)
 	active := map[string]bool{}
 	for _, child := range children {
-		active[childSearchCacheKey(r, child)] = true
+		active[childSearchCacheKey(requests[child.AgentID], child)] = true
 	}
 	cache.mu.Lock()
 	for key := range cache.entries {
@@ -654,6 +657,7 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 	type refresh struct{ done <-chan struct{} }
 	refreshes := make([]refresh, 0, childSearchColdLimit)
 	for _, child := range children {
+		r := requests[child.AgentID]
 		key, fingerprint := childSearchCacheKey(r, child), childSearchFingerprint(s, child)
 		cache.mu.Lock()
 		entry := cache.entries[key]
@@ -719,6 +723,7 @@ waitRefreshes:
 			continue
 		}
 		// Recheck ACL immediately before copying schema into the caller's catalog.
+		r := requests[child.AgentID]
 		if !profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
 			continue
 		}

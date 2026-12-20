@@ -82,6 +82,7 @@ func (c *childSearchSchemaCache) refreshParent(s *Server, parentID string, onlyS
 			if !isChildMCPAgent(child) || childSearchUnreachable(child) || (parentID != "" && firstString(child.Meta, "parent_server_id") != parentID) {
 				continue
 			}
+			r := s.personalChildRequest(r, child)
 			if !profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
 				continue
 			}

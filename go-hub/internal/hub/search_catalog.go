@@ -269,7 +269,44 @@ func (i *toolSearchIndex) replaceLocked(rows []map[string]any) error {
 	return err
 }
 
+func catalogIntent(query string) string {
+	q := strings.ToLower(query)
+	has := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(q, part) {
+				return true
+			}
+		}
+		return false
+	}
+	if has("аккаунт", "account") && has("спис", "показ", "list", "show") {
+		return "accounts.list"
+	}
+	if !has("отлож", "запланир", "на завтра", "schedul") {
+		return ""
+	}
+	switch {
+	case has("отмен", "удал", "cancel", "delete"):
+		return "messages.scheduled_cancel"
+	case has("перен", "измен", "reschedul", "edit", "move"):
+		return "messages.scheduled_edit"
+	case has("постав", "запланировать", "отложить", "schedule "):
+		return "messages.schedule"
+	default:
+		return "messages.scheduled_list"
+	}
+}
+
 func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]map[string]any, error) {
+	qualified := strings.Contains(query, ".") && len(strings.Fields(query)) == 1
+	if !qualified {
+		if intent := catalogIntent(query); intent != "" {
+			match := `name : "` + intent + `"`
+			if hits, err := i.queryMatchLocked(match, intent, targetFilter, limit); err != nil || len(hits) > 0 {
+				return hits, err
+			}
+		}
+	}
 	terms := strings.FieldsFunc(query, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	if len(terms) == 0 {
 		return nil, nil
@@ -284,6 +321,9 @@ func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]
 	}
 	if len(quoted) == 0 {
 		return nil, nil
+	}
+	if qualified {
+		return i.queryMatchLocked(`name : "`+strings.Join(terms, " ")+`"*`, query, targetFilter, limit)
 	}
 	hits, err := i.queryMatchLocked(strings.Join(quoted, " AND "), query, targetFilter, limit)
 	if err != nil || len(hits) > 0 || len(quoted) == 1 {

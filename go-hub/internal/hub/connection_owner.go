@@ -1,10 +1,40 @@
 package hub
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 )
+
+type personalRootKey struct{}
+
+func personalProfile(r *http.Request) (AccessProfile, bool) {
+	if p, ok := AccessProfileFromRequest(r); ok || r == nil {
+		return p, ok
+	}
+	p, _ := r.Context().Value(personalRootKey{}).(AccessProfile)
+	return p, p.ID != ""
+}
+
+func (s *Server) personalChildRequest(r *http.Request, child Agent) *http.Request {
+	if r == nil || !isChildMCPAgent(child) || firstString(child.Meta, "owner_profile_id") == "" || !agentOwnerProfileAllowed(r, child) || !profileAllowsTarget(r, child.AgentID) {
+		return r
+	}
+	if _, exists := r.Context().Value(connectionContextKey{}).(connectionScope); exists {
+		return r
+	}
+	p, _ := r.Context().Value(personalRootKey{}).(AccessProfile)
+	if p.ID != firstString(child.Meta, "owner_profile_id") || intFromAny(child.Meta["connection_scopes_version"]) < 1 || firstString(child.Meta, "connection_instance") == "" || child.Transport != "streamable-http" {
+		return r
+	}
+	sess, err := s.modernConnection(child, connectionPrincipal(r))
+	if err != nil {
+		return r
+	}
+	scope := connectionScope{Target: child.AgentID, Key: sess.Scope, Instance: sess.Instance}
+	return r.WithContext(context.WithValue(r.Context(), connectionContextKey{}, scope))
+}
 
 func connectionOwnerRPCError() map[string]any {
 	return map[string]any{"code": -32003, "message": "personal MCP requires its exact owner profile and managed HTTP connection"}
@@ -29,7 +59,7 @@ func agentOwnerProfileAllowed(r *http.Request, agent Agent) bool {
 	if owner == "" {
 		return true
 	}
-	profile, verified := AccessProfileFromRequest(r)
+	profile, verified := personalProfile(r)
 	if !verified || profile.ID != owner || connectionPrincipal(r) == "" {
 		return false
 	}

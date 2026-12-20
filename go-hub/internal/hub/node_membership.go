@@ -631,7 +631,7 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 	action := strings.TrimPrefix(r.URL.Path, "/admin/api/nodes")
 	if s.ordered != nil && r.Method == http.MethodPost {
 		switch action {
-		case "/join", "/grant", "/disable", "/enable", "/heartbeat":
+		case "/join", "/grant", "/disable", "/enable", "/heartbeat", "/catalog-owner":
 			if err := s.ordered.writable(); err != nil {
 				writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
 				return
@@ -643,6 +643,8 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 		s.requireCtl(s.nodeMembershipList)(w, r)
 	case "/grant":
 		s.requireCtl(s.nodeMembershipGrant)(w, r)
+	case "/catalog-owner":
+		s.requireCtl(s.nodeCatalogOwner)(w, r)
 	case "/join":
 		s.nodeMembershipJoin(w, r)
 	case "/heartbeat":

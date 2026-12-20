@@ -54,7 +54,16 @@ func (s *Server) withLaunchConnection(r *http.Request, claims map[string]any) *h
 	s.mu.Lock()
 	client, registered := s.oauthClients[id]
 	record, managed := s.managedMCP[tokenID]
+	personal := AccessProfile{}
+	if managed && record.Role == "owner" && record.RevokedAt == 0 && record.ClientID == id {
+		if profile, ok := AccessProfileFromRequest(r); ok && profile.ID == record.ProfileID {
+			personal = profile
+		}
+	} else if !managed && registered && oauthHasFullOwnerShape(client) && oauthUnrestrictedOwnerProfile(s.accessProfiles["owner-superuser"]) {
+		personal = s.accessProfiles["owner-superuser"]
+	}
 	s.mu.Unlock()
+	r = r.WithContext(context.WithValue(r.Context(), personalRootKey{}, personal))
 	return r.WithContext(context.WithValue(r.Context(), launchConnectionKey{}, launchConnection(id, tokenID, client, registered, record, managed)))
 }
 
