@@ -67,6 +67,9 @@ func TestRealExecutorRunsDurableQueuedJobAfterDrainRestart(t *testing.T) {
 		return d
 	}
 	first, web, ex := start()
+	if call(web, "POST", "/admin/api/node/drain", []byte(`{"action":"status"}`))["local_executor_gate"] != true {
+		t.Fatal("integrated executor admission gate not advertised")
+	}
 	body := []byte(`{"target":"shell:drain-integration","tool":"shell_exec","arguments":{"cmd":"printf before-drain >> durable-marker.txt; cat durable-marker.txt"},"background":true,"idempotency_key":"drain-restart-once"}`)
 	admission := call(web, "POST", "/mcp-relay/call", body)
 	id, _ := admission["job_id"].(string)

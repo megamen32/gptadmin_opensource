@@ -2493,6 +2493,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(raw, &legacy)
 		}
 		response := map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()}
+		response["local_executor_gate_supported"] = true
 		// Task persistence can hold mu across disk I/O. This diagnostic is immutable.
 		if dangling := s.danglingAccessProfiles.Load(); dangling != nil && len(*dangling) > 0 {
 			response["access_profiles_dangling"] = *dangling

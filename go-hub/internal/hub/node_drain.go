@@ -28,11 +28,12 @@ func (c NodeDrainCounters) allZero() bool {
 // the successor: it no longer counts after a few failed deliveries, or once
 // its file is a bounded time old.
 type NodeDrainStatus struct {
-	Draining    bool              `json:"draining"`
-	Reason      string            `json:"reason"`
-	ReadyToStop bool              `json:"ready_to_stop"`
-	Since       string            `json:"since,omitempty"`
-	Counters    NodeDrainCounters `json:"counters"`
+	LocalExecutorGate bool              `json:"local_executor_gate"`
+	Draining          bool              `json:"draining"`
+	Reason            string            `json:"reason"`
+	ReadyToStop       bool              `json:"ready_to_stop"`
+	Since             string            `json:"since,omitempty"`
+	Counters          NodeDrainCounters `json:"counters"`
 }
 
 // NodeRuntimeCounters lets drain read the in-process executor's in-flight
@@ -137,7 +138,8 @@ func (s *Server) NodeDrainStatus() NodeDrainStatus {
 			reason = "quorum follower in-flight task verification unavailable"
 		}
 	}
-	return NodeDrainStatus{Draining: draining, Reason: reason, Since: drainTimestamp(since), ReadyToStop: draining && counters.allZero(), Counters: counters}
+	_, localGate := hook.(interface{ SetQueueDraining(bool) })
+	return NodeDrainStatus{LocalExecutorGate: localGate, Draining: draining, Reason: reason, Since: drainTimestamp(since), ReadyToStop: draining && counters.allZero(), Counters: counters}
 }
 
 func drainTimestamp(when time.Time) string {

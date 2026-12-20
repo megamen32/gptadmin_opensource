@@ -45,7 +45,8 @@ class _Hub:
 
             def do_GET(self):
                 if self.path == '/healthz':
-                    self._send(200, {'ok': True, 'role': hub.role, 'writer_id': 'writer-x' if hub.role == 'reader' else 'self'})
+                    self._send(200, {'ok': True, 'role': hub.role, 'writer_id': 'writer-x' if hub.role == 'reader' else 'self',
+                                     'local_executor_gate_supported': getattr(hub, 'local_gate', False)})
                 elif self.path == '/admin/logout':
                     hub.events.append(('cookie', 'logout'))
                     self._send(302, headers=[('Set-Cookie', 'gptadmin_session=; Path=/; Max-Age=0')])
@@ -79,7 +80,8 @@ class _Hub:
                 if auth == 'anonymous':
                     self._send(401)
                 elif action == 'status':
-                    self._send(200, {'draining': hub.draining, 'ready_to_stop': hub.draining, 'reason': '', 'counters': {}})
+                    self._send(200, {'draining': hub.draining, 'ready_to_stop': hub.draining, 'reason': '', 'counters': {},
+                                     'local_executor_gate': getattr(hub, 'local_gate', False)})
                 elif action == 'begin':
                     hub.draining = True
                     self._send(200, {})
@@ -218,6 +220,19 @@ def test_wrong_owner_password_refuses_without_restart(monkeypatch):
         hub.stop()
     assert 'stop' not in events and 'rollback-restart' not in events
     assert ('anonymous', 'begin') not in events and ('anonymous', 'status') not in events
+
+
+def test_reader_uses_its_own_executor_gate(monkeypatch):
+    events = []
+    hub = _Hub(events, role='reader')
+    hub.local_gate = True
+    try:
+        _patch_update(monkeypatch, events, ['INSTALL_HUB=true', 'INSTALL_SHELLMCP=true',
+                      'CTL_TOKEN=ctl-token', f'HUB_PORT={hub.port}'], hub.port)
+        cli.cmd_update(_args(auto=True))
+    finally:
+        hub.stop()
+    assert events.index(('ctl', 'begin')) < events.index('stop') < events.index(('ctl', 'cancel'))
 
 
 def test_reader_timer_can_confirm_same_live_release_without_stopping(monkeypatch, capsys):

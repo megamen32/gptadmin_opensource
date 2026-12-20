@@ -6956,7 +6956,7 @@ def _drain_call(origin: str, credential: dict, action: str, timeout: float):
         return status, None
 
 
-def enter_update_fence(env: dict, *, is_auto: bool) -> dict | None:
+def enter_update_fence(env: dict, *, is_auto: bool, require_executor=False) -> dict | None:
     """Acquire the local writer fence (drain) so stopping the Hub has no unguarded writes."""
 
     origin = 'http://127.0.0.1:' + (str(env.get('HUB_PORT') or '9001').strip() or '9001')
@@ -6969,7 +6969,7 @@ def enter_update_fence(env: dict, *, is_auto: bool) -> dict | None:
             die('owner admin login to the local Hub failed; cannot fence the Hub before update')
     status, payload = _drain_call(origin, credential, 'status', timeout=5.0)
     if status == 404:
-        if is_auto:
+        if is_auto or require_executor:
             die('automatic update requires the supported drain endpoint')
         print('WARNING: local Hub has no drain endpoint; stopping without a writer fence.')
         return None
@@ -6977,6 +6977,8 @@ def enter_update_fence(env: dict, *, is_auto: bool) -> dict | None:
         die('the local Hub refused the owner credential for the drain endpoint; cannot fence the Hub before update')
     if not (200 <= status < 300) or not isinstance(payload, dict):
         die(f'local Hub drain endpoint unreachable or invalid (HTTP {status}); cannot fence the update')
+    if require_executor and payload.get('local_executor_gate') is not True:
+        die('reader has no verified local executor admission gate; nothing was stopped')
     if payload.get('draining') is True:
         die('local Hub is already draining (another operation owns it); retry later')
     begin_status, _ = _drain_call(origin, credential, 'begin', timeout=5.0)
@@ -6987,7 +6989,8 @@ def enter_update_fence(env: dict, *, is_auto: bool) -> dict | None:
     deadline = time.monotonic() + DRAIN_READY_TIMEOUT_S
     while True:
         status, payload = _drain_call(origin, credential, 'status', timeout=5.0)
-        if (200 <= status < 300) and isinstance(payload, dict) and payload.get('ready_to_stop') is True:
+        if (200 <= status < 300 and isinstance(payload, dict) and payload.get('ready_to_stop') is True
+                and (not require_executor or (payload.get('local_executor_gate') is True and payload.get('draining') is True))):
             return fence
         if time.monotonic() >= deadline:
             break
@@ -7016,8 +7019,8 @@ def release_update_fences() -> None:
             die('writer fence release unverified; manual recovery required')
 
 
-def refuse_remote_writer_reader(env: dict) -> None:
-    """A reader of a remote writer cannot be protected by its own drain: refuse before anything runs."""
+def requires_executor_gate(env: dict) -> bool:
+    configured = str(env.get('GPTADMIN_AUTH_MODE', '')).strip().lower() == 'reader'
 
     origin = 'http://127.0.0.1:' + (str(env.get('HUB_PORT') or '9001').strip() or '9001')
     try:
@@ -7025,12 +7028,10 @@ def refuse_remote_writer_reader(env: dict) -> None:
         with urllib.request.urlopen(request, timeout=5.0) as response:  # noqa: S310 - local admin API
             health = json.loads(response.read(65536).decode())
     except Exception:
-        return  # the Hub is not running: nothing is in flight
-    if remote_writer_reader(health):
-        writer = health.get('writer_id') or 'unknown'
-        die(f'this Node is a reader of a remote writer ({writer}): its restart cannot be protected by a local '
-            'drain, and a writer fence for enrolled readers is not available yet. Nothing was stopped. Upgrade it '
-            'together with its writer (coordinated writer-first upgrade) or wait for the remote writer fence.')
+        return True
+    if remote_writer_reader(health) and health.get('local_executor_gate_supported') is not True:
+        die('reader does not advertise local executor drain support; nothing was stopped')
+    return configured or remote_writer_reader(health)
 
 
 def _installation_matches(identity):
@@ -7845,9 +7846,8 @@ def cmd_update(args):
             print('Use `gptadmin update --force` to reinstall anyway.')
             return
 
-    if update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False))):
-        refuse_remote_writer_reader(env)
-
+    fence_required = update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False)))
+    require_executor = fence_required and requires_executor_gate(env)
     install_grepmesh = _grepmesh_enabled_from_args(args, env, install_shellmcp or role == 'node')
     env['GREPMESH_ENABLE'] = 'true' if install_grepmesh else 'false'
 
@@ -7945,7 +7945,7 @@ def cmd_update(args):
         # The fence is taken before the runtime is marked stopped: a refusal here must
         # leave the transactional rollback with nothing to restart.
         if update_fence_required(install_hub, _local_unified_node_enabled(), is_auto):
-            enter_update_fence(env, is_auto=is_auto)
+            enter_update_fence(env, is_auto=is_auto, require_executor=require_executor or requires_executor_gate(env))
         print('Stopping installed GPTAdmin services for safe in-place update...')
         _mark_update_runtime_started()
         svc_stop_multi(_service_pairs_for_update(install_hub, install_shellmcp, env))
@@ -9844,6 +9844,21 @@ def maybe_update_hint(args):
     )
 
 
+def cmd_connect(args):
+    name = r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
+    if not re.fullmatch(f'{name}/{name}', args.target):
+        raise SystemExit('Expected machine/service')
+    upstream = ETC_DIR / 'connections' / (args.target + '.json')
+    if not upstream.is_file() or upstream.is_symlink() or upstream.stat().st_mode & 0o077:
+        raise SystemExit('A private managed connection file is required')
+    root = Path(__file__).resolve().parent
+    for folder in (root / 'scripts', INSTALL_DIR / 'cli/scripts', root / 'tools'):
+        helper = folder / 'managed_mcp_stdio.py'
+        if helper.is_file():
+            os.execl(sys.executable, sys.executable, '-I', str(helper), '--upstream', str(upstream))
+    raise SystemExit('Managed MCP stdio adapter is missing')
+
+
 NODE_MANAGED_HELPER = Path('/usr/local/lib/gptadmin/gptadmin_node_manage.py')
 
 
@@ -10289,6 +10304,9 @@ def main():
     ap_auth_diag.add_argument('--token', help='JWT для локальной диагностики; значение не выводится')
     ap_auth_diag.add_argument('--offline', action='store_true', help='Не запрашивать public OAuth metadata')
     ap_auth_diag.set_defaults(func=cmd_auth_diagnose)
+    connect = sub.add_parser('connect', help='Подключить сохранённый сервис через MCP stdio')
+    connect.add_argument('target', metavar='machine/service')
+    connect.set_defaults(func=cmd_connect)
 
     ap_mcp_connect_top = sub.add_parser('connect-mcp', aliases=['mcp-connect'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
     ap_mcp_connect_top.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode'], help='Кого настроить; можно повторять. По умолчанию все найденные')
@@ -10427,6 +10445,8 @@ def main():
     indicator.add_argument('action', choices=['show', 'hide', 'status'])
 
     args = ap.parse_args()
+    if args.cmd == 'connect':
+        return cmd_connect(args)
     if args.cmd == 'indicator':
         return run_indicator(args.action)
     if not getattr(args, 'cmd', None):

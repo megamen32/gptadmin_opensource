@@ -193,6 +193,8 @@ GPTAdmin Node объединяет Hub и локальный клиент-исп
 
 ## Architecture invariants
 
+For an addressed command the executor alone owns admission, execution state and the durable outcome. A Hub may relay and cache a receipt but cannot infer completion from a disconnect. During an executor update, close admission locally and account for accepted polls, callbacks and pending results there. No remote writer approval or cluster-wide pause is required for this decision. Ordered changes to shared state remain separate.
+
 - GPTAdmin node-100 production authority is Order It ID (ordered mesh), not Raft. Verify `mesh_mode` and `ordered` at the live `/healthz`, the supervised `meshd` process, and the affected real consumer flow; `/version` capability flags or `quorum` package names do not establish active authority. See [Ordered mesh](ORDERED_MESH.md). Do not merge or deploy the paused Raft transient-auth experiment, switch the production authority mode, or route around it to certify recovery.
 - Architecture decisions are recorded in [docs/adr/](adr/README.md).
 - GPTAdmin Node is the unified control plane, router and embedded executor.

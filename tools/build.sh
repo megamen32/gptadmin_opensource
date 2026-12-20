@@ -316,6 +316,7 @@ build_cli() {
   cp -f cli.py "$ART_DIR/cli/cli.py"
   cp -f cli.py "$ART_DIR/cli/gptadmin.py"
   mkdir -p "$ART_DIR/cli/scripts"
+  cp -f tools/managed_mcp_stdio.py "$ART_DIR/cli/scripts/"
   cp -f scripts/gptadmin_node_manage.py scripts/gptadmin_node_probe.py scripts/gptadmin_node_autoupdate.py "$ART_DIR/cli/scripts/"
   chmod 755 "$ART_DIR/cli/gptadmin.py"
   (cd "$ART_DIR" && tar -czf gptadmin-cli.tar.gz.tmp.$$ cli && mv -f gptadmin-cli.tar.gz.tmp.$$ gptadmin-cli.tar.gz)
@@ -773,6 +774,7 @@ emit_release_bundle() {
     mkdir -p "$tmp/cli"
     cp -f cli.py "$tmp/cli/gptadmin.py"
     mkdir -p "$tmp/cli/scripts"
+    cp -f tools/managed_mcp_stdio.py "$tmp/cli/scripts/"
     cp -f scripts/gptadmin_node_manage.py scripts/gptadmin_node_probe.py scripts/gptadmin_node_autoupdate.py "$tmp/cli/scripts/"
     if [[ "$goos" == darwin ]]; then
       cp -f scripts/gptadmin_node_macos_manage.py scripts/gptadmin_node_macos_autoupdate.py "$tmp/cli/scripts/"

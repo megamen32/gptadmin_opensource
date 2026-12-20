@@ -5,6 +5,8 @@ replay. Expected 5s, emergency 50s under gptadmin-focused100. The separate nativ
 ZCode scenario waits the actual five-minute TTL and is focused integration.
 """
 import json
+import os
+import shutil
 import hashlib
 import importlib.util
 import select
@@ -52,6 +54,17 @@ class TransportTests(unittest.TestCase):
                     self.send_response(204)
                     self.end_headers()
                     return
+                if method == 'tools/list' or request.get('params', {}).get('name') == 'echo':
+                    if method == 'tools/list':
+                        result = {'tools': [{'name': 'echo', 'inputSchema': {'type': 'object'}}]}
+                    else:
+                        value = request['params']['arguments']['value']
+                        state['actions'].append(value)
+                        result = {'content': [{'type': 'text', 'text': value}]}
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}).encode())
+                    return
                 refusal = state["refusal"]
                 if refusal:
                     if refusal[0] == "once":
@@ -89,6 +102,25 @@ class TransportTests(unittest.TestCase):
             "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "unit", "version": "1"}}})
         self.assertIn("result", self.response())
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def test_connect_scoped_service(self):
+        root = Path(self.temp.name)
+        target = root / 'connections/qa/echo.json'
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(root / 'upstream.json', target)
+        target.chmod(0o600)
+        binary = root / 'bezhands'
+        shutil.copyfile(HELPER.parents[1] / 'cli.py', binary)
+        binary.chmod(0o700)
+        (root / 'scripts').mkdir()
+        shutil.copy(HELPER, root / 'scripts')
+        env = dict(os.environ, GPTADMIN_CONFIG_DIR=str(root), GPTADMIN_INSTALL_MODE='user', HOME=str(root))
+        subprocess.run([sys.executable, str(HELPER.parents[1] / 'tests/e2e/node/bezhands_stdio_contract.py'),
+                        '--binary', str(binary), '--target', 'qa/echo'], env=env, check=True, timeout=15)
+        self.assertEqual(self.state['actions'], ['ordinary-tools-call-stdio-fixture'])
+        for selector in ('../upstream', 'qa/unknown', 'qa/echo/extra'):
+            self.assertNotEqual(subprocess.run([binary, 'connect', selector], env=env,
+                                               input=b'', capture_output=True, timeout=5).returncode, 0)
 
     def cleanup(self):
         if not self.child.stdin.closed:
