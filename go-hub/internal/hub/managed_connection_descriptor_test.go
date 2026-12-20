@@ -9,7 +9,79 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 )
+
+func TestRemotePersonalDescriptorHTTP(t *testing.T) {
+	s := managedProbeFixture(t)
+	s.cfg.OAuthClientSecret = "fixture-signing-key"
+	s.quorumMode = quorum.OwnerLocal
+	s.quorumPrivateTLS = &quorumPrivateTLS{peers: map[string]quorum.Peer{"remote": {ID: "remote", NodeKeyHash: "key"}}}
+	m := &nodeMember{NodeID: "remote", Name: "shell:probe", KeyHash: "key", State: nodeStateReady, LocalID: "executor", LocalFingerprint: "fp", Capabilities: []string{"executor"}}
+	s.membership = &nodeMembershipState{Nodes: map[string]*nodeMember{"remote": m}}
+	p := s.agents[m.Name].Meta
+	p["approved"], p["server_id"], p["fingerprint"] = true, m.LocalID, m.LocalFingerprint
+	child := mapValue(sliceValue(p["mcp_agents"])[0])
+	child["catalog_config_digest"], child["connection_mode"] = "digest", "stateless"
+	var endpoint string
+	discover := func(owner string) string {
+		args := map[string]any{"query": "mcp:shell:probe:private", "detail": "full"}
+		w := oauthInventoryRequest(t, s, "POST", "/mcp", owner, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "discover", "arguments": args}})
+		var reply map[string]any
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply["error"] != nil {
+			t.Fatalf("discover failed HTTP %d", w.Code)
+		}
+		for _, row := range outputRows(mapValue(mapValue(reply["result"])["structuredContent"])["servers"]) {
+			if d := mapValue(mapValue(row)["managed_connection"]); firstString(d, "endpoint") != "" {
+				endpoint = firstString(d, "endpoint")
+				return firstString(d, "binding_generation")
+			}
+		}
+		return ""
+	}
+	initial := discover("probe-owner")
+	if initial == "" {
+		t.Fatal("remote managed endpoint missing")
+	}
+	probe := func() int {
+		meta := map[string]any{"io.modelcontextprotocol/protocolVersion": mcpProtocolVersion, "io.modelcontextprotocol/clientInfo": map[string]string{"name": "probe", "version": "1"}, "io.modelcontextprotocol/clientCapabilities": map[string]any{}}
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": map[string]any{"_meta": meta}})
+		r := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+		r.Header.Set("MCP-Protocol-Version", mcpProtocolVersion)
+		r.Header.Set("Mcp-Method", "server/discover")
+		r.Header.Set("Authorization", "Bearer probe-owner")
+		r.Header.Set("Gptadmin-Connection-Binding", initial)
+		w := httptest.NewRecorder()
+		s.connectionMCPEndpoint(w, r)
+		var reply map[string]any
+		if w.Code == 200 && (json.Unmarshal(w.Body.Bytes(), &reply) != nil || firstString(mapValue(reply["result"]), "cacheScope") != "private") {
+			t.Fatal("no private discovery result")
+		}
+		return w.Code
+	}
+	if got := probe(); got != http.StatusOK {
+		t.Fatalf("remote probe HTTP %d", got)
+	}
+	if discover("other-owner") != "" {
+		t.Fatal("foreign owner")
+	}
+	m.LocalFingerprint = "changed"
+	if discover("probe-owner") != "" {
+		t.Fatal("mismatched enrollment")
+	}
+	p["fingerprint"] = m.LocalFingerprint
+	if next := discover("probe-owner"); next == "" || next == initial {
+		t.Fatal("binding survived executor replacement")
+	}
+	if got := probe(); got != http.StatusForbidden {
+		t.Fatalf("stale probe HTTP %d", got)
+	}
+	m.State = nodeStateDisabled
+	if discover("probe-owner") != "" {
+		t.Fatal("disabled executor")
+	}
+}
 
 func TestManagedConnectionDescriptorExactDiscovery(t *testing.T) {
 	s := managedProbeFixture(t)

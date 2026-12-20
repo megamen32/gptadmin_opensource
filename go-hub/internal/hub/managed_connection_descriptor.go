@@ -56,10 +56,24 @@ func (s *Server) managedConnectionBinding(r *http.Request, target string) ([]byt
 	parent := s.agents[parentID]
 	instance := firstString(child.Meta, "connection_instance")
 	credential := managedResourceCredentialRefLocked(parent, firstString(child.Meta, "child_ref"))
-	if !ok || !isChildMCPAgent(child) || !agentOwnerProfileAllowed(r, child) || !profileAllowsTarget(r, target) || parent == nil || !truthyAny(parent.Meta["approved"]) || parent.Status == "disabled" || instance == "" || credential == "" || s.localExecutors[parentID] == nil || s.localExecutorTokens[parentID] == "" {
+	if !ok || !isChildMCPAgent(child) || !agentOwnerProfileAllowed(r, child) || !profileAllowsTarget(r, target) || parent == nil || !truthyAny(parent.Meta["approved"]) || parent.Status == "disabled" || instance == "" || credential == "" {
 		return nil, false
 	}
-	data, err := json.Marshal([]any{"managed-connection-v1", principal, profile, target, instance, credential, s.localExecutors[parentID], s.localExecutorTokens[parentID]})
+	fields := []any{"managed-connection-v1", principal, profile, target, instance, credential}
+	if local := s.localExecutors[parentID]; local != nil {
+		if s.localExecutorTokens[parentID] == "" {
+			return nil, false
+		}
+		fields = append(fields, local, s.localExecutorTokens[parentID])
+	} else {
+		owner := s.managedVoterLocked(parentID, child)
+		if owner == nil {
+			return nil, false
+		}
+		peer := s.quorumPrivateTLS.peers[owner.NodeID]
+		fields = append(fields, "voter", owner.NodeID, peer.NodeKeyHash, owner.LocalID, owner.LocalFingerprint)
+	}
+	data, err := json.Marshal(fields)
 	if err != nil {
 		return nil, false
 	}
