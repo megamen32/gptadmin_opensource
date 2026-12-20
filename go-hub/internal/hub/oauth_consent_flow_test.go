@@ -176,14 +176,17 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		return b.send(r)
 	}
 	// exchange trades the code for tokens and returns the refresh token.
+	var access string
 	exchange := func(code string) (int, string) {
 		t.Helper()
 		w := tokenRequest(url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "redirect_uri": {redirect},
 			"resource": {origin}, "code": {code}, "code_verifier": {verifier}})
 		var answer struct {
+			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 		}
 		json.Unmarshal(w.Body.Bytes(), &answer)
+		access = answer.AccessToken
 		return w.Code, answer.RefreshToken
 	}
 	refreshWorks := func(refreshToken string) bool {
@@ -325,6 +328,27 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 	}
 	// The full owner access entry gives the connection the owner role and no
 	// profile, exactly like a fresh registration.
+	if _, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+		profiles["owner-superuser"] = AccessProfile{ID: "owner-superuser", Name: "Personal", Version: 1, AccessMode: accessModeFull, ApprovalMode: approvalModeUnrestricted, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.agents["shell:qa"] = &Agent{AgentID: "shell:qa", Kind: "virtual_shell", Status: "online", Transport: "heartbeat", Meta: map[string]any{"approved": true, "mcp_agents": []any{map[string]any{"ref": "PersonalQA", "enabled": true, "owner_profile_id": "owner-superuser", "transport": "streamable-http", "connection_instance": "qa", "connection_scopes_version": 1}}}}
+	s.mu.Unlock()
+	checkPersonal := func(bearer string, want bool) {
+		t.Helper()
+		if bearer == "" {
+			t.Fatal("missing access token")
+		}
+		w := oauthInventoryRequest(t, s, "POST", "/mcp", bearer, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "discover", "arguments": map[string]any{"query": "PersonalQA"}}})
+		if strings.Contains(w.Body.String(), "mcp:shell:qa:PersonalQA") != want {
+			t.Fatalf("personal discovery after reconnect: want=%v HTTP=%d", want, w.Code)
+		}
+	}
+	previousAccess := access
+	checkPersonal(previousAccess, false)
 	ownerStep := b.submit(rightsScreen(), map[string]string{"check:reconnect_choice": "profile", "reconnect_profile": oauthReconnectOwner, "check:reconnect_fleet_ack": "on"})
 	if note := regexp.MustCompile(`<p class="error" role="alert">([^<]*)</p>`).FindStringSubmatch(ownerStep.Body.String()); len(note) == 2 {
 		t.Fatalf("the full owner access choice was refused: HTTP %d %s", ownerStep.Code, note[1])
@@ -339,6 +363,10 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatalf("full owner access was not applied: role=%q profile=%q", full.Role, full.ProfileID)
 	}
 
+	ownerAccess := access
+	checkPersonal(ownerAccess, true)
+	checkPersonal(previousAccess, true)
+	verifyPersonalRootCall(t, s, previousAccess, ownerAccess)
 	// 4. Change the rights to an approved profile from the same screen. An
 	// empty choice is explained on the screen and is on record: the failed
 	// reconnect of 2026-12-11 left nothing to read back.
@@ -374,6 +402,8 @@ func TestOAuthConsentFlowPasswordRightsRedirect(t *testing.T) {
 		t.Fatalf("the profile choice was not applied: profile=%q role=%q", bound, role)
 	}
 
+	checkPersonal(ownerAccess, false)
+	checkPersonal(access, false)
 	// A sibling with the same callback must survive the selected reconnect.
 	extra, _, err := s.issueOAuthRefreshGrant(clientID, origin, "gptadmin.exec gptadmin.read", redirect, nil)
 	if err != nil {

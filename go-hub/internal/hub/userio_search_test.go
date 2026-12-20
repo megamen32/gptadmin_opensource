@@ -2,14 +2,142 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
 type personalReader struct{ localSchemaReaderStub }
+
+func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
+	t.Helper()
+	const target = "mcp:shell:qa:PersonalQA"
+	token := strings.Repeat("q", 32)
+	var calls atomic.Int32
+	child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&req) != nil {
+			w.WriteHeader(405)
+			return
+		}
+		if req["id"] == nil {
+			w.WriteHeader(202)
+			return
+		}
+		params := mapValue(req["params"])
+		result := map[string]any{}
+		switch req["method"] {
+		case "initialize":
+			result = map[string]any{"protocolVersion": params["protocolVersion"], "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "qa", "version": "1"}}
+		case "tools/list":
+			tools := []any{}
+			if params["cursor"] == nil {
+				for n := 0; n < 120; n++ {
+					tools = append(tools, map[string]any{"name": fmt.Sprintf("qa.send_%d", n), "inputSchema": map[string]any{"type": "object"}})
+				}
+				result["nextCursor"] = "second"
+			} else if params["cursor"] == "second" {
+				for _, name := range []string{"userio.accounts.list", "userio.messages.scheduled_list"} {
+					tools = append(tools, map[string]any{"name": name, "inputSchema": map[string]any{"type": "object"}})
+				}
+			} else {
+				w.WriteHeader(400)
+				return
+			}
+			result["tools"] = tools
+		case "tools/call":
+			if params["name"] != "userio.messages.scheduled_list" && params["name"] != "userio.accounts.list" {
+				w.WriteHeader(400)
+				return
+			}
+			calls.Add(1)
+			result = codeModeShellResult(map[string]any{"read": params["name"], "queue": "qa-empty"})
+		default:
+			w.WriteHeader(400)
+			return
+		}
+		reply := map[string]any{"jsonrpc": "2.0", "id": req["id"], "result": result}
+		if params["cursor"] == "second" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			data, _ := json.Marshal(reply)
+			fmt.Fprintf(w, "data: %s\n\n", data)
+			return
+		}
+		writeJSON(w, 200, reply)
+	}))
+	defer child.Close()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	dir := t.TempDir()
+	registry := filepath.Join(dir, "agents.json")
+	if err := os.WriteFile(registry, []byte(fmt.Sprintf(`[{"ref":"PersonalQA","transport":"streamable-http","url":%q,"enabled":true,"owner_profile_id":"owner-superuser"}]`, child.URL)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	executor := shell.New(shell.Config{Name: "qa", HubURL: ts.URL, BaseURL: ts.URL, Token: token, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), MCPConfig: registry, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, HeartbeatEnabled: true, HeartbeatInterval: time.Second, DefaultHome: dir, DefaultCwd: dir})
+	name, identity, err := executor.LocalIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RegisterLocalExecutor(name, identity, token); err != nil {
+		t.Fatal(err)
+	}
+	s.SetNodeRuntimeCounters(executor)
+	ready := make(chan struct{}, 1)
+	executor.SetLocalCatalogSink(func(children []map[string]any) {
+		s.UpdateLocalChildCatalog(name, children)
+		if len(children) > 0 {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- executor.ListenAndServeContext(ctx) }()
+	defer func() { cancel(); executor.StopCallbacks(); <-done; executor.Close() }()
+	select {
+	case <-ready:
+	case <-time.After(8 * time.Second):
+		t.Fatal("missing local catalog")
+	}
+	var expected int32
+	for _, bearer := range bearers {
+		call := func(name string, args map[string]any) map[string]any {
+			w := oauthInventoryRequest(t, s, "POST", "/mcp", bearer, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+			var reply map[string]any
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil {
+				t.Fatalf("%s HTTP %d", name, w.Code)
+			}
+			return mapValue(mapValue(reply["result"])["structuredContent"])
+		}
+		for _, tool := range []string{"userio.accounts.list", "userio.messages.scheduled_list"} {
+			search := call("search", map[string]any{"target": target, "query": tool})
+			if !searchContainsName(search, tool) || !searchContainsName(call("search", map[string]any{"query": tool}), tool) {
+				t.Fatalf("HTTP search status=%v", search["status"])
+			}
+			schema := call("schema", map[string]any{"target": target, "tool": tool, "context": search["context"]})
+			if schema["status"] == "failed" || len(schema) == 0 {
+				t.Fatal("HTTP schema unavailable")
+			}
+			out := call("exec", map[string]any{"code": fmt.Sprintf("return await mcp.call(%q,%q,{});", target, tool), "context": search["context"]})
+			data, _ := json.Marshal(out)
+			expected++
+			if !strings.Contains(string(data), "qa-empty") || !strings.Contains(string(data), tool) || calls.Load() != expected {
+				t.Fatalf("HTTP exec status=%v code=%v calls=%d", out["status"], mapValue(out["error"])["code"], calls.Load())
+			}
+		}
+	}
+}
 
 func (*personalReader) DirectChildTools(_ context.Context, args map[string]any) (map[string]any, error) {
 	if firstString(args, "_connection_scope") == "" || firstString(args, "_connection_instance") != "generation" {
