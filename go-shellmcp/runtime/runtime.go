@@ -4,9 +4,18 @@ package runtime
 
 import (
 	"context"
+	"io"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/connectstdio"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/server"
 )
+
+type StdioFrame = connectstdio.Frame
+type StdioOptions = connectstdio.Options
+
+func PumpStdio(ctx context.Context, input io.Reader, options StdioOptions) error {
+	return connectstdio.Pump(ctx, input, options)
+}
 
 func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
 	return server.DetachedWorkerCLI(ctx, args)

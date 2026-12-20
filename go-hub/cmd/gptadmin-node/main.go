@@ -18,6 +18,12 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "--mesh-stdio" {
+		if err := meshStdio(ctx, os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if handled, err := shell.DetachedWorkerCLI(ctx, os.Args[1:]); handled {
 		if err != nil {
 			log.Fatal(err)

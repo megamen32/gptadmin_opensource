@@ -9851,6 +9851,12 @@ def cmd_connect(args):
     upstream = ETC_DIR / 'connections' / (args.target + '.json')
     if not upstream.is_file() or upstream.is_symlink() or upstream.stat().st_mode & 0o077:
         raise SystemExit('A private managed connection file is required')
+    config = json.loads(upstream.read_text())
+    if 'mesh_socket' in config or 'peer' in config:
+        if set(config) != {'mesh_socket', 'peer'} or not re.fullmatch('[0-9a-f]{64}', config['peer']):
+            raise SystemExit('Expected one pinned mesh peer and socket')
+        node = str(BIN_DIR / 'gptadmin-node')
+        os.execl(node, node, '--mesh-stdio', config['mesh_socket'], config['peer'], args.target.split('/')[1])
     root = Path(__file__).resolve().parent
     for folder in (root / 'scripts', INSTALL_DIR / 'cli/scripts', root / 'tools'):
         helper = folder / 'managed_mcp_stdio.py'

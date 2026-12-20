@@ -88,6 +88,58 @@ fi
 have curl || err "curl required"
 have python3 || err "python3 required"
 
+# The moving GitHub Latest may be a historical Node-only release. Keep both
+# bootstrap layouts on the same numeric Full selector before reading a matrix.
+resolve_default_full_release() {
+  local _repo _version _page _result _count _candidate
+  _repo=https://github.com/megamen32/gptadmin_opensource
+  download_file "$_repo/releases.atom" "$TMP_DIR/releases.atom" >&2
+  _version=$(python3 - "$TMP_DIR/releases.atom" <<'PY'
+import pathlib, re, sys, xml.etree.ElementTree as ET
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) > 1024 * 1024 or b'<!doctype' in data.lower() or b'<!entity' in data.lower():
+    sys.exit('Invalid release feed')
+ns = '{http://www.w3.org/2005/Atom}'
+root = ET.fromstring(data)
+if root.tag != ns + 'feed': sys.exit('Invalid release feed')
+versions = []
+for entry in root.findall(ns + 'entry'):
+    match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)', entry.findtext(ns + 'id', ''))
+    if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]): versions.append(int(match[1]))
+if versions: print(max(versions))
+PY
+  )
+  if [ -z "$_version" ]; then
+    # Atom exposes only ten releases and ignores page parameters; use the
+    # paginated API when Node releases have displaced every full release.
+    _page=1
+    while :; do
+      download_file "https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=$_page" "$TMP_DIR/releases.json" >&2
+      _result=$(python3 - "$TMP_DIR/releases.json" <<'PY'
+import json, pathlib, re, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) > 8 * 1024 * 1024: sys.exit('Release list exceeds installer limit')
+releases = json.loads(data)
+if not isinstance(releases, list) or len(releases) > 100: sys.exit('Invalid release list')
+versions = []
+for release in releases:
+    match = re.fullmatch(r'v([1-9][0-9]*)', release.get('tag_name', ''))
+    if match and release.get('name') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]) and release.get('draft') is False and release.get('prerelease') is False and any(asset.get('name') == 'gptadmin-release-matrix.json' for asset in release.get('assets', [])):
+        versions.append(int(match[1]))
+print(len(releases), max(versions, default=0))
+PY
+      )
+      read -r _count _candidate <<< "$_result"
+      if [ "$_candidate" -gt "${_version:-0}" ]; then _version=$_candidate; fi
+      [ "$_count" -eq 100 ] || break
+      _page=$((_page + 1))
+    done
+    [ "${_version:-0}" -gt 0 ] || err "No published full release was found"
+  fi
+  RELEASES_URL="$_repo/releases/download/v$_version"
+  _resolved_full_version="$_version"
+}
+
 # A managed unified Node host (versioned slots under /opt/gptadmin-node) has no
 # split-copy markers: never install a second, split copy here — route to the
 # supported guarded upgrade instead.
@@ -104,11 +156,19 @@ if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current
     aarch64|arm64) _node_arch=arm64 ;;
     *) _node_arch="$_node_machine" ;;
   esac
+  _resolved_full_version=''
+  if [ "$RELEASES_URL" = "$_default_releases_url" ]; then
+    resolve_default_full_release
+  fi
   download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/gptadmin-release-matrix.json"
-  _node_pkg_select="$(python3 - "$TMP_DIR/matrix.json" "$_node_arch" <<'PY'
+  _node_pkg_select="$(python3 - "$TMP_DIR/matrix.json" "$_node_arch" "$_resolved_full_version" <<'PY'
 import json, pathlib, sys
 matrix = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
-arch = sys.argv[2]
+arch, resolved_version = sys.argv[2:]
+if resolved_version and (matrix.get('schema') != 'gptadmin.release-matrix/v2'
+                         or type(matrix.get('build_version')) is not int
+                         or matrix['build_version'] != int(resolved_version)):
+    sys.exit('release matrix does not match the selected Full release version')
 artifacts = matrix.get('node_artifacts')
 if not isinstance(artifacts, list):
     sys.exit('release matrix has no node_artifacts list')
@@ -186,53 +246,9 @@ trap 'rm -rf "$TMP_DIR"; if [ -n "$_cli_tmp" ]; then rm -f "$_cli_tmp"; fi' EXIT
 
 resolve_packages() {
 if [ "$RELEASES_URL" = "$_default_releases_url" ] && { [ -z "${PKG_ALL_URL:-}" ] || [ -z "${PKG_SHELLMCP_URL:-}" ]; }; then
-  _repo=https://github.com/megamen32/gptadmin_opensource
-  download_file "$_repo/releases.atom" "$TMP_DIR/releases.atom" >&2
-  _version=$(python3 - "$TMP_DIR/releases.atom" <<'PY'
-import pathlib, re, sys, xml.etree.ElementTree as ET
-data = pathlib.Path(sys.argv[1]).read_bytes()
-if len(data) > 1024 * 1024 or b'<!doctype' in data.lower() or b'<!entity' in data.lower():
-    sys.exit('Invalid release feed')
-ns = '{http://www.w3.org/2005/Atom}'
-root = ET.fromstring(data)
-if root.tag != ns + 'feed': sys.exit('Invalid release feed')
-versions = []
-for entry in root.findall(ns + 'entry'):
-    match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)', entry.findtext(ns + 'id', ''))
-    if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]): versions.append(int(match[1]))
-if versions: print(max(versions))
-PY
-  )
-  if [ -z "$_version" ]; then
-    # Atom exposes only ten releases and ignores page parameters; use the
-    # paginated API when Node releases have displaced every full release.
-    _page=1
-    while :; do
-      download_file "https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=$_page" "$TMP_DIR/releases.json" >&2
-      _result=$(python3 - "$TMP_DIR/releases.json" <<'PY'
-import json, pathlib, re, sys
-data = pathlib.Path(sys.argv[1]).read_bytes()
-if len(data) > 8 * 1024 * 1024: sys.exit('Release list exceeds installer limit')
-releases = json.loads(data)
-if not isinstance(releases, list) or len(releases) > 100: sys.exit('Invalid release list')
-versions = []
-for release in releases:
-    match = re.fullmatch(r'v([1-9][0-9]*)', release.get('tag_name', ''))
-    if match and release.get('name') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]) and release.get('draft') is False and release.get('prerelease') is False and any(asset.get('name') == 'gptadmin-release-matrix.json' for asset in release.get('assets', [])):
-        versions.append(int(match[1]))
-print(len(releases), max(versions, default=0))
-PY
-      )
-      read -r _count _candidate <<< "$_result"
-      if [ "$_candidate" -gt "${_version:-0}" ]; then _version=$_candidate; fi
-      [ "$_count" -eq 100 ] || break
-      _page=$((_page + 1))
-    done
-    [ "${_version:-0}" -gt 0 ] || err "No published full release was found"
-  fi
-  RELEASES_URL="$_repo/releases/download/v$_version"
+  resolve_default_full_release
   download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" >&2
-  python3 - "$TMP_DIR/matrix.json" "$_version" "${PKG_ALL_URL:+custom}" "${PKG_SHELLMCP_URL:+custom}" "gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}" <<'PY'
+  python3 - "$TMP_DIR/matrix.json" "$_resolved_full_version" "${PKG_ALL_URL:+custom}" "${PKG_SHELLMCP_URL:+custom}" "gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}" <<'PY'
 import json, pathlib, sys
 data = pathlib.Path(sys.argv[1]).read_bytes()
 if len(data) > 4 * 1024 * 1024: sys.exit('Release matrix exceeds installer limit')

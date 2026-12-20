@@ -24,7 +24,7 @@ def _minimal_build_repo(tmp_path: Path, *, include_shellmcp: bool = False) -> Pa
     # Exercise the real pinned companion path, including its release identity.
     # The minimal checkout must carry every tool that the production builder uses.
     for helper in ("build.sh", "generate_sbom.py", "verify_release_manifest.py",
-                   "fetch_grepmesh.py", "grepmesh-release.json"):
+                   "fetch_grepmesh.py", "grepmesh-release.json", "managed_mcp_stdio.py"):
         shutil.copy2(REPO_ROOT / "tools" / helper, repo / "tools" / helper)
     shutil.copy2(REPO_ROOT / "cli.py", repo / "cli.py")
     (repo / "scripts").mkdir()

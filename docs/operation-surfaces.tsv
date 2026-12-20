@@ -8,6 +8,7 @@ CLI	cli.py	backup create	operator; installation scoped	--user --system <archive>
 CLI	cli.py	backup restore	operator; installation scoped	--user --system <archive>! <target>!	cmd_backup	no verified counterpart
 CLI	cli.py	backup verify	operator; installation scoped	--user --system <archive>!	cmd_backup	no verified counterpart
 CLI	cli.py	config shellmcp|config-shell|config-shellmcp	operator; installation scoped	--user --system --transport=polling|webhook|websocket --hub-url --shellmcp-url|--shell-url --heartbeat	cmd_config_shellmcp	no verified counterpart
+CLI	cli.py	connect	operator; installation scoped	--user --system <target>!	cmd_connect	no verified counterpart
 CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode --fresh	cmd_mcp_connect	related: connection setup
 CLI	cli.py	disable	operator; installation scoped	--user --system	cmd_disable	no verified counterpart
 CLI	cli.py	doctor	operator; installation scoped	--user --system --json	cmd_doctor	related: diagnosis
@@ -139,7 +140,7 @@ HTTP	go-hub/internal/hub	* /artifacts/shellmcp.json	s.requireArtifact(s.shellmcp
 HTTP	go-hub/internal/hub	* /artifacts/shellmcp.tar.gz	s.requireArtifact(s.shellmcpArtifactDownload))	server.go:shellmcpArtifactDownload	0b98d042245e7416	alias: executor download
 HTTP	go-hub/internal/hub	* /cloudos	s.cloudOSUI)	server.go:cloudOSUI	ca78e234203b68d8	no verified counterpart
 HTTP	go-hub/internal/hub	* /cloudos/	s.cloudOSUI)	server.go:cloudOSUI	ca78e234203b68d8	no verified counterpart
-HTTP	go-hub/internal/hub	* /healthz	s.healthz)	server.go:healthz	feddd258442607c7	no verified counterpart
+HTTP	go-hub/internal/hub	* /healthz	s.healthz)	server.go:healthz	9ab2c830addea183	no verified counterpart
 HTTP	go-hub/internal/hub	* /livez	s.livez)	server.go:livez	c801233c7127a1f3	no verified counterpart
 HTTP	go-hub/internal/hub	* /mcp-relay/agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
 HTTP	go-hub/internal/hub	* /mcp-relay/get_mcp_job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	35b59ab1b552cee5	related: job receipt

@@ -137,6 +137,9 @@ def verify_native_runtime(runtime: Path, expected_version: str) -> None:
         config_path = root / "config.json"
         config_path.write_text(json.dumps(config))
         environment = dict(os.environ, PATH=str(runtime.resolve()) + os.pathsep + os.environ.get("PATH", ""))
+        # A build probe must not open the operator's live index or profile.
+        environment.update(HOME=str(root), XDG_CACHE_HOME=str(root / 'cache'),
+                           XDG_STATE_HOME=str(root / 'state'), XDG_CONFIG_HOME=str(root / 'config'))
         with (root / "runtime.log").open("w+") as log:
             process = subprocess.Popen(
                 [str(runtime.resolve() / "grepmesh-mcp"), "--config", str(config_path)],

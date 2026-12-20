@@ -421,8 +421,11 @@ from pathlib import Path
 url = next(x for x in sys.argv[1:] if x.startswith('https://'))
 out = Path(sys.argv[sys.argv.index('-o') + 1])
 with open(os.environ['REQUESTS'], 'a') as handle: handle.write(url + '\\n')
-releases = os.environ['RELEASES_URL']
-matrix = {{'schema': 'gptadmin.release-matrix/v2', 'git_commit': os.environ['MATRIX_COMMIT']}}
+repository = 'https://github.com/megamen32/gptadmin_opensource'
+releases = os.environ.get('RELEASES_URL', repository + '/releases/download/v1260')
+matrix = {{'schema': 'gptadmin.release-matrix/v2', 'git_commit': os.environ['MATRIX_COMMIT'],
+           'build_version': int(os.environ.get('MANAGED_MATRIX_VERSION', '1260'))}}
+package_url = os.environ.get('GPTADMIN_NODE_PACKAGE_URL', releases + '/gptadmin-node-linux-amd64.tar.gz')
 _entry = {{'file': 'gptadmin-node-linux-amd64.tar.gz', 'platform': 'linux', 'arch': 'amd64'}}
 if os.environ.get('MATRIX_SUM') != 'absent':
     _entry['sha256'] = 'f' * 64 if os.environ.get('MATRIX_SUM') == 'wrong' else hashlib.sha256(Path(os.environ['ARCHIVE']).read_bytes()).hexdigest()
@@ -432,11 +435,16 @@ elif os.environ.get('NODE_ARTIFACTS') == 'malformed':
     matrix['node_artifacts'] = 'gptadmin-node-linux-amd64.tar.gz'
 elif os.environ.get('NODE_ARTIFACTS') == 'arm64-only':
     matrix['node_artifacts'] = [{{'file': 'gptadmin-node-linux-arm64.tar.gz', 'platform': 'linux', 'arch': 'arm64'}}]
-if url == releases + '/gptadmin-release-matrix.json':
+if url == repository + '/releases.atom':
+    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom">'
+                   '<entry><id>tag:github.com,2008:Repository/123/node-v1188-bf482efe9972</id><title>GPTAdmin Node 1188</title></entry>'
+                   '<entry><id>tag:github.com,2008:Repository/123/v1260</id><title>Bez Hands v1260</title></entry>'
+                   '</feed>')
+elif url == releases + '/gptadmin-release-matrix.json':
     out.write_text(json.dumps(matrix))
-elif url == releases + '/gptadmin-node-linux-amd64.tar.gz':
+elif url == package_url:
     out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
-elif url == releases + '/gptadmin-node-linux-amd64.tar.gz.sha256':
+elif url == package_url + '.sha256':
     digest = '0' * 64 if os.environ.get('WRONG_SUM') else hashlib.sha256(Path(os.environ['ARCHIVE']).read_bytes()).hexdigest()
     out.write_text(digest + '  gptadmin-node-linux-amd64.tar.gz\\n')
 else:
@@ -504,6 +512,47 @@ def test_managed_node_routes_to_guarded_site_upgrade(tmp_path):
     assert args[2].endswith('/gptadmin-node-linux-amd64.tar.gz') and args[4] == 'a' * 40
     assert args[5] == 'unbuffered=True'  # the guard's step lines must stream live to systemd
     assert not (tmp_path / 'bin/gptadmin').exists() and not (tmp_path / 'home').exists()
+
+
+def test_managed_node_default_resolves_full_tag_before_matrix(tmp_path):
+    env = _managed_node_fixture(tmp_path)
+    del env['RELEASES_URL']
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    public = 'https://github.com/megamen32/gptadmin_opensource/releases'
+    pinned = public + '/download/v1260'
+    assert (tmp_path / 'requests').read_text().splitlines() == [
+        public + '.atom',
+        pinned + '/gptadmin-release-matrix.json',
+        pinned + '/gptadmin-node-linux-amd64.tar.gz',
+        pinned + '/gptadmin-node-linux-amd64.tar.gz.sha256',
+    ]
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
+    assert not (tmp_path / 'bin/gptadmin').exists() and not (tmp_path / 'home').exists()
+
+
+def test_managed_node_default_refuses_wrong_full_matrix_before_package(tmp_path):
+    env = _managed_node_fixture(tmp_path)
+    del env['RELEASES_URL']
+    env['MANAGED_MATRIX_VERSION'] = '1188'
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    public = 'https://github.com/megamen32/gptadmin_opensource/releases'
+    assert result.returncode != 0
+    assert 'matrix does not match the selected Full release version' in result.stderr
+    assert (tmp_path / 'requests').read_text().splitlines() == [
+        public + '.atom', public + '/download/v1260/gptadmin-release-matrix.json']
+    assert not (tmp_path / 'capture').exists()
+
+
+def test_managed_node_preserves_explicit_package_and_release_urls(tmp_path):
+    env = _managed_node_fixture(tmp_path)
+    override = 'https://mirror.example/other-node-package.tar.gz'
+    env['GPTADMIN_NODE_PACKAGE_URL'] = override
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / 'requests').read_text().splitlines() == [
+        MANAGED_RELEASES + '/gptadmin-release-matrix.json', override, override + '.sha256']
+    assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
 
 
 def test_managed_node_with_split_marker_reports_mixed_layout(tmp_path):
