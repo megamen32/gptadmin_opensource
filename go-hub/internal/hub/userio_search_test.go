@@ -148,7 +148,12 @@ func (*personalReader) DirectChildTools(_ context.Context, args map[string]any) 
 
 func TestReconnectedOAuthOwnerDiscoversOnlyOwnPersonalMCP(t *testing.T) {
 	s := managedProbeFixture(t)
+	s.cfg.OAuthClientSecret = "fixture-signing-key"
+	s.agents["shell:probe"].Meta["approved"] = true
+	s.localExecutors = map[string]map[string]string{"shell:probe": {"fixture": "executor"}}
+	s.localExecutorTokens = map[string]string{"shell:probe": "fixture-executor-token"}
 	child := mapValue(sliceValue(s.agents["shell:probe"].Meta["mcp_agents"])[0])
+	child["catalog_config_digest"] = "fixture-credential-digest"
 	child["owner_profile_id"] = "owner-superuser"
 	s.accessProfiles["owner-superuser"] = AccessProfile{ID: "owner-superuser", Version: 1, AccessMode: accessModeFull, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}}
 	claims := map[string]any{"client_id": "fixture", "jti": "oauth-token", "access_mode": "full", "scope": "gptadmin.read gptadmin.exec"}
@@ -161,10 +166,14 @@ func TestReconnectedOAuthOwnerDiscoversOnlyOwnPersonalMCP(t *testing.T) {
 		if _, bound := AccessProfileFromRequest(r); bound {
 			t.Fatal("must not change unrestricted OAuth profile binding")
 		}
-		result := mapValue(s.appsSDKCallRawForRequest(r, "discover", map[string]any{"query": "private"}))
+		args := map[string]any{"query": "mcp:shell:probe:private", "detail": "full"}
+		result := mapValue(s.presentTokenOutput(r, "discover", args, s.appsSDKCallRawForRequest(r, "discover", args)))
 		found := false
 		for _, row := range outputRows(result["servers"]) {
 			if firstString(mapValue(row), "server_id") == "mcp:shell:probe:private" {
+				if firstString(mapValue(mapValue(row)["managed_connection"]), "endpoint") == "" {
+					t.Fatal("personal discovery lacks managed endpoint")
+				}
 				found = true
 			}
 		}

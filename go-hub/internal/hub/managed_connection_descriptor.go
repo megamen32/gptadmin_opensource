@@ -40,12 +40,18 @@ func (s *Server) managedConnectionBinding(r *http.Request, target string) ([]byt
 	key := s.instructionSigningKey()
 	principal := connectionPrincipal(r)
 	profile, verified := AccessProfileFromRequest(r)
-	if len(key) == 0 || principal == "" || !verified {
+	if len(key) == 0 || principal == "" {
 		return nil, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	child, ok := s.exposedAgentByIDLocked(target)
+	if !verified {
+		profile, verified = personalProfile(r)
+		if !verified || profile.ID != firstString(child.Meta, "owner_profile_id") {
+			return nil, false
+		}
+	}
 	parentID := firstString(child.Meta, "parent_server_id")
 	parent := s.agents[parentID]
 	instance := firstString(child.Meta, "connection_instance")
