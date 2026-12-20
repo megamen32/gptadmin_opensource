@@ -18,8 +18,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 )
 
-// SetDetachedWorkerExecutable is called only by the standalone Linux program,
-// before serving requests. Embedded nodes never opt in.
+// SetDetachedWorkerExecutable requires a program that handles DetachedWorkerCLI.
 func (s *Server) SetDetachedWorkerExecutable(executable string) {
 	if runtime.GOOS == "linux" && filepath.IsAbs(executable) && os.Geteuid() != 0 {
 		s.detachedWorkerExecutable = executable

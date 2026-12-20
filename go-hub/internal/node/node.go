@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub"
@@ -83,6 +84,9 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	defer log.SetOutput(previousLog)
 	executorConfig.OutputFilter = router.LocalOutputFilter
 	executor := shell.New(executorConfig)
+	if executable, err := os.Executable(); err == nil {
+		executor.SetDetachedWorkerExecutable(executable)
+	}
 	defer executor.Close()
 	name, identity, err := executor.LocalIdentity()
 	if err != nil {

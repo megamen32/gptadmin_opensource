@@ -2,7 +2,15 @@
 // standalone shellmcp keeps its existing entrypoint and configuration.
 package runtime
 
-import "github.com/megamen32/gptadmin/go-shellmcp/internal/server"
+import (
+	"context"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/server"
+)
+
+func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
+	return server.DetachedWorkerCLI(ctx, args)
+}
 
 type Config = server.Config
 type Server = server.Server

@@ -16,11 +16,17 @@ import (
 )
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if handled, err := shell.DetachedWorkerCLI(ctx, os.Args[1:]); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := shell.EnableNodeBudget(); err != nil {
 		log.Fatalf("configure Node resource budget: %v", err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	standby := os.Getenv("GPTADMIN_NODE_STANDBY")
 	if standby != "" && (standby != "1" || os.Getenv("BEZHANDS_READER_PROVISIONAL") != "" ||
 		!provisionalPipes(os.Stdin, os.Stdout)) {
