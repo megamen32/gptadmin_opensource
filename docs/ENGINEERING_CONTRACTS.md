@@ -4,6 +4,12 @@ The release gate supports the current Node build and exactly one preceding publi
 
 During rolling upgrades, clients may retry explicit not-executed drain or reconnect refusals and retryable owner-unavailable reads within the automatic updater's 165-second budget, with a fixed ceiling of 30 seconds after the writer reports healthy. A draining base older than the `executed` marker (before build 1248) omits it; its two fence details are produced only before dispatch, so such a refusal counts as not executed. A brief transport timeout, gateway error or reset permits a bounded retry only for a receipt read with the same already known TaskID; never retry policy, authentication or unknown-ID failures. Never replay a write whose outcome is unknown; each accepted write must still execute exactly once.
 
+## Личные MCP владельца
+
+Владелец подключает личный MCP один раз. Приложение с явно выбранным полным доступом владельца получает доступ к его машинам, инструментам и личным MCP через любой узел без повторной регистрации, отдельного профиля или прямой настройки приложения. Владение сервисом не зависит от OAuth-подключения, сессии, приложения или ведущего. Исполнитель не может назначить себе владельца через heartbeat.
+
+Добавление сервиса и изменение его инструментов автоматически обновляют каталог. Общий поиск и поиск по цели показывают одинаковые доступные инструменты этого сервиса. Выдача и отзыв действуют на следующие запросы уже открытых сессий, включая управляемые подключения и кеши. Смена ведущего сохраняет эти свойства. Проверять через discover → search → schema → exec из нового и открытого клиента, включая отказ чужому профилю и после отзыва.
+
 ## Agent-facing low-capability model contract
 
 Every agent-facing capability must be usable by low-capability, inexpensive models, not merely by strong models. Design the public discovery, instructions, tool descriptions, schemas, calls, responses and recovery path as one coherent consumer experience: an ordinary request must lead to the intended authorized outcome without hidden knowledge, internal identifiers, special prompting or an escalation to a stronger model. Reuse existing interfaces, preserve existing access boundaries and errors, and prefer the smallest complete context and results over verbosity; never hide a denial, incomplete result, recovery handle or business data to save tokens. Other component and release documents link to this contract rather than duplicating or weakening it.

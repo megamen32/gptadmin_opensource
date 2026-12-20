@@ -53,15 +53,24 @@ func TestMembershipExecutorCatalogHTTP(t *testing.T) {
 
 func TestPersonalCatalogOwnerEnrollment(t *testing.T) {
 	s := membershipWriterNode(t, "writer")
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"status": "completed", "response": map[string]any{"ok": true}})
+	}))
+	defer peer.Close()
 	key := strings.Repeat("cd", 32)
 	grant := membershipIssueGrant(t, s, "shell:peer")
-	if joined := membershipJoin(t, s, grant, strings.Repeat("ab", 16), key, "shell:peer", "http://peer.example"); joined["__status"] != 200 {
+	if joined := membershipJoin(t, s, grant, strings.Repeat("ab", 16), key, "shell:peer", peer.URL); joined["__status"] != 200 {
 		t.Fatal("join failed")
 	}
 	s.agents["shell:peer"] = &Agent{AgentID: "shell:peer", Kind: "virtual_shell", Status: "online", Meta: map[string]any{"approved": true, "server_id": "peer-identity"}}
-	s.accessProfiles["owner-superuser"] = AccessProfile{ID: "owner-superuser", AccessMode: accessModeFull, Version: 1}
-	s.accessProfiles["other"] = AccessProfile{ID: "other", AccessMode: accessModeFull, Version: 1}
-	if err := saveAccessProfilesState(s.accessProfilesStatePath(), s.accessProfiles); err != nil {
+	typedPeerRouteRegister(s)
+	s.membershipRoutes = map[string]nodePeerRoute{"shell:peer": {URL: peer.URL}}
+	if _, err := s.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+		for _, id := range []string{"owner-superuser", "other"} {
+			profiles[id] = AccessProfile{ID: id, Name: id, AccessMode: accessModeFull, ApprovalMode: approvalModeUnrestricted, AllowedTargets: []string{"*"}, AllowedTools: []string{"*"}, Version: 1}
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	beat := func() int {
@@ -73,6 +82,26 @@ func TestPersonalCatalogOwnerEnrollment(t *testing.T) {
 	}
 	if beat() != 403 || pin(key, "peer-identity", "owner-superuser") == 200 || pin("fixture-owner", "wrong", "owner-superuser") == 200 || beat() != 403 {
 		t.Fatal("unapproved personal catalog accepted")
+	}
+	install := func(token string) int {
+		schema := membershipHTTP(s, "POST", "/mcp-relay/tools", token, []byte(`{"target":"control:peer","detail":"full"}`))
+		if schema.Code != 200 {
+			return schema.Code
+		}
+		var tools map[string]any
+		if err := json.Unmarshal(schema.Body.Bytes(), &tools); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(map[string]any{"target": "control:peer", "tool": "mcp_manage", "context": tools["context"], "arguments": map[string]any{"action": "upsert", "expected_revision": "absent", "config": map[string]any{"ref": "UserIO", "owner_profile_id": "owner-superuser", "transport": "streamable-http", "url": "https://example.invalid/mcp"}}, "background": true, "idempotency_key": "fixture-private-install"})
+		resp := membershipHTTP(s, "POST", "/mcp-relay/call", token, body)
+		return resp.Code
+	}
+	if install(key) == 200 || beat() != 403 {
+		t.Fatal("member self-enrolled private child")
+	}
+	status := install("fixture-owner")
+	if status != 200 || beat() != 200 {
+		t.Fatalf("authenticated installation did not reserve owner, install HTTP %d", status)
 	}
 	if code := pin("fixture-owner", "peer-identity", "owner-superuser"); code != 200 {
 		t.Fatalf("owner enrollment HTTP %d", code)

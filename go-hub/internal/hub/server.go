@@ -6170,6 +6170,10 @@ func (s *Server) mcpRelayCall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusPreconditionRequired, failure)
 		return
 	}
+	if status := s.reserveInstallOwner(r, target, toolName, args); status != http.StatusOK {
+		writeJSON(w, status, map[string]any{"detail": "personal MCP ownership reservation failed", "executed": false})
+		return
+	}
 	if s.forwardNodePeerCall(w, r, target, originalBody.Bytes()) {
 		return
 	}

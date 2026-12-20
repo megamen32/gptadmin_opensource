@@ -39,6 +39,9 @@ func (s *Server) nodeCatalogOwner(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pinCatalogOwner(name, id, ref, owner string) int {
+	if id == "" || owner == "" || ref == "" || strings.TrimSpace(ref) != ref || strings.ContainsAny(ref, ":/\\") {
+		return http.StatusBadRequest
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.membershipMu.Lock()
@@ -83,6 +86,38 @@ func (s *Server) pinCatalogOwner(name, id, ref, owner string) int {
 		return http.StatusInternalServerError
 	}
 	return http.StatusOK
+}
+
+// Only the writer's authenticated installation request can reserve ownership.
+// A retry must name the same owner, even after an interrupted installation.
+func (s *Server) reserveInstallOwner(r *http.Request, target, tool string, args map[string]any) int {
+	if tool != "mcp_manage" || args["action"] != "upsert" || !strings.HasPrefix(target, "control:") || s.membership == nil || !s.ownerMayGrantFullInspection(r) {
+		return http.StatusOK
+	}
+	config := mapValue(args["config"])
+	owner := firstString(config, "owner_profile_id")
+	if owner == "" {
+		return http.StatusOK
+	}
+	name := "shell:" + strings.TrimPrefix(target, "control:")
+	s.mu.Lock()
+	parent := s.agents[name]
+	local := s.localExecutors[name] != nil
+	var id string
+	if parent != nil {
+		id = firstString(parent.Meta, "server_id")
+	}
+	s.mu.Unlock()
+	if local || parent == nil {
+		return http.StatusOK
+	}
+	if s.ordered != nil && s.ordered.writable() != nil {
+		return http.StatusConflict
+	}
+	if err := s.refreshAccessState(); err != nil {
+		return http.StatusServiceUnavailable
+	}
+	return s.pinCatalogOwner(name, id, firstString(config, "ref"), owner)
 }
 
 // The wire format intentionally has no endpoint, credentials or tool schemas.
