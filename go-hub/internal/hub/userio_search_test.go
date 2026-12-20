@@ -197,9 +197,13 @@ func TestOwnerRootPersonalChild(t *testing.T) {
 		profile, role string
 		want          bool
 	}{{"probe-owner", "", false}, {"other-owner", "owner", false}, {"probe-owner", "owner", true}} {
+		// A catalog read subscribes this caller; its background refresh
+		// authenticates again, so the record is replaced under the server lock.
+		s.mu.Lock()
 		record := s.managedMCP[tc.profile]
 		record.Role = tc.role
 		s.managedMCP[tc.profile] = record
+		s.mu.Unlock()
 		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		r.Header.Set("Authorization", "Bearer "+tc.profile)
 		if !s.mcpAuth(httptest.NewRecorder(), r) {
