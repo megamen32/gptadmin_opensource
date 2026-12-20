@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Validate explicit requests before reading the layout or replacing the CLI.
+case "${GPTADMIN_INSTALL_ACTION:-}" in
+  ""|update|setup) ;;
+  *) echo "ERROR: unknown GPTADMIN_INSTALL_ACTION (use update or setup)" >&2; exit 2 ;;
+esac
 
 # GitHub is the canonical bootstrap and binary source.
 _default_releases_url=https://github.com/megamen32/gptadmin_opensource/releases/latest/download

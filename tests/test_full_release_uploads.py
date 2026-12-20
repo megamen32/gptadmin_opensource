@@ -365,3 +365,85 @@ def test_channel_head_monotonic_and_stale_observation(monkeypatch, tmp_path):
         pointer.begin(repo, 'fleet', 1254, 'v1254', SOURCE)
     assert store.read(repo, 'fleet')['version'] == 1255
     assert pointer.observe(repo, 'fleet') is None
+
+
+@pytest.mark.parametrize('unknown', [False, True])
+def test_full_cli_records_pending_and_exact_confirmed_snapshot(monkeypatch, tmp_path, unknown):
+    import subprocess
+    import sys
+
+    from tools.channel_git_repository import ChannelGitRepository, channel_read_response
+    from tools.release_channel_head import Producer
+
+    assets, state = publisher_fixture(monkeypatch, tmp_path)
+    root = tmp_path / 'authority'
+    root.mkdir(mode=0o700)
+    authority = root / 'channel.git'
+    subprocess.run(['git', 'init', '--quiet', '--bare', str(authority)], check=True)
+    authority.chmod(0o700)
+    store = ChannelGitRepository(authority, page_size=20)
+    clock = lambda: int(time.time())
+    writer = Producer(store, now=clock, validity_seconds=900)
+    old = writer.begin(release.REPOSITORY, 'fleet', 1077, 'v1077', 'c' * 40)
+    writer.confirm(old, {'tag_name': 'v1077', 'draft': False, 'prerelease': False,
+                         'published_at': '2026-01-01T00:00:00Z',
+                         'assets': [{'name': p.name, 'size': p.stat().st_size,
+                                     'digest': 'sha256:' + release.node.digest(p)} for p in assets]},
+                   assets, release.node.asset_matches)
+    path = '/gptadmin/channel/v1/fleet/'
+    status, original = channel_read_response(store, path + 'head.json', now=clock())
+    assert status == 200 and original['version'] == 1077
+    real = release.node.gh
+
+    def github(*args):
+        if '--method' in args:
+            assert channel_read_response(store, path + 'head.json', now=clock())[0] == 503
+        if 'PATCH' in args:
+            if unknown:
+                raise OSError('synthetic unknown publish outcome')
+            return json.dumps(json.loads(real(*args)) | {'prerelease': False,
+                              'published_at': '2026-01-02T00:00:00Z'}).encode()
+        return real(*args)
+
+    monkeypatch.setattr(release.node, 'gh', github)
+    monkeypatch.setattr(sys, 'argv', ['publish_full_release.py', '--directory', str(tmp_path),
+                        '--node-directory', str(tmp_path), '--source', SOURCE, '--private-source',
+                        PRIVATE, '--version', '1078', '--ci-run', '123', '--node-release', 'withheld',
+                        '--channel-store', str(authority)])
+    if unknown:
+        with pytest.raises(OSError, match='synthetic unknown publish outcome'):
+            release.main()
+        assert channel_read_response(store, path + 'head.json', now=clock())[0] == 503
+        assert store.read(release.REPOSITORY, 'fleet')['state'] == 'pending'
+        return
+    release.main()
+    status, current = channel_read_response(store, path + 'head.json', now=clock())
+    assert status == 200 and current['version'] == 1078 and current['source'] == SOURCE
+    status, page = channel_read_response(store, path + current['snapshot'] + '/ordered-1.json', now=clock())
+    assert status == 200 and [row['version'] for row in page['rows']] == [1078, 1077]
+    assert channel_read_response(store, path + original['snapshot'] + '/ordered-1.json', now=clock())[0] == 200
+    assert channel_read_response(store, '/gptadmin/channel/v1/stable/head.json', now=clock())[0] == 503
+    assert sum(method == 'PATCH' for _, method, _ in state['calls']) == 1
+
+
+def test_channel_cli_refuses_untrusted_or_empty_authority(monkeypatch, tmp_path):
+    import subprocess
+    from tools.publisher_channel_cli import publisher_channel_head
+
+    assert publisher_channel_head(None, 'fleet') is None
+    with pytest.raises(ValueError, match='absolute'):
+        publisher_channel_head(Path('candidate.git'), 'fleet')
+    root = tmp_path / 'authority'
+    root.mkdir(mode=0o700)
+    authority = root / 'channel.git'
+    subprocess.run(['git', 'init', '--quiet', '--bare', str(authority)], check=True)
+    authority.chmod(0o770)
+    with pytest.raises(ValueError, match='must not be writable'):
+        publisher_channel_head(authority, 'fleet')
+    authority.chmod(0o700)
+    with pytest.raises(ValueError, match='reconciled published history'):
+        publisher_channel_head(authority, 'fleet')
+    alias = root / 'alias.git'
+    alias.symlink_to(authority, target_is_directory=True)
+    with pytest.raises(ValueError, match='real directory'):
+        publisher_channel_head(alias, 'fleet')

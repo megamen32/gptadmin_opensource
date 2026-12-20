@@ -16,6 +16,28 @@ ROOT = Path(__file__).resolve().parents[1]
 MANAGE = ROOT / 'scripts' / 'gptadmin_node_manage.py'
 
 
+class AdjacentFleetTests(unittest.TestCase):
+    def test_current_and_numeric_successor_need_no_history_but_gap_does(self):
+        for head in (1260, 1261, 1262):
+            feed = f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v{head}</id><title>Bez Hands v{head}</title><updated>2026-12-20T00:00:00Z</updated></entry></feed>'
+            def read(url, *args):
+                if url == update.ATOM:
+                    return feed.encode()
+                if url.endswith('/gptadmin-release-matrix.json'):
+                    return json.dumps({'schema':'gptadmin.release-matrix/v2', 'build_version':int(url.split('/')[-2][1:]),
+                        'git_commit':'a'*40, 'node_artifacts':[{'file':'gptadmin-node-linux-amd64.tar.gz','sha256':'b'*64}]}).encode()
+                raise RuntimeError('history required')
+            with self.subTest(head=head), patch.object(update, 'get', side_effect=read):
+                def select():
+                    return update.select_release_with_fallback('amd64', time.monotonic()+5, channel='fleet', installed_version=1260, installed_source='a'*40)
+                if head == 1262:
+                    with self.assertRaisesRegex(RuntimeError, 'history required'):
+                        select()
+                else:
+                    release, asset, source, _ = select()
+                    self.assertEqual((release['build_version'], asset['digest'], source), (head,'sha256:'+'b'*64,'a'*40))
+
+
 def node_release(tag, **changes):
     name = 'gptadmin-node-linux-amd64.tar.gz'
     value = {'tag_name': tag, 'published_at': '2026-10-12T00:00:00Z', 'draft': False,
@@ -277,6 +299,8 @@ class InstalledNextReleaseTests(unittest.TestCase):
             identity = stack.enter_context(patch.object(update, 'full_release_identity', return_value=('f' * 40, '1' * 64, None)))
 
             def get(url, maximum, deadline, destination=None):
+                if url == update.ATOM:
+                    return b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1251</id><title>Bez Hands v1251</title><updated>2026-12-20T00:00:00Z</updated></entry></feed>'
                 if url.startswith(update.API + '&page='):
                     if rate_limited:
                         raise urllib.error.HTTPError(url, 403, 'rate limited', {'Retry-After': '60'},

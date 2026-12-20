@@ -478,6 +478,14 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 		return QueueJob{}, false, err
 	}
 	defer resp.Body.Close()
+	// Authentication may change between the capability probe and the poll.
+	// Keep it distinct from capability negotiation, and never log the raw response.
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return QueueJob{}, false, fmt.Errorf("queue poll: %w", ErrDurableQueueUnauthorized)
+	case http.StatusForbidden:
+		return QueueJob{}, false, fmt.Errorf("queue poll: %w", ErrDurableQueueForbidden)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return QueueJob{}, false, fmt.Errorf("queue poll HTTP %d: %s", resp.StatusCode, string(body))
 	}

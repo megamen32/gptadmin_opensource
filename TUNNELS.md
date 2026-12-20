@@ -113,6 +113,23 @@ GPTAdmin shellmcp (multiple machines)
 
 ## Security Considerations
 
+### TLS termination and ownership
+
+The public browser/MCP client must authenticate the intended GPT Admin
+ingress over TLS. For an ingress that requires the tunnel operator to see
+no cleartext MCP data, use a separately verified TCP/TLS passthrough route:
+the tunnel forwards TLS records without handling HTTP, and the certificate
+and private key stay on the owner-operated GPT Admin node. Confirm that
+there is no fallback to a TLS-terminating proxy.
+
+The Cloudflare and ngrok HTTP workflows documented here terminate public
+HTTPS at the provider edge; HTTPS to the edge does not make the MCP payload
+opaque to that edge. An HTTP reverse proxy and the ordinary FRP HTTP route
+are not substitutes for the TCP passthrough requirement. A TLS-passthrough
+route does not hide hostname or traffic metadata, and the GPT Admin ingress
+still sees requests from ordinary public MCP clients.
+
+
 1. **Hub holds all the keys** — whoever controls hub controls all connected shellmcp instances (with root access). This is why hub should run locally on a machine you trust.
 
 2. **Tunnel services see your traffic** — when using Cloudflare or ngrok, your traffic passes through their servers. However:

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	rt "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
@@ -23,16 +24,33 @@ func TestPrivateOriginalConsumerReadsSignedLocalOfferAndDurableReceipt(t *testin
 }
 
 func checkPrivateOriginalConsumer(t *testing.T, child func(*testing.T, rt.Config, rt.V06RehearsalAnchor, privateOriginalOffer)) {
+	// Only the explicitly enabled probe stops after the focused receipt result.
+	focused := os.Getenv("GPTADMIN_1261_PRIVATE_BRIDGE_PROBE") == "1"
+	stage := func(label string) {
+		if focused {
+			t.Log("1261 bridge stage:", label)
+		}
+	}
+	probeContext := func(parent context.Context) (context.Context, context.CancelFunc) {
+		if focused {
+			return context.WithTimeout(parent, 10*time.Second)
+		}
+		return context.WithCancel(parent)
+	}
 	ctx := context.Background()
 	hubDir := t.TempDir()
+	stage("Hub constructor start")
 	router := New(Config{ConfigDir: hubDir})
+	stage("Hub constructor complete")
 	defer func() { _ = router.Close() }()
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	cfg := rt.Config{Name: "local", IdentityDir: dir, OutboxDir: filepath.Join(dir, "outbox"), OperationSequenceV1: true, DisableSelfUpdate: true}
+	stage("executor constructor start")
 	executor := rt.New(cfg)
+	stage("executor constructor complete")
 	name, id, err := executor.LocalIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +134,11 @@ func checkPrivateOriginalConsumer(t *testing.T, child func(*testing.T, rt.Config
 		if err := router.saveTaskStateLocked(id); err != nil {
 			t.Fatal(err)
 		}
-		got, err := router.newPrivateOriginalPoll(name, token, id, sha256.Sum256(wire))(ctx)
+		stage("exact private offer read start")
+		readCtx, cancel := probeContext(ctx)
+		defer cancel()
+		got, err := router.newPrivateOriginalPoll(name, token, id, sha256.Sum256(wire))(readCtx)
+		stage("exact private offer read complete")
 		if err != nil || got.ReceiptID != id || !bytes.Equal(got.Envelope, wire) {
 			t.Fatalf("real sealed poll: %v", err)
 		}
@@ -152,23 +174,105 @@ func checkPrivateOriginalConsumer(t *testing.T, child func(*testing.T, rt.Config
 		return
 	}
 
-	result, err := consumer.Consume(ctx, valid.ReceiptID, valid.Envelope)
+	stage("original executor consume start")
+	consumeCtx, endOriginal := probeContext(ctx)
+	var result rt.V06RehearsalResult
+	throughMesh := focused && os.Getenv("GPTADMIN_1261_MESH_FIXTURE") != ""
+	if throughMesh {
+		meshCtx, endMesh := context.WithTimeout(ctx, 32*time.Second)
+		result, err = consumeThroughPrivateMeshFixture(t, meshCtx, valid, consumer.Consume)
+		endMesh()
+	} else {
+		result, err = consumer.Consume(consumeCtx, valid.ReceiptID, valid.Envelope)
+	}
+	endOriginal()
+	stage("original executor consume returned")
 	if err != nil || result.ReceiptID != valid.ReceiptID || result.Result != "local-effect" || effects != 1 {
 		t.Fatalf("valid local offer not durably consumed: %v, effects=%d", err, effects)
 	}
+	stage("executor restart start")
 	if err := executor.Close(); err != nil {
 		t.Fatal(err)
 	}
 	executor = rt.New(cfg)
 	defer executor.Close()
+	stage("executor restart complete")
 	consumer, err = executor.NewV06RehearsalConsumer(anchor, tool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := consumer.Consume(ctx, valid.ReceiptID, valid.Envelope)
+	// Treat the direct consumer's response as lost. Re-enter through the
+	// same authenticated private Hub journal, not a new job or selector.
+	digestForRetry := sha256.Sum256(valid.Envelope)
+	stage("foreign session read start")
+	foreignCtx, endForeign := probeContext(ctx)
+	_, deniedErr := router.newPrivateOriginalPoll(name, strings.Repeat("z", 32), valid.ReceiptID, digestForRetry)(foreignCtx)
+	endForeign()
+	stage("foreign session read returned")
+	if deniedErr == nil {
+		t.Fatal("foreign session could re-enter the private original poll")
+	}
+	stage("authorized exact re-read start")
+	readCtx, endRead := probeContext(ctx)
+	recovered, pollErr := router.newPrivateOriginalPoll(name, token, valid.ReceiptID, digestForRetry)(readCtx)
+	endRead()
+	stage("authorized exact re-read returned")
+	if pollErr != nil || recovered.ReceiptID != valid.ReceiptID || !bytes.Equal(recovered.Envelope, valid.Envelope) {
+		t.Fatalf("private Hub did not recover exact bound original: %v", pollErr)
+	}
+	stage("native original receipt recovery start")
+	replayCtx, endReplay := probeContext(ctx)
+	again, err := consumer.Consume(replayCtx, recovered.ReceiptID, recovered.Envelope)
+	endReplay()
+	stage("native original receipt recovery returned")
 	markerData, markerErr := os.ReadFile(marker)
 	if err != nil || (again.ReceiptID != result.ReceiptID || again.Result != result.Result) || effects != 1 || markerErr != nil || !bytes.Equal(markerData, args) {
 		t.Fatalf("retry was not original durable receipt: %v", err)
+	}
+	if focused {
+		stage("same native receipt and one effect verified")
+		if throughMesh {
+			stage("owner terminal publication start")
+			// A new Hub lease may only publish terminal evidence, not reissue
+			// the original offer or schedule another operation.
+			oldOwner := owner
+			if err := router.Close(); err != nil {
+				t.Fatal(err)
+			}
+			router = New(Config{ConfigDir: hubDir})
+			if err := router.RegisterLocalExecutor(name, id, token); err != nil {
+				t.Fatal(err)
+			}
+			owner, err = router.ensureTaskOwnerLocked()
+			if err != nil || owner == oldOwner || router.localReadbackOwnerID() != stableOwner {
+				t.Fatal("Hub did not reopen under same stable owner and a distinct process lease")
+			}
+			readCtx, endPublish := probeContext(ctx)
+			defer endPublish()
+			if err := router.commitPrivateOriginalReceipt(readCtx, name, token, valid.ReceiptID, digestForRetry, again); err != nil {
+				t.Fatalf("same owner terminal publication failed: %v", err)
+			}
+			readOwner := func() []byte {
+				got, err := router.mcpTaskGet(valid.ReceiptID, "shell:"+name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := json.Marshal(got)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			firstRead, againRead := readOwner(), readOwner()
+			if !bytes.Contains(firstRead, []byte("local-effect")) || !bytes.Equal(firstRead, againRead) || effects != 1 {
+				t.Fatal("same terminal owner receipt and one effect not proven")
+			}
+			if _, err := router.mcpTaskGet(valid.ReceiptID, "shell:other"); err == nil {
+				t.Fatal("wrong owner read the terminal receipt")
+			}
+			stage("same owner terminal receipt and one effect verified")
+		}
+		return
 	}
 	digest := sha256.Sum256(valid.Envelope)
 	if evidence := again.BoundLocalTerminal(id["server_id"], "different-fingerprint", id["public_key"], valid.ReceiptID, digest); len(evidence) != 0 {

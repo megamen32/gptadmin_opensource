@@ -6510,6 +6510,18 @@ def _write_update_cache(data: dict):
             pass
 
 
+def _local_hub_build(env):
+    port = env.get('HUB_PORT') or '9001'
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/version', timeout=2) as r:
+            data = json.loads(r.read(65536))
+            if r.status == 200 and isinstance(data, dict):
+                return {k: data[k] for k in ('build_version', 'build_ts', 'git_commit') if data.get(k) is not None}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
 def _installed_build_info(env: dict, install_hub: bool) -> dict:
     marker_info = _read_installed_build_marker()
     if marker_info:
@@ -6523,18 +6535,8 @@ def _installed_build_info(env: dict, install_hub: bool) -> dict:
                     infos.append(info)
         except Exception:
             pass
-    if install_hub:
-        port = env.get('HUB_PORT') or '9001'
-        try:
-            with urllib.request.urlopen(f'http://127.0.0.1:{port}/version', timeout=2) as r:
-                if r.status == 200:
-                    data = json.loads(r.read().decode('utf-8', 'replace'))
-                    if isinstance(data, dict):
-                        info = {k: data.get(k) for k in ('build_version', 'build_ts', 'git_commit') if data.get(k) is not None}
-                        if info:
-                            infos.append(info)
-        except Exception:
-            pass
+    if install_hub and (live := _local_hub_build(env)):
+        infos.append(live)
     if not infos:
         return {}
     def version(info):
@@ -7800,9 +7802,6 @@ def cmd_update(args):
     if getattr(args, 'auto', False) and not auto_update_enabled(env):
         print('GPTAdmin auto-update is disabled; skipping automatic update.')
         return
-    if update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False))):
-        refuse_remote_writer_reader(env)
-
     pkg_all = args.pkg_all or platform_pkg_url_default()
     pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
     pkg_shellmcp = args.pkg_shellmcp or platform_pkg_url_default('client')
@@ -7824,6 +7823,13 @@ def cmd_update(args):
         die(f'Проверка релиза не пройдена: manifest недоступен или не содержит полный digest/size ({_artifact_name_from_url(target_pkg)})')
     if not getattr(args, 'force', False):
         installed_info = _installed_build_info(env, install_hub)
+        # Node and Full archives differ even when both ship the same running Node.
+        if install_hub and getattr(args, 'auto', False) and _local_unified_node_enabled():
+            live = _local_hub_build(env)
+            if (re.fullmatch('[0-9a-f]{40}', str(live.get('git_commit'))) and
+                    live['git_commit'] == remote_info.get('git_commit') and
+                    str(live.get('build_version')) == str(remote_info.get('build_version'))):
+                installed_info = live
         if _should_skip_update(installed_info, remote_info):
             if getattr(args, '_resume_reader', False):
                 _require_local_hub_health({'HUB_PORT': '9001', **env})
@@ -7838,6 +7844,9 @@ def cmd_update(args):
             )
             print('Use `gptadmin update --force` to reinstall anyway.')
             return
+
+    if update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False))):
+        refuse_remote_writer_reader(env)
 
     install_grepmesh = _grepmesh_enabled_from_args(args, env, install_shellmcp or role == 'node')
     env['GREPMESH_ENABLE'] = 'true' if install_grepmesh else 'false'
@@ -10086,10 +10095,18 @@ def main():
     # The portable Node lifecycle owns its instance paths and service transaction.
     # Dispatch before legacy parsing/update hints, including `node --help`.
     if len(sys.argv) > 1 and sys.argv[1] == 'node':
+        node_args = sys.argv[2:]
+        if (node_args[:1] == ['join'] and INSTALL_SCOPE == 'user'
+                and not any(arg in ('-h', '--help') for arg in node_args)
+                and env_read().get('GPTADMIN_INSTALL_ROLE') == 'node'):
+            # The portable manager writes the system-managed layout. A detached
+            # identity file is not enrollment of this installed user service.
+            die('Unified user-mode Node join is not supported; no grant was submitted '
+                'and no identity or service was changed.')
         manager = _node_manager(Path(sys.argv[0]))
         if manager is None:
             die('Node manager is missing; install the complete Node or CLI package.')
-        os.execv(sys.executable, [sys.executable, str(manager), *sys.argv[2:]])
+        os.execv(sys.executable, [sys.executable, str(manager), *node_args])
     # Backward-compatible command aliases, hidden from help.
     if len(sys.argv) > 1 and sys.argv[1] in ('config-shell', 'config-shellmcp'):
         legacy = sys.argv[1]

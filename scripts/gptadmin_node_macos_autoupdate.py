@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.error
 import urllib.request
@@ -20,7 +21,7 @@ import xml.etree.ElementTree as ET
 saved_bytecode = sys.dont_write_bytecode
 try:
     sys.dont_write_bytecode = True
-    from gptadmin_node_autoupdate import one_published_release, validate_complete_release_rows
+    from gptadmin_node_autoupdate import adjacent_fleet_release, one_published_release, validate_complete_release_rows
 finally:
     sys.dont_write_bytecode = saved_bytecode
 
@@ -181,7 +182,14 @@ def update():
     if config.get('enabled') is not True: raise ValueError('automatic updates are disabled')
     restored = ensure_service()
     installed_version = state['build_version']
-    version, release, prefix, fallback = select_public_release(installed_version)
+    if config.get('channel') == 'fleet':
+        selected = adjacent_fleet_release(arch(), time.monotonic()+90, installed_version, state['git_commit'], 'darwin')
+        if not selected:
+            raise ValueError('fleet release gap requires complete history')
+        release, _, prefix, fallback = selected
+        version = release['build_version']
+    else:
+        version, release, prefix, fallback = select_public_release(installed_version)
     if version < installed_version: raise ValueError('public release is older than installed Node')
     installed_commit = state.get('git_commit', '')
     if version == installed_version and not (isinstance(installed_commit, str) and installed_commit.startswith(prefix)):

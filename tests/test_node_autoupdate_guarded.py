@@ -108,7 +108,7 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.hub_calls=[]
         self.downloads=[]
 
-    def run_main(self,names,rows,results,resolve=NEW_SOURCE,live=False):
+    def run_main(self,names,rows,results,resolve=NEW_SOURCE,live=False,**kwargs):
         """Run update.main() over staged public metadata and scripted manager calls."""
         config=self.root/'autoupdate.json'
         config.write_text(json.dumps({'enabled':True,'names':names,
@@ -148,9 +148,24 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
                  patch.object(update.subprocess,'check_output',lambda *a,**k:units.encode()), \
                  patch.object(update.subprocess,'run',side_effect=fake_run), \
                  patch('builtins.print'):
-                update.main()
+                update.main(**kwargs)
         finally:
             os.umask(previous_umask)
+
+    def test_admitted_single_voter_uses_exact_revision_and_drain(self):
+        rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
+        self.run_main(['node-100'], rows, [subprocess.CompletedProcess([],0,update_receipt('node-100'),b'')],
+                      admitted_voter=('node-100', OLD_SOURCE))
+        call, = self.hub_calls
+        self.assertEqual(call[2:5], ['update','--name','node-100'])
+        self.assertEqual(call[call.index('--expected-revision')+1], OLD_SOURCE)
+        self.assertIn('--require-drain', call)
+
+    def test_admission_cannot_cover_another_revision_or_site(self):
+        for names, rev in [(['node-100'], NEW_SOURCE), (NAMES, OLD_SOURCE)]:
+            with self.assertRaisesRegex(ValueError,'admission'):
+                self.run_main(names, [], [], admitted_voter=('node-100',rev))
+        self.assertEqual(self.hub_calls, [])
 
     def test_v1248_full_release_with_node_artifacts_keeps_timer_idle(self):
         self.run_main(NAMES,[full_release_row(),release_row(TAG_OLD,OLD_SHORT)],
@@ -201,38 +216,74 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.assertTrue(receipt['updated'])
         self.assertFalse((self.state/'hold.json').exists())
 
-    def test_dry_run_refusal_records_retryable_hold_without_update(self):
+    def test_next_timer_recovers_after_read_only_plan_deferral(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        clock = [1000.0]
+        names = ['writer-a']
+        with patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]):
+            # A native admission gate observes the protected hold at the start of
+            # every invocation. It does not open or auto-clear an existing hold.
+            try:
+                self.run_main(names, rows, [subprocess.CompletedProcess([], 1, b'', b'not ready')])
+            except RuntimeError as err:
+                self.assertIn('plan unavailable', str(err))
+            self.assertFalse((self.state / 'last-update.json').exists())
+            self.assertEqual(len(self.hub_calls), 1)
+            self.assertEqual(self.hub_calls[0][2:4], ['site-upgrade', '--dry-run'])
+            self.assertFalse((self.state / 'hold.json').exists(),
+                             'read-only deferral must not block native admission on the next timer')
+            deferred = json.loads((self.state / 'last-deferred.json').read_text())
+            self.assertEqual(deferred, {
+                'complete': False, 'updated': False, 'deferred': True,
+                'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
+                'retryable': True, 'retry': 'next_timer',
+            })
+
+            clock[0] += 6 * 60 * 60
+            self.run_main(names, rows, [
+                subprocess.CompletedProcess([], 0, plan_line([]), b''),
+                subprocess.CompletedProcess([], 0, update_receipt('writer-a'), b''),
+            ])
+            self.assertEqual([call[2] for call in self.hub_calls], [
+                'site-upgrade', 'site-upgrade', 'update',
+            ])
+            terminal = json.loads((self.state / 'last-update.json').read_text())
+            self.assertTrue(terminal['updated'])
+            self.assertEqual(terminal['source'], NEW_SOURCE)
+            self.assertFalse((self.state / 'hold.json').exists())
+
+    def test_dry_run_refusal_records_retryable_deferral_without_update(self):
         def refusal():
             return subprocess.CompletedProcess([],1,b'',
                 b'Traceback (most recent call last):\ngptadmin_node_manage.PreflightError: '
                 b'writer drain status is unreachable; refusing to upgrade without a verified fence')
         rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
-        with self.assertRaisesRegex(RuntimeError,'plan unavailable'):
-            self.run_main(NAMES,rows,[refusal()])
+        self.run_main(NAMES,rows,[refusal()])
         self.assertEqual(len(self.hub_calls),1)
         self.assertEqual(self.hub_calls[0][2:4],['site-upgrade','--dry-run'])
         self.assertEqual(self.downloads,[PACKAGE_URL])
-        hold=json.loads((self.state/'hold.json').read_text())
-        self.assertEqual(hold,{'complete':False,'source':NEW_SOURCE,
-                               'reason':'site_upgrade_plan_refused','retryable':True})
+        self.assertFalse((self.state/'hold.json').exists())
+        receipt = json.loads((self.state/'last-deferred.json').read_text())
+        self.assertEqual(receipt, {'complete': False, 'updated': False, 'deferred': True,
+                                   'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
+                                   'retryable': True, 'retry': 'next_timer'})
         self.assertFalse((self.state/'last-update.json').exists())
         self.assertFalse((self.state/'partial-update.json').exists())
-        # Retryable: the next timer run clears the refused plan hold and retries
-        # the read-only dry-run instead of demanding manual recovery.
-        with self.assertRaisesRegex(RuntimeError,'plan unavailable'):
-            self.run_main(NAMES,rows,[refusal()])
+        # Retryable: another tick may repeat the read-only plan, not an update.
+        self.run_main(NAMES,rows,[refusal()])
         self.assertEqual(len(self.hub_calls),2)
         self.assertEqual(self.downloads,[PACKAGE_URL,PACKAGE_URL])
 
-    def test_unparsable_plan_records_retryable_hold_without_update(self):
+    def test_unparsable_plan_records_retryable_deferral_without_update(self):
         rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
-        with self.assertRaisesRegex(RuntimeError,'plan unavailable'):
-            self.run_main(NAMES,rows,[subprocess.CompletedProcess([],0,b'not-json\n',b'')])
+        self.run_main(NAMES,rows,[subprocess.CompletedProcess([],0,b'not-json\n',b'')])
         self.assertEqual(len(self.hub_calls),1)
         self.assertEqual(self.hub_calls[0][2:4],['site-upgrade','--dry-run'])
-        hold=json.loads((self.state/'hold.json').read_text())
-        self.assertEqual(hold,{'complete':False,'source':NEW_SOURCE,
-                               'reason':'site_upgrade_plan_refused','retryable':True})
+        self.assertFalse((self.state/'hold.json').exists())
+        receipt = json.loads((self.state/'last-deferred.json').read_text())
+        self.assertEqual(receipt, {'complete': False, 'updated': False, 'deferred': True,
+                                   'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
+                                   'retryable': True, 'retry': 'next_timer'})
         self.assertFalse((self.state/'last-update.json').exists())
 
 

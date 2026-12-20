@@ -220,6 +220,24 @@ def test_wrong_owner_password_refuses_without_restart(monkeypatch):
     assert ('anonymous', 'begin') not in events and ('anonymous', 'status') not in events
 
 
+def test_reader_timer_can_confirm_same_live_release_without_stopping(monkeypatch, capsys):
+    events = []
+    hub = _Hub(events, role='reader')
+    try:
+        _patch_update(monkeypatch, events, ['INSTALL_HUB=true', 'INSTALL_SHELLMCP=false', f'HUB_PORT={hub.port}'], hub.port)
+        same = {'build_version':1260, 'git_commit':'a'*40, 'sha256':'b'*64, 'size':123}
+        monkeypatch.setattr(cli, '_remote_artifact_build_info', lambda *_: same)
+        monkeypatch.setattr(cli, '_installed_build_info', lambda *_: dict(same, sha256='c'*64))
+        monkeypatch.setattr(cli, '_local_hub_build', lambda *_: same, raising=False)
+        args = _args(auto=True)
+        args.force = False
+        cli.cmd_update(args)
+        assert 'already up to date' in capsys.readouterr().out
+        assert 'download' not in events and 'stop' not in events
+    finally:
+        hub.stop()
+
+
 @pytest.mark.parametrize('auto', [False, True])
 def test_remote_writer_reader_is_refused_before_download_and_gate(monkeypatch, auto):
     """/healthz role=reader: a local drain is no proof; refuse before any download, candidate or stop."""

@@ -469,6 +469,26 @@ else:
                 MATRIX_COMMIT=matrix_commit or manifest_commit, NODE_ARTIFACTS=node_artifacts)
 
 
+@pytest.mark.parametrize("legacy_env", [False, True])
+def test_invalid_install_action_leaves_existing_install_untouched(tmp_path, legacy_env):
+    env = _managed_node_fixture(tmp_path)
+    cli = Path(env['GPTADMIN_CLI_PATH'])
+    # Stable original CLI must not be overwritten before dispatch validation.
+    cli.parent.mkdir()
+    cli.write_bytes(b'old-cli')
+    if legacy_env:
+        config = Path(env['GPTADMIN_CONFIG_DIR'])
+        config.mkdir()
+        (config / 'gptadmin.env').write_text('FIXTURE_MODE=1\n')
+    env['GPTADMIN_INSTALL_ACTION'] = 'unrecognized'
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'unknown GPTADMIN_INSTALL_ACTION' in result.stderr
+    assert cli.read_bytes() == b'old-cli'
+    assert not Path(env['REQUESTS']).exists()
+    assert not Path(env['CAPTURE']).exists()
+
+
 def test_managed_node_routes_to_guarded_site_upgrade(tmp_path):
     env = _managed_node_fixture(tmp_path)
     """A managed unified Node host must upgrade via the guarded helper, never set up a split copy."""

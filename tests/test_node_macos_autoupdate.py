@@ -22,6 +22,19 @@ import gptadmin_node_macos_manage as manager
 
 
 class MacNodeUpdaterTests(unittest.TestCase):
+    def test_fleet_timer_checks_darwin_source_before_reporting_current(self):
+        import gptadmin_node_autoupdate as shared
+        with tempfile.TemporaryDirectory() as temp, patch.object(updater, 'ROOT', Path(temp)), \
+                patch.object(updater, 'ensure_service', return_value=False), patch.object(updater, 'arch', return_value='amd64'):
+            (Path(temp)/'autoupdate.json').write_text('{"enabled":true,"channel":"fleet"}')
+            (Path(temp)/'state.json').write_text(json.dumps({'build_version':1260,'git_commit':'a'*40}))
+            matrix = {'schema':'gptadmin.release-matrix/v2','build_version':1260,'git_commit':'b'*40,
+                      'node_artifacts':[{'file':'gptadmin-node-darwin-amd64.tar.gz','sha256':'c'*64}]}
+            with patch.object(shared, 'latest_public_full_release_from_atom', return_value=('v1260',1260)), \
+                    patch.object(shared, 'get', return_value=json.dumps(matrix).encode()):
+                with self.assertRaisesRegex(ValueError, 'published source'):
+                    updater.update()
+
     def test_installed_mac_updater_never_jumps_a_published_successor(self):
         class PackageSelected(Exception):
             pass

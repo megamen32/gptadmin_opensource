@@ -112,7 +112,10 @@ limit response it uses the public Releases Atom feed for ordering, verifies the
 immutable lightweight tag through unauthenticated `git ls-remote`, downloads only
 the fixed release asset URLs, checks the published SHA-256 sidecar, and validates
 the package's internal manifest and source binding. It never falls back to an
-unverified binary. A confirmed busy drain with confirmed cancellation is deferred
+unverified binary. A refused read-only site-upgrade plan emits and saves a retryable receipt in
+`last-deferred.json` without creating a recovery hold, because no update started.
+The next scheduled run checks the plan again.
+A confirmed busy drain with confirmed cancellation is deferred
 to the next timer run; unknown cancellation, update or rollback state remains held
 for owner recovery.
 
@@ -373,3 +376,20 @@ This retains CI release provenance but needs verified ruleset grants and a
 separately owned serving path. Keep the installed updater unchanged until
 both channels match the complete selector in shadow and the deployed origin
 proves one current request, stale/pending deferral, and bounded anchor reads.
+
+For the local publication rehearsal, the two real publisher commands
+accept an explicit `--channel-store /absolute/authority/channel.git`.
+It must name an existing bare repository with already reconciled
+confirmed history for the selected lane, owned by the publisher and
+not writable by other users. A Node publish advances only `stable`;
+a Full publish advances only `fleet`. Pending is written before the
+first GitHub mutation. Only a verified tag with the exact asset set
+confirms the generation. An unknown result keeps the head pending and
+requires read-only reconciliation rather than retrying the publish.
+The optional local confirmation expires after 900 seconds, and without
+the option neither command writes a channel pointer.
+
+This is not a hosted setup for the standard CI workflows. Those workflows
+have no persistent shared store configured; activation still requires a
+protected writer, an owner-managed HTTPS reader, and bounded freshness
+maintenance. Static Pages/raw caching does not demonstrate pending visibility.

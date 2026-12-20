@@ -167,3 +167,42 @@ it("polls an admitted resource job by its existing id and renders measured value
   await waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => input === "/admin/api/servers/resources")).toHaveLength(1));
   expect(fetchMock).toHaveBeenCalledWith("/admin/api/tasks/resource-job-1", expect.anything());
 });
+
+it("shows only the live ShellMCP's reported build and marks stale or missing observations", async () => {
+  const now = Date.now() / 1000;
+  stubOverview([
+    { server_id: "shell:live-shell", name: "live-shell", status: "online", kind: "virtual_shell", last_seen: now, meta: { build_version: "1261" } },
+    { server_id: "shell:stale-shell", name: "stale-shell", status: "stale", kind: "virtual_shell", last_seen: now - 86400, meta: { build_version: 1251 } },
+    { server_id: "shell:unknown-shell", name: "unknown-shell", status: "online", kind: "virtual_shell", last_seen: now, meta: { desired_build_version: 1260 } },
+    { server_id: "hub", name: "GPTAdmin Hub", status: "online", last_seen: now, meta: { build_version: 9999 } },
+  ]);
+  render(<AgentsScreen />);
+  expect((await screen.findByRole("button", { name: /live-shell/ })).textContent).toContain("ShellMCP: 1261");
+  expect(screen.getByRole("button", { name: /stale-shell/ }).textContent).toContain("ShellMCP: 1251 (последняя известная)");
+  expect(screen.getByRole("button", { name: /unknown-shell/ }).textContent).toContain("ShellMCP: версия неизвестна");
+  expect(screen.getByRole("button", { name: /GPTAdmin Hub/ }).textContent).not.toContain("ShellMCP:");
+});
+
+it("reports the responding Hub build separately from ShellMCP and marks stale or missing Hub versions", async () => {
+  const shells = [{ server_id: "shell:mixed-1261", name: "mixed-1261", status: "online", kind: "virtual_shell", last_seen: Date.now() / 1000, meta: { build_version: 1261 } }];
+  let reply = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/admin/api/agents/connect-info") return response({ detail: "not needed" });
+    if (!path.startsWith("/admin/api/overview")) throw new Error(`Unexpected request ${path}`);
+    switch (reply++) {
+      case 0: return response({ build: { build_version: "1260" }, servers: shells });
+      case 1: return new Response(null, { status: 503 });
+      default: return response({ update: { desired_build_version: 9999 }, servers: shells });
+    }
+  });
+  render(<AgentsScreen />);
+  expect(await screen.findByText("Отвечающий Hub: 1260")).toBeTruthy();
+  expect(screen.getByText("ShellMCP: 1261")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Обновить" }));
+  expect(await screen.findByText("Отвечающий Hub: 1260 (последняя известная)")).toBeTruthy();
+  expect(screen.getByText("ShellMCP: 1261 (последняя известная)")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Обновить" }));
+  expect(await screen.findByText("Отвечающий Hub: версия неизвестна")).toBeTruthy();
+  expect(screen.getByText("ShellMCP: 1261")).toBeTruthy();
+});

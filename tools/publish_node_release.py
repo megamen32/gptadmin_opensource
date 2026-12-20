@@ -11,6 +11,11 @@ import struct
 import tarfile
 import time
 
+try:
+    from .publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+except ImportError:
+    from publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+
 REPOSITORY = 'megamen32/gptadmin_opensource'
 EXECUTABLES = ('bin/gptadmin-node', 'bin/gptadmin-mcp-bridge')
 COMMON_FILES = {*EXECUTABLES, 'cli.py', 'public/secret-input/index.html',
@@ -331,10 +336,16 @@ def publish(directory, source, repository, *, channel_head=None):
                       'legacy_latest_preserved': True}))
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--source', required=True)
     parser.add_argument('--repository', required=True)
+    add_channel_store_argument(parser)
     args = parser.parse_args()
-    publish(args.directory, args.source, args.repository)
+    publish(args.directory, args.source, args.repository,
+            channel_head=publisher_channel_head(args.channel_store, 'stable'))
+
+
+if __name__ == '__main__':
+    main()

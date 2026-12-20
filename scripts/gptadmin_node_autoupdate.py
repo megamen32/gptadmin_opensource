@@ -495,7 +495,7 @@ def checksum_from_asset(raw, filename):
     return match[1]
 
 
-def full_release_identity(tag, version, arch, deadline):
+def full_release_identity(tag, version, arch, deadline, *, platform='linux'):
     """Bind a full release to its source and Node package digest through the
     release matrix that ships in the release and that install.sh and the CLI
     already verify (schema gptadmin.release-matrix/v2). Node packages live in
@@ -510,7 +510,7 @@ def full_release_identity(tag, version, arch, deadline):
             or not re.fullmatch(r'[0-9a-f]{40}', str(matrix.get('git_commit', '')))
             or not isinstance(artifacts, list) or not 0 < len(artifacts) <= 16):
         raise ValueError('full release matrix does not bind its release')
-    package = 'gptadmin-node-linux-' + arch + '.tar.gz'
+    package = f'gptadmin-node-{platform}-{arch}.tar.gz'
     matching = [a for a in artifacts if isinstance(a, dict) and a.get('file') == package]
     size = matching[0].get('size') if len(matching) == 1 else None
     if (len(matching) != 1 or not re.fullmatch(r'[0-9a-f]{64}', str(matching[0].get('sha256', '')))
@@ -970,13 +970,33 @@ def run_http_update_shadow(*, origin, channel, installed, arch, now, deadline, r
                                    probe=probe, read_page=page, reference=reference)
 
 
-def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None, *, installed_version=None):
+def adjacent_fleet_release(arch, deadline, installed_version, installed_source, platform):
+    tag, version = latest_public_full_release_from_atom(deadline)
+    # No integer build can be skipped on this edge. Gaps still require history.
+    if type(installed_version) is not int or version not in (installed_version, installed_version + 1):
+        return None
+    anchor = full_release_identity(f'v{installed_version}', installed_version, arch, deadline, platform=platform)
+    if anchor[0] != installed_source:
+        raise ValueError('installed fleet build differs from published source')
+    source, sha, size = anchor if version == installed_version else full_release_identity(
+        tag, version, arch, deadline, platform=platform)
+    name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+    asset = {'name': name, 'digest': 'sha256:' + sha, 'size': size,
+             'browser_download_url': f'https://github.com/{REPOSITORY}/releases/download/{tag}/{name}'}
+    return {'tag_name':tag, 'build_version':version, 'assets':[asset]}, asset, source, False
+
+
+def select_release_with_fallback(arch, deadline, minimum_version=None, channel=None, *, installed_version=None, installed_source=None):
     if isinstance(channel, str):
         if channel not in CHANNELS:
             raise ValueError('unknown Node update channel')
         channel = CHANNELS[channel]
     rule = (channel or CHANNELS['stable']).get('rule')
     fleet = rule == RELEASE_RULE_STABLE_FULL_RELEASE
+    if fleet and installed_source is not None:
+        adjacent = adjacent_fleet_release(arch, deadline, installed_version, installed_source, 'linux')
+        if adjacent:
+            return adjacent
     try:
         releases = json.loads(get_release_index(deadline, require_complete=True)
                               if installed_version is not None else get_release_index(deadline))
@@ -1231,6 +1251,13 @@ def site_upgrade_decision(stdout,returncode):
     return ('guarded',readers) if readers else ('unmanaged',None)
 
 
+def site_upgrade_plan_deferred_receipt(source):
+    """Describe a read-only preflight refusal, not an uncertain update."""
+    return {'complete': False, 'updated': False, 'deferred': True,
+            'source': source, 'reason': 'site_upgrade_plan_refused',
+            'retryable': True, 'retry': 'next_timer'}
+
+
 def site_upgrade_receipt(raw,source):
     """Pure: bounded terminal proof of one guarded site-upgrade manager run."""
     if not isinstance(raw,bytes) or len(raw)>2*1024**2:
@@ -1246,7 +1273,7 @@ def site_upgrade_receipt(raw,source):
     return {k:result[k] for k in ('ok','command','target_revision','readers','writers') if k in result}
 
 
-def main(*, shadow=None):
+def main(*, shadow=None, admitted_voter=None):
     if shadow is not None:
         # In-process only until authority and adapters are deployed. Return
         # before config, updater state, manager, downloads, or installation.
@@ -1324,11 +1351,14 @@ def main(*, shadow=None):
         installed = {(entry['build_version'], entry['git_commit']) for entry in live_versions.values()}
         if set(live_versions) != set(names) or len(installed) != 1:
             raise ValueError('managed Node instances do not share one verified installed release')
-        installed_version, _ = installed.pop()
+        installed_version, installed_source = installed.pop()
+        if admitted_voter is not None and (len(names) != 1 or admitted_voter != (names[0], installed_source)):
+            raise ValueError('cluster admission does not match enrolled voter and revision')
         try:
             release, asset, source, used_fallback = select_release_with_fallback(
                 arch, deadline, minimum_version=baseline_version,
-                channel=config.get('channel', 'stable'), installed_version=installed_version)
+                channel=config.get('channel', 'stable'), installed_version=installed_version,
+                installed_source=installed_source)
         except ReleaseIndexDeferred as error:
             # Leave any prior install receipt/hold alone. The regular timer,
             # not this run, can try again with a fresh complete release index.
@@ -1369,19 +1399,27 @@ def main(*, shadow=None):
             # From 1248 a site with a local writer and readers changes in the
             # guarded site-upgrade order: readers behind the writer drain fence
             # first, the writer last. The read-only dry-run plan decides.
-            try:
-                probe=subprocess.run(['python3',str(MANAGER),'site-upgrade','--dry-run',
-                                      '--package',str(package),'--target-revision',source],
-                                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                                     timeout=SITE_DRY_RUN_TIMEOUT_SECS)
-            except subprocess.TimeoutExpired:
-                probe=None
-            kind,readers=site_upgrade_decision(probe.stdout if probe else b'',
-                                               probe.returncode if probe else 1)
+            if admitted_voter is not None:
+                # A distributed pair is serialized by the live quorum authority, not a local site.
+                kind,readers='unmanaged',None
+            else:
+                try:
+                    probe=subprocess.run(['python3',str(MANAGER),'site-upgrade','--dry-run',
+                                          '--package',str(package),'--target-revision',source],
+                                         stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                         timeout=SITE_DRY_RUN_TIMEOUT_SECS)
+                except subprocess.TimeoutExpired:
+                    probe=None
+                kind,readers=site_upgrade_decision(probe.stdout if probe else b'',
+                                                   probe.returncode if probe else 1)
             if kind=='refused':
-                record(STATE/'hold.json',{'complete':False,'source':source,
-                    'reason':'site_upgrade_plan_refused','retryable':True})
-                raise RuntimeError('guarded site-upgrade plan unavailable; retry on next timer') from None
+                # The read-only plan never started an update. A recovery hold
+                # would block the native admission gate before the next timer
+                # could retry this preflight.
+                receipt = site_upgrade_plan_deferred_receipt(source)
+                record(STATE/'last-deferred.json', receipt)
+                print(json.dumps(receipt, sort_keys=True))
+                return
             if kind=='guarded':
                 try:
                     result=subprocess.run(['python3',str(MANAGER),'site-upgrade',

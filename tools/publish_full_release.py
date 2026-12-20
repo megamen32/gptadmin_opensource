@@ -14,11 +14,13 @@ try:
     from . import verify_macos_release as macos
     from . import verify_desktop_installers as desktop
     from .wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
+    from .publisher_channel_cli import add_channel_store_argument, publisher_channel_head
 except ImportError:
     import publish_node_release as node
     import verify_macos_release as macos
     import verify_desktop_installers as desktop
     from wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
+    from publisher_channel_cli import add_channel_store_argument, publisher_channel_head
 
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
@@ -403,10 +405,12 @@ def main() -> None:
     parser.add_argument('--node-release', required=True, choices=('published', 'withheld'),
                         help='published: verify and require the node-v release; '
                              'withheld: carry the Node packages in the full release only')
+    add_channel_store_argument(parser)
     args = parser.parse_args()
     publish(args.directory, args.source, args.private_source, args.version,
             args.ci_run, args.node_directory, ci_artifact_attempt=args.ci_artifact_attempt,
-            desktop_directory=args.desktop_directory, node_release=args.node_release)
+            desktop_directory=args.desktop_directory, node_release=args.node_release,
+            channel_head=publisher_channel_head(args.channel_store, 'fleet'))
 
 
 if __name__ == '__main__':
