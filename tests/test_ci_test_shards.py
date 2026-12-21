@@ -4,6 +4,36 @@ import pytest
 from tools.ci_test_shards import PytestShard, selected_names, shard_for
 
 
+def test_go_shard_reports_start_before_test_finishes(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    (tmp_path / 'go.mod').write_text('module progress\n\ngo 1.22\n')
+    (tmp_path / 'progress_test.go').write_text('''package progress
+import ("os"; "testing"; "time")
+func TestVisible(t *testing.T) {
+    t.Log("private fixture detail")
+    for i := 0; i < 100; i++ {
+        if _, err := os.Stat("release"); err == nil { return }
+        time.Sleep(20 * time.Millisecond)
+    }
+    t.Fatal("runner buffered the start event")
+}
+''')
+    script = Path(__file__).resolve().parents[1] / 'tools/ci_test_shards.py'
+    with subprocess.Popen([sys.executable, script, 'go', '--module', tmp_path, '--index', '0', '--count', '1'],
+                          text=True, stdout=subprocess.PIPE) as proc:
+        lines = []
+        for line in proc.stdout:
+            lines.append(line)
+            if 'RUN' in line and 'TestVisible' in line:
+                (tmp_path / 'release').touch()
+        assert proc.wait() == 0, lines
+    assert 'private fixture detail' not in ''.join(lines)
+    assert any('PASS' in line and 'TestVisible' in line and 's)' in line for line in lines)
+
+
 @pytest.mark.parametrize("count", [1, 2, 3, 5])
 def test_every_discovered_name_has_exactly_one_owner(count):
     names = [f"TestDiscovered{i}" for i in range(100)] + ["Example_value", "FuzzParser"]

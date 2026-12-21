@@ -48,6 +48,7 @@ type historyRead struct {
 	name  string
 	offer map[string]any
 	reply chan historyReply
+	busy  bool
 }
 type historyReply struct {
 	ID     string
@@ -198,7 +199,7 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 		timeout = min(timeout, s.cfg.DefaultTimeout)
 	}
 	s.mu.Unlock()
-	// A poll bounds discovery of an offline executor, not an in-flight reply.
+	// A poll bounds offline discovery, not a busy executor or an in-flight reply.
 	deadline := time.Now().Add(s.cfg.DefaultTimeout)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -210,7 +211,7 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 		case <-timer.C:
 		}
 		s.mu.Lock()
-		if remaining := time.Until(deadline); read.offer == nil && id != "" && remaining > 0 && r.Context().Err() == nil {
+		if remaining := time.Until(deadline); (read.offer == nil || read.busy) && id != "" && remaining > 0 && r.Context().Err() == nil {
 			s.mu.Unlock()
 			timer.Reset(remaining)
 			continue

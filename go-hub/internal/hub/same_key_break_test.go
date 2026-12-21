@@ -113,6 +113,8 @@ type opRoute struct {
 	polls        atomic.Int32
 	history      atomic.Int32
 	delayHistory atomic.Bool
+	busyAccept   atomic.Bool
+	accepting    chan struct{}
 	rejected     chan struct{}
 	offers       chan opOffer
 	hold         atomic.Bool
@@ -129,7 +131,7 @@ func observeOpQueue(t *testing.T, h opHub) *opRoute {
 func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 	t.Helper()
 	u, _ := url.Parse(h.addr)
-	r := &opRoute{name: name, offers: make(chan opOffer, 64), results: make(chan string, 16), release: make(chan struct{})}
+	r := &opRoute{name: name, offers: make(chan opOffer, 64), results: make(chan string, 16), release: make(chan struct{}), accepting: make(chan struct{})}
 	r.target.Store(u)
 	p := &httputil.ReverseProxy{Rewrite: func(q *httputil.ProxyRequest) { q.SetURL(r.target.Load()) }}
 	p.ModifyResponse = func(res *http.Response) error {
@@ -161,6 +163,13 @@ func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 		return nil
 	}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "POST" && strings.HasSuffix(q.URL.Path, "/accept") && r.busyAccept.Swap(false) {
+			close(r.accepting)
+			time.Sleep(350 * time.Millisecond)
+			p.ServeHTTP(w, q)
+			time.Sleep(1200 * time.Millisecond)
+			return
+		}
 		if q.Method == "POST" && strings.HasSuffix(q.URL.Path, "/history") && r.delayHistory.Swap(false) {
 			time.Sleep(1500 * time.Millisecond) // beyond one idle poll, within the read deadline
 		}
@@ -437,6 +446,23 @@ func TestHistoryAfterAcknowledgedOversizeRefusal(t *testing.T) {
 	case <-route.rejected:
 	case <-time.After(5 * time.Second):
 		t.Fatal("executor did not refuse oversized offer")
+	}
+	opReceipt(t, h, task)
+}
+
+func TestExactHistoryWhileExecutorAcceptsNextJob(t *testing.T) {
+	dir := t.TempDir()
+	h := startOpHub(t, t.TempDir())
+	route := observeOpQueue(t, h)
+	startOpExecutor(t, route, dir)
+	task := opStart(t, h, "printf operation-done", "before-busy")
+	opReceipt(t, h, task)
+	route.busyAccept.Store(true)
+	opStart(t, h, "printf operation-done", "busy")
+	select {
+	case <-route.accepting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("executor did not accept next job")
 	}
 	opReceipt(t, h, task)
 }

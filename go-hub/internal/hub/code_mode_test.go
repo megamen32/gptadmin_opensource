@@ -690,7 +690,8 @@ func TestCodeModePromiseAllQueuesEveryIndependentShellCall(t *testing.T) {
 		Status: "online", LastSeen: nowFloat(), Meta: map[string]any{"approved": true},
 	}
 	s.mu.Unlock()
-	_, _ = codeModeRun(t, s, r, map[string]any{"code": `
+	// This fixture has no executor to answer either queued call.
+	_, _ = codeModeRun(t, s, r, map[string]any{"timeout_ms": 5000, "code": `
 		return await Promise.all([
 			mcp.call('shell:fixture','shell_exec',{cmd:'printf first'}),
 			mcp.call('shell:fixture','shell_exec',{cmd:'printf second'})

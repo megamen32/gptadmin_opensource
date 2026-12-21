@@ -5058,6 +5058,11 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			writeJSON(w, http.StatusConflict, map[string]any{"detail": "task unavailable"})
 			return
 		}
+		for _, read := range s.historyReads {
+			if read.name == name {
+				read.busy = true
+			}
+		}
 		ack["terminal"] = job.Status == "completed" || job.Status == "failed" || job.Status == "cancelled"
 		writeJSON(w, http.StatusOK, ack)
 		return

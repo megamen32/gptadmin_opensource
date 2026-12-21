@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -17,8 +19,35 @@ import (
 	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
+// This scenario restarts processes, not the OS. Keep real file syncs off the shared CI disk.
+func restart301Dir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "darwin" || os.Getenv("GITHUB_ACTIONS") != "true" {
+		return t.TempDir()
+	}
+	out, err := exec.Command("hdiutil", "attach", "-nomount", "ram://1048576").Output()
+	device := strings.TrimSpace(string(out))
+	if err != nil || !strings.HasPrefix(device, "/dev/disk") {
+		t.Fatalf("attach 512 MiB test volume: %v (%q)", err, device)
+	}
+	t.Cleanup(func() {
+		if out, err := exec.Command("hdiutil", "detach", device).CombinedOutput(); err != nil {
+			t.Errorf("detach test volume: %v: %s", err, out)
+		}
+	})
+	name := fmt.Sprintf("HubRestart%d", os.Getpid())
+	if out, err := exec.Command("diskutil", "eraseVolume", "HFS+", name, device).CombinedOutput(); err != nil {
+		t.Fatalf("format new test volume: %v: %s", err, out)
+	}
+	dir, err := os.MkdirTemp(filepath.Join("/Volumes", name), "fixture-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestPublicHubRestart301(t *testing.T) {
-	dir := t.TempDir()
+	dir := restart301Dir(t)
 	hc := Config{ConfigDir: filepath.Join(dir, "hub"), CtlToken: strings.Repeat("c", 32), AdminPassword: "fixture-admin", DefaultTimeout: 10 * time.Second, PollMaxTimeout: time.Second}
 	cfg := shell.Config{Name: "host", Token: strings.Repeat("t", 32), IdentityDir: filepath.Join(dir, "identity"), OutboxDir: filepath.Join(dir, "outbox"), SpillDir: filepath.Join(dir, "spill"), DefaultCwd: dir, DefaultHome: dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: time.Second, ExecTimeout: 5, DisableSelfUpdate: true, OutboxBackoffBase: time.Millisecond, OutboxBackoffCap: time.Millisecond}
 	// Interrupt delivery, not a second command that has already started.

@@ -72,6 +72,32 @@ class PytestShard:
         items[:] = keep
 
 
+def run_go_tests(module: str, pattern: str) -> tuple[int, list[str]]:
+    failed = set()
+    output = {}
+    command = ['go', 'test', '-json', '-count=1', '-run', pattern, './...']
+    with subprocess.Popen(command, cwd=module, text=True, stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            event = json.loads(line)
+            package, name = event.get('Package', ''), event.get('Test', '')
+            action = event['Action']
+            key = (package, name)
+            if action == 'output' and name:
+                output.setdefault(key, []).append(event['Output'])
+            elif action in ('output', 'build-output'):
+                print(event['Output'], end='', flush=True)
+            elif action == 'run' and '/' not in name:
+                print(f'RUN {package} {name}', flush=True)
+            elif action in ('fail', 'pass', 'skip') and name:
+                logs = output.pop(key, [])
+                if action == 'fail':
+                    failed.add(name.split('/')[0])
+                    print(''.join(logs), end='', flush=True)
+                if '/' not in name:
+                    print(f"{action.upper()} {package} {name} ({event.get('Elapsed', 0)}s)", flush=True)
+    return proc.returncode, sorted(failed)
+
+
 def run_go(module: str, index: int, count: int) -> None:
     listed = subprocess.run(["go", "test", "-list", ".", "./..."], cwd=module,
                             check=True, text=True, stdout=subprocess.PIPE)
@@ -85,24 +111,19 @@ def run_go(module: str, index: int, count: int) -> None:
     print(json.dumps({"module": module, "shard": index, "shards": count,
                       "collected_names": len(set(names)), "selected_names": len(selected)}),
           flush=True)
-    run = subprocess.run(["go", "test", "-count=1", "-run", pattern, "./..."],
-                         cwd=module, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(run.stdout, end="", flush=True)
-    failed = sorted(set(re.findall(r"--- FAIL: ((?:Test|Fuzz|Example)\w+)", run.stdout)))
-    if run.returncode != 0 and failed:
+    code, failed = run_go_tests(module, pattern)
+    if code != 0 and failed:
         # One deterministic retry of exactly the failed tests: a loaded shard
         # runner must not fail the whole build on a single timing flake.
         retry = "^(" + "|".join(failed) + ")$"
         print(json.dumps({"module": module, "shard": index, "retry": failed}), flush=True)
-        rerun = subprocess.run(["go", "test", "-count=1", "-run", retry, "./..."],
-                               cwd=module, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        print(rerun.stdout, end="", flush=True)
-        if rerun.returncode == 0:
+        retry_code, _ = run_go_tests(module, retry)
+        if retry_code == 0:
             print(json.dumps({"module": module, "shard": index,
                               "flaky_rerun_passed": failed}), flush=True)
             return
-    if run.returncode != 0:
-        raise subprocess.CalledProcessError(run.returncode, ["go", "test", "-run", pattern])
+    if code != 0:
+        raise subprocess.CalledProcessError(code, ["go", "test", "-run", pattern])
 
 
 def main(argv=None) -> int:
