@@ -39,7 +39,9 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 
 	localKey := strings.Repeat("m", 32)
 	owner.membership = &nodeMembershipState{Nodes: map[string]*nodeMember{
-		"mac": {NodeID: "mac", Name: "shell:mac", State: nodeStateReady, Capabilities: []string{"executor"}},
+		"mac":   {NodeID: "mac", Name: "shell:mac", State: nodeStateReady, Capabilities: []string{"executor"}},
+		"old-1": {NodeID: "old-1", Name: "shell:mac", State: nodeStateDisabled},
+		"old-2": {NodeID: "old-2", Name: "shell:mac", State: nodeStateDisabled},
 	}}
 	enrolled := owner.membership.Nodes["mac"]
 	mux := http.NewServeMux()

@@ -24,17 +24,28 @@ func (s *Server) orderedMemberAdmissionFencedBothLocked(target string) bool {
 		return false
 	}
 	var member *nodeMember
+	var disabled bool
 	for id, candidate := range s.membership.Nodes {
 		if candidate == nil || candidate.Name != target || id == s.membership.WriterID {
 			continue
 		}
-		if id != candidate.NodeID || member != nil {
+		if id == "" || id != candidate.NodeID {
+			return true
+		}
+		if candidate.State == nodeStateDisabled {
+			disabled = true
+			continue
+		}
+		if member != nil {
 			// Ambiguous exact ownership cannot authorize a durable remote write.
 			return true
 		}
 		member = candidate
 	}
-	if member == nil || member.KeyHash == "" || member.LocalID == "" || member.LocalFingerprint == "" ||
+	if member == nil {
+		return disabled
+	}
+	if member.KeyHash == "" || member.LocalID == "" || member.LocalFingerprint == "" ||
 		!containsString(member.Capabilities, "executor") || !member.LeaseExpires.After(s.now()) {
 		return false
 	}

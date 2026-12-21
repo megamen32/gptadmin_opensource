@@ -19,6 +19,7 @@ func TestDrainingExactRemoteChildCannotEnterOrdinaryQueue(t *testing.T) {
 		"node-c": {NodeID: "node-c", KeyHash: "hash-c", Name: "shell:c", LocalID: "executor-c",
 			LocalFingerprint: "fp-c", State: nodeStateReady, LeaseExpires: now.Add(time.Minute),
 			Capabilities: []string{"executor"}},
+		"old-b": {NodeID: "old-b", Name: "shell:b", State: nodeStateDisabled},
 	}}
 	r := httptest.NewRequest(http.MethodPost, "/server/synthetic-child/mcp", nil)
 	r.Header.Set("Authorization", "Bearer test")
@@ -35,6 +36,22 @@ func TestDrainingExactRemoteChildCannotEnterOrdinaryQueue(t *testing.T) {
 	}
 	if result := run("shell:c"); result["job_id"] == nil {
 		t.Fatalf("healthy sibling affected: %v", result)
+	}
+	s.membership.Nodes["node-b"].State = nodeStateReady
+	old := s.membership.Nodes["old-b"]
+	old.State = nodeStateReady
+	if result := run("shell:b"); result["executed"] != false || result["job_id"] != nil {
+		t.Fatal("ambiguous active owners admitted work")
+	}
+	old.State = nodeStateDisabled
+	old.NodeID = "wrong"
+	if result := run("shell:b"); result["executed"] != false || result["job_id"] != nil {
+		t.Fatal("mismatched enrollment admitted work")
+	}
+	old.NodeID = "old-b"
+	s.membership.Nodes["node-b"].State = nodeStateDisabled
+	if result := run("shell:b"); result["executed"] != false || result["job_id"] != nil {
+		t.Fatal("disabled-only target admitted work")
 	}
 	s.membership.Nodes["node-b"].State = nodeStateReady
 	if len(s.shellQueues["b"]) != 0 {
