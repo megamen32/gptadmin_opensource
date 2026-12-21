@@ -379,20 +379,23 @@ func settingsSearchText(schema map[string]any) string {
 }
 
 func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, limit int) ([]map[string]any, error) {
-	// Keep exact-name matches first, but give distinct capabilities a chance
-	// before repeating the same name on every host in a broad service query.
+	// Keep exact-name matches first, including a namespace-qualified suffix
+	// (an intent such as "messages.schedule" names "userio.messages.schedule"),
+	// but give distinct capabilities a chance before repeating the same name
+	// on every host in a broad service query.
 	// The bounded catalog is materialized once; every hit retains its exact target.
 	rows, err := i.db.Query(`WITH hits AS MATERIALIZED (
 		SELECT target,name,title,description,settings,
 		bm25(tool_search,0.0,4.0,2.0,1.0,2.0,0.5) AS score,
-		CASE WHEN lower(name)=lower(?) THEN 0 WHEN lower(title)=lower(?) THEN 1 ELSE 2 END AS exact_rank
+		CASE WHEN lower(name)=lower(?) OR substr(lower(name),-length(?)-1)='.'||lower(?) THEN 0
+			WHEN lower(title)=lower(?) THEN 1 ELSE 2 END AS exact_rank
 		FROM tool_search WHERE tool_search MATCH ? AND (?='' OR target=?)
 	), diverse AS (
 		SELECT *, row_number() OVER (PARTITION BY lower(name) ORDER BY exact_rank,score,target,name) AS duplicate_rank
 		FROM hits
 	)
 	SELECT target,name,title,description,settings,score FROM diverse
-	ORDER BY exact_rank,duplicate_rank,score,target,name LIMIT ?`, query, query, match, targetFilter, targetFilter, limit)
+	ORDER BY exact_rank,duplicate_rank,score,target,name LIMIT ?`, query, query, query, query, match, targetFilter, targetFilter, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -265,8 +265,15 @@ func TestScheduledToolSearch(t *testing.T) {
 	for n := 0; n < 120; n++ {
 		rows = append(rows, map[string]any{"target": "other", "name": fmt.Sprintf("message_send_%d", n), "description": "Telegram сообщения"})
 	}
+	// Descriptions are the published ones; they must not outrank the intent.
+	live := map[string]string{
+		"messages.scheduled_list":   "Read the live Telegram scheduled queue, including item IDs, album groups and versions.",
+		"messages.scheduled_cancel": "Cancel one scheduled Telegram item by ID and version from scheduled_list. For an album cancel each item.",
+		"messages.schedule":         "Schedule one reviewed Telegram draft natively. Prepare first; editable in Telegram. One draft per date.",
+		"messages.scheduled_edit":   "Edit the text or caption of a scheduled Telegram item, or move a standalone post. Copy expected_version from scheduled_list.",
+	}
 	for _, name := range []string{"messages.scheduled_cancel", "messages.scheduled_edit", "messages.schedule", "messages.scheduled_list", "accounts.list", "messages.send"} {
-		rows = append(rows, map[string]any{"target": "private", "name": "userio." + name})
+		rows = append(rows, map[string]any{"target": "private", "name": "userio." + name, "description": live[name]})
 	}
 	for query, want := range map[string]string{"userio.messages.scheduled_list": "messages.scheduled_list", "показать отложенные посты Telegram": "messages.scheduled_list", "поставить публикацию на завтра": "messages.schedule", "перенести запланированный пост": "messages.scheduled_edit", "отменить отложенный пост": "messages.scheduled_cancel", "список аккаунтов": "accounts.list", "reschedule a post": "messages.scheduled_edit", "list scheduled messages": "messages.scheduled_list"} {
 		hits, err := i.search(query, "", 3, rows)
