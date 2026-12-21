@@ -6956,6 +6956,58 @@ def _drain_call(origin: str, credential: dict, action: str, timeout: float):
         return status, None
 
 
+def _update_health(origin):
+    try:
+        with urllib.request.urlopen(origin + '/healthz', timeout=5) as response:
+            return json.loads(response.read(65536))
+    except (OSError, ValueError):
+        return None
+
+
+def node_identity_reader(env: dict) -> dict | None:
+    """Read the installed enrollment, never an address supplied by the membership response."""
+
+    path = str(env.get('GPTADMIN_NODE_IDENTITY') or '').strip().strip('"\'')
+    if not path:
+        return None
+    try:
+        with open(path) as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    fields = ('node_id', 'node_key', 'writer_url', 'writer_id')
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k] for k in fields):
+        return None
+    return {key: data[key] for key in fields}
+
+
+def _writer_state(identity, health):
+    if not identity or not remote_writer_reader(health) or any(
+            health.get(k) != identity[k] for k in ('node_id', 'writer_id')):
+        return None
+    try:
+        url = urllib.parse.urlsplit(identity['writer_url'])
+        if url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in ('127.0.0.1', '::1')):
+            return None
+        request = urllib.request.Request(identity['writer_url'].rstrip('/') + '/admin/api/nodes/membership',
+                                         headers={'Authorization': 'Bearer ' + identity['node_key'], 'Cache-Control': 'no-cache'})
+        with urllib.request.build_opener(_MCPNoRedirect()).open(request, timeout=8) as response:
+            view = json.loads(response.read(10 << 20))
+    except (OSError, ValueError):
+        return None
+    membership = view.get('membership') if isinstance(view, dict) else None
+    if not isinstance(membership, dict) or membership.get('writer_id') != identity['writer_id']:
+        return None
+    revision, nodes = membership.get('revision'), membership.get('nodes')
+    if type(revision) is not int or revision <= 0 or view.get('revision') != revision or not isinstance(nodes, list):
+        return None
+    states = [n.get('state') for n in nodes if isinstance(n, dict) and n.get('node_id') == identity['node_id']]
+    return (revision, states[0]) if len(states) == 1 else None
+
+
 def enter_update_fence(env: dict, *, is_auto: bool, require_executor=False) -> dict | None:
     """Acquire the local writer fence (drain) so stopping the Hub has no unguarded writes."""
 
@@ -6977,8 +7029,15 @@ def enter_update_fence(env: dict, *, is_auto: bool, require_executor=False) -> d
         die('the local Hub refused the owner credential for the drain endpoint; cannot fence the Hub before update')
     if not (200 <= status < 300) or not isinstance(payload, dict):
         die(f'local Hub drain endpoint unreachable or invalid (HTTP {status}); cannot fence the update')
+    identity = None
     if require_executor and payload.get('local_executor_gate') is not True:
-        die('reader has no verified local executor admission gate; nothing was stopped')
+        # A reader Hub from before the local executor gate keeps polling its remote writer while it
+        # drains. The writer leases nothing to a member it has seen draining, so that view is the
+        # proof; a node without the gate and without a remote writer is still refused.
+        identity = node_identity_reader(env)
+        before = _writer_state(identity, _update_health(origin))
+        if not before or before[1] != 'ready':
+            die('reader has no verified local executor admission gate; nothing was stopped')
     if payload.get('draining') is True:
         die('local Hub is already draining (another operation owns it); retry later')
     begin_status, _ = _drain_call(origin, credential, 'begin', timeout=5.0)
@@ -6988,9 +7047,20 @@ def enter_update_fence(env: dict, *, is_auto: bool, require_executor=False) -> d
     _update_fences.append(fence)
     deadline = time.monotonic() + DRAIN_READY_TIMEOUT_S
     while True:
+        if identity:
+            current = _writer_state(identity, _update_health(origin))
+            if not current or node_identity_reader(env) != identity:
+                break
+            if current[1] != 'draining' or current[0] <= before[0]:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.5)
+                continue
+        # The executor counts outstanding long polls in active_callbacks, including pre-drain polls.
         status, payload = _drain_call(origin, credential, 'status', timeout=5.0)
         if (200 <= status < 300 and isinstance(payload, dict) and payload.get('ready_to_stop') is True
-                and (not require_executor or (payload.get('local_executor_gate') is True and payload.get('draining') is True))):
+                and (not require_executor or (payload.get('draining') is True and
+                     (identity is not None or payload.get('local_executor_gate') is True)))):
             return fence
         if time.monotonic() >= deadline:
             break
@@ -7023,14 +7093,14 @@ def requires_executor_gate(env: dict) -> bool:
     configured = str(env.get('GPTADMIN_AUTH_MODE', '')).strip().lower() == 'reader'
 
     origin = 'http://127.0.0.1:' + (str(env.get('HUB_PORT') or '9001').strip() or '9001')
-    try:
-        request = urllib.request.Request(origin + '/healthz', headers={'Accept': 'application/json'})
-        with urllib.request.urlopen(request, timeout=5.0) as response:  # noqa: S310 - local admin API
-            health = json.loads(response.read(65536).decode())
-    except Exception:
+    health = _update_health(origin)
+    if not isinstance(health, dict):
         return True
     if remote_writer_reader(health) and health.get('local_executor_gate_supported') is not True:
-        die('reader does not advertise local executor drain support; nothing was stopped')
+        # No local gate: the crossing relies on the writer's own membership view (enter_update_fence).
+        # Without a node identity that can read that view the crossing has no proof; refuse first.
+        if _writer_state(node_identity_reader(env), health) is None:
+            die('reader does not advertise local executor drain support; nothing was stopped')
     return configured or remote_writer_reader(health)
 
 

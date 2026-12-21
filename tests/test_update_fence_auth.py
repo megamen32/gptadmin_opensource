@@ -1,6 +1,6 @@
 """The update fence must be reachable for the article installation (role node, owner password, no
-CTL_TOKEN), a refused fence must never restart a service, and a reader of a REMOTE writer must be
-refused before anything is downloaded, started or stopped.
+CTL_TOKEN), a refused fence must never restart a service, and a reader of a REMOTE writer whose Hub has
+no local executor gate may stop services only after the writer has seen its drain.
 
 The Hub here is a stand-in over real local HTTP; the same three cases were first observed on a real
 1247 article installation (see the task evidence): admin login + drain with the owner password works
@@ -46,10 +46,27 @@ class _Hub:
             def do_GET(self):
                 if self.path == '/healthz':
                     self._send(200, {'ok': True, 'role': hub.role, 'writer_id': 'writer-x' if hub.role == 'reader' else 'self',
+                                     'node_id': 'node-reader' if hub.role == 'reader' else 'node-self',
                                      'local_executor_gate_supported': getattr(hub, 'local_gate', False)})
                 elif self.path == '/admin/logout':
                     hub.events.append(('cookie', 'logout'))
                     self._send(302, headers=[('Set-Cookie', 'gptadmin_session=; Path=/; Max-Age=0')])
+                elif self.path == '/admin/api/nodes/membership':
+                    # The writer's own membership, read with this node's key. The writer leases nothing to
+                    # a member it has seen draining; before that the member still looks ready here.
+                    if getattr(hub, 'no_membership', False):
+                        self._send(404)
+                    elif self.headers.get('Authorization') != 'Bearer node-key':
+                        self._send(401)
+                    else:
+                        hub.events.append(('node', 'membership'))
+                        seen_draining = hub.draining and getattr(hub, 'writer_ack', False)
+                        fault = getattr(hub, 'fault', '') if seen_draining else ''
+                        revision = 2 if seen_draining and fault != 'stale' else 1
+                        self._send(200, {'revision': revision, 'membership': {'revision': revision,
+                            'writer_id': 'other' if fault == 'writer' else 'writer-x', 'nodes': [
+                            {'node_id': 'other' if fault == 'node' else 'node-reader', 'name': 'node-reader-full',
+                             'state': 'draining' if seen_draining else 'ready'}]}})
                 else:
                     self._send(404)
 
@@ -80,7 +97,8 @@ class _Hub:
                 if auth == 'anonymous':
                     self._send(401)
                 elif action == 'status':
-                    self._send(200, {'draining': hub.draining, 'ready_to_stop': hub.draining, 'reason': '', 'counters': {},
+                    self._send(200, {'draining': hub.draining and getattr(hub, 'fault', '') != 'cancelled',
+                                     'ready_to_stop': hub.draining and getattr(hub, 'fault', '') != 'busy', 'reason': '', 'counters': {},
                                      'local_executor_gate': getattr(hub, 'local_gate', False)})
                 elif action == 'begin':
                     hub.draining = True
@@ -158,6 +176,16 @@ def _tmp(monkeypatch):
     directory = Path(tempfile.mkdtemp(prefix='fence-auth-'))
     monkeypatch.setenv('FENCE_AUTH_TMP', str(directory))
     return directory / 'gptadmin.env'
+
+
+def _identity(monkeypatch, port):
+    """This node's identity file: its key and the writer URL, as an env line for the installation."""
+    import json
+    directory = _tmp(monkeypatch).parent
+    path = directory / 'node-identity.json'
+    path.write_text(json.dumps({'schema': 'gptadmin.node-identity/v1', 'node_id': 'node-reader',
+                                'writer_id': 'writer-x', 'node_key': 'node-key', 'writer_url': f'http://127.0.0.1:{port}'}))
+    return f'GPTADMIN_NODE_IDENTITY={path}'
 
 
 def _args(auto=False):
@@ -253,21 +281,99 @@ def test_reader_timer_can_confirm_same_live_release_without_stopping(monkeypatch
         hub.stop()
 
 
+@pytest.mark.parametrize('credential', ['CTL_TOKEN=ctl-token', 'ADMIN_PASSWORD=owner-secret'])
+def test_reader_without_local_gate_proceeds_once_writer_sees_drain(monkeypatch, credential):
+    """A Hub before the local executor gate, reading a remote writer. Its own drain proves nothing
+    about jobs the writer may still lease. The update stops services only after the writer's view
+    shows this node draining, and only with a fresh ready_to_stop after that."""
+    events: list = []
+    hub = _Hub(events, role='reader')
+    hub.writer_ack = True
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', credential, _identity(monkeypatch, hub.port),
+            f'HUB_PORT={hub.port}',
+        ], hub.port)
+        cli.cmd_update(_args(auto=True))
+    finally:
+        hub.stop()
+    kind = 'ctl' if credential.startswith('CTL_TOKEN') else 'cookie'
+    begun = events.index((kind, 'begin'))
+    nodes = [i for i, event in enumerate(events) if event == ('node', 'membership') and i > begun]
+    statuses = [i for i, event in enumerate(events) if event == (kind, 'status') and i > begun]
+    assert nodes and begun < nodes[0]
+    # A ready_to_stop observed before the acknowledgement does not count.
+    assert nodes[-1] < max(statuses) < events.index('stop') < events.index((kind, 'cancel'))
+    assert 'download' in events and 'gate' in events
+
+
 @pytest.mark.parametrize('auto', [False, True])
-def test_remote_writer_reader_is_refused_before_download_and_gate(monkeypatch, auto):
-    """/healthz role=reader: a local drain is no proof; refuse before any download, candidate or stop."""
+def test_reader_without_gate_is_refused_when_writer_never_sees_drain(monkeypatch, auto):
+    """The writer never reports this node draining: the drain is cancelled and no service is stopped,
+    restarted or rolled back."""
     events: list = []
     hub = _Hub(events, role='reader')
     try:
         _patch_update(monkeypatch, events, [
             'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'ADMIN_PASSWORD=owner-secret',
-            f'HUB_PORT={hub.port}',
+            _identity(monkeypatch, hub.port), f'HUB_PORT={hub.port}',
         ], hub.port)
         with pytest.raises(SystemExit) as stopped:
             cli.cmd_update(_args(auto=auto))
     finally:
         hub.stop()
-    assert 'download' not in events and 'gate' not in events
-    assert 'stop' not in events and 'rollback-restart' not in events
-    assert not [event for event in events if isinstance(event, tuple)]
-    del stopped
+    assert stopped.value.code != 0
+    assert ('cookie', 'cancel') in events and events.index(('cookie', 'begin')) < events.index(('cookie', 'cancel'))
+    assert 'stop' not in events and 'rollback-restart' not in events and 'restart' not in events
+    assert hub.draining is False and cli._update_fences == []
+
+
+def test_reader_without_gate_and_membership_view_is_refused_before_download(monkeypatch):
+    """Nothing can prove the writer stopped leasing: refuse before any download, drain or stop."""
+    events: list = []
+    hub = _Hub(events, role='reader')
+    hub.no_membership = True
+    try:
+        _patch_update(monkeypatch, events, [
+            'INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'ADMIN_PASSWORD=owner-secret',
+            _identity(monkeypatch, hub.port), f'HUB_PORT={hub.port}',
+        ], hub.port)
+        with pytest.raises(SystemExit) as stopped:
+            cli.cmd_update(_args(auto=True))
+    finally:
+        hub.stop()
+    assert stopped.value.code != 0
+    assert 'download' not in events and 'stop' not in events
+    assert not [event for event in events if isinstance(event, tuple) and event[1] in ('status', 'begin', 'cancel')]
+
+
+@pytest.mark.parametrize('fault', ['stale', 'writer', 'node', 'cancelled', 'busy'])
+def test_reader_requires_fresh_matching_drain(monkeypatch, fault):
+    events = []
+    hub = _Hub(events, role='reader')
+    hub.writer_ack = True
+    hub.fault = fault
+    try:
+        _patch_update(monkeypatch, events, ['INSTALL_HUB=true', 'INSTALL_SHELLMCP=true',
+                      'CTL_TOKEN=ctl-token', _identity(monkeypatch, hub.port), f'HUB_PORT={hub.port}'], hub.port)
+        with pytest.raises(SystemExit):
+            cli.cmd_update(_args(auto=True))
+    finally:
+        hub.stop()
+    assert ('ctl', 'begin') in events and ('ctl', 'cancel') in events
+    assert 'stop' not in events and 'restart' not in events
+
+
+def test_reader_with_local_gate_does_not_wait_for_the_writer(monkeypatch):
+    """With the local executor gate the drain itself is the proof: no membership read."""
+    events = []
+    hub = _Hub(events, role='reader')
+    hub.local_gate = True
+    try:
+        _patch_update(monkeypatch, events, ['INSTALL_HUB=true', 'INSTALL_SHELLMCP=true',
+                      'CTL_TOKEN=ctl-token', f'HUB_PORT={hub.port}'], hub.port)
+        cli.cmd_update(_args(auto=True))
+    finally:
+        hub.stop()
+    assert ('node', 'membership') not in events
+    assert events.index(('ctl', 'begin')) < events.index('stop') < events.index(('ctl', 'cancel'))
