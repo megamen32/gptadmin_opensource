@@ -68,6 +68,38 @@ func TestDirectChildSchemaAndExplicitSchemaNoDurableJobs(t *testing.T) {
 
 func childTargetFixture() string { return "mcp:shell:peer:sample" }
 
+func TestExplicitSchemaRepairsFailedTargetedSearch(t *testing.T) {
+	var online atomic.Bool
+	s, child, _ := directSchemaFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if !online.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "response": map[string]any{"tools": []any{
+			map[string]any{"name": "read_sapphire", "description": "recovered catalog", "inputSchema": map[string]any{"type": "object"}},
+		}}})
+	})
+	call := func(name string) string {
+		args := map[string]any{"target": child.AgentID}
+		if name == "search" {
+			args["query"] = "read_sapphire"
+		}
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+		w := peerTestMCPCall(s, string(body), "schema-test-token")
+		return w.Body.String()
+	}
+	if first := call("search"); !strings.Contains(first, "unreachable") {
+		t.Fatalf("expected failed owner read: %.500s", first)
+	}
+	online.Store(true)
+	if schema := call("schema"); !strings.Contains(schema, "read_sapphire") {
+		t.Fatalf("explicit schema did not recover: %.500s", schema)
+	}
+	if next := call("search"); !strings.Contains(next, "recovered catalog") {
+		t.Fatalf("search still reports previous failure: %.600s", next)
+	}
+}
+
 func TestDirectChildSearchUsesBoundedCacheWithoutQueue(t *testing.T) {
 	s, child, calls := directSchemaFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{

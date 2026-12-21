@@ -13049,7 +13049,11 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 		if exists && isChildMCPAgent(child) {
 			// Explicit tools/list is discovery, not executable work. Fail
 			// promptly if the owner is unavailable; never allocate a Job.
+			started := time.Now()
 			result = s.directChildSchemaForRequest(r, child)
+			if firstString(result, "status") == "completed" {
+				s.repairFailedChildSearch(r, child, started, mapValue(result["response"])["tools"])
+			}
 		} else {
 			waitBudget := s.cfg.DefaultTimeout
 			if r != nil {

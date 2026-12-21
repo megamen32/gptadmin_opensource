@@ -489,6 +489,24 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 	return done
 }
 
+// An explicit authenticated tools/list can supersede an older failed search
+// for this caller, but never a newer observation or a different generation.
+func (s *Server) repairFailedChildSearch(r *http.Request, child Agent, started time.Time, raw any) {
+	c := s.childSearchCache()
+	key := childSearchCacheKey(r, child)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[key]
+	if e == nil || e.err == "" || e.refreshing || !e.attemptedAt.Before(started) ||
+		e.fingerprint != childSearchFingerprint(s, child) || s.childSearchGenerationChanged(e, child) {
+		return
+	}
+	if tools := boundedSearchChildTools(searchChildToolMaps(raw)); len(tools) > 0 {
+		e.tools = cloneChildSearchTools(tools)
+		e.err, e.attemptedAt, e.loadedAt = "", started, time.Now()
+	}
+}
+
 func (s *Server) childProtocolHealthSnapshot(child Agent) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
