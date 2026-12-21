@@ -144,7 +144,27 @@ func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string
 		return orderedObservation{}, reason
 	}
 	state := s.admissionState.Load()
-	if !s.authContinuityEnabled() || state == nil {
+	if state == nil && s.authContinuityEnabled() {
+		// A failed commit leaves the witness absent after mu is released.
+		retry := time.NewTicker(10 * time.Millisecond)
+		defer retry.Stop()
+		for s.admissionState.Load() == nil {
+			if s.mu.TryLock() {
+				s.mu.Unlock()
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return orderedObservation{}, "local_authority_unavailable"
+			case <-retry.C:
+			}
+		}
+		if s.ordered.liveWriter(ctx) != writer {
+			return orderedObservation{}, "coordinator_changed"
+		}
+		state = s.admissionState.Load()
+	}
+	if !s.authContinuityEnabled() || state == nil || ctx.Err() != nil {
 		return orderedObservation{}, "local_authority_unavailable"
 	}
 	view := *state

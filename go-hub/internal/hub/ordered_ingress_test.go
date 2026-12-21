@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -223,6 +224,54 @@ func TestOrderedIngressConcurrentRequestsWithOfflineMember(t *testing.T) {
 	}
 	if failed != 0 {
 		t.Fatalf("offline member starved %d concurrent requests", failed)
+	}
+}
+
+func TestOrderedIngressSnapshotDeadline(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}}
+	s := ingressServer(t, mesh, "c", 6)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.markAuthPendingLocked()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	r := ingressRequest("").WithContext(ctx)
+	r.Header.Set("X-GPTAdmin-Original-URI", "/oauth/token")
+	done := make(chan int, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		s.withLocalIngressReadiness(http.NotFoundHandler()).ServeHTTP(w, r)
+		done <- w.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusForbidden || ctx.Err() == nil {
+			t.Fatalf("expected refusal at deadline, got %d (%v)", code, ctx.Err())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("snapshot blocked ingress past the request deadline")
+	}
+}
+
+func TestOrderedRefreshDuringReaderSnapshot(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}}
+	s := ingressServer(t, mesh, "c", 6)
+	s.mu.Lock()
+	s.markAuthPendingLocked()
+	done := make(chan int, 1)
+	go func() { done <- admit(s, "/oauth/token").Code }()
+	select {
+	case code := <-done:
+		s.mu.Unlock()
+		t.Fatalf("refresh resolved before the reader committed its snapshot: %d", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.authState.Pending = false
+	s.authState.Generation = 7
+	s.publishAdmissionLocked()
+	s.mu.Unlock()
+	if code := <-done; code != http.StatusNoContent {
+		t.Fatalf("refresh refused after reader committed: %d", code)
 	}
 }
 
