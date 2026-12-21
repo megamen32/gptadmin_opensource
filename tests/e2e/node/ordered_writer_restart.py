@@ -1,8 +1,7 @@
 """Exercise public ordered ingress during a controlled writer process restart.
 
-Three roster members model the live shape: the writer, a loopback-only member
-no ingress can route to, and the reader whose ingress resolver has one fixed
-peer, the writer.
+The fleet scenario requires a fully enrolled successor to serve a real read
+while the original writer and its observer are both stopped.
 Run inside a fresh network namespace: sudo unshare -n python3 ordered_writer_restart.py NODE MESH_BIN_DIR
 """
 import argparse
@@ -111,14 +110,14 @@ def outcome(samples, stopped, changed, bound):
     down = [tick for tick in range(int(stopped / STEP), end + 1) if not healthy(tick)]
     ticks = list(range(int(changed / STEP), end + 1))
     sustained = [i for i in range(len(ticks)) if all(healthy(tick) for tick in ticks[i:])]
-    recovery = ticks[sustained[0]] * STEP - changed if sustained else None
+    recovery = max(0, ticks[sustained[0]] * STEP - changed) if sustained else None
     late = [round(tick * STEP - changed, 2) for tick in ticks if tick * STEP - changed >= bound and not healthy(tick)]
     outage = None if not down or recovery is None else round(changed + recovery - down[0] * STEP, 2)
     return outage, recovery, late, end * STEP - changed
 
 
 def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node, owner, reader_ready):
-    start_ingress(root, namespaces[1][0], nodes, stack, stop)
+    start_ingress(root, namespaces[1][0], nodes, stack, stop, fleet=args.scenario == 'fleet')
     letter = {node['node_id']: node['name'] for node in nodes}
     admin = {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}
     call = lambda: answered(INGRESS + '/mcp-relay/call', 6, admin, json.dumps(dict(
@@ -151,6 +150,7 @@ def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node,
 
     wait('production ordered ingress healthy', lambda: answered(INGRESS + '/healthz', 4)[0] == 200)
     timeline = Timeline()
+    stack.callback(timeline.done.set)
     timeline.start(dict(resolver=resolver, healthz=lambda: answered(INGRESS + '/healthz', 4),
                         call=call, state=state))
     timeline.done.wait(5)
@@ -163,11 +163,27 @@ def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node,
         return process
 
     stopped = timeline.at()
-    if args.scenario in ('autoheal', 'held'):
+    if args.scenario in ('autoheal', 'held', 'fleet'):
         stop(processes[0][1])
-        if args.scenario == 'held':
+        if args.scenario in ('held', 'fleet'):
             stop(processes[0][0])
-            timeline.done.wait(args.outage_seconds)
+            if args.scenario == 'fleet':
+                def successor():
+                    if resolver() != (204, 'c'):
+                        return False
+                    status, raw, _ = request(INGRESS + '/healthz', 4)
+                    if status != 200 or json.loads(raw).get('role') != 'writer':
+                        return False
+                    status, raw, _ = request(INGRESS + '/mcp-relay/call', 6, admin, json.dumps(dict(
+                        target='hub', tool='expose_service', arguments=dict(action='list'))).encode())
+                    if status != 200:
+                        return False
+                    reply = json.loads(raw)
+                    return reply.get('status') == 'completed' and reply.get('response', {}).get('exposures') == []
+                wait('third member did not serve the public read with the original writer down', successor)
+                print(f'confirmed public read on c after {timeline.at() - stopped:.2f}s', flush=True)
+            else:
+                timeline.done.wait(args.outage_seconds)
             processes[0] = (relaunch(args.mesh / 'meshd', '--config', root / 'a' / 'meshd.toml'), processes[0][1])
             wait('restarted observer', (root / 'a' / 'core.sock').exists)
         else:
@@ -200,10 +216,12 @@ def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node,
         print(line, flush=True)
     outage, recovery, late, observed = outcome(samples, stopped, changed, args.bound)
     event = 'heal' if args.scenario.startswith('partition') else 'restart'
-    print(f'{args.scenario}: outage {outage} s; sustained ingress success {None if recovery is None else round(recovery, 2)} s after the {event};'
+    print(f'{args.scenario}: first failure to sustained recovery {outage} s; sustained ingress success {None if recovery is None else round(recovery, 2)} s after the {event};'
           f' observed {observed:.2f} s; failures at or after {args.bound} s: {late}', flush=True)
     assert observed >= args.observe - 3, 'probes stopped before the observation ended'
     assert recovery is not None and recovery <= args.bound and not late, (recovery, late)
+    if args.scenario == 'fleet':
+        assert resolver() == (204, 'a') and reader_ready() and authority('c').endswith('ro'), 'priority writer did not return'
     unfresh = [round(at - changed, 2) for at, probe, value in samples
                if event == 'restart' and probe == 'state' and at > stopped and 'fresh=0' in str(value)]
     assert not unfresh, ('restarted Hub answered before republishing its view', unfresh[:4])
@@ -225,6 +243,7 @@ def checked_outcome():
                 for tick in ticks for name, size in (('healthz', 206), ('call', 53))]
 
     recovered = sample(set(range(20)) | set(range(25, 40)), range(40))
+    assert outcome(sample(range(40), range(40)), 2, 5.06, 30)[:2] == (None, 0)
     assert outcome(recovered, 19 * STEP, 20 * STEP, 30) == (1.25, 1.25, [], 4.75)
     relapse = outcome(sample(set(range(20)) | set(range(25, 30)) | set(range(200, 240))), 19 * STEP, 20 * STEP, 30)
     assert relapse[:2] == (45.0, 45.0) and relapse[2][:1] == [30.0] and relapse[2][-1:] == [44.75], relapse
@@ -238,7 +257,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('mesh', type=Path)
-    parser.add_argument('--scenario', choices=['autoheal', 'held', 'partition', 'partition-write'], default='held')
+    parser.add_argument('--scenario', choices=['autoheal', 'held', 'fleet', 'partition', 'partition-write'], default='held')
     parser.add_argument('--outage-seconds', type=float, default=12)
     parser.add_argument('--observe', type=float, default=45)
     parser.add_argument('--bound', type=float, default=30)
@@ -246,4 +265,5 @@ if __name__ == '__main__':
     checked_outcome()
     args.binary, args.mesh = args.binary.resolve(strict=True), args.mesh.resolve(strict=True)
     with TemporaryDirectory(prefix='gptadmin-writer-restart-') as tmp, ExitStack() as resources:
-        main(Path(tmp), resources, args.binary, args.mesh, member_recovery=True, update=exercise, third_member=True)
+        main(Path(tmp), resources, args.binary, args.mesh, member_recovery=True, update=exercise,
+             third_member=True, fleet=args.scenario == 'fleet')

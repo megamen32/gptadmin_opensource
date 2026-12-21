@@ -47,7 +47,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False, expose_recovery=False):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False, expose_recovery=False, fleet=False):
     try:
         assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     except PermissionError:
@@ -232,6 +232,14 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
     writer_port = 4302 if node_replacement or legacy_transition or legacy_lifecycle else 4300
     staged_address = '127.0.0.1:4449' if node_replacement or legacy_transition or legacy_lifecycle else '192.0.2.3:4447'
     fixed_mcp = 'location = /mcp { proxy_pass http://192.0.2.2:4302; }' if node_replacement or legacy_transition or legacy_lifecycle else ''
+    successor_origin = ''
+    if fleet:
+        # Model the pinned tunnel to the loopback-only successor on the isolated LAN.
+        launch(['socat', 'TCP4-LISTEN:4312,bind=192.0.2.4,reuseaddr,fork', 'TCP4:127.0.0.1:4302'],
+               root/'c', common, index=2)
+        successor_origin = f'''server {{ listen 127.0.0.1:4446 ssl; listen 192.0.2.1:4446 ssl;
+          ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
+          location / {{ proxy_pass http://192.0.2.4:4312; }} }}'''
     config = root/"nginx.conf"
     # A root-mapped user namespace has no worker UID to drop to.
     single_uid = os.geteuid() == 0 and Path('/proc/self/uid_map').read_text().split()[2] == '1'
@@ -254,6 +262,7 @@ http {{
   access_log {root}/access.log qa;
   error_log {root}/error.log info;
   upstream nodes {{ server 192.0.2.2:{writer_port}; server 192.0.2.3:4301 backup; }}
+  {successor_origin}
   server {{ listen 127.0.0.1:4448 ssl; ssl_certificate {root}/nginx.crt; ssl_certificate_key {root}/nginx.key;
     location / {{ proxy_next_upstream off; proxy_pass http://{staged_address}; }}
   }}
@@ -304,6 +313,20 @@ http {{
             state = auth_state(1)
             return state["writer_id"] == source and state["read_only"] and not state["pending"] and state["generation"] > 0
         wait("enrolled ordered reader maintains its own snapshot", reader_ready)
+        if fleet:
+            stop(processes[2][1])
+            status, grant = http_json('POST', 'https://localhost:4444/admin/api/nodes/grant',
+                                      token=token, body=dict(name='shell:c', ttl_minutes=5))
+            assert status == 200, ('successor grant', status)
+            joined = perform_join('https://localhost:4443', grant['grant'], root/'c'/'node-identity.json',
+                                  'c', ['https://localhost:4446'], '192.0.2.1', None)
+            assert joined['writer_id'] == source
+            processes[2] = (processes[2][0], launch([initial_binary], root/'c', configs[2], index=2))
+            def synced():
+                generation = auth_state(0)['generation']
+                return all(s['writer_id'] == source and s['read_only'] and not s['pending'] and
+                           s['generation'] == generation for s in (auth_state(1), auth_state(2)))
+            wait('both enrolled readers synchronized', synced)
         generation_before = auth_state(0)["generation"]
         assert auth_state(1)["generation"] == generation_before
         if recover_reader:

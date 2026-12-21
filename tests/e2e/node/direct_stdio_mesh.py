@@ -19,7 +19,7 @@ def keygen(tool, path):
 
 
 def echo(listener, caller, seen):
-    for _ in range(4):
+    for _ in range(8):
         conn, _ = listener.accept()
         with conn:
             envelope = json.loads(conn.makefile('rb').read(131073))
@@ -123,7 +123,21 @@ def run(root, mesh, binary, stack):
     threading.Thread(target=echo, args=(listener, nodes[0]['node_id'], seen), daemon=True).start()
     subprocess.run([sys.executable, Path(__file__).with_name('bezhands_stdio_contract.py'),
                     '--binary', cli, '--target', 'qa/echo'], env=env, check=True, timeout=20)
-    if len(set(seen)) != 4 or any(len(key) != 64 for key in seen):
+    example = root / 'paired-stdio'
+    repo = Path(__file__).resolve().parents[3]
+    client = root / 'consumer'
+    client.mkdir()
+    shutil.copyfile(repo / 'go-shellmcp/examples/paired-stdio/main.go', client / 'main.go')
+    module = 'github.com/megamen32/gptadmin/go-shellmcp'
+    (client / 'go.mod').write_text(f'module example.org/consumer\n\ngo 1.26.4\n'
+                                   f'require {module} v0.0.0\nreplace {module} => {repo / "go-shellmcp"}\n')
+    subprocess.run(['go', 'build', '-mod=mod', '-o', example, '.'], cwd=client,
+                   env=dict(os.environ, GOWORK='off', GOPROXY='off'), check=True)
+    invite, ticket = issue()
+    subprocess.run([sys.executable, Path(__file__).with_name('bezhands_stdio_contract.py'),
+                    '--binary', example, '--target', 'qa/echo'], env=dict(env, QA_INVITATION=ticket),
+                   check=True, timeout=20)
+    if invite.wait(timeout=5) or len(seen) != 8 or len(set(seen)) != 8 or any(len(key) != 64 for key in seen):
         raise RuntimeError('missing or reused transport operation ID')
 
 

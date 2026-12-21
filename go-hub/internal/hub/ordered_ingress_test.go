@@ -47,6 +47,7 @@ type ingressMesh struct {
 	hang             map[string]bool
 	firstStatusDelay time.Duration
 	firstCoordinator string
+	failFirstSend    string
 
 	mu    sync.Mutex
 	asked []string
@@ -91,6 +92,12 @@ func (m *ingressMesh) send(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Lock()
 	m.asked = append(m.asked, request.Peer)
+	if request.Peer == m.failFirstSend {
+		m.failFirstSend = ""
+		m.mu.Unlock()
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	remote, known := m.observations[request.Peer]
 	hang := m.hang[request.Peer]
 	m.mu.Unlock()
@@ -170,6 +177,15 @@ var (
 
 // The writer may be any signed roster member: the local reader c, the writer b
 // and the reader a form one roster, and neither a nor c is the writer.
+func TestOrderedIngressRecoversLostWriterWitness(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, failFirstSend: "b",
+		observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}
+	w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+		t.Fatalf("writer witness lost: HTTP %d probes %v", w.Code, mesh.askedPeers())
+	}
+}
+
 func TestOrderedIngressAdmitsAnyRosterWriter(t *testing.T) {
 	for _, query := range []string{"role=coordinator", "role=coordinator&peer=a"} {
 		mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}

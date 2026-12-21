@@ -17,9 +17,11 @@ def render_map(template, members, local_addr):
     return template.replace(MEMBER, lines).replace('@LOCAL_ADDR@', local_addr)
 
 
-def start_ingress(root, namespace, nodes, stack, stop):
+def start_ingress(root, namespace, nodes, stack, stop, *, fleet=False):
     templates = Path(__file__).resolve().parents[3] / 'deploy/ordered-ingress'
     members = [(nodes[1]['node_id'], '127.0.0.1:4301'), (nodes[0]['node_id'], '192.0.2.2:4300')]
+    if fleet:
+        members.append((nodes[2]['node_id'], '192.0.2.4:4312'))
     def render(name):
         text = (templates/name).read_text().replace('@LOCAL_ADDR@', '127.0.0.1:4301')
         return render_map(text, members, '127.0.0.1:4301') if name == 'map.conf.in' else text

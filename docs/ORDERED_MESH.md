@@ -74,20 +74,28 @@ the snippets. Never route a failed or uncertain upstream request a second time.
 A refusal names its cause. The resolver answers 403 with
 `X-GPTAdmin-Writer-Reason` and logs `ordered ingress refused reason=… peer=…`;
 the destination fence keeps `detail` and adds `reason`. `peer_unanswered` is a
-writer whose Hub restarts or cannot be reached, `coordinator_disagreement` and
+failure to establish an agreed writer, `coordinator_disagreement` and
 `coordinator_in_transition` are views that have not converged, `writer_behind`
 and `divergent_authority` are a returning owner behind this reader,
 `writer_not_writable` is the routed writer before its own authority is ready.
 Log `$gptadmin_writer_reason` beside the request to attribute a 503 window
 instead of guessing.
 
-With three members the resolver still names one fixed peer. While that peer
-is stopped, every public request is refused even when another member holds the
-coordinator and the nginx map has no route to it; the ingress returns once the
-peer is back and the mesh return delay has passed. `tests/e2e/node/ordered_writer_restart.py`
+The resolver asks the signed roster, ignoring the legacy fixed `peer` selector.
+It retries a failed read of the nominated writer once within the existing witness
+deadline. A conflicting observation is not retried. The final live coordinator
+check and nginx route for the agreed writer are both required.
+`tests/e2e/node/ordered_writer_restart.py`
 measures three members through the production resolver: a Hub restarted within
 a second, a stop held past the mirror's freshness, and an isolated mesh where
 every member self-elects. Each must recover within 30 seconds and stay recovered.
+
+Run `--scenario fleet` in a fresh network namespace with `socat` installed to
+enroll both readers and route the loopback-only successor through a private
+forwarder. The original writer stays down until public discovery of the
+exposure list completes on the successor. The final check requires the priority
+writer to return and both other members to become readers. The interval from
+first failure to sustained recovery can include successful calls in between.
 
 No shell mutation is retried by this path. A dropped reply after execution
 is not evidence of non-execution. Retriable effects require durable deduplication
