@@ -631,6 +631,10 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 		}
 	}
 	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: reader, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess)}
+	if !reader && s.orderedControlSourceID(bundle.WriterID) != bundle.WriterID {
+		bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
+		next.Digest = authSnapshotDigest(bundle)
+	}
 	if err := writeAccessStateJSON(s.authStatePath(), next, 4096); err != nil {
 		return err
 	}
@@ -696,6 +700,7 @@ func (s *Server) authSnapshotHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(409, map[string]any{"detail": err.Error()})
 			return
 		}
+		bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
 		respond(200, bundle)
 	case "/admin/api/auth-snapshot/apply":
 		if s.effectiveAuthMode() != "reader" {

@@ -86,7 +86,7 @@ CLI	scripts/gptadmin_node_manage.py	node install	operator; installation scoped	-
 CLI	scripts/gptadmin_node_manage.py	node instruction-set append	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	partial: append vs replace
 CLI	scripts/gptadmin_node_manage.py	node instruction-set list	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: instruction list
 CLI	scripts/gptadmin_node_manage.py	node instruction-set show	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: named non-default read
-CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --join-grant-stdin --identity-file --bind-port --endpoint --connect-to	cmd_join	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --stage-user --join-grant-stdin --identity-file --bind-port --endpoint --connect-to	cmd_join	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --expected-revision --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
@@ -243,7 +243,7 @@ HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/prompt	s.mcpPrompt)	server.go:mcpPr
 HTTP	go-hub/internal/hub	OPTIONS /server/	s.serverMCPEndpoint)	server.go:serverMCPEndpoint	b0afc6d938730265	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/access-profile-trees/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))	access_profile_tree.go:adminAccessProfileTree	ef85c41d730e5b9b	pair: plan profile tree
 HTTP	go-hub/internal/hub	POST /admin/api/approvals/	s.requireCtl(s.adminApproval))	server.go:adminApproval	628ce65e8d9b0d8f	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/auth-snapshot/	s.authSnapshotHTTP)	auth_snapshot.go:authSnapshotHTTP	dc9295a99478b83c	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/auth-snapshot/	s.authSnapshotHTTP)	auth_snapshot.go:authSnapshotHTTP	57e3a1e419067f77	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/auth/rotate-oauth	s.requireCtl(s.adminRotateOAuth))	server.go:adminRotateOAuth	bcfe97a1d43973aa	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
@@ -259,8 +259,8 @@ HTTP	go-hub/internal/hub	POST /admin/api/mcp/tokens/{id}/rotate	s.requireCtl(s.t
 HTTP	go-hub/internal/hub	POST /admin/api/mcp/tool	s.requireCtl(s.adminMCPTool))	admin_mcp_tool.go:adminMCPTool	a3547b3ee51efa3d	related: routed call
 HTTP	go-hub/internal/hub	POST /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/node/handoff	s.requireCtl(s.nodeHandoffHTTP))	node_handoff.go:nodeHandoffHTTP	320dd432b4bf28bd	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	0eaae22f20efd375	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	0eaae22f20efd375	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d90688bb5bf008fe	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d90688bb5bf008fe	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/accept	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/acl-check	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/progress	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart

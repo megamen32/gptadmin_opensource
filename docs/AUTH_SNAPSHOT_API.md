@@ -25,6 +25,14 @@ logical issuer/resource. Neither signing secrets nor CTL credentials travel in
 snapshots. Node private identity, jobs, registry, audit and command history are
 also excluded. Profile-referenced instruction sets must already exist locally.
 
+For an ordered standby serving existing members, set
+`GPTADMIN_LEGACY_MEMBER_CONTROL_SOURCE_ID` to the original enrolled source
+after comparing it with the installed identity and applied reader snapshot.
+Only the local identity or configured `GPTADMIN_AUTH_SOURCE_ID` can match.
+The pin keeps membership, bearer proofs and control snapshot digests stable
+on promotion; `/healthz` still identifies the physical coordinator. Without
+the pin, the existing physical source is used.
+
 ## Owner API
 
 Both endpoints require `Authorization: Bearer <existing CTL_TOKEN>` for that

@@ -32,6 +32,33 @@ func orderedMemberFixtureView(t *testing.T, member *Server, owner string) func(s
 	return set
 }
 
+func TestOrderedPromotedWriterKeepsEnrolledBearerSource(t *testing.T) {
+	writer, member, token, key := bearerAdmissionNodes(t)
+	source := member.authState.WriterID
+	orderedMemberFixtureView(t, writer, "member-mesh")
+	writer.cfg.AuthMode, writer.cfg.AuthSourceID = "reader", source
+	writer.cfg.LegacyMemberControlSource = source
+	writer.authLocalID = "replacement-executor"
+	writer.authState.ReadOnly = true
+	if err := writer.reconcileOrderedAuthority(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://member.example/mcp", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	if !member.mcpAuth(response, request) || AccessProfileIDFromRequest(request) != "fixture" {
+		t.Fatalf("promoted writer rejected original profile: %d %s", response.Code, response.Body.String())
+	}
+	got := membershipHTTP(writer, "GET", "/admin/api/nodes/control-snapshot", key, nil)
+	var snapshot controlSnapshot
+	if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &snapshot) != nil || snapshot.Bundle.WriterID != source || snapshot.Generation != member.authState.Generation {
+		t.Fatalf("promoted writer lost enrolled snapshot source: %d", got.Code)
+	}
+	if writer.authState.WriterID != writer.authLocalID || writer.authState.ReadOnly {
+		t.Fatal("logical source replaced physical ownership")
+	}
+}
+
 func TestOrderedMemberReappliesCurrentSnapshotAfterDemotion(t *testing.T) {
 	for _, scenario := range []string{"promotion", "writable-bit"} {
 		t.Run(scenario, func(t *testing.T) {

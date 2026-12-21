@@ -72,14 +72,16 @@ const (
 )
 
 type nodeJoinGrant struct {
-	Name         string    `json:"name"`
-	SecretHash   string    `json:"secret_hash"`
-	IssuedAt     time.Time `json:"issued_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	Used         bool      `json:"used"`
-	UsedBy       string    `json:"used_by,omitempty"`
-	UsedAt       time.Time `json:"used_at,omitempty"`
-	FRPRelayIPv4 string    `json:"frp_relay_ipv4,omitempty"`
+	LocalID          string    `json:"local_id,omitempty"`
+	LocalFingerprint string    `json:"local_fingerprint,omitempty"`
+	Name             string    `json:"name"`
+	SecretHash       string    `json:"secret_hash"`
+	IssuedAt         time.Time `json:"issued_at"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	Used             bool      `json:"used"`
+	UsedBy           string    `json:"used_by,omitempty"`
+	UsedAt           time.Time `json:"used_at,omitempty"`
+	FRPRelayIPv4     string    `json:"frp_relay_ipv4,omitempty"`
 }
 
 type nodeMember struct {
@@ -638,7 +640,7 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 	action := strings.TrimPrefix(r.URL.Path, "/admin/api/nodes")
 	if s.ordered != nil && r.Method == http.MethodPost {
 		switch action {
-		case "/join", "/grant", "/disable", "/enable", "/heartbeat", "/catalog-owner":
+		case "/join", "/join-user", "/grant", "/grant-user", "/disable", "/enable", "/heartbeat", "/catalog-owner":
 			if err := s.ordered.writable(); err != nil {
 				writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
 				return
@@ -648,11 +650,11 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "", "/":
 		s.requireCtl(s.nodeMembershipList)(w, r)
-	case "/grant":
+	case "/grant", "/grant-user":
 		s.requireCtl(s.nodeMembershipGrant)(w, r)
 	case "/catalog-owner":
 		s.requireCtl(s.nodeCatalogOwner)(w, r)
-	case "/join":
+	case "/join", "/join-user":
 		s.nodeMembershipJoin(w, r)
 	case "/heartbeat":
 		s.nodeMembershipHeartbeat(w, r)
@@ -728,6 +730,14 @@ func (s *Server) nodeMembershipList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Keep staged credentials unusable on older writers that only know /join.
+func nodeGrantIndex(secret string, staged bool) string {
+	if staged {
+		return "user:" + hashNodeSecret(secret)
+	}
+	return hashNodeSecret(secret)
+}
+
 func (s *Server) nodeMembershipGrant(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "POST required"})
@@ -745,10 +755,12 @@ func (s *Server) nodeMembershipGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Name            string           `json:"name"`
-		TTLMinutes      int              `json:"ttl_minutes"`
-		FRPRelayIPv4    string           `json:"frp_relay_ipv4"`
-		FRPSpaceWebPool *frpSpaceWebPool `json:"frp_spaceweb_pool"`
+		Name             string           `json:"name"`
+		TTLMinutes       int              `json:"ttl_minutes"`
+		LocalID          string           `json:"local_id"`
+		LocalFingerprint string           `json:"local_fingerprint"`
+		FRPRelayIPv4     string           `json:"frp_relay_ipv4"`
+		FRPSpaceWebPool  *frpSpaceWebPool `json:"frp_spaceweb_pool"`
 	}
 	if json.Unmarshal(raw, &request) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "grant request must be JSON"})
@@ -756,6 +768,16 @@ func (s *Server) nodeMembershipGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateNodeMemberName(request.Name); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
+		return
+	}
+	staged := r.URL.Path == "/admin/api/nodes/grant-user"
+	if staged && (request.LocalID == "" || request.LocalFingerprint == "" || len(request.LocalID) > 128 ||
+		len(request.LocalFingerprint) > 128 || strings.ContainsAny(request.LocalID+request.LocalFingerprint, " \t\x00\r\n")) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "owner must pin the installed executor ID and fingerprint"})
+		return
+	}
+	if staged && (request.FRPRelayIPv4 != "" || request.FRPSpaceWebPool != nil) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "user enrollment cannot provision a relay"})
 		return
 	}
 	if request.FRPRelayIPv4 != "" && !validFRPRelayIPv4(request.FRPRelayIPv4) {
@@ -780,8 +802,11 @@ func (s *Server) nodeMembershipGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	grant := &nodeJoinGrant{Name: request.Name, SecretHash: hashNodeSecret(hex.EncodeToString(secret)),
+	grant := &nodeJoinGrant{Name: request.Name, SecretHash: nodeGrantIndex(hex.EncodeToString(secret), staged),
 		IssuedAt: now, ExpiresAt: now.Add(ttl), FRPRelayIPv4: request.FRPRelayIPv4}
+	if staged {
+		grant.LocalID, grant.LocalFingerprint = request.LocalID, request.LocalFingerprint
+	}
 	s.membershipMu.Lock()
 	next := *s.membership
 	if p := request.FRPSpaceWebPool; p != nil {
@@ -817,15 +842,16 @@ type nodeJoinBuild struct {
 }
 
 type nodeJoinRequest struct {
-	NodeID        string        `json:"node_id"`
-	NodeKey       string        `json:"node_key"`
-	Name          string        `json:"name"`
-	Endpoints     []string      `json:"endpoints"`
-	ConnectTo     string        `json:"connect_to"`
-	Capabilities  []string      `json:"capabilities"`
-	Build         nodeJoinBuild `json:"build"`
-	LocalID       string        `json:"local_id"`
-	OrderedNodeID string        `json:"ordered_node_id,omitempty"`
+	NodeID           string        `json:"node_id"`
+	NodeKey          string        `json:"node_key"`
+	Name             string        `json:"name"`
+	Endpoints        []string      `json:"endpoints"`
+	ConnectTo        string        `json:"connect_to"`
+	Capabilities     []string      `json:"capabilities"`
+	Build            nodeJoinBuild `json:"build"`
+	LocalID          string        `json:"local_id"`
+	LocalFingerprint string        `json:"local_fingerprint,omitempty"`
+	OrderedNodeID    string        `json:"ordered_node_id,omitempty"`
 }
 
 func (s *Server) writerRedirect(w http.ResponseWriter, r *http.Request) bool {
@@ -908,11 +934,30 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.membershipMu.Lock()
-	grant, ok := s.membership.Grants[hashNodeSecret(bearer)]
+	staged := r.URL.Path == "/admin/api/nodes/join-user"
+	grant, ok := s.membership.Grants[nodeGrantIndex(bearer, staged)]
 	if !ok || (grant.Used && (grant.FRPRelayIPv4 == "" || grant.UsedBy != request.NodeID)) || !now.Before(grant.ExpiresAt) {
 		s.membershipMu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "join grant is invalid, expired or already used"})
 		return
+	}
+	if staged {
+		if grant.FRPRelayIPv4 != "" || grant.Used || request.OrderedNodeID != "" ||
+			connectTo != "" || s.membership.Nodes[request.NodeID] != nil || len(endpoints) != 1 || !strings.HasPrefix(endpoints[0], "https://") {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "expected a fresh user node with one HTTPS endpoint"})
+			return
+		}
+		if request.Build.GitCommit != GitCommit || request.Build.BuildVersion != BuildVersion || BuildVersion == "" || GitCommit == "" {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "user node build differs from writer"})
+			return
+		}
+		if grant.LocalID == "" || grant.LocalFingerprint == "" || grant.LocalID != request.LocalID || grant.LocalFingerprint != request.LocalFingerprint {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusForbidden, map[string]any{"detail": "executor differs from owner enrollment"})
+			return
+		}
 	}
 	if grant.Name != request.Name {
 		s.membershipMu.Unlock()
@@ -948,6 +993,9 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		Capabilities: normalizeNodeCapabilities(request.Capabilities), Endpoints: endpoints,
 		ConnectTo: connectTo, State: nodeStateJoining, LastSeen: now, LeaseExpires: now.Add(nodeLeaseTTL),
 		Build: strings.TrimSpace(request.Build.GitCommit), LocalID: strings.TrimSpace(request.LocalID)}
+	if staged {
+		member.LocalFingerprint = grant.LocalFingerprint
+	}
 	if grant.FRPRelayIPv4 != "" {
 		s.finishFRPRelayJoin(w, r, grant, member, previous, now)
 		return
@@ -979,6 +1027,12 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.rebuildMembershipRoutes()
+	if staged {
+		writeJSON(w, http.StatusOK, map[string]any{"node_id": request.NodeID, "name": request.Name,
+			"state": nodeStateJoining, "membership_revision": revision, "writer_url": writerURL,
+			"writer_id": s.memberControlSourceID(writerID)})
+		return
+	}
 	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision, request.OrderedNodeID)
 }
 
@@ -1272,8 +1326,17 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 }
 
 // Members pin the writer_id from enrollment in their reader auth store.
-// Keep that logical source stable across elections. Membership views and
-// Raft keep reporting the physical leader independently.
+// The physical coordinator remains visible in health and ingress observations.
+func (s *Server) orderedControlSourceID(writerID string) string {
+	// Only an explicit installation pin can name the original source. A
+	// reader's upstream alone may be a different, former coordinator.
+	pin := s.cfg.LegacyMemberControlSource
+	if s.ordered != nil && s.quorumNode == nil && pin != "" && (pin == s.authLocalID || pin == s.cfg.AuthSourceID) {
+		return pin
+	}
+	return writerID
+}
+
 func (s *Server) memberControlSourceID(writerID string) string {
 	if s.quorumControlOnly() && s.quorumNode != nil {
 		s.membershipMu.Lock()
@@ -1294,7 +1357,7 @@ func (s *Server) memberControlSourceID(writerID string) string {
 			return baseline.Source
 		}
 	}
-	return writerID
+	return s.orderedControlSourceID(writerID)
 }
 
 func (s *Server) nodeMembershipGet(w http.ResponseWriter, r *http.Request) {
@@ -1310,7 +1373,9 @@ func (s *Server) nodeMembershipGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.membershipMu.Lock()
-	raw, digest := membershipSnapshotJSON(s.membership)
+	view := *s.membership
+	view.WriterID = s.orderedControlSourceID(view.WriterID)
+	raw, digest := membershipSnapshotJSON(&view)
 	revision := s.membership.Revision
 	s.membershipMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"revision": revision, "sha256": digest, "size": len(raw),

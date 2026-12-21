@@ -24,6 +24,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 	if bundle.WriterID != s.authLocalID || bundle.Generation == 0 {
 		return authSnapshot{}, errors.New("invalid writer auth identity")
 	}
+	bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
 	if authSnapshotDigest(bundle) != s.authState.Digest {
 		if bundle.Generation == math.MaxUint64 {
 			return authSnapshot{}, errors.New("auth generation exhausted")

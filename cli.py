@@ -10108,6 +10108,82 @@ def _set_server_install_defaults(env, directory, scope):
     env.setdefault('GPTADMIN_INSTALL_MODE', scope)
 
 
+def _activate_user_join(args):
+    import runpy
+    manager = runpy.run_path(str(args.manager))
+    stage = Path(args.stage)
+    try:
+        receipt, identity = manager['activation_candidate'](stage, ETC_DIR, INSTALL_DIR)
+    except manager['PreflightError'] as error:
+        die(str(error))
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        die('Cannot verify the staged user enrollment. No service was stopped.')
+    env = env_read()
+    if not UNIT_PATH_HUB.is_file() or not _reader_unit_active(svc_hub_name()):
+        die('Activation requires the running installed Full service.')
+    if env.get('GPTADMIN_NODE_SEED') or env.get('GPTADMIN_QUORUM_CONFIG_FILE') or env.get('GPTADMIN_ORDERED_CONFIG_FILE'):
+        die('The installed Full service already belongs to a cluster.')
+    target = ETC_DIR / 'node-identity.json'
+    reader_config = ETC_DIR / 'ordered-reader.json'
+    standalone = ETC_DIR / 'ordered.json'
+    if standalone.exists() and json.loads(standalone.read_text()).get('peers'):
+        die('The installed Full service already belongs to a cluster.')
+    origin = 'http://127.0.0.1:' + str(env.get('HUB_PORT') or '9001')
+    service = (svc_hub_name(), UNIT_PATH_HUB)
+
+    def apply():
+        manager['atomic_write'](target, json.dumps(identity) + '\n', 0o600)
+        # A member grant does not enroll the standalone observer as a voter.
+        manager['atomic_write'](reader_config, json.dumps({'node_id': identity['node_id']}) + '\n', 0o600)
+        env_set_many({'GPTADMIN_NODE_IDENTITY': str(target), 'GPTADMIN_NODE_SEED': identity['writer_url'],
+                      'GPTADMIN_ORDERED_CONFIG_FILE': str(reader_config),
+                      'GPTADMIN_AUTH_SOURCE_ID': identity['writer_id'], 'GPTADMIN_AUTH_MODE': 'reader',
+                      'GPTADMIN_NODE_PUBLIC_URL': receipt['endpoint']})
+        try:
+            svc_restart(*service)
+            current = env_read()
+            _require_local_hub_health(current)
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                state = _writer_state(identity, _update_health(origin))
+                if state and state[1] == 'ready' and state[0] >= receipt['membership_revision']:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError('The writer did not acknowledge the installed reader.')
+            status, view = manager['http_json']('GET', identity['writer_url'].rstrip('/') + '/admin/api/nodes/membership',
+                                                token=identity['node_key'], timeout=8, allow_redirects=False)
+            if status != 200 or not manager['confirmed_user_member'](view, receipt, 'ready'):
+                raise RuntimeError('The writer no longer confirms the installed executor.')
+            _require_real_local_shell_exec(current)
+            receipt.update(status='active', activated=True)
+            manager['atomic_write'](stage / 'receipt.json', json.dumps(receipt) + '\n', 0o600)
+        except BaseException:
+            svc_stop_multi([service])
+            raise
+
+    try:
+        enter_update_fence(env, is_auto=False, require_executor=True)
+        try:
+            svc_stop_multi([service])
+        except BaseException:
+            if not _reader_unit_active(service[0]):
+                svc_restart(*service)
+                _require_local_hub_health(env)
+            raise
+        try:
+            _run_update_transaction([ENV_FILE, target, reader_config, ETC_DIR / 'auth-continuity', ETC_DIR / 'membership',
+                                     ETC_DIR / 'instruction_sets_state.json', ETC_DIR / 'ordered-control.json',
+                                     ETC_DIR / 'registry_state.json'], apply)
+        except BaseException:
+            svc_restart(*service)
+            _require_local_hub_health(env)
+            raise
+    finally:
+        release_update_fences()
+    print(json.dumps(receipt, sort_keys=True))
+
+
 def _dispatch_install(args):
     pending = ETC_DIR / '.reader-activation'
     if args.func is cmd_uninstall:
@@ -10326,7 +10402,13 @@ def main():
     # Dispatch before legacy parsing/update hints, including `node --help`.
     if len(sys.argv) > 1 and sys.argv[1] == 'node':
         node_args = sys.argv[2:]
+        if node_args[:2] == ['join', '--activate-user']:
+            manager = _node_manager(Path(sys.argv[0]))
+            if INSTALL_SCOPE != 'user' or os.geteuid() == 0 or len(node_args) != 3 or manager is None:
+                die('Use node join --activate-user STAGE as the installed Full user.')
+            return _run_install_command(argparse.Namespace(func=_activate_user_join, manager=manager, stage=node_args[2]))
         if (node_args[:1] == ['join'] and INSTALL_SCOPE == 'user'
+                and '--stage-user' not in node_args
                 and not any(arg in ('-h', '--help') for arg in node_args)
                 and env_read().get('GPTADMIN_INSTALL_ROLE') == 'node'):
             # The portable manager writes the system-managed layout. A detached
@@ -10336,6 +10418,10 @@ def main():
         manager = _node_manager(Path(sys.argv[0]))
         if manager is None:
             die('Node manager is missing; install the complete Node or CLI package.')
+        if node_args[:1] == ['join'] and '--stage-user' in node_args:
+            stage_env = {**os.environ, 'GPTADMIN_INSTALL_MODE': INSTALL_SCOPE,
+                         'GPTADMIN_CONFIG_DIR': str(ETC_DIR), 'GPTADMIN_HOME': str(INSTALL_DIR)}
+            os.execve(sys.executable, [sys.executable, str(manager), *node_args], stage_env)
         os.execv(sys.executable, [sys.executable, str(manager), *node_args])
     # Backward-compatible command aliases, hidden from help.
     if len(sys.argv) > 1 and sys.argv[1] in ('config-shell', 'config-shellmcp'):

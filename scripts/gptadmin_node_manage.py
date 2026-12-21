@@ -16,6 +16,7 @@ import fcntl
 from contextlib import contextmanager
 import threading
 import hashlib
+from http.client import HTTPException
 import ipaddress
 import json
 import os
@@ -397,7 +398,7 @@ def write_secret_file(path: Path, secret: str) -> None:
 
 
 def http_json(method: str, url: str, *, token: str | None = None, body=None,
-              timeout: float = HTTP_CALL_TIMEOUT_SECS):
+              timeout: float = HTTP_CALL_TIMEOUT_SECS, allow_redirects: bool = True):
     """One real HTTP request. Returns (status, parsed JSON or None). Connection errors raise."""
     headers = {'Accept': 'application/json'}
     if token:
@@ -410,7 +411,13 @@ def http_json(method: str, url: str, *, token: str | None = None, body=None,
         # body without it. Setting it explicitly keeps the request body intact.
         headers['Content-Length'] = str(len(data))
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    handlers = [urllib.request.ProxyHandler({})]
+    if not allow_redirects:
+        class DenyRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        handlers.append(DenyRedirect())
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(request, timeout=timeout) as response:
             status, raw = response.status, response.read(4 * 1024 * 1024 + 1)
@@ -4786,9 +4793,185 @@ def cmd_grant_issue(args, layout: Layout, runner: Runner) -> None:
     print(json.dumps(payload if payload is not None else {}, sort_keys=True))
 
 
+def full_user_join_path(path: Path, home: Path) -> Path:
+    if path.is_symlink() or not path.resolve().is_relative_to(home):
+        raise PreflightError('user join paths must be confined to the installed user home')
+    return path
+
+
+def full_user_join_file(path: Path, home: Path) -> Path:
+    path = full_user_join_path(path, home)
+    if not path.is_file() or path.stat().st_uid != os.geteuid() or path.stat().st_mode & 0o022:
+        raise PreflightError('user join requires a protected installed Full profile')
+    return path
+
+
+def full_user_join_build(install: Path, home: Path, env: dict) -> dict:
+    marker_path = full_user_join_file(install / 'gptadmin_installed_build.json', home)
+    try:
+        marker = json.loads(marker_path.read_text())
+        version = str(marker.get('build_version', ''))
+        commit = marker.get('git_commit', '')
+        pkg = urllib.parse.urlsplit(marker.get('package_url', ''))
+        port = int(env.get('HUB_PORT') or DEFAULT_BIND[1])
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise PreflightError('installed Full release metadata is invalid') from None
+    if (not re.fullmatch(r'[1-9][0-9]*', version)
+            or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit)
+            or not re.fullmatch(r'[0-9a-f]{64}', str(marker.get('sha256', '')))
+            or pkg.scheme != 'https' or pkg.netloc != 'github.com' or pkg.query or pkg.fragment
+            or not re.fullmatch(
+                r'/megamen32/gptadmin_opensource/releases/download/v' + version
+                + r'/gptadmin-[a-z0-9]+-[a-z0-9]+-full[.]tar[.]gz', pkg.path)
+            or not 1 <= port <= 65535):
+        raise PreflightError('user join requires an official installed Full release marker')
+    try:
+        status, live = http_json('GET', f'http://127.0.0.1:{port}/version',
+                                 timeout=3, allow_redirects=False)
+    except OSError:
+        raise PreflightError('cannot confirm the live user Full version') from None
+    if (status != 200 or not isinstance(live, dict) or live.get('ok') is not True
+            or str(live.get('build_version')) != version or live.get('git_commit') != commit):
+        raise PreflightError('live user Full does not match the installed release marker')
+    return {'build_version': version, 'git_commit': commit}
+
+
+def stage_full_user_join(args, origin: str) -> None:
+    if (os.geteuid() == 0 or os.environ.get('GPTADMIN_INSTALL_MODE') != 'user'
+            or args.identity_file or args.bind_port or args.connect_to
+            or not args.join_grant_stdin or args.grant or len(args.endpoint or []) != 1):
+        raise UsageError('--stage-user requires user mode, --join-grant-stdin, explicit HTTPS endpoint, '
+                         'and no identity, bind-port or connect-to override')
+    origin = validate_node_public_url(origin)
+    endpoints = [validate_node_public_url(ep) for ep in args.endpoint]
+    home = Path.home().resolve()
+    cfg = Path(os.environ.get('GPTADMIN_CONFIG_DIR') or home / '.config' / 'gptadmin')
+    install = Path(os.environ.get('GPTADMIN_HOME') or home / '.local' / 'share' / 'gptadmin')
+    env = parse_env_file(full_user_join_file(cfg / 'gptadmin.env', home))
+    if env.get('GPTADMIN_INSTALL_ROLE') != 'node' or env.get('INSTALL_HUB') != 'true':
+        raise PreflightError('user join staging requires an installed unified Full Node')
+    build = full_user_join_build(install, home, env)
+    directory = Path(env.get('SHELL_IDENTITY_DIR') or env.get('SHELLMCP_IDENTITY_DIR') or cfg)
+    try:
+        executor = json.loads(full_user_join_file(directory / 'shellmcp_identity.json', home).read_text())
+    except (OSError, ValueError):
+        raise PreflightError('cannot read installed executor identity') from None
+    if (not isinstance(executor, dict) or executor.get('name') != args.name
+            or not all(isinstance(executor.get(k), str) and executor[k] for k in ('server_id', 'fingerprint'))):
+        raise PreflightError('join requires the installed executor name and identity')
+    try:
+        version_status, writer_build = http_json('GET', origin + '/version', timeout=3,
+                                                 allow_redirects=False)
+    except (OSError, HTTPException):
+        raise PreflightError('cannot confirm the requested writer build; no grant submitted') from None
+    if (version_status != 200 or not isinstance(writer_build, dict)
+            or writer_build.get('ok') is not True
+            or str(writer_build.get('build_version')) != build['build_version']
+            or writer_build.get('git_commit') != build['git_commit']):
+        raise PreflightError('writer must match the verified Full build; no grant submitted')
+    grant = read_join_grant_stdin()
+    root = full_user_join_path(home / '.local' / 'state' / 'gptadmin' / 'join-staging', home)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o077:
+        raise PreflightError('user join staging directory must be owner-only')
+    stage = Path(tempfile.mkdtemp(prefix='join-', dir=root))
+    identity_path = stage / 'node-identity.json'
+    identity = ensure_identity(identity_path)
+    name = membership_target(args.name)
+    pending = {'status': 'outcome_unknown', 'activated': False, 'stage': str(stage),
+               'node_id': identity['node_id'], 'name': name, 'writer_url': origin, 'build': build}
+    # Persist the candidate before contacting the writer so a crash after a
+    # consumed grant can be reconciled, rather than replayed.
+    pending_path = stage / 'outcome-unknown.json'
+    atomic_write(pending_path, json.dumps(pending, sort_keys=True) + '\n', 0o600)
+    body = build_join_body(identity, name, endpoints, None, build)
+    body.update(local_id=executor['server_id'], local_fingerprint=executor['fingerprint'])
+    try:
+        status, result = http_json('POST', origin + '/admin/api/nodes/join-user', token=grant, body=body,
+                                   timeout=JOIN_REGISTRATION_TIMEOUT_SECS, allow_redirects=False)
+    except (OSError, HTTPException):
+        raise RuntimeFailure(f'owner join outcome unknown; do not retry the grant; candidate: {stage}') from None
+    if status in (400, 401, 403, 404, 410, 422):
+        shutil.rmtree(stage)
+        raise RuntimeFailure(f'owner rejected user join: HTTP {status}; no activation attempted')
+    writer_id = result.get('writer_id') if isinstance(result, dict) else None
+    response_writer_url = result.get('writer_url') if isinstance(result, dict) else None
+    if (status != 200 or not isinstance(result, dict) or not isinstance(writer_id, str)
+            or not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,128}', writer_id)
+            or not isinstance(response_writer_url, str) or response_writer_url.rstrip('/') != origin
+            or result.get('node_id') != identity['node_id'] or result.get('name') != name
+            or result.get('state') != 'joining'
+            or type(result.get('membership_revision')) is not int or result['membership_revision'] < 1):
+        raise RuntimeFailure(f'owner join outcome unknown; do not retry the grant; candidate: {stage}')
+    try:
+        status, view = http_json('GET', origin + '/admin/api/nodes/membership', token=identity['node_key'],
+                                 timeout=JOIN_REGISTRATION_TIMEOUT_SECS, allow_redirects=False)
+    except (OSError, HTTPException):
+        raise RuntimeFailure(f'owner join outcome unknown; do not retry the grant; candidate: {stage}') from None
+    receipt = {**pending, 'status': 'staged', 'writer_id': writer_id,
+               'endpoint': endpoints[0], 'local_id': body['local_id'], 'local_fingerprint': body['local_fingerprint'],
+               'membership_revision': result['membership_revision'],
+               'owner_grant_consumed': True}
+    if status != 200 or not confirmed_user_member(view, receipt, 'joining'):
+        raise RuntimeFailure(f'owner join outcome unknown; do not retry the grant; candidate: {stage}')
+    merge_identity(identity_path, {'writer_id': writer_id, 'writer_url': origin})
+    atomic_write(stage / 'receipt.json', json.dumps(receipt, sort_keys=True) + '\n', 0o600)
+    pending_path.unlink()
+    print(json.dumps(receipt, sort_keys=True))
+
+
+def confirmed_user_member(view, receipt, state):
+    membership = view.get('membership') if isinstance(view, dict) else None
+    nodes = membership.get('nodes') if isinstance(membership, dict) else None
+    if not isinstance(nodes, list):
+        return False
+    matches = [row for row in nodes if isinstance(row, dict) and row.get('node_id') == receipt['node_id']]
+    return (len(matches) == 1 and matches[0].get('state') == state
+            and all(matches[0].get(k) == receipt[k] for k in ('name', 'local_id', 'local_fingerprint'))
+            and matches[0].get('endpoints') == [receipt['endpoint']]
+            and membership.get('writer_id') == receipt['writer_id'] and type(view.get('revision')) is int
+            and membership.get('revision') == view['revision'] >= receipt['membership_revision'])
+
+
+def activation_candidate(stage: Path, cfg: Path, install: Path):
+    home = Path.home().resolve()
+    root = home / '.local/state/gptadmin/join-staging'
+    if (stage.parent != root or stage.resolve() != stage or not stage.name.startswith('join-')
+            or stage.stat().st_uid != os.geteuid() or stage.stat().st_mode & 0o077
+            or (stage / 'outcome-unknown.json').exists()):
+        raise PreflightError('invalid user join stage')
+    receipt, identity = [json.loads(full_user_join_file(stage / filename, home).read_text())
+                         for filename in ('receipt.json', 'node-identity.json')]
+    env = parse_env_file(full_user_join_file(cfg / 'gptadmin.env', home))
+    directory = Path(env.get('SHELL_IDENTITY_DIR') or env.get('SHELLMCP_IDENTITY_DIR') or cfg)
+    executor = json.loads(full_user_join_file(directory / 'shellmcp_identity.json', home).read_text())
+    origin = validate_node_public_url(identity['writer_url'])
+    if (env.get('GPTADMIN_INSTALL_ROLE') != 'node' or env.get('INSTALL_HUB') != 'true'
+            or receipt['status'] != 'staged' or receipt['activated'] is not False
+            or receipt['owner_grant_consumed'] is not True or receipt['stage'] != str(stage)
+            or type(receipt['membership_revision']) is not int or receipt['membership_revision'] < 1
+            or any(identity[k] != receipt[k] for k in ('node_id', 'writer_id', 'writer_url'))
+            or receipt['name'] != membership_target(executor['name'])
+            or receipt['local_id'] != executor['server_id'] or receipt['local_fingerprint'] != executor['fingerprint']
+            or receipt['build'] != full_user_join_build(install, home, env)):
+        raise PreflightError('staged identity no longer matches the installed Full Node')
+    status, view = http_json('GET', origin + '/admin/api/nodes/membership', token=identity['node_key'],
+                             timeout=JOIN_REGISTRATION_TIMEOUT_SECS, allow_redirects=False)
+    if status != 200 or not confirmed_user_member(view, receipt, 'joining'):
+        raise PreflightError('writer no longer confirms the staged executor')
+    status, build = http_json('GET', origin + '/version', timeout=3, allow_redirects=False)
+    if (status != 200 or not isinstance(build, dict) or build.get('ok') is not True
+            or str(build.get('build_version')) != receipt['build']['build_version']
+            or build.get('git_commit') != receipt['build']['git_commit']):
+        raise PreflightError('writer build changed since staging')
+    return receipt, identity
+
+
 def cmd_join(args, layout: Layout, runner: Runner) -> None:
     validate_name(args.name)
     origin = validate_origin(args.url, '--url')
+    if getattr(args, 'stage_user', False):
+        return stage_full_user_join(args, origin)
     if getattr(args, 'join_grant_stdin', False):
         if args.grant:
             raise UsageError('--grant and --join-grant-stdin are mutually exclusive')
@@ -5370,6 +5553,8 @@ def build_parser() -> argparse.ArgumentParser:
     join.add_argument('--name', required=True, metavar='NAME')
     join.add_argument('--url', required=True, metavar='ORIGIN')
     join.add_argument('--grant', default=None, metavar='GRANT')
+    join.add_argument('--stage-user', action='store_true',
+                      help='consume an owner grant and stage a user Full identity without activating its service')
     join.add_argument('--join-grant-stdin', action='store_true',
                       help='read the one-time join grant from stdin instead of argv')
     join.add_argument('--identity-file', default=None, metavar='PATH',

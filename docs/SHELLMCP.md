@@ -46,6 +46,36 @@ gptadmin setup --user --silent --role executor --hub-url https://hub.example
 
 Pair the device through the authorized Hub connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [unified Node package](NODE_PUBLIC_AUTOUPDATE.md).
 
+### Stage a Full user Node join without activating it
+
+The owner issues a dedicated single-use grant via `POST /admin/api/nodes/grant-user`
+with `name` (`shell:NAME`), `local_id` and `local_fingerprint` from the installed
+executor's public identity. The writer checks both pins and the exact build while consuming
+it at `/admin/api/nodes/join-user`. Neither an ordinary join grant nor a relay grant
+works here. Submit the user grant to the matching-build HTTPS
+writer with `gptadmin node join --stage-user --name NAME --url HTTPS_ORIGIN
+--endpoint HTTPS_ENDPOINT --join-grant-stdin`. Use the intended owner's secure
+grant delivery channel rather than an argument, shell history, or chat. The
+local running Full and the writer must report the same exact build; this stage
+does not authorize mixed-version enrollment.
+
+Acceptance consumes the grant and creates a joining member on the writer. The
+CLI reads back the exact identity, endpoint, writer and revision using the new
+member credential before recording success. Neither request follows redirects.
+The command records a private candidate identity and receipt under the current
+user's `~/.local/state/gptadmin/join-staging`, not the live profile. It does not
+activate or restart the local service. A missing or ambiguous writer response
+retains a private reconciliation record; do not retry an uncertain grant.
+
+As the installed user, run `gptadmin node join --activate-user STAGE` with the
+absolute `stage` path from the successful response. The CLI checks the build
+and writer registration again before draining the local service. It starts
+a reader without enrolling the former standalone observer as a voter. The
+writer must report the pinned executor ready and the executor must return
+the exact verification marker. On verification failure the CLI restores
+the local configuration and restarts the previous service. This does not
+undo the writer registration or make the consumed grant reusable.
+
 ### Rebind the credential of an existing standalone executor
 
 For an approved `long_poll` executor with its original on-disk identity, use
