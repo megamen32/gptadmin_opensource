@@ -1272,8 +1272,17 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 }
 
 // Members pin the writer_id from enrollment in their reader auth store.
-// Keep that logical source stable across elections. Membership views and
-// Raft keep reporting the physical leader independently.
+// The physical coordinator remains visible in health and ingress observations.
+func (s *Server) orderedControlSourceID(writerID string) string {
+	// Only an explicit installation pin can name the original source. A
+	// reader's upstream alone may be a different, former coordinator.
+	pin := s.cfg.LegacyMemberControlSource
+	if s.ordered != nil && s.quorumNode == nil && pin != "" && (pin == s.authLocalID || pin == s.cfg.AuthSourceID) {
+		return pin
+	}
+	return writerID
+}
+
 func (s *Server) memberControlSourceID(writerID string) string {
 	if s.quorumControlOnly() && s.quorumNode != nil {
 		s.membershipMu.Lock()
@@ -1294,7 +1303,7 @@ func (s *Server) memberControlSourceID(writerID string) string {
 			return baseline.Source
 		}
 	}
-	return writerID
+	return s.orderedControlSourceID(writerID)
 }
 
 func (s *Server) nodeMembershipGet(w http.ResponseWriter, r *http.Request) {
@@ -1310,7 +1319,9 @@ func (s *Server) nodeMembershipGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.membershipMu.Lock()
-	raw, digest := membershipSnapshotJSON(s.membership)
+	view := *s.membership
+	view.WriterID = s.orderedControlSourceID(view.WriterID)
+	raw, digest := membershipSnapshotJSON(&view)
 	revision := s.membership.Revision
 	s.membershipMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"revision": revision, "sha256": digest, "size": len(raw),
