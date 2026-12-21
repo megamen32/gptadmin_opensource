@@ -9,7 +9,7 @@ CLI	cli.py	backup restore	operator; installation scoped	--user --system <archive
 CLI	cli.py	backup verify	operator; installation scoped	--user --system <archive>!	cmd_backup	no verified counterpart
 CLI	cli.py	config shellmcp|config-shell|config-shellmcp	operator; installation scoped	--user --system --transport=polling|webhook|websocket --hub-url --shellmcp-url|--shell-url --heartbeat	cmd_config_shellmcp	no verified counterpart
 CLI	cli.py	connect	operator; installation scoped	--user --system <target>!	cmd_connect	no verified counterpart
-CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode --fresh	cmd_mcp_connect	related: connection setup
+CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
 CLI	cli.py	disable	operator; installation scoped	--user --system	cmd_disable	no verified counterpart
 CLI	cli.py	doctor	operator; installation scoped	--user --system --json	cmd_doctor	related: diagnosis
 CLI	cli.py	enable	operator; installation scoped	--user --system	cmd_enable	no verified counterpart
@@ -30,7 +30,7 @@ CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <comman
 CLI	cli.py	mcp add (guided)	operator; installation scoped	--user --system -- <command> --host --name --token --bearer? --oauth --transport=streamable-http|sse|stdio --owner-profile --header-file --header-secret --bearer-secret <url>?	dispatch	related: child config
 CLI	cli.py	mcp cat	operator; installation scoped	--user --system <name>?	cmd_mcp_cat	no verified counterpart
 CLI	cli.py	mcp catalog	operator; installation scoped	--user --system --json	cmd_mcp_catalog	related: local vs relay discovery
-CLI	cli.py	mcp connect|self-install|install-self	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode --fresh	cmd_mcp_connect	related: connection setup
+CLI	cli.py	mcp connect|self-install|install-self	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
 CLI	cli.py	mcp edit	operator; installation scoped	--user --system	cmd_mcp_edit	related: child config
 CLI	cli.py	mcp export	operator; installation scoped	--user --system <format>=claude-desktop|claude-code|codex! <name>? --no-merge --path	cmd_mcp_export	no verified counterpart
 CLI	cli.py	mcp extension-validate|validate-extension	operator; installation scoped	--user --system <manifest>!	cmd_mcp_extension_validate	no verified counterpart
