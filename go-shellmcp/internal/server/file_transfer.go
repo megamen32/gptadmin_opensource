@@ -397,20 +397,7 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if e != nil || digest != t.digest {
 			return nil, errors.New("upload size or SHA-256 mismatch")
 		}
-		current, e := root.Stat(filepath.Dir(rel))
-		if e != nil || !os.SameFile(t.parentInfo, current) {
-			return nil, errors.New("destination parent changed")
-		}
-		if t.replace {
-			now, e := transferDestinationDigest(root, rel)
-			if e != nil {
-				return nil, e
-			}
-			if now != t.expected {
-				return nil, errors.New("destination changed since upload_replace began")
-			}
-		}
-		if e = transferCommit(t); e != nil {
+		if e = transferCommit(t, root, rel); e != nil {
 			return nil, e
 		}
 		t.completed = true
@@ -454,7 +441,7 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 
 // Publish with an atomic no-replace hard link. A destination is never
 // overwritten, including when it appears concurrently with the final commit.
-func transferCommit(t *binaryTransfer) error {
+func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -489,6 +476,24 @@ func transferCommit(t *binaryTransfer) error {
 	current, err := t.parent.Lstat(temp)
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(before, current) {
 		return errors.New("temporary upload file changed")
+	}
+	if t.replace {
+		guard, err := lockTransferParent(t.parent)
+		if err != nil {
+			return err
+		}
+		defer guard.Close()
+		now, err := transferDestinationDigest(t.parent, t.name)
+		if err != nil {
+			return err
+		}
+		if now != t.expected {
+			return errors.New("destination changed since upload_replace began")
+		}
+	}
+	parent, err := root.Stat(filepath.Dir(rel))
+	if err != nil || !os.SameFile(t.parentInfo, parent) {
+		return errors.New("destination parent changed")
 	}
 	if t.replace {
 		if err = t.parent.Rename(temp, t.name); err != nil {

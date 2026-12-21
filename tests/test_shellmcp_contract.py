@@ -12,6 +12,7 @@ Example:
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import pwd
@@ -20,6 +21,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -514,6 +516,30 @@ def test_shellmcp_contract_mcp_resources_and_stateless_get(shellmcp_contract: Sh
     assert descriptor.get("error")
     assert _header(headers, "MCP-Protocol-Version")
     assert _header(headers, "Mcp-Session-Id") is None
+
+
+@pytest.mark.skipif(sys.platform not in ('linux', 'darwin'), reason='directory flock contract')
+def test_replace_respects_commit_lock(shellmcp_contract: ShellmcpProcess, tmp_path: Path) -> None:
+    import fcntl
+
+    target = tmp_path / 'replace.txt'
+    target.write_bytes(b'original')
+    opened, _ = shellmcp_contract.mcp('tools/call', {'name': 'file_transfer', 'arguments': {
+        'action': 'upload_replace', 'path': str(target), 'size': 0, 'sha256': hashlib.sha256(b'').hexdigest(),
+        'expected_sha256': hashlib.sha256(b'original').hexdigest()}}, 90)
+    handle = opened['structuredContent']['transfer']['transfer_id']
+    commit = {'name': 'file_transfer', 'arguments': {'action': 'upload_commit', 'path': str(target), 'transfer_id': handle}}
+    directory = os.open(tmp_path, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        _, reply, _ = shellmcp_contract.request('POST', '/mcp', {'jsonrpc': '2.0', 'method': 'tools/call', 'id': 91, 'params': commit})
+        assert target.read_bytes() == b'original'
+        assert 'busy' in reply['error']['message']
+        target.write_bytes(b'other writer')
+    finally:
+        os.close(directory)
+    _, reply, _ = shellmcp_contract.request('POST', '/mcp', {'jsonrpc': '2.0', 'method': 'tools/call', 'id': 92, 'params': commit})
+    assert 'destination changed' in reply['error']['message'] and target.read_bytes() == b'other writer'
 
 
 def test_shellmcp_contract_file_backup_round_trip_through_process(shellmcp_contract: ShellmcpProcess, tmp_path: Path) -> None:
