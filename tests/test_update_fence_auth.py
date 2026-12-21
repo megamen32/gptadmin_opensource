@@ -44,6 +44,16 @@ class _Hub:
                 self.wfile.write(data)
 
             def do_GET(self):
+                if self.path in ('/mcp-relay/servers?detail=full', '/admin/api/tasks/job-a'):
+                    if self.headers.get('Cookie') != 'gptadmin_session=ok':
+                        self._send(401)
+                    elif self.path.startswith('/admin'):
+                        self._send(200, {'taskId': 'job-a', 'status': 'completed', 'result': {'structuredContent': {
+                            'response': {'structuredContent': {'result': {'returncode': 0, 'stdout': hub.marker}}}}}})
+                    else:
+                        self._send(200, {'context': 'ctx', 'instructions': 'test', 'servers': [
+                            {'server_id': 'alias', 'status': state, 'meta': hub.identity} for state in ('stale', 'online')]})
+                    return
                 if self.path == '/healthz':
                     self._send(200, {'ok': True, 'role': hub.role, 'writer_id': 'writer-x' if hub.role == 'reader' else 'self',
                                      'node_id': 'node-reader' if hub.role == 'reader' else 'node-self',
@@ -73,6 +83,15 @@ class _Hub:
             def do_POST(self):
                 length = int(self.headers.get('Content-Length', 0))
                 body = self.rfile.read(length)
+                if self.path == '/mcp-relay/call':
+                    req = json.loads(body)
+                    if (self.headers.get('Cookie') != 'gptadmin_session=ok' or req.get('target') != 'shell:reader'
+                            or req.get('context') != 'ctx' or req.get('tool') != 'shell_exec'):
+                        self._send(403)
+                        return
+                    hub.marker = req['arguments']['cmd'].split("'")[1]
+                    self._send(200, {'job_id': 'job-a', 'status': 'running'})
+                    return
                 if self.path == '/admin/login':
                     ok = b'password=owner-secret' in body
                     hub.events.append(('cookie' if ok else 'anonymous', 'login'))
@@ -176,6 +195,31 @@ def _tmp(monkeypatch):
     directory = Path(tempfile.mkdtemp(prefix='fence-auth-'))
     monkeypatch.setenv('FENCE_AUTH_TMP', str(directory))
     return directory / 'gptadmin.env'
+
+
+def test_reader_verifies_executor_through_owner_task_receipt(tmp_path):
+    hub = _Hub([], role='reader')
+    hub.identity = {'name': 'reader', 'public_key': 'local-key', 'server_id': 'local-id'}
+    (tmp_path / 'shellmcp_identity.json').write_text(json.dumps(hub.identity))
+    try:
+        result = cli._require_real_local_shell_exec({'HUB_PORT': str(hub.port), 'ADMIN_PASSWORD': 'owner-secret',
+            'GPTADMIN_AUTH_MODE': 'reader', 'SHELLMCP_IDENTITY_DIR': str(tmp_path)}, timeout_s=2)
+        assert result['target'] == 'shell:reader' and result['status'] == 'passed'
+    finally:
+        hub.stop()
+
+
+def test_reader_uses_enrolled_seed_when_public_ingress_unavailable(monkeypatch):
+    hub = _Hub([], role='reader')
+    hub.writer_ack = True
+    try:
+        _patch_update(monkeypatch, hub.events, ['INSTALL_HUB=true', 'INSTALL_SHELLMCP=true', 'CTL_TOKEN=ctl-token',
+            _identity(monkeypatch, 1), f'HUB_PORT={hub.port}', 'GPTADMIN_AUTH_SOURCE_ID=writer-x',
+            f'GPTADMIN_NODE_SEED=http://127.0.0.1:{hub.port}'], hub.port)
+        cli.cmd_update(_args(auto=True))
+        assert 'stop' in hub.events
+    finally:
+        hub.stop()
 
 
 def _identity(monkeypatch, port):

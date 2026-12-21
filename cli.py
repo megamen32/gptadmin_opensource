@@ -6981,7 +6981,11 @@ def node_identity_reader(env: dict) -> dict | None:
     fields = ('node_id', 'node_key', 'writer_url', 'writer_id')
     if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k] for k in fields):
         return None
-    return {key: data[key] for key in fields}
+    identity = {key: data[key] for key in fields}
+    # Use the installation's pinned writer route when its public ingress points back at a reader.
+    if env.get('GPTADMIN_AUTH_SOURCE_ID') == identity['writer_id'] and env.get('GPTADMIN_NODE_SEED'):
+        identity['writer_url'] = env['GPTADMIN_NODE_SEED']
+    return identity
 
 
 def _writer_state(identity, health):
@@ -7721,12 +7725,71 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                     process.wait(timeout=5)
 
 
+def _verify_reader_execution(base, credential, identity, deadline):
+    # A reader's local OAuth signer is not the writer. Use the local owner API for both ends.
+    token = credential.get('token', '')
+    headers = {}
+    if credential.get('kind') == 'admin_session':
+        cookie = _owner_admin_session(base, credential['password'])
+        if not cookie:
+            raise RuntimeError('reader runtime verification: owner login failed')
+        headers['Cookie'] = cookie
+    if not token and not headers:
+        raise RuntimeError('reader runtime verification requires a local owner credential')
+
+    def request(method, path, payload=None):
+        return _candidate_http(base, method, path, token=token, extra_headers=headers, payload=payload, timeout=5)
+
+    try:
+        while time.monotonic() < deadline:
+            discovery = request('GET', '/mcp-relay/servers?detail=full')
+            if any(s.get('status') == 'online' and _server_matches_local_shell_identity(s, identity)
+                   for s in discovery['servers']):
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError('local reader executor did not register')
+        target = 'shell:' + identity['name']
+        expected = 'gptadmin-runtime-' + secrets.token_hex(8)
+        job = request('POST', '/mcp-relay/call', {'target': target, 'tool': 'shell_exec',
+                      'arguments': {'cmd': f"printf '{expected}'"}, 'background': True,
+                      'context': _require_instruction_receipt(discovery)})
+        job_id = job.get('job_id') or job.get('task_id')
+        if not job_id:
+            raise RuntimeError('reader runtime verification returned no task')
+        while time.monotonic() < deadline:
+            try:
+                task = request('GET', '/admin/api/tasks/' + urllib.parse.quote(job_id, safe=''))
+            except urllib.error.HTTPError as error:
+                if error.code not in (404, 503):
+                    raise
+                time.sleep(0.5)
+                continue
+            if task.get('taskId') != job_id or task.get('status') not in ('working', 'completed'):
+                break
+            if task['status'] == 'completed':
+                result = task['result']['structuredContent']['response']['structuredContent']['result']
+                if result.get('returncode') == 0 and result.get('stdout') == expected:
+                    return {'target': target, 'job_id': job_id, 'status': 'passed'}
+                break
+            time.sleep(0.5)
+        raise RuntimeError('reader executor did not return its verification marker')
+    finally:
+        if headers:
+            try:
+                request('GET', '/admin/logout')
+            except (OSError, ValueError):
+                pass
+
+
 def _require_real_local_shell_exec(env: dict, timeout_s: int = 90) -> dict:
     """Prove Hub -> local ShellMCP execution with one harmless real command."""
     identity = _load_local_shellmcp_identity(env, timeout_s=min(timeout_s, 30))
     if not _normalize_local_shell_identity(identity).get('public_key'):
         raise RuntimeError('local ShellMCP identity is unavailable for execution verification')
     base = f"http://127.0.0.1:{env.get('HUB_PORT') or '9001'}"
+    if env.get('GPTADMIN_AUTH_MODE') == 'reader':
+        return _verify_reader_execution(base, update_fence_credential(env), identity, time.monotonic() + timeout_s)
     token = make_mcp_bearer_token(env, 'gptadmin-local-runtime-verifier', ttl_days=1, access_mode='full')
     deadline = time.monotonic() + max(10, timeout_s)
     selected = ''
