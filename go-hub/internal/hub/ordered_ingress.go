@@ -349,12 +349,23 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 		}
 		peers++
 		go func() {
-			raw, err := s.ordered.mesh.Send(ctx, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
-			var remote orderedObservation
-			if err != nil || json.Unmarshal(raw, &remote) != nil || remote.Node != peer {
-				remote = orderedObservation{}
+			// Share only an in-flight observation. A down member must not occupy
+			// every MeshD connection, including the live coordinator recheck.
+			flight := s.ordered.witnesses.DoChan(peer, func() (any, error) {
+				probe, cancel := context.WithTimeout(context.Background(), orderedWitnessTimeout)
+				defer cancel()
+				raw, err := s.ordered.mesh.Send(probe, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
+				var remote orderedObservation
+				if err != nil || json.Unmarshal(raw, &remote) != nil || remote.Node != peer {
+					return orderedObservation{}, nil
+				}
+				return remote, nil
+			})
+			select {
+			case result := <-flight:
+				replies <- result.Val.(orderedObservation)
+			case <-ctx.Done():
 			}
-			replies <- remote
 		}()
 	}
 	var remotes []orderedObservation

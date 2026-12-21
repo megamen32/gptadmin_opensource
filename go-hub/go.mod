@@ -15,6 +15,7 @@ require (
 	github.com/megamen32/gptadmin/go-shellmcp v0.0.0
 	github.com/megamen32/mesh-core/bindings/go v0.0.0-20261202055148-036c9d22fbff
 	github.com/tetratelabs/wazero v1.9.0
+	golang.org/x/sync v0.22.0
 	golang.org/x/sys v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.58.0
@@ -51,7 +52,6 @@ require (
 	github.com/zeebo/blake3 v0.2.4 // indirect
 	golang.org/x/net v0.57.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 	golang.org/x/time v0.10.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

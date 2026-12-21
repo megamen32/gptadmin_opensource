@@ -17,6 +17,24 @@ func orderedTestStore(t *testing.T, node string, now time.Time) *OrderedLwwStore
 	return s
 }
 
+func TestOrderedMigrationCannotResurrectRevokedEnrollment(t *testing.T) {
+	ctx := context.Background()
+	s := orderedTestStore(t, "a", time.UnixMilli(1000))
+	old, err := s.Put(ctx, "enrollment", "peer", []byte(`{}`), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Delete(ctx, "enrollment", "peer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceCurrent(old, []byte(`{"approved":true}`)); err == nil {
+		t.Fatal("migration accepted obsolete enrollment")
+	}
+	if _, ok, err := s.Get(ctx, "enrollment", "peer"); ok || err != nil {
+		t.Fatal("revoked enrollment became visible")
+	}
+}
+
 func TestOrderedLWWConcurrentWritesHaveDeterministicWinner(t *testing.T) {
 	ctx := context.Background()
 	a := orderedTestStore(t, "a", time.UnixMilli(1000))

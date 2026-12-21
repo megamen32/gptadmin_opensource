@@ -128,6 +128,7 @@ def test_enable_preserves_existing_public_service(tmp_path, field, origin):
                                     '"https://localhost:9001"', "'http://127.0.0.1:9001'"])
 def test_enable_applies_issuer_before_publishing(tmp_path, origin):
     doc = configure(tmp_path, f'INSTALL_HUB=true\nTUNNEL_MODE=none\nPUBLIC_ORIGIN={origin}\n', managed=True)
+    assert doc['proxies'][0]['requestHeaders']['set']['X-Forwarded-Proto'] == 'https'
     label = doc['proxies'][0]['subdomain']
     assert (tmp_path / 'published.origin').read_text() == f'PUBLIC_ORIGIN=https://{label}.t.became.bezrabotnyi.com\n'
     events = (tmp_path / 'events').read_text()

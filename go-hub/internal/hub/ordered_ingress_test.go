@@ -208,6 +208,24 @@ func TestOrderedIngressReservesFinalCheckAfterSlowLocalView(t *testing.T) {
 	}
 }
 
+func TestOrderedIngressConcurrentRequestsWithOfflineMember(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}, hang: map[string]bool{"a": true}}
+	s := ingressServer(t, mesh, "c", 7)
+	results := make(chan int, 16)
+	for range cap(results) {
+		go func() { results <- admit(s, "/admin/api/state").Code }()
+	}
+	failed := 0
+	for range cap(results) {
+		if <-results != http.StatusNoContent {
+			failed++
+		}
+	}
+	if failed != 0 {
+		t.Fatalf("offline member starved %d concurrent requests", failed)
+	}
+}
+
 func TestOrderedIngressDuringTaskCommit(t *testing.T) {
 	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}}
 	s := ingressServer(t, mesh, "c", 7)

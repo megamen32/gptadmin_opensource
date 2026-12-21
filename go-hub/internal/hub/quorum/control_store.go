@@ -204,6 +204,19 @@ func (s *OrderedLwwStore) Seed(_ context.Context, namespace, key string, value [
 	return s.installLocked([]ControlRecord{record})
 }
 
+// ReplaceCurrent updates only the observed revision, never a later merge or deletion.
+func (s *OrderedLwwStore) ReplaceCurrent(expected ControlRecord, value []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.records[expected.identity()]
+	if !ok || r.Deleted || r.HLC != expected.HLC || r.NodeID != expected.NodeID || !json.Valid(value) ||
+		(r.ExpiresAt != 0 && r.ExpiresAt <= s.now().UnixMilli()) {
+		return errors.New("ordered store: invalid or obsolete replacement")
+	}
+	r.HLC, r.NodeID, r.Value = s.tick(HLC{}), s.nodeID, append([]byte(nil), value...)
+	return s.installLocked([]ControlRecord{r})
+}
+
 func (s *OrderedLwwStore) Delete(_ context.Context, namespace, key string) (ControlRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -15,6 +15,7 @@ import (
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	meshcore "github.com/megamen32/mesh-core/bindings/go"
+	"golang.org/x/sync/singleflight"
 )
 
 const orderedSyncPath = "/internal/ordered/sync"
@@ -31,8 +32,10 @@ const (
 
 type orderedControl struct {
 	*quorum.OrderedLwwStore
-	id, statusFile string
-	mesh           *meshcore.Client
+	id, statusFile    string
+	mesh              *meshcore.Client
+	witnesses         singleflight.Group
+	ownerPinsMigrated bool // guarded by Server.mu
 	// observer names the supervised process that publishes the view:
 	// "meshd", "mesh-node", or empty when none could be started.
 	observer string
@@ -700,9 +703,14 @@ type orderedEnrollment struct {
 }
 
 func enrollmentRows(state persistentRegistryState) map[string]orderedEnrollment {
+	local := state.Agents
 	state = registryEnrollments(state)
 	rows := make(map[string]orderedEnrollment, len(state.Agents))
 	for id, agent := range state.Agents {
+		// Owner reservations are administrative decisions, not observed tools.
+		if pins := mapValue(local[id].Meta["membership_catalog_owners"]); len(pins) != 0 {
+			agent.Meta["membership_catalog_owners"] = cloneMap(pins)
+		}
 		rows[id] = orderedEnrollment{agent, state.RelayCredentials[id], state.RelayEnrollments[id]}
 	}
 	return rows

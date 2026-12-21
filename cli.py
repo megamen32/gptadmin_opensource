@@ -2250,6 +2250,7 @@ type = "http"
 localIP = "127.0.0.1"
 localPort = {port}
 subdomain = "{label}"
+requestHeaders.set.X-Forwarded-Proto = "https"
 '''
 
 
