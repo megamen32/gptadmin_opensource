@@ -58,7 +58,10 @@ def cli(parser, source, path='', inherited=()):
                 yield from cli(child, source, (path + ' ' + '|'.join(names)).strip(), options)
         return
     if path == 'config shellmcp':
-        assert "in ('config-shell', 'config-shellmcp')" in (ROOT / source).read_text()
+        for alias in ('config-shell', 'config-shellmcp'):
+            help_result = subprocess.run([sys.executable, str(ROOT / source), alias, '--help'],
+                                         check=True, capture_output=True, text=True, timeout=15)
+            assert help_result.stdout == help_text, alias
         path += '|config-shell|config-shellmcp'
     for choice in choices:
         yield 'CLI', source, (path + ' ' + choice).strip(), 'operator; installation scoped', ' '.join(options), getattr(parser.get_default('func'), '__name__', 'dispatch')

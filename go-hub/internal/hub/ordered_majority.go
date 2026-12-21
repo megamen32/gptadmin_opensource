@@ -124,6 +124,13 @@ func (o *orderedControl) confirmImage(domain string, image any) error {
 }
 
 func (o *orderedControl) confirmWrite(change string) error {
+	return o.confirmWriteContext(context.Background(), change)
+}
+
+func (o *orderedControl) confirmWriteContext(parent context.Context, change string) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	roster := o.RosterState()
 	if roster.Limited {
 		return quorum.ErrRosterLimited
@@ -138,12 +145,15 @@ func (o *orderedControl) confirmWrite(change string) error {
 			return nil // standalone Hub
 		}
 		view := o.view()
+		if writer := view.Roles["coordinator"].Owner; writer != "" && writer != o.id {
+			return fmt.Errorf("ordered writer is %s", writer)
+		}
 		if view.Limited || len(roster.Members) >= 3 || len(view.Candidates) >= 3 || view.Candidates[o.id] == nil || view.Roles["coordinator"].Owner != o.id {
 			return errors.New("ordered writer or majority transport unavailable")
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), orderedIngressBudget)
+	ctx, cancel := context.WithTimeout(parent, orderedIngressBudget)
 	defer cancel()
 	group, writer, reason := o.liveElection(ctx)
 	if reason != "" {

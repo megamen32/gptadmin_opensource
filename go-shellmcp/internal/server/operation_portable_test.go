@@ -66,3 +66,18 @@ func TestPortableReceiptRoundTripAndReseal(t *testing.T) {
 		t.Fatal("reseal without a receipt key must fail")
 	}
 }
+
+func TestPortableReceiptNativeScope(t *testing.T) {
+	aead := portableTestAEAD(t, 1)
+	result := hub.TaskResult{Result: map[string]any{"stdout": "signed output"}}
+	sealed, err := sealPortableReceiptFor(aead, result, "original-grant")
+	if err != nil || len(sealed) == 0 {
+		t.Fatalf("missing scoped receipt: %v", err)
+	}
+	if _, err := openPortableReceiptFor(aead, sealed, "other-grant"); err == nil {
+		t.Fatal("a different native grant recovered signed output")
+	}
+	if _, err := openPortableReceipt(aead, sealed); err == nil {
+		t.Fatal("ordinary replay recovered signed output")
+	}
+}

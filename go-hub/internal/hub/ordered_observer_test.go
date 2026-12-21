@@ -41,19 +41,16 @@ func waitForOrdered(t *testing.T, condition func() bool) {
 	}
 }
 
-// A status file nobody refreshes is a leftover, not an observation. A node
-// whose observer is gone (package without the mesh tools, crashed daemon)
-// must keep serving control writes instead of trusting a coordinator
-// recorded hours ago.
-func TestOrderedStaleStatusFileDoesNotFenceWrites(t *testing.T) {
+// Stale evidence cannot promote the local node or name a remote writer.
+func TestOrderedStaleStatusFileCannotAuthorizeWrites(t *testing.T) {
 	status := filepath.Join(t.TempDir(), "owner-status.json")
 	recordOrderedStatus(t, status, "other", 3*time.Hour)
 	cfg := FromEnv()
 	cfg.ConfigDir = t.TempDir()
 	cfg.AuthMode = "legacy"
 	s := &Server{cfg: cfg, ordered: &orderedControl{id: "local", statusFile: status}}
-	if err := s.authWriteErrorLocked(); err != nil {
-		t.Fatalf("stale coordinator fenced writes: %v", err)
+	if err := s.authWriteErrorLocked(); err == nil || s.ordered.view().Roles["coordinator"].Owner != "" {
+		t.Fatalf("stale view used for authority: %v", err)
 	}
 	if got := s.effectiveAuthMode(); got != "legacy" {
 		t.Fatalf("stale coordinator changed the auth mode to %q", got)
@@ -84,7 +81,7 @@ func TestOrderedUnavailableDaemonUsesFreshStatusFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := &orderedControl{id: "local", statusFile: status, mesh: client}
-	if err := o.writable(); err == nil || !strings.Contains(err.Error(), "ordered writer is other") {
+	if err := o.writable(); err == nil || !strings.Contains(err.Error(), "mesh_view_unavailable") || o.view().Roles["coordinator"].Owner != "other" {
 		t.Fatalf("unavailable daemon ignored the fresh status file: %v", err)
 	}
 }

@@ -37,9 +37,17 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     assert set(names) <= set(ci["jobs"]["ci-gate"]["needs"])
     assert set(ci["jobs"]["ci-gate"]["needs"]) == set(ci["jobs"]) - {"ci-gate"}
     job = groups[0]
-    profile = {key: value for key, value in job.items() if key not in {"needs", "strategy"}}
+    profile = {key: value for key, value in groups[1].items() if key not in {"needs", "strategy"}}
+    assert profile["timeout-minutes"] == 15
+    rust = {
+        "name": "Install pinned Rust toolchain for the full Ubuntu MeshD bundle",
+        "run": "rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu",
+    }
+    assert rust not in profile["steps"]
+    critical = {**profile, "timeout-minutes": 40, "steps": [rust, *profile["steps"]]}
     for group in groups:
-        assert {key: value for key, value in group.items() if key not in {"needs", "strategy"}} == profile
+        expected = critical if group is job else profile
+        assert {key: value for key, value in group.items() if key not in {"needs", "strategy"}} == expected
         assert group["permissions"] == {"contents": "read", "actions": "read"}
         assert group["strategy"]["fail-fast"] is False
         assert group["env"]["PUBLIC_SOURCE"] == "${{ github.sha }}"

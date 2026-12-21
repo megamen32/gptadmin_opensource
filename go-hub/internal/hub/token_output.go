@@ -229,12 +229,13 @@ func jsonPointer(value any, pointer string) (any, error) {
 			if !ok {
 				return nil, fmt.Errorf("path not found")
 			}
-		case []any:
+		case []any, []map[string]any:
+			rows := outputRows(v)
 			n, e := strconv.Atoi(key)
-			if e != nil || n < 0 || n >= len(v) || strconv.Itoa(n) != key {
+			if e != nil || n < 0 || n >= len(rows) || strconv.Itoa(n) != key {
 				return nil, fmt.Errorf("path not found")
 			}
-			value = v[n]
+			value = rows[n]
 		default:
 			return nil, fmt.Errorf("path not found")
 		}

@@ -19,15 +19,26 @@ import (
 )
 
 type nativeAdmission struct {
-	command originalenvelope.NativeCommand
-	version uint64
-	job     string
-	digest  [32]byte
+	command     originalenvelope.NativeCommand
+	version     uint64
+	job         string
+	digest      [32]byte
+	replayScope string
+	outputKey   []byte
 }
 
 type nativeJournalInput struct {
 	ReceiptID      string
 	OriginalSHA256 [32]byte
+	replayScope    string
+}
+
+// Keep the original journal digest and receipt ID. A later delivery may only
+// recover a separately protected result for the same signed bytes and grant.
+func (input nativeJournalInput) matches(record operationRecord) bool {
+	input.ReceiptID = record.Job
+	digest, err := operationDigest(input)
+	return err == nil && digest == record.Digest
 }
 
 func originalOffer(q hub.QueueJob) bool {
@@ -102,6 +113,13 @@ func (s *Server) acceptNativeOffer(ctx context.Context, q hub.QueueJob, stagedVe
 	})
 	if err != nil {
 		return err
+	}
+	if len(q.OutputKey) != 0 {
+		scope, err := operationDigest([]any{"native-replay-v1", q.OperationID, n.digest, n.version, q.ReceiptRedaction, q.WithholdOutput, q.SealedStreamLimit})
+		if err != nil {
+			return err
+		}
+		n.replayScope, n.outputKey = scope, bytes.Clone(q.OutputKey)
 	}
 	if stagedVersion == 0 {
 		if err := s.stageFencedOffer(q, n.version); err != nil {

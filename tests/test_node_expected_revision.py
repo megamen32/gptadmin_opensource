@@ -9,7 +9,7 @@ from unittest.mock import patch
 from contextlib import ExitStack
 from types import SimpleNamespace
 
-from node_update_fixture import staged_update_package
+from node_update_fixture import release_fixture, staged_update_package
 from scripts import gptadmin_node_manage as node
 
 
@@ -17,7 +17,8 @@ class ExpectedRevisionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.layout = node.Layout(opt_root=pathlib.Path(self.tmp.name))
+        root = pathlib.Path(self.tmp.name)
+        self.layout = node.Layout(opt_root=root, config_root=root / 'config', state_root=root / 'state')
         self.layout.versions_root().mkdir()
         self.old = self.layout.opt_root / "old"
         self.new = self.layout.opt_root / "new"
@@ -66,6 +67,7 @@ with node.lifecycle_lock(node.Layout(opt_root=Path(sys.argv[1]))):
         # Narrow local failure-path test. Process/network boundaries are mocked;
         # only the real filesystem pointer and revision guard are under test.
         original_switch = node.switch_current
+        node.write_env_file(self.layout.env_file('unit'), {})
         def extract(package, arch, target):
             target.mkdir()
             manifest = {"git_commit": "b" * 40, "build_version": 1}
@@ -101,8 +103,7 @@ with node.lifecycle_lock(node.Layout(opt_root=Path(sys.argv[1]))):
 
     def test_planned_rollback_cli_forwards_actual_current_pin(self):
         target = self.layout.versions_root() / ("b" * 40 + "-1")
-        target.mkdir()
-        (target / "manifest.json").write_text(json.dumps({"git_commit": "b" * 40, "build_version": 1251}))
+        release_fixture(target, "b" * 40, 1271)
         node.atomic_link(self.layout.previous_link(), target)
         args = node.build_parser().parse_args(["rollback", "--name", "unit", "--planned-profile",
                                               "fixture.json", "--planned-receipt", "exact-existing",

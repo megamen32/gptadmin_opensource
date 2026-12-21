@@ -75,9 +75,12 @@ func TestExplicitSchemaRepairsFailedTargetedSearch(t *testing.T) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "response": map[string]any{"tools": []any{
-			map[string]any{"name": "read_sapphire", "description": "recovered catalog", "inputSchema": map[string]any{"type": "object"}},
-		}}})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "response": map[string]any{
+			"schema_complete": true, "schema_completeness": "complete",
+			"tools": []any{
+				map[string]any{"name": "read_sapphire", "description": "recovered catalog", "inputSchema": map[string]any{"type": "object"}},
+			},
+		}})
 	})
 	call := func(name string) string {
 		args := map[string]any{"target": child.AgentID}

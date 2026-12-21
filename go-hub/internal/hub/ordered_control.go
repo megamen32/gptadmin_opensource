@@ -101,7 +101,14 @@ func (o *orderedControl) writable() error {
 // health reports the decision inputs behind the write gate so ingress and
 // update admission can tell a fenced reader from a node without an observer.
 func (o *orderedControl) health() map[string]any {
-	view := o.view()
+	return o.healthContext(context.Background())
+}
+
+func (o *orderedControl) healthContext(parent context.Context) map[string]any {
+	// Leave response time inside the updater's one-second health deadline.
+	ctx, cancel := context.WithTimeout(parent, 750*time.Millisecond)
+	defer cancel()
+	view := o.viewContext(ctx)
 	_, member := view.Candidates[o.id]
 	observer := o.observer
 	if observer == "" {
@@ -116,8 +123,6 @@ func (o *orderedControl) health() map[string]any {
 	}
 	members := len(view.Candidates)
 	if o.mesh != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), orderedWitnessTimeout)
-		defer cancel()
 		if group, _, _ := o.liveElection(ctx); len(group.ids) > 0 {
 			members = len(group.ids)
 			detail["roster_limited"] = group.limited
@@ -134,7 +139,7 @@ func (o *orderedControl) health() map[string]any {
 	} else if members >= 3 {
 		detail["write_majority"] = members/2 + 1
 	}
-	if err := o.writable(); err != nil {
+	if err := o.confirmWriteContext(ctx, ""); err != nil {
 		detail["writable"] = false
 		detail["write_error"] = err.Error()
 	} else {

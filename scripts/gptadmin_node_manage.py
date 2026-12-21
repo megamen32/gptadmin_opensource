@@ -3075,7 +3075,10 @@ def ordered_installation(config: Path, supplied: str | None, env: dict):
             if raw.lstrip().startswith('{'):
                 observer = json.loads(raw)
             else:
-                import tomllib
+                try:
+                    import tomllib
+                except ModuleNotFoundError:  # Python 3.10 with the TOML backport
+                    import tomli as tomllib
                 observer = tomllib.loads(raw)
             installed = ordered_key(observer.get('domain_pubkey'))
             key = Path(observer.get('key_path') or key)
@@ -5861,10 +5864,10 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
     for name in names:
         validate_name(name)
         installed = read_installed_env(layout, name)
-        config = Path(installed.get('GPTADMIN_CONFIG_DIR') or layout.config(name))
-        if (installed.get('GPTADMIN_MESH_MODE', 'ordered') == 'ordered' and config.is_absolute()
-                and re.fullmatch(r'/[A-Za-z0-9_./-]+', str(config)) and '..' not in config.parts):
-            service += f'ReadWritePaths=-{config}/ordered-mesh\n'
+        config_dir = Path(installed.get('GPTADMIN_CONFIG_DIR') or layout.config(name))
+        if (installed.get('GPTADMIN_MESH_MODE', 'ordered') == 'ordered' and config_dir.is_absolute()
+                and re.fullmatch(r'/[A-Za-z0-9_./-]+', str(config_dir)) and '..' not in config_dir.parts):
+            service += f'ReadWritePaths=-{config_dir}/ordered-mesh\n'
         if name != 'primary':
             directory = layout.unit_path.parent / (layout.unit_instance(name) + '.d')
             directory.mkdir(parents=True, exist_ok=True)

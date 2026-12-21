@@ -242,6 +242,7 @@ def run(package, previous=None):
         layout.config(name).mkdir(parents=True)
         blue = layout.versions_root() / 'blue'
         manifest = node.verify_and_extract(previous or package, 'amd64', blue)
+        legacy_cpu = bool(previous) and manifest.get('node_cpu_leaves') is not True
         sha = manifest['git_commit']
         layout.current_link().symlink_to(blue)
         hub = Hub(stack, root, name, blue / 'bin/gptadmin-node')
@@ -256,12 +257,12 @@ def run(package, previous=None):
         assert not any(p.exists() for p in (sock, service, drop))
         try:
             node.write_unit_template(layout)
-            if previous:
+            if legacy_cpu:
                 service.write_text(service.read_text().replace('Delegate=cpu memory', 'Delegate=memory\nCPUQuota=100%'))
             node.install_node_socket_activation(runner, name, hub.env)
             node.systemctl(runner, 'start', unit)
             node.wait_healthy(hub.origin, sha)
-            pid = verify(hub, unit, bool(previous))
+            pid = verify(hub, unit, legacy_cpu)
             call = strict_rpc(hub, instruction_context(hub))
             writes = root / 'writes'
             writes.mkdir()
@@ -294,7 +295,7 @@ def run(package, previous=None):
                             assert receipt['phase'] == 'committed' and receipt['target_dir'] == 'blue', receipt['target_dir']
                         switch_end = time.monotonic()
                         after_switch[0] = switch_end
-                        successor = verify(hub, unit, bool(previous) and direction == 'rollback')
+                        successor = verify(hub, unit, legacy_cpu and direction == 'rollback')
                         assert successor != pid
                         pid = successor
                         for poll in polls:

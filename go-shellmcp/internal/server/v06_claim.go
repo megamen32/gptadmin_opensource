@@ -46,7 +46,7 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 			return hub.TaskResult{}, authority.ErrDenied
 		}
 		command = n.command.Operation()
-		input = nativeJournalInput{job, n.digest}
+		input = nativeJournalInput{ReceiptID: job, OriginalSHA256: n.digest, replayScope: n.replayScope}
 	}
 	// Use the existing seq1 journal. The private stream namespace is bound to
 	// the domain/executor/public subject and never the revision of its Rights.
@@ -125,13 +125,18 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 	}
 	var out hub.TaskResult
 	var receipt json.RawMessage
+	var retry *operationRecord
 	err = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		if b.Retired[sequence.Stream].tooOld(sequence.Sequence) || b.Unknown.match(sha256.Sum256([]byte(address)), false) {
 			return false, errV06OutcomeUnverified
 		}
 		for _, record := range b.Slots {
-			if record.Key == address && record.Digest == digest && record.Expires != 0 && len(record.Receipt) != 0 {
-				if len(native) == 1 && record.Job != job {
+			if record.Key == address && record.Expires != 0 && len(record.Receipt) != 0 {
+				if claim, signed := input.(nativeJournalInput); signed && record.Job != job && claim.matches(record) {
+					retry = &record
+					return false, nil
+				}
+				if record.Digest != digest {
 					return false, errV06OutcomeUnverified
 				}
 				receipt = record.Receipt
@@ -140,6 +145,24 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 		}
 		return false, errV06OutcomeUnverified
 	})
+	if err == nil && retry != nil {
+		n := native[0]
+		aead, cipherErr := s.handoffCipher()
+		plain, openErr := openPortableReceiptFor(aead, retry.Portable, n.replayScope)
+		if cipherErr != nil || openErr != nil || n.replayScope == "" {
+			s.deliverOperationReplay(operationFailure(hub.TaskResult{ID: job}, "operation_completed_result_unavailable"), "")
+			return hub.TaskResult{}, errV06OutcomeUnverified
+		}
+		out, err = resealShellReceipt(n.outputKey, job, plain)
+		if err != nil {
+			return hub.TaskResult{}, err
+		}
+		receipt, err = json.Marshal(out)
+		if err != nil {
+			return hub.TaskResult{}, err
+		}
+		return out, s.deliverNativeReceipt(ctx, n, receipt)
+	}
 	if err != nil || out.ID == "" {
 		return hub.TaskResult{}, errV06OutcomeUnverified
 	}

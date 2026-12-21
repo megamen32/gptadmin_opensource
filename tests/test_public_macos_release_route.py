@@ -73,6 +73,10 @@ def _node_release_packages(root: Path, source: str = SOURCE,
             for member in required:
                 if member.startswith('bin/'):
                     files[member] = header + member.encode()
+            mesh_bundle = platform == 'linux' and arch == 'amd64'
+            if mesh_bundle:
+                elf_amd64 = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00'
+                files.update({member: elf_amd64 + member.encode() for member in release.node.ORDERED_FILES})
             manifest = {
                 'schema': 'gptadmin.node-package/v1', 'platform': platform,
                 'arch': manifest_arch_override.get((platform, arch), arch),
@@ -80,6 +84,8 @@ def _node_release_packages(root: Path, source: str = SOURCE,
                 'files': {member: {'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
                           for member, raw in files.items()},
             }
+            if mesh_bundle:
+                manifest['mesh_core_commit'] = (ROOT / 'tools/mesh_core_commit.txt').read_text().strip()
             with tarfile.open(path, 'w:gz') as archive:
                 for member, raw in [*files.items(), ('manifest.json', json.dumps(manifest).encode())]:
                     info = tarfile.TarInfo(member)

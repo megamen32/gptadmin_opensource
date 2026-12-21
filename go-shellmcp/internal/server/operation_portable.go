@@ -22,6 +22,10 @@ type operationRebind func(hub.TaskResult) (hub.TaskResult, error)
 // only by this executor. A receipt already sealed for one job cannot be opened
 // under another job id, so an independent leader's repeat needs this copy.
 func sealPortableReceipt(aead cipher.AEAD, plain hub.TaskResult) ([]byte, error) {
+	return sealPortableReceiptFor(aead, plain, portableReceiptAD)
+}
+
+func sealPortableReceiptFor(aead cipher.AEAD, plain hub.TaskResult, scope string) ([]byte, error) {
 	if aead == nil || plain.Result == nil {
 		return nil, nil
 	}
@@ -33,7 +37,7 @@ func sealPortableReceipt(aead cipher.AEAD, plain hub.TaskResult) ([]byte, error)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	sealed := aead.Seal(nonce, nonce, data, []byte(portableReceiptAD))
+	sealed := aead.Seal(nonce, nonce, data, []byte(scope))
 	if len(sealed) > replayBytes {
 		return nil, nil
 	}
@@ -42,11 +46,15 @@ func sealPortableReceipt(aead cipher.AEAD, plain hub.TaskResult) ([]byte, error)
 
 // openPortableReceipt is the inverse of sealPortableReceipt.
 func openPortableReceipt(aead cipher.AEAD, sealed []byte) (hub.TaskResult, error) {
+	return openPortableReceiptFor(aead, sealed, portableReceiptAD)
+}
+
+func openPortableReceiptFor(aead cipher.AEAD, sealed []byte, scope string) (hub.TaskResult, error) {
 	var plain hub.TaskResult
 	if aead == nil || len(sealed) < aead.NonceSize() {
 		return plain, errPortableUnavailable
 	}
-	data, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], []byte(portableReceiptAD))
+	data, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], []byte(scope))
 	if err != nil {
 		return plain, err
 	}

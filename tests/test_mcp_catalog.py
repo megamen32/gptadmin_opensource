@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -32,11 +34,11 @@ def test_candidate_gate_reads_native_exec_result_envelope() -> None:
     })
 
 
-def test_mcp_catalog_is_attributed_and_machine_readable(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_mcp_catalog_is_attributed_and_machine_readable() -> None:
     """Catalog output must expose provenance and risk before activation."""
 
-    cli.cmd_mcp_catalog(argparse.Namespace(json=True))
-    payload = json.loads(capsys.readouterr().out)
+    payload = json.loads(subprocess.check_output([sys.executable, cli.__file__, '--user', 'mcp', 'catalog', '--json']))
+    assert payload['ok'] is True
     assert payload["catalog_version"]
     assert payload["source"]
     assert payload["definitions"]

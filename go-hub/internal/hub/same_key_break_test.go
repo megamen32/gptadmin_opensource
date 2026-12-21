@@ -505,6 +505,15 @@ func TestHistoryOfflineReal(t *testing.T) {
 		if err != nil || res.StatusCode != 503 || !bytes.Contains(body, []byte("owner_unavailable")) || bytes.Contains(body, []byte("operation-done")) {
 			t.Errorf("offline %s: %d %.150s", prefix, res.StatusCode, body)
 		}
+		if prefix == "/mcp-relay/job/" {
+			var receipt map[string]any
+			if json.Unmarshal(body, &receipt) != nil || receipt["id"] != id || receipt["retryable"] != true || receipt["retry_action"] != "lookup" {
+				t.Errorf("accepted job must allow retrying only the same receipt lookup: %.300s", body)
+			}
+			if _, present := receipt["executed"]; present {
+				t.Error("unavailable history cannot establish whether the command executed")
+			}
+		}
 	}
 	a.stop()
 	b := startOpHub(t, root)

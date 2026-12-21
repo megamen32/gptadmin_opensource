@@ -291,10 +291,23 @@ jobs:
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         python3 -B tests/e2e/node/direct_stdio_mesh.py --node "$fixture/bin/gptadmin-node" --mesh "$fixture/bin"
+        python3 -B tests/e2e/node/direct_stdio_mesh.py --node "$fixture/bin/gptadmin-node" --mesh "$fixture/bin" --guest
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/oauth_writer_return.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --third-writer
+    - name: Verify packaged CLI and SDK across two outbound-only NATs
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      timeout-minutes: 10
+      run: |
+        fixture="$(mktemp -d)"
+        trap 'sudo rm -rf -- "$fixture"' EXIT
+        tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
+        rustup run 1.96.1 cargo install iroh-relay --version '=1.5.0' --locked --features server --debug --root "$fixture"
+        nat=(sudo unshare -n env PATH="$PATH" GOMODCACHE="$GOMODCACHE" GOCACHE="$fixture/cache"
+          python3 -B tests/e2e/node/direct_stdio_mesh.py --node "$fixture/bin/gptadmin-node" --mesh "$fixture/bin" --nat)
+        "${nat[@]}"
+        "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay"
     - name: Verify ordered task transport isolation
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 4
@@ -340,6 +353,8 @@ jobs:
           "https://github.com/megamen32/gptadmin_opensource/releases/download/$tag/gptadmin-node-linux-amd64.tar.gz" \
           --output "$old/previous.tar.gz"
         printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check
+        sudo python3 -B tests/e2e/node/update_continuity.py \
+          .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz "$old/previous.tar.gz"
         tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         candidate="$(jq -er '.git_commit | select(test("^[0-9a-f]{40}$"))' "$fixture/manifest.json")"

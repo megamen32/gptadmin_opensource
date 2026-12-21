@@ -10589,8 +10589,9 @@ def cmd_mesh_pair(args):
     flags = [node, '--mesh-pair', args.cmd, str(ETC_DIR), 'json' if args.json else 'text']
     if args.cmd == 'invite':
         flags.extend([args.target, args.peer, args.socket or str(ETC_DIR / 'pair.sock'), str(args.ttl)])
-        if args.tool or args.read_root or args.write_root:
-            flags.append(json.dumps({'tools': args.tool, 'read_roots': args.read_root, 'write_roots': args.write_root}))
+        if args.tool or args.read_root or args.write_root or args.address:
+            flags.append(json.dumps({'tools': args.tool, 'read_roots': args.read_root, 'write_roots': args.write_root,
+                                     'addrs_hint': args.address}))
     elif args.invitation != '-':
         raise SystemExit(subprocess.run(flags, input=args.invitation, text=True).returncode)
     os.execv(node, flags)
@@ -11344,6 +11345,7 @@ def _main(argv, receipt=None):
     invite = sub.add_parser('invite', help='Одноразовое подключение к сервису между узлами MeshD')
     invite.add_argument('target', metavar='machine/service')
     invite.add_argument('--peer', required=True, help='Публичный ключ приглашённой машины')
+    invite.add_argument('--address', action='append', default=[], help='Доступный гостю UDP-адрес этого MeshD (IP:порт, можно повторять)')
     invite.add_argument('--socket', help='Локальный сокет службы bezhands-pair в MeshD')
     invite.add_argument('--ttl', type=int, default=300, help='Срок действия в секундах')
     invite.add_argument('--tool', action='append', default=[], help='Запросить инструмент (можно повторять). Права выдаются отдельно')

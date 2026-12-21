@@ -438,12 +438,14 @@ func (t *taskTransaction) save(state persistedTaskState) error {
 				return err
 			}
 		}
-		if p.Revision == 0 {
+		// Signed originals retain their executor replay key across restart,
+		// but do not own a Hub request reservation.
+		if p.Revision == 0 && p.SequenceAdmissionSelector == "" {
 			if err := t.linkRequestTask(p.RequestKey, p.ID); err != nil {
 				return err
 			}
 		}
-		if changed["shell:"+key] && p.DoneAt > 0 && p.RequestKey != "" {
+		if changed["shell:"+key] && p.DoneAt > 0 && p.RequestKey != "" && p.SequenceAdmissionSelector == "" {
 			if err := t.completeOwnerRequest(p.RequestKey, p.ID); err != nil {
 				return err
 			}

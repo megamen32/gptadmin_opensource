@@ -13,7 +13,7 @@ import urllib.error
 from types import SimpleNamespace
 from contextlib import ExitStack
 from unittest.mock import patch
-from node_update_fixture import staged_update_package
+from node_update_fixture import release_fixture, staged_update_package
 from scripts import gptadmin_node_autoupdate as update
 from scripts import gptadmin_node_manage as manager
 from tools import build_node as node_builder
@@ -616,6 +616,7 @@ class NodeAutoupdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
             root=Path(d);layout=manager.Layout(opt_root=root/'opt',
                     config_root=root/'config',state_root=root/'state')
+            manager.write_env_file(layout.env_file('primary'), {})
             old=layout.versions_root()/('a'*40+'-1')
             old.mkdir(parents=True);manager.switch_current(layout,old)
             public=root/'public';(public/'admin').mkdir(parents=True)
@@ -661,6 +662,7 @@ class NodeAutoupdateTests(unittest.TestCase):
             with self.subTest(foreign=foreign), tempfile.TemporaryDirectory() as d, ExitStack() as stack:
                 root=Path(d);layout=manager.Layout(opt_root=root/'opt',
                     config_root=root/'config',state_root=root/'state')
+                manager.write_env_file(layout.env_file('primary'), {})
                 old=layout.versions_root()/('a'*40+'-1');old.mkdir(parents=True)
                 manager.switch_current(layout,old)
                 dropin=root/'primary.conf'
@@ -1373,6 +1375,9 @@ class NodeAutoupdateTests(unittest.TestCase):
             def record_names(*args,**kwargs):order.append('enumerate');return ['node-a','node-b']
             live={'node-a':{'git_commit':'1'*40,'build_version':123},
                   'node-b':{'git_commit':'2'*40,'build_version':124}}
+            layout=manager.Layout(unit_path=service.parent/'gptadmin-node@.service',config_root=root/'nodes')
+            for name in live:
+                manager.write_env_file(layout.env_file(name), {'GPTADMIN_MESH_MODE':'ordered'})
             def record_versions(layout,names):order.append('versions');return live
             def record_check(*args,**kwargs):order.append('check');return SimpleNamespace(returncode=0,stdout=b'',stderr=b'')
             with patch.object(manager,'require_root'), \
@@ -1384,8 +1389,9 @@ class NodeAutoupdateTests(unittest.TestCase):
                  patch.object(manager,'AUTOUPDATE_SERVICE_PATH',service),patch.object(manager,'AUTOUPDATE_TIMER_PATH',timer), \
                  patch.object(manager,'systemctl',side_effect=record_systemctl), \
                  patch.object(manager.subprocess,'run',side_effect=record_check) as check:
-                manager.cmd_autoupdate(args,manager.Layout(unit_path=service.parent/'gptadmin-node@.service'),runner)
+                manager.cmd_autoupdate(args,layout,runner)
             for name in ('node-a','node-b'):
+                self.assertIn(f'ReadWritePaths=-{layout.config(name)}/ordered-mesh\n',service.read_text())
                 self.assertIn(f'ReadWritePaths={service.parent}/gptadmin-node@{name}.service.d\n',service.read_text())
             self.assertEqual(json.loads(config.read_text()),{
                 'enabled':True,'names':['node-a','node-b'],'minimum_build_version':124,
@@ -1436,7 +1442,8 @@ class NodeAutoupdateTests(unittest.TestCase):
     def test_catchable_deadline_restores_previous_code_and_cancels_drain(self):
         # Narrow local lifecycle proof: no native manager/runtime claim.
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
-            root=Path(d);layout=manager.Layout(opt_root=root/'opt')
+            root=Path(d);layout=manager.Layout(opt_root=root/'opt',config_root=root/'config',state_root=root/'state')
+            manager.write_env_file(layout.env_file('one'), {})
             old=layout.versions_root()/'old-1';old.mkdir(parents=True)
             (old/'manifest.json').write_text(json.dumps({'git_commit':'1'*40}))
             manager.switch_current(layout,old)
@@ -1557,9 +1564,10 @@ class NodeAutoupdateTests(unittest.TestCase):
 
     def test_lost_drain_begin_response_is_cancelled_before_any_switch(self):
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
-            root=Path(d);layout=manager.Layout(opt_root=root/'opt')
+            root=Path(d);layout=manager.Layout(opt_root=root/'opt',config_root=root/'config',state_root=root/'state')
+            manager.write_env_file(layout.env_file('one'), {})
             old=layout.versions_root()/'old-1';old.mkdir(parents=True);manager.switch_current(layout,old)
-            def extract(package,arch,target):target.mkdir();return {'git_commit':'2'*40}
+            def extract(package,arch,target):return release_fixture(target,'2'*40,1271)
             for name,value in [('require_root',None),('resolve_instance_name','one'),
                 ('read_installed_env',{}),('read_admin_token','unit-only'),('origin_from_env','http://unit.invalid'),
                 ('host_arch','amd64'),('check_disk_floor',None),('verify_elf_binary',None),
@@ -1590,9 +1598,10 @@ class NodeAutoupdateTests(unittest.TestCase):
         import os, signal
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig), tempfile.TemporaryDirectory() as d, ExitStack() as stack:
-                root=Path(d);layout=manager.Layout(opt_root=root/'opt')
+                root=Path(d);layout=manager.Layout(opt_root=root/'opt',config_root=root/'config',state_root=root/'state')
+                manager.write_env_file(layout.env_file('one'), {})
                 old=layout.versions_root()/'old-1';old.mkdir(parents=True);manager.switch_current(layout,old)
-                def extract(package,arch,target):target.mkdir();return {'git_commit':'2'*40}
+                def extract(package,arch,target):return release_fixture(target,'2'*40,1271)
                 for name,value in [('require_root',None),('resolve_instance_name','one'),
                     ('read_installed_env',{}),('read_admin_token','unit-only'),('origin_from_env','http://unit.invalid'),
                     ('host_arch','amd64'),('check_disk_floor',None),('verify_elf_binary',None),

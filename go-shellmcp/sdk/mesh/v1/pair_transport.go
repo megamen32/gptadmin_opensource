@@ -16,10 +16,11 @@ import (
 )
 
 type pairControl struct {
-	Peer    string `json:"peer"`
-	Service string `json:"service"`
-	Digest  string `json:"ticket_sha256,omitempty"`
-	Expires int64  `json:"expires_ms,omitempty"`
+	Peer      string   `json:"peer"`
+	Service   string   `json:"service"`
+	Digest    string   `json:"ticket_sha256,omitempty"`
+	Expires   int64    `json:"expires_ms,omitempty"`
+	Addresses []string `json:"addrs_hint,omitempty"`
 }
 
 // MeshD reserves every handshake once, including between roster members.
@@ -32,7 +33,11 @@ func preparePair(ctx context.Context, socket, peer string, inv invitation, ticke
 	deadline := time.UnixMilli(inv.Expires)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if err := postPairControl(ctx, socket, "/v1/pair/prepare", pairControl{peer, service, hex.EncodeToString(sum[:]), inv.Expires}); err != nil || ctx.Err() != nil {
+	control := pairControl{Peer: peer, Service: service, Digest: hex.EncodeToString(sum[:]), Expires: inv.Expires}
+	if peer == inv.Host && inv.PairOffer != nil {
+		control.Addresses = inv.Addresses
+	}
+	if err := postPairControl(ctx, socket, "/v1/pair/prepare", control); err != nil || ctx.Err() != nil {
 		return invalidPair
 	}
 	return nil

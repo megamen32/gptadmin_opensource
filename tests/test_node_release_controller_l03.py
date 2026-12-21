@@ -187,7 +187,7 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
                  'ok': True, 'version': target_commit, 'handoff_capable': True}),              patch.object(node, 'writer_handoff', return_value={
                  'ready': True, 'state': 'ready', 'operation_id': 'node-release:' + target_commit,
                  'lease_id': 'c' * 32, 'socket_inherited': True}),              patch.object(node, 'systemctl'),              patch.object(node, 'wait_healthy', return_value={'git_commit': target_commit}),              patch.object(node, 'verify_inherited_socket', return_value={
-                 'git_commit': target_commit, 'fd3': 'socket:[1]'}):
+                 'git_commit': target_commit, 'pid': 123, 'fd3': 'socket:[1]'}):
             result = node.update_primary_socket_controller(
                 self.layout, runner, staging=staging,
                 manifest={'git_commit': target_commit}, env=env, token='token',
@@ -203,7 +203,7 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
         target_commit = 'b' * 40
         staging = self.staging(target_commit, 2)
         with patch.object(node, 'socket_activation_enabled', return_value=True),              patch.object(node, 'reconcile_stale_artifacts', return_value={'removed': []}),              patch.object(node, 'reconcile_release', return_value={'recovered': False}),              patch.object(node, 'canary_candidate', side_effect=node.PreflightError('bad candidate')),              patch.object(node, 'systemctl'),              patch.object(node, 'wait_healthy', return_value={'git_commit': previous_commit}),              patch.object(node, 'verify_inherited_socket', return_value={
-                 'git_commit': previous_commit, 'fd3': 'socket:[1]'}):
+                 'git_commit': previous_commit, 'pid': 123, 'fd3': 'socket:[1]'}):
             with self.assertRaisesRegex(node.RuntimeFailure, 'rolled back'):
                 node.update_primary_socket_controller(
                     self.layout, FakeRunner(), staging=staging,
@@ -234,7 +234,7 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
                  'ok': True, 'version': target_commit, 'handoff_capable': True}),              patch.object(node, 'writer_handoff', return_value={
                  'ready': True, 'state': 'ready', 'operation_id': 'node-release:' + target_commit,
                  'lease_id': 'c' * 32, 'socket_inherited': True}),              patch.object(node, 'systemctl', side_effect=systemctl_side),              patch.object(node, 'wait_healthy', return_value={'git_commit': previous_commit}),              patch.object(node, 'verify_inherited_socket', return_value={
-                 'git_commit': previous_commit, 'fd3': 'socket:[1]'}):
+                 'git_commit': previous_commit, 'pid': 123, 'fd3': 'socket:[1]'}):
             with self.assertRaisesRegex(node.RuntimeFailure, 'rolled back'):
                 node.update_primary_socket_controller(
                     self.layout, FakeRunner(), staging=staging,
@@ -253,7 +253,10 @@ class ReleaseControllerBehaviorTests(unittest.TestCase):
             'phase': 'starting', 'previous_dir': previous.name,
             'previous_commit': previous_commit, 'target_dir': target.name,
             'target_commit': target_commit})
-        with patch.object(node, '_runtime_snapshot', return_value={'active': True}),              patch.object(node, '_runtime_matches', return_value=True):
+        runtime = {'active': True, 'pid': 123, 'version': {'git_commit': target_commit},
+                   'executable': str((target / 'bin/gptadmin-node').resolve()),
+                   'handoff': {'socket_inherited': True}}
+        with patch.object(node, '_runtime_snapshot', return_value=runtime):
             result = node.reconcile_release(self.layout, FakeRunner(),
                                             {'GPTADMIN_HUB_HOST': '127.0.0.1',
                                              'GPTADMIN_HUB_PORT': '9001'}, 'token')

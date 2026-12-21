@@ -1,72 +1,75 @@
 surface	scope/source	operation	boundary/registration	inputs/handler	dispatch/fingerprint	coverage
-CLI	cli.py	auth-diagnose	operator; installation scoped	--user --system --token --offline	cmd_auth_diagnose	related: local vs connection diagnostics
-CLI	cli.py	auto-update|autoupdate disable	operator; installation scoped	--user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
-CLI	cli.py	auto-update|autoupdate enable	operator; installation scoped	--user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
-CLI	cli.py	auto-update|autoupdate run	operator; installation scoped	--user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
-CLI	cli.py	auto-update|autoupdate status	operator; installation scoped	--user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
-CLI	cli.py	backup create	operator; installation scoped	--user --system <archive>! --source	cmd_backup	no verified counterpart
-CLI	cli.py	backup restore	operator; installation scoped	--user --system <archive>! <target>!	cmd_backup	no verified counterpart
-CLI	cli.py	backup verify	operator; installation scoped	--user --system <archive>!	cmd_backup	no verified counterpart
-CLI	cli.py	config shellmcp|config-shell|config-shellmcp	operator; installation scoped	--user --system --transport=polling|webhook|websocket --hub-url --shellmcp-url|--shell-url --heartbeat	cmd_config_shellmcp	no verified counterpart
-CLI	cli.py	connect	operator; installation scoped	--user --system <target>!	cmd_connect	no verified counterpart
-CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
-CLI	cli.py	disable	operator; installation scoped	--user --system	cmd_disable	no verified counterpart
-CLI	cli.py	doctor	operator; installation scoped	--user --system --json	cmd_doctor	related: diagnosis
-CLI	cli.py	enable	operator; installation scoped	--user --system	cmd_enable	no verified counterpart
-CLI	cli.py	hub restart	operator; installation scoped	--user --system	cmd_restart	no verified counterpart
-CLI	cli.py	hub start	operator; installation scoped	--user --system	cmd_start	no verified counterpart
-CLI	cli.py	hub status	operator; installation scoped	--user --system	cmd_status	related: local vs remote status
-CLI	cli.py	hub stop	operator; installation scoped	--user --system	cmd_stop	no verified counterpart
-CLI	cli.py	indicator hide	operator; installation scoped	--user --system <action>=show|hide|status!	dispatch	no verified counterpart
-CLI	cli.py	indicator show	operator; installation scoped	--user --system <action>=show|hide|status!	dispatch	no verified counterpart
-CLI	cli.py	indicator status	operator; installation scoped	--user --system <action>=show|hide|status!	dispatch	no verified counterpart
-CLI	cli.py	instructions path	operator; installation scoped	--user --system	cmd_instructions	no verified counterpart
-CLI	cli.py	instructions set-file	operator; installation scoped	--user --system <source>!	cmd_instructions	related: default instructions
-CLI	cli.py	instructions show	operator; installation scoped	--user --system	cmd_instructions	related: default instructions; verified: default instruction read
-CLI	cli.py	invite	operator; installation scoped	--user --system <target>! --peer! --socket --ttl --json	cmd_mesh_pair	no verified counterpart
-CLI	cli.py	issue-token|token	operator; installation scoped	--user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
-CLI	cli.py	logs	operator; installation scoped	--user --system <service>?	cmd_logs	no verified counterpart
-CLI	cli.py	mcp add	operator; installation scoped	--user --system <name>! <command>? <args>... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
+CLI	cli.py	auth-diagnose	operator; installation scoped	--json --user --system --token --offline	cmd_auth_diagnose	related: local vs connection diagnostics
+CLI	cli.py	auto-update|autoupdate disable	operator; installation scoped	--json --user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
+CLI	cli.py	auto-update|autoupdate enable	operator; installation scoped	--json --user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
+CLI	cli.py	auto-update|autoupdate run	operator; installation scoped	--json --user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
+CLI	cli.py	auto-update|autoupdate status	operator; installation scoped	--json --user --system <action>=status|enable|disable|run? --force	cmd_autoupdate	no verified counterpart
+CLI	cli.py	backup create	operator; installation scoped	--json --user --system <archive>! --source	cmd_backup	no verified counterpart
+CLI	cli.py	backup restore	operator; installation scoped	--json --user --system <archive>! <target>!	cmd_backup	no verified counterpart
+CLI	cli.py	backup verify	operator; installation scoped	--json --user --system <archive>!	cmd_backup	no verified counterpart
+CLI	cli.py	config shellmcp|config-shell|config-shellmcp	operator; installation scoped	--json --user --system --transport=polling|webhook|websocket --hub-url --shellmcp-url|--shell-url --heartbeat	cmd_config_shellmcp	no verified counterpart
+CLI	cli.py	connect	operator; installation scoped	--json --user --system <target>! --private-key-file --peer-public-key-file	cmd_connect	no verified counterpart
+CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--json --user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
+CLI	cli.py	direct grant	operator; installation scoped	--json --user --system --managed-ref --tool! --read-root --write-root --private-key-file --peer-public-key-file --service! --peer!	cmd_direct	no verified counterpart
+CLI	cli.py	direct revoke	operator; installation scoped	--json --user --system --service! --peer!	cmd_direct	no verified counterpart
+CLI	cli.py	direct setup	operator; installation scoped	--json --user --system --service --mesh-config|--meshd-config	cmd_direct_setup	no verified counterpart
+CLI	cli.py	disable	operator; installation scoped	--json --user --system	cmd_disable	no verified counterpart
+CLI	cli.py	doctor	operator; installation scoped	--json --user --system	cmd_doctor	related: diagnosis
+CLI	cli.py	enable	operator; installation scoped	--json --user --system	cmd_enable	no verified counterpart
+CLI	cli.py	hub restart	operator; installation scoped	--json --user --system	cmd_restart	no verified counterpart
+CLI	cli.py	hub start	operator; installation scoped	--json --user --system	cmd_start	no verified counterpart
+CLI	cli.py	hub status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	hub stop	operator; installation scoped	--json --user --system	cmd_stop	no verified counterpart
+CLI	cli.py	indicator hide	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
+CLI	cli.py	indicator show	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
+CLI	cli.py	indicator status	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
+CLI	cli.py	instructions path	operator; installation scoped	--json --user --system	cmd_instructions	no verified counterpart
+CLI	cli.py	instructions set-file	operator; installation scoped	--json --user --system <source>!	cmd_instructions	related: default instructions
+CLI	cli.py	instructions show	operator; installation scoped	--json --user --system	cmd_instructions	related: default instructions; verified: default instruction read
+CLI	cli.py	invite	operator; installation scoped	--json --user --system <target>! --peer! --address --socket --ttl --tool --read-root --write-root	cmd_mesh_pair	no verified counterpart
+CLI	cli.py	issue-token|token	operator; installation scoped	--json --user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
+CLI	cli.py	logs	operator; installation scoped	--json --user --system <service>?	cmd_logs	no verified counterpart
+CLI	cli.py	mcp add	operator; installation scoped	--json --user --system <name>! <command>? <args>... --url --transport=streamable-http|sse|stdio --oauth --header-file --header-secret --bearer-secret --owner-profile --stdio-format=auto|framed|ndjson|jsonl|content-length --cwd --env --agent-id --run-as-user --hub-url --catalog-id --source-config-id --accept-capability --disabled --force --install --status	cmd_mcp_add	related: child config
 CLI	cli.py	mcp add (guided)	operator; installation scoped	--user --system -- <command> --host --name --token --bearer? --oauth --transport=streamable-http|sse|stdio --owner-profile --header-file --header-secret --bearer-secret <url>?	dispatch	related: child config
-CLI	cli.py	mcp cat	operator; installation scoped	--user --system <name>?	cmd_mcp_cat	no verified counterpart
-CLI	cli.py	mcp catalog	operator; installation scoped	--user --system --json	cmd_mcp_catalog	related: local vs relay discovery
-CLI	cli.py	mcp connect|self-install|install-self	operator; installation scoped	--user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
-CLI	cli.py	mcp edit	operator; installation scoped	--user --system	cmd_mcp_edit	related: child config
-CLI	cli.py	mcp export	operator; installation scoped	--user --system <format>=claude-desktop|claude-code|codex! <name>? --no-merge --path	cmd_mcp_export	no verified counterpart
-CLI	cli.py	mcp extension-validate|validate-extension	operator; installation scoped	--user --system <manifest>!	cmd_mcp_extension_validate	no verified counterpart
-CLI	cli.py	mcp import	operator; installation scoped	--user --system <format>=claude-desktop|claude-code|codex! --path --force	cmd_mcp_import	no verified counterpart
-CLI	cli.py	mcp install	operator; installation scoped	--user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_install	no verified counterpart
-CLI	cli.py	mcp list	operator; installation scoped	--user --system --json	cmd_mcp_list	related: local vs relay discovery
-CLI	cli.py	mcp remove|rm	operator; installation scoped	--user --system <name>! --keep-service --backend=systemd|launchd|windows-task	cmd_mcp_remove	related: child config
-CLI	cli.py	mcp render	operator; installation scoped	--user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_render	no verified counterpart
-CLI	cli.py	mcp status	operator; installation scoped	--user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_status	related: local vs relay discovery
-CLI	cli.py	mcp sync	operator; installation scoped	--user --system <format>=claude-desktop|claude-code|codex! --path	cmd_mcp_sync	no verified counterpart
-CLI	cli.py	mcp token	operator; installation scoped	--user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
-CLI	cli.py	notice-place install	operator; installation scoped	--user --system --client=opencode|codex|hermes|zcode|fast-agent --dry-run --refresh-plugin --json	cmd_notice_place	no verified counterpart
-CLI	cli.py	notice-place status	operator; installation scoped	--user --system --client=opencode|codex|hermes|zcode|fast-agent --json	cmd_notice_place	no verified counterpart
-CLI	cli.py	oauth-registration-status	operator; installation scoped	--user --system <client_id>!	cmd_oauth_registration_status	pair: owner OAuth registration status
-CLI	cli.py	pair	operator; installation scoped	--user --system <invitation>! --json	cmd_mesh_pair	no verified counterpart
-CLI	cli.py	port	operator; installation scoped	--user --system <port>!	cmd_port	no verified counterpart
-CLI	cli.py	restart	operator; installation scoped	--user --system	cmd_restart	no verified counterpart
-CLI	cli.py	rotate	operator; installation scoped	--user --system <which>!	cmd_rotate	no verified counterpart
-CLI	cli.py	security bearer	operator; installation scoped	--user --system --mode=normal|maximum|custom --require-issuer --allow-issuer --require-audience --allow-audience --require-resource --allow-resource --require-scope --allow-scope --require-subject --allow-subject --require-issued-at --allow-issued-at --require-expiry --allow-expiry --require-pkce --allow-pkce --enforce-token-lifecycle --allow-token-lifecycle --enforce-redirect-allowlist --allow-redirect-allowlist --enforce-resource-allowlist --allow-resource-allowlist	cmd_security_bearer	no verified counterpart
-CLI	cli.py	security profile	operator; installation scoped	--user --system --mode=normal|maximum|custom --no-new-privileges --allow-no-new-privileges --private-tmp --allow-private-tmp --protect-system --allow-protect-system --protect-home --allow-protect-home --allow-privileged-execution --deny-privileged-execution	cmd_security_profile	related: security policy
-CLI	cli.py	set-url	operator; installation scoped	--user --system <url>!	cmd_seturl	no verified counterpart
-CLI	cli.py	setup	operator; installation scoped	--user --system --stage-only --browser-use? --no-browser-use --computer-use? --no-computer-use --secrets? --no-secrets --pkg-all --pkg-hub --pkg-shellmcp --silent|--yes --role=node|executor --hub --shellmcp|--shell --no-hub --no-shellmcp|--no-shell --grepmesh --no-grepmesh --tunnel=frp|manual|cloudflare|none --hub-url --admin-password --mcp-relay-token --legacy-split --hub-port --shell-transport=polling|webhook|websocket --shell-heartbeat --security-mode=normal|maximum|custom --pair	setup_interactive	no verified counterpart
-CLI	cli.py	shell status	operator; installation scoped	--user --system	cmd_status	related: local vs remote status
-CLI	cli.py	shellmcp status	operator; installation scoped	--user --system	cmd_status	related: local vs remote status
-CLI	cli.py	start	operator; installation scoped	--user --system	cmd_start	no verified counterpart
-CLI	cli.py	status	operator; installation scoped	--user --system	cmd_status	related: local vs remote status
-CLI	cli.py	stop	operator; installation scoped	--user --system	cmd_stop	no verified counterpart
-CLI	cli.py	tokens	operator; installation scoped	--user --system --show-shellmcp	cmd_tokens	related: client inventory
-CLI	cli.py	tunnel disable	operator; installation scoped	--user --system	cmd_tunnel_disable	no verified counterpart
-CLI	cli.py	tunnel enable	operator; installation scoped	--user --system	cmd_tunnel_enable	no verified counterpart
-CLI	cli.py	tunnel logs	operator; installation scoped	--user --system	cmd_tunnel_logs	no verified counterpart
-CLI	cli.py	tunnel status	operator; installation scoped	--user --system	cmd_tunnel_status	no verified counterpart
-CLI	cli.py	uninstall	operator; installation scoped	--user --system	cmd_uninstall	no verified counterpart
-CLI	cli.py	update	operator; installation scoped	--user --system --pkg-all --pkg-hub --pkg-shellmcp --force --hub --shellmcp --no-hub --no-shellmcp --grepmesh --no-grepmesh --auto --trigger=timer|server	cmd_update	partial: legacy launcher
-CLI	cli.py	urls	operator; installation scoped	--user --system --json --all	cmd_urls	no verified counterpart
-CLI	cli.py	version	operator; installation scoped	--user --system	cmd_version	related: build identity
+CLI	cli.py	mcp cat	operator; installation scoped	--json --user --system <name>?	cmd_mcp_cat	no verified counterpart
+CLI	cli.py	mcp catalog	operator; installation scoped	--json --user --system	cmd_mcp_catalog	related: local vs relay discovery
+CLI	cli.py	mcp connect|self-install|install-self	operator; installation scoped	--json --user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
+CLI	cli.py	mcp edit	operator; installation scoped	--json --user --system	cmd_mcp_edit	related: child config
+CLI	cli.py	mcp export	operator; installation scoped	--json --user --system <format>=claude-desktop|claude-code|codex! <name>? --no-merge --path	cmd_mcp_export	no verified counterpart
+CLI	cli.py	mcp extension-validate|validate-extension	operator; installation scoped	--json --user --system <manifest>!	cmd_mcp_extension_validate	no verified counterpart
+CLI	cli.py	mcp import	operator; installation scoped	--json --user --system <format>=claude-desktop|claude-code|codex! --path --force	cmd_mcp_import	no verified counterpart
+CLI	cli.py	mcp install	operator; installation scoped	--json --user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_install	no verified counterpart
+CLI	cli.py	mcp list	operator; installation scoped	--json --user --system	cmd_mcp_list	related: local vs relay discovery
+CLI	cli.py	mcp remove|rm	operator; installation scoped	--json --user --system <name>! --keep-service --backend=systemd|launchd|windows-task	cmd_mcp_remove	related: child config
+CLI	cli.py	mcp render	operator; installation scoped	--json --user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_render	no verified counterpart
+CLI	cli.py	mcp status	operator; installation scoped	--json --user --system <name>? --backend=systemd|launchd|windows-task	cmd_mcp_status	related: local vs relay discovery
+CLI	cli.py	mcp sync	operator; installation scoped	--json --user --system <format>=claude-desktop|claude-code|codex! --path	cmd_mcp_sync	no verified counterpart
+CLI	cli.py	mcp token	operator; installation scoped	--json --user --system <name>? --ttl-days --env-key --no-save --save --readonly	cmd_mcp_token	related: client issuance
+CLI	cli.py	notice-place install	operator; installation scoped	--json --user --system --client=opencode|codex|hermes|zcode|fast-agent --dry-run --refresh-plugin	cmd_notice_place	no verified counterpart
+CLI	cli.py	notice-place status	operator; installation scoped	--json --user --system --client=opencode|codex|hermes|zcode|fast-agent	cmd_notice_place	no verified counterpart
+CLI	cli.py	oauth-registration-status	operator; installation scoped	--json --user --system <client_id>!	cmd_oauth_registration_status	pair: owner OAuth registration status
+CLI	cli.py	pair	operator; installation scoped	--json --user --system <invitation>!	cmd_mesh_pair	no verified counterpart
+CLI	cli.py	port	operator; installation scoped	--json --user --system <port>!	cmd_port	no verified counterpart
+CLI	cli.py	restart	operator; installation scoped	--json --user --system	cmd_restart	no verified counterpart
+CLI	cli.py	rotate	operator; installation scoped	--json --user --system <which>!	cmd_rotate	no verified counterpart
+CLI	cli.py	security bearer	operator; installation scoped	--json --user --system --mode=normal|maximum|custom --require-issuer --allow-issuer --require-audience --allow-audience --require-resource --allow-resource --require-scope --allow-scope --require-subject --allow-subject --require-issued-at --allow-issued-at --require-expiry --allow-expiry --require-pkce --allow-pkce --enforce-token-lifecycle --allow-token-lifecycle --enforce-redirect-allowlist --allow-redirect-allowlist --enforce-resource-allowlist --allow-resource-allowlist	cmd_security_bearer	no verified counterpart
+CLI	cli.py	security profile	operator; installation scoped	--json --user --system --mode=normal|maximum|custom --no-new-privileges --allow-no-new-privileges --private-tmp --allow-private-tmp --protect-system --allow-protect-system --protect-home --allow-protect-home --allow-privileged-execution --deny-privileged-execution	cmd_security_profile	related: security policy
+CLI	cli.py	set-url	operator; installation scoped	--json --user --system <url>!	cmd_seturl	no verified counterpart
+CLI	cli.py	setup	operator; installation scoped	--json --user --system --stage-only --browser-use? --no-browser-use --computer-use? --no-computer-use --secrets? --no-secrets --pkg-all --pkg-hub --pkg-shellmcp --silent|--yes --role=node|executor --hub --shellmcp|--shell --no-hub --no-shellmcp|--no-shell --grepmesh --no-grepmesh --tunnel=frp|manual|cloudflare|none --hub-url --admin-password --mcp-relay-token --legacy-split --hub-port --shell-transport=polling|webhook|websocket --shell-heartbeat --security-mode=normal|maximum|custom --pair	setup_interactive	no verified counterpart
+CLI	cli.py	shell status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	shellmcp status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	start	operator; installation scoped	--json --user --system	cmd_start	no verified counterpart
+CLI	cli.py	status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	stop	operator; installation scoped	--json --user --system	cmd_stop	no verified counterpart
+CLI	cli.py	tokens	operator; installation scoped	--json --user --system --show-shellmcp	cmd_tokens	related: client inventory
+CLI	cli.py	tunnel disable	operator; installation scoped	--json --user --system	cmd_tunnel_disable	no verified counterpart
+CLI	cli.py	tunnel enable	operator; installation scoped	--json --user --system	cmd_tunnel_enable	no verified counterpart
+CLI	cli.py	tunnel logs	operator; installation scoped	--json --user --system	cmd_tunnel_logs	no verified counterpart
+CLI	cli.py	tunnel status	operator; installation scoped	--json --user --system	cmd_tunnel_status	no verified counterpart
+CLI	cli.py	uninstall	operator; installation scoped	--json --user --system	cmd_uninstall	no verified counterpart
+CLI	cli.py	update	operator; installation scoped	--json --user --system --pkg-all --pkg-hub --pkg-shellmcp --force --hub --shellmcp --no-hub --no-shellmcp --grepmesh --no-grepmesh --auto --trigger=timer|server	cmd_update	partial: legacy launcher
+CLI	cli.py	urls	operator; installation scoped	--json --user --system --all	cmd_urls	no verified counterpart
+CLI	cli.py	version	operator; installation scoped	--json --user --system	cmd_version	related: build identity
 CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
 CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
 CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
@@ -82,11 +85,11 @@ CLI	scripts/gptadmin_node_manage.py	node client-access assign	operator; installa
 CLI	scripts/gptadmin_node_manage.py	node client-access show	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	pair: read connection access; partial: connection revisions vs bindings
 CLI	scripts/gptadmin_node_manage.py	node client-access undo	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
 CLI	scripts/gptadmin_node_manage.py	node grant issue	operator; installation scoped	--name! --ttl-mins --frp-relay-ipv4 --frp-spaceweb-pool2 --writer-url --admin-token-env	cmd_grant_issue	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node install	operator; installation scoped	--package! --name! --bind --public-origin --node-public-url --join-url --join-grant --join-grant-stdin --seed-peers --admin-password --yes	cmd_install	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node install	operator; installation scoped	--package! --name! --bind --public-origin --node-public-url --join-url --join-grant --join-grant-stdin --seed-peers --admin-password --yes --ordered-domain-pubkey	cmd_install	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node instruction-set append	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	partial: append vs replace
 CLI	scripts/gptadmin_node_manage.py	node instruction-set list	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: instruction list
 CLI	scripts/gptadmin_node_manage.py	node instruction-set show	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: named non-default read
-CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --stage-user --join-grant-stdin --identity-file --bind-port --endpoint --connect-to	cmd_join	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --stage-user --join-grant-stdin --identity-file --bind-port --endpoint --connect-to --ordered-domain-pubkey	cmd_join	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
 CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --expected-revision --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
@@ -98,7 +101,7 @@ CLI	scripts/gptadmin_node_manage.py	node socket-prepare	operator; installation s
 CLI	scripts/gptadmin_node_manage.py	node status	operator; installation scoped	--name	cmd_status	related: local vs remote status
 CLI	scripts/gptadmin_node_manage.py	node ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart
 CLI	scripts/gptadmin_node_manage.py	node uninstall	operator; installation scoped	--name! --purge --purge-and-delete-data	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs --planned-profile --planned-receipt	cmd_update	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs --planned-profile --planned-receipt --ordered-domain-pubkey	cmd_update	no verified counterpart
 Catalog	control:hub	deployment	caller filtered	access_tools,authorization,id,installations,intents,references,title,topologies,writable	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	failover	caller filtered	access,capabilities,id,notes,persistence,read_api,restart_required,schema,scope,title,writable,writer	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	hub-shellmcp	caller filtered	access,capabilities,definitions,id,notes,persistence,read_api,restart_required,schema,scope,title,values,writable,writer	control_catalog.go	metadata: control_catalog
@@ -142,11 +145,11 @@ HTTP	go-hub/internal/hub	* /artifacts/shellmcp.json	s.requireArtifact(s.shellmcp
 HTTP	go-hub/internal/hub	* /artifacts/shellmcp.tar.gz	s.requireArtifact(s.shellmcpArtifactDownload))	server.go:shellmcpArtifactDownload	0b98d042245e7416	alias: executor download
 HTTP	go-hub/internal/hub	* /cloudos	s.cloudOSUI)	server.go:cloudOSUI	ca78e234203b68d8	no verified counterpart
 HTTP	go-hub/internal/hub	* /cloudos/	s.cloudOSUI)	server.go:cloudOSUI	ca78e234203b68d8	no verified counterpart
-HTTP	go-hub/internal/hub	* /healthz	s.healthz)	server.go:healthz	9ab2c830addea183	no verified counterpart
+HTTP	go-hub/internal/hub	* /healthz	s.healthz)	server.go:healthz	f836b23afa6bb35f	no verified counterpart
 HTTP	go-hub/internal/hub	* /livez	s.livez)	server.go:livez	c801233c7127a1f3	no verified counterpart
 HTTP	go-hub/internal/hub	* /mcp-relay/agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
-HTTP	go-hub/internal/hub	* /mcp-relay/get_mcp_job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	35b59ab1b552cee5	related: job receipt
-HTTP	go-hub/internal/hub	* /mcp-relay/job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	35b59ab1b552cee5	related: job receipt; published: GET /mcp-relay/job/{job_id}
+HTTP	go-hub/internal/hub	* /mcp-relay/get_mcp_job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	4eea5e3ae17a9439	related: job receipt
+HTTP	go-hub/internal/hub	* /mcp-relay/job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	4eea5e3ae17a9439	related: job receipt; published: GET /mcp-relay/job/{job_id}
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery
 HTTP	go-hub/internal/hub	* /mcp-relay/servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery; published: GET /mcp-relay/servers
@@ -171,6 +174,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/client-access/	s.requireCtl(s.adminClien
 HTTP	go-hub/internal/hub	GET /admin/api/connection-debug	s.requireCtl(s.connectionDebug))	connection_debug.go:connectionDebug	f10e08b31d6e3842	related: local vs connection diagnostics
 HTTP	go-hub/internal/hub	GET /admin/api/console	s.requireCtl(s.adminConsole))	admin_console.go:adminConsole	005f1b81c9eaae0d	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/diagnose	s.requireCtl(s.adminDiagnose))	server.go:adminDiagnose	f9af519b30a40901	related: diagnosis
+HTTP	go-hub/internal/hub	GET /admin/api/direct-mcp/pair-confirmation	s.requireCtl(s.adminPairConfirmation))	admin_pair_confirmation.go:adminPairConfirmation	8a3f14524d6f5573	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/failover	s.requireCtl(s.adminFailover))	failover.go:adminFailover	b14bbdda6b75d557	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/failover/reclaim	s.requireCtl(s.adminFailoverReclaim))	failover.go:adminFailoverReclaim	7806ecaa1916a7ec	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/failover/state	s.requireCtl(s.adminFailoverState))	failover.go:adminFailoverState	cdc569784cedb79b	no verified counterpart
@@ -178,7 +182,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/handover	s.requireCtl(s.adminHandover))	
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets	s.requireCtl(s.adminInstructionSets))	named_instruction_sets.go:adminInstructionSets	5320f649e413e2e0	verified: instruction list
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/	s.requireCtl(s.adminInstructionSet))	named_instruction_sets.go:adminInstructionSet	bf80ef0456bd38da	verified: named non-default read
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	c2c65f4f1b227e77	related: default instructions; verified: default instruction read; pair: default read
-HTTP	go-hub/internal/hub	GET /admin/api/machines	s.requireCtl(s.adminMachines))	admin_machines.go:adminMachines	f0b1d4c10d00e621	no verified counterpart
+HTTP	go-hub/internal/hub	GET /admin/api/machines	s.requireCtl(s.adminMachines))	admin_machines.go:adminMachines	32fc4a063d790a08	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/mcp/tokens/{id}/value	s.requireCtl(s.trackAccessOperation(s.adminMCPTokenAction)))	server.go:adminMCPTokenAction	eaa94aac1f13d888	related: client token
 HTTP	go-hub/internal/hub	GET /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/node/handoff	s.requireCtl(s.nodeHandoffHTTP))	node_handoff.go:nodeHandoffHTTP	320dd432b4bf28bd	no verified counterpart
@@ -213,6 +217,7 @@ HTTP	go-hub/internal/hub	GET /bootstrap/	bootstrapNoStore(s.externalBootstrap))	
 HTTP	go-hub/internal/hub	GET /connect	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup
 HTTP	go-hub/internal/hub	GET /connect.json	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup; published: GET /connect.json
 HTTP	go-hub/internal/hub	GET /connect/callback	s.browserOAuthCallback)	browser_oauth.go:browserOAuthCallback	e529d3001f031547	no verified counterpart
+HTTP	go-hub/internal/hub	GET /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	49a159997a184ffa	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/grepmesh	s.requireCtl(s.mcpRelayGrepMeshTopology))	grepmesh_topology.go:mcpRelayGrepMeshTopology	c1353bb425b8d6fd	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/poll/	s.mcpRelayPoll)	server.go:mcpRelayPoll	027a2e611e44f909	no verified counterpart
@@ -259,8 +264,8 @@ HTTP	go-hub/internal/hub	POST /admin/api/mcp/tokens/{id}/rotate	s.requireCtl(s.t
 HTTP	go-hub/internal/hub	POST /admin/api/mcp/tool	s.requireCtl(s.adminMCPTool))	admin_mcp_tool.go:adminMCPTool	a3547b3ee51efa3d	related: routed call
 HTTP	go-hub/internal/hub	POST /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/node/handoff	s.requireCtl(s.nodeHandoffHTTP))	node_handoff.go:nodeHandoffHTTP	320dd432b4bf28bd	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d90688bb5bf008fe	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	d90688bb5bf008fe	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	ef83c843af68c8de	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/nodes/	s.nodeMembershipHTTP)	node_membership.go:nodeMembershipHTTP	ef83c843af68c8de	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/accept	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/acl-check	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/nodes/executor/queue/{executor}/progress	s.memberExecutorQueue)	member_executor_queue.go:memberExecutorQueue	0f620fcfad2cb6f0	no verified counterpart
@@ -305,7 +310,7 @@ HTTP	go-hub/internal/hub	POST /authorize	s.oauthAuthorize)	server.go:oauthAuthor
 HTTP	go-hub/internal/hub	POST /bulk/exec	s.requireCtl(s.bulkExec))	server.go:bulkExec	10cb95b0fda59598	related: shell execution
 HTTP	go-hub/internal/hub	POST /connection/	s.connectionMCPEndpoint)	connection_sessions.go:connectionMCPEndpoint	5f89a7050d9ca5f2	no verified counterpart
 HTTP	go-hub/internal/hub	POST /heartbeat	s.requireShell(s.heartbeat))	server.go:heartbeat	2e23883b1877cc08	no verified counterpart
-HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	c560b908a72f4964	no verified counterpart
+HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/owner/read	s.ownerReadHTTP)	owner_lookup.go:ownerReadHTTP	00e32b5b064e46e2	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	49a159997a184ffa	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/call	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call; published: POST /mcp-relay/call

@@ -139,11 +139,18 @@ func (s *Server) materializeVerifiedQuorumAuthority(ctx context.Context, verifie
 }
 
 func (s *Server) effectiveAuthMode() string {
+	var owner string
+	if s.ordered != nil && s.authContinuityEnabled() {
+		owner = s.ordered.view().Roles["coordinator"].Owner
+	}
+	return s.authModeForOwner(owner)
+}
+
+func (s *Server) authModeForOwner(owner string) string {
 	if s.ordered != nil && s.authContinuityEnabled() {
 		// Ordered authority comes from the signed mesh coordinator view. A
 		// static reader setting must not keep the elected coordinator read-only,
 		// and a stale writer setting must not keep a non-coordinator writable.
-		owner := s.ordered.view().Roles["coordinator"].Owner
 		if owner == s.ordered.id && s.authInitialized && !s.authState.ReadOnly {
 			return "writer"
 		}

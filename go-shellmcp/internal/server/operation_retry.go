@@ -535,14 +535,19 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 			if r.Key != op {
 				continue
 			}
+			native, signed := input.(nativeJournalInput)
 			switch {
-			case r.Digest != digest:
+			case r.Digest != digest && !(signed && native.matches(r)):
 				replay = operationFailure(to, "idempotency_conflict")
 			case r.Expires == 0:
 				waiting = operationLease(path, i)
 				original = r.Job == to.ID
 			case len(r.Receipt) == 0:
 				replay = operationFailure(to, "operation_completed_result_unavailable")
+			case signed:
+				// Only the gated reader may recover the signed receipt or its
+				// scoped portable result. Never relabel the original error.
+				original = r.Job == to.ID
 			default:
 				original = r.Job == to.ID
 				portable = r.Portable
@@ -643,12 +648,16 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	out := s.protectReceipt(report(rawResult))
 	out.OperationID = op
 	var stored []byte
-	_, native := input.(nativeJournalInput)
+	claim, native := input.(nativeJournalInput)
 	if native {
 		// Native delivery is reconstructed from the committed slot. Publishing
 		// an outbox first would let its background sender outrun the commit.
 		if data, err := json.Marshal(out); err != nil || len(data) > replayBytes {
 			out = operationFailure(hub.TaskResult{ID: to.ID, OperationID: op}, "operation_completed_result_unavailable")
+		} else if claim.replayScope != "" && len(out.SealedOutput) != 0 && out.Error == nil {
+			if aead, err := s.handoffCipher(); err == nil {
+				stored, _ = sealPortableReceiptFor(aead, hub.TaskResult{Result: out.Portable, Process: out.Process, RedactionVersion: out.RedactionVersion}, claim.replayScope)
+			}
 		}
 	} else {
 		if aead, cipherErr := s.handoffCipher(); cipherErr == nil {

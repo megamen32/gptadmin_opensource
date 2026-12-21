@@ -29,7 +29,12 @@ func TestPrivateRecovery(t *testing.T) {
 	defer cancel()
 	guest, host := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	const service = "editor"
-	dir := t.TempDir()
+	// Keep Unix socket names below sun_path even under the CI checkout.
+	dir, err := os.MkdirTemp("", "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	listen := func(name string) *net.UnixListener {
 		l, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, name), Net: "unix"})
 		if err != nil {

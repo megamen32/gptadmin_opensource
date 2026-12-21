@@ -2515,7 +2515,8 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if nodeID == "" {
 			nodeID = s.orderedNodeID()
 		}
-		writerID := s.ordered.view().Roles["coordinator"].Owner
+		orderedHealth := s.ordered.healthContext(r.Context())
+		writerID, _ := orderedHealth["coordinator"].(string)
 		if writerID == "" && s.cfg.AuthSourceID != "" {
 			// An enrolled reader may start before mesh-node has published its
 			// local owner view. The authenticated control source is still the
@@ -2525,8 +2526,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		role := "reader"
 		// A legacy-auth node has no auth continuity to promote: it writes
 		// locally whenever the mesh does not fence it.
-		orderedHealth := s.ordered.health()
-		if orderedHealth["writable"] == true && (s.effectiveAuthMode() == "writer" || !s.authContinuityEnabled()) {
+		if orderedHealth["writable"] == true && (!s.authContinuityEnabled() || s.authModeForOwner(writerID) == "writer") {
 			role = "writer"
 			writerID = nodeID
 		}
@@ -7135,7 +7135,10 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 		} else if complete {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
 		} else {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "history unavailable", "code": "owner_unavailable"})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"detail": "history unavailable", "code": readOffline.Code, "id": jobID,
+				"retryable": readOffline.Retryable, "retry_action": "lookup",
+			})
 		}
 		return
 	}

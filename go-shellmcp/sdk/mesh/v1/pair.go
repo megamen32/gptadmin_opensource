@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,14 +22,21 @@ import (
 	meshcore "github.com/megamen32/mesh-core/bindings/go"
 )
 
-// PairOffer describes requested access only. The host grants access separately.
+// PairOffer carries host contact hints and requested access. Grants are separate.
 type PairOffer struct {
+	Addresses  []string `json:"addrs_hint,omitempty"`
 	Tools      []string `json:"tools,omitempty"`
 	ReadRoots  []string `json:"read_roots,omitempty"`
 	WriteRoots []string `json:"write_roots,omitempty"`
 }
 
 func (o PairOffer) valid() bool {
+	for _, hint := range o.Addresses {
+		addr, err := netip.ParseAddrPort(hint)
+		if err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" || !addr.Addr().Unmap().IsGlobalUnicast() && !addr.Addr().IsLoopback() {
+			return false
+		}
+	}
 	if len(o.Tools) == 0 {
 		return len(o.ReadRoots) == 0 && len(o.WriteRoots) == 0
 	}
@@ -71,7 +79,7 @@ func (c Connection) Requested() PairOffer {
 	if c.inv.PairOffer == nil {
 		return PairOffer{}
 	}
-	return PairOffer{slices.Clone(c.inv.Tools), slices.Clone(c.inv.ReadRoots), slices.Clone(c.inv.WriteRoots)}
+	return PairOffer{slices.Clone(c.inv.Addresses), slices.Clone(c.inv.Tools), slices.Clone(c.inv.ReadRoots), slices.Clone(c.inv.WriteRoots)}
 }
 
 // Each short compound encodes ten bits of the authenticated transcript.

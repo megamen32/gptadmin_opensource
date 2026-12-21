@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+func TestOrderedHealthWithStalledObserver(t *testing.T) {
+	s := ingressServer(t, &ingressMesh{coordinator: "a", roster: ingressRoster, firstStatusDelay: 1500 * time.Millisecond}, "a", 7)
+	w := httptest.NewRecorder()
+	start := time.Now()
+	s.healthz(w, httptest.NewRequest("GET", "/healthz", nil))
+	var body struct {
+		OK      bool                    `json:"ok"`
+		Role    string                  `json:"role"`
+		Ordered struct{ Writable bool } `json:"ordered"`
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || !body.OK || body.Role != "reader" || body.Ordered.Writable {
+		t.Fatalf("health must stay responsive and fenced without witnesses: %s %s", elapsed, w.Body.String())
+	}
+}
+
 func TestOrderedHealthDuringTaskPersistence(t *testing.T) {
 	s := &Server{ordered: &orderedControl{id: "fixture"}}
 	s.mu.Lock()

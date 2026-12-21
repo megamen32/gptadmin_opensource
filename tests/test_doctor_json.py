@@ -1,10 +1,25 @@
 import json
 import socket
 import subprocess
+import sys
 from datetime import datetime, timezone
-from argparse import Namespace
+
+import pytest
 
 import cli
+
+
+def doctor_json(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'argv', ['cli.py', 'doctor', '--json'])
+    with pytest.raises(SystemExit) as exit_status:
+        cli.main()
+    output = capsys.readouterr()
+    assert output.err == ''
+    report = json.loads(output.out)
+    assert report['command'] == 'doctor'
+    assert report['exit_code'] == exit_status.value.code == (0 if report['ok'] else 1)
+    assert all(set(check) == {'name', 'status'} for check in report['checks'])
+    return report
 
 
 def test_doctor_json_is_machine_readable_and_secret_free(monkeypatch, capsys, tmp_path):
@@ -51,10 +66,9 @@ def test_doctor_json_is_machine_readable_and_secret_free(monkeypatch, capsys, tm
         },
     )
 
-    cli.cmd_doctor(Namespace(json=True))
+    report = doctor_json(monkeypatch, capsys)
     listener.close()
 
-    report = json.loads(capsys.readouterr().out)
     assert report["ok"] is True
     assert report["issues"] == 0
     assert report["hub_url"] == "https://hub.example"
@@ -73,9 +87,7 @@ def test_doctor_json_reports_missing_password(monkeypatch, capsys):
     monkeypatch.setattr(cli, "installed_units", lambda: [])
     monkeypatch.setattr(cli, "env_read", lambda: {"HUB_PORT": "1"})
 
-    cli.cmd_doctor(Namespace(json=True))
-
-    report = json.loads(capsys.readouterr().out)
+    report = doctor_json(monkeypatch, capsys)
     assert report["ok"] is False
     assert report["issues"] >= 2
     assert any(check["name"] == "admin_password" and check["status"] == "error" for check in report["checks"])
@@ -99,8 +111,7 @@ def test_doctor_json_marks_failed_service_runtime_as_issue(monkeypatch, capsys, 
     monkeypatch.setattr(cli, "run", failed_run)
     monkeypatch.setattr(cli, "env_read", lambda: {"ADMIN_PASSWORD": "hidden", "HUB_PORT": "1"})
 
-    cli.cmd_doctor(Namespace(json=True))
-    report = json.loads(capsys.readouterr().out)
+    report = doctor_json(monkeypatch, capsys)
     assert report["ok"] is False
     assert any(check["name"] == "service_runtime:Hub" and check["status"] == "error" for check in report["checks"])
 
@@ -124,14 +135,16 @@ def test_doctor_reports_legacy_shellmcp_binary_in_canonical_unit(monkeypatch, ca
     monkeypatch.setattr(cli, "run", active_run)
     monkeypatch.setattr(cli, "env_read", lambda: {"ADMIN_PASSWORD": "hidden", "HUB_PORT": "1"})
 
-    cli.cmd_doctor(Namespace(json=True))
-
-    report = json.loads(capsys.readouterr().out)
+    report = doctor_json(monkeypatch, capsys)
     assert report["ok"] is False
     assert any(
-        check["name"] == "shellmcp_unit" and check["status"] == "error" and "legacy" in check["message"]
+        check["name"] == "shellmcp_unit" and check["status"] == "error"
         for check in report["checks"]
     )
+    monkeypatch.setattr(sys, 'argv', ['cli.py', 'doctor'])
+    monkeypatch.setattr(cli, 'maybe_update_hint', lambda _: None)
+    cli.main()
+    assert 'legacy ShellMCP binary' in capsys.readouterr().err
 
 
 def test_doctor_rejects_tcp_listener_without_hub_health(monkeypatch, capsys):
@@ -148,10 +161,9 @@ def test_doctor_rejects_tcp_listener_without_hub_health(monkeypatch, capsys):
         "HUB_PORT": str(port),
     })
 
-    cli.cmd_doctor(Namespace(json=True))
+    report = doctor_json(monkeypatch, capsys)
     listener.close()
 
-    report = json.loads(capsys.readouterr().out)
     assert any(
         check["name"] == "hub_local_health" and check["status"] == "error"
         for check in report["checks"]
@@ -206,10 +218,9 @@ def test_doctor_probes_authenticated_hub_readiness_without_echoing_token(monkeyp
         "CTL_TOKEN": "doctor-token",
     })
 
-    cli.cmd_doctor(Namespace(json=True))
+    report = doctor_json(monkeypatch, capsys)
     listener.close()
 
-    report = json.loads(capsys.readouterr().out)
     assert any(check["name"] == "remote_auth" and check["status"] == "ok" for check in report["checks"])
     assert calls == [
         ("https://hub.example/healthz", ""),

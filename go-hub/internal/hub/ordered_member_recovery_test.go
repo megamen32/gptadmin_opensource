@@ -24,7 +24,7 @@ func orderedMemberFixtureView(t *testing.T, member *Server, owner string) func(s
 	member.ordered = &orderedControl{OrderedLwwStore: store, id: "member-mesh", statusFile: path}
 	set := func(owner string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(`{"roles":{"coordinator":{"owner_node_id":"`+owner+`"}}}`), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(`{"alive_table":{"member-mesh":{},"writer-mesh":{}},"roles":{"coordinator":{"owner_node_id":"`+owner+`"}}}`), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}

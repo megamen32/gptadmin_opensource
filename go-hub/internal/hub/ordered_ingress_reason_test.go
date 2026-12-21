@@ -141,6 +141,7 @@ func TestOrderedIngressPureDecisionsNameTheRefusal(t *testing.T) {
 // observer's view itself instead of waiting for the periodic republish.
 func TestOrderedRepublishRefreshesAStaleMirrorBeforeTheHubAnswers(t *testing.T) {
 	socket, stop := fakeMeshDaemon(t, map[string]json.RawMessage{
+		"roster":      (&ingressMesh{roster: []string{"mesh-a", "mesh-b"}}).signedView(),
 		"owners":      json.RawMessage(`{"coordinator":{"owner_node_id":"mesh-a"}}`),
 		"alive_table": json.RawMessage(`{"mesh-a":{"status":"alive"},"mesh-b":{"status":"alive"}}`),
 	})

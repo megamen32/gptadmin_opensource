@@ -3,6 +3,7 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -82,11 +83,20 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		t.Fatal("ordered node without the coordinator role claims a remote executor")
 	}
 
-	worker := shell.New(shell.Config{OperationSequenceV1: sequenced, Name: "mac", Token: strings.Repeat("w", 32), HubURL: local.URL,
+	workerConfig := shell.Config{OperationSequenceV1: sequenced, Name: "mac", Token: strings.Repeat("w", 32), HubURL: local.URL,
 		IdentityDir: filepath.Join(dir, "identity"), OutboxDir: filepath.Join(dir, "outbox"), SpillDir: filepath.Join(dir, "spill"),
 		DefaultCwd: dir, DefaultHome: dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: time.Second,
-		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true})
+		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true}
+	var author ed25519.PrivateKey
+	if bound && len(crossClient) == 0 {
+		author = orderedFixtureKey(t)
+		workerConfig = orderedSignedWorker(t, dir, workerConfig, author.Public().(ed25519.PublicKey))
+	}
+	worker := shell.New(workerConfig)
 	defer worker.Close()
+	if author != nil && !worker.OriginalCommandReady() {
+		t.Fatal("signed executor was not ready")
+	}
 	name, identity, err := worker.LocalIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +156,10 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		meta["com.gptadmin/operationSequence"] = "9007199254740993"
 	}
 	const fixtureBindingField = "com.gptadmin/sequenceAdmissionBinding"
-	const fixtureBindingID = "fixture-reserved-route-01"
+	fixtureBindingID := "fixture-reserved-route-01"
+	var signedArgs map[string]any
+	var proof *sequenceAdmissionSnapshot
+	const originalCommand = "printf x >> invocations; printf done"
 	if bound {
 		meta[fixtureBindingField] = fixtureBindingID
 	}
@@ -160,14 +173,23 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 			wrapper := nativeSequencedArgumentsField
 			if useBoundWrapper {
 				wrapper = nativeBoundSequencedArgumentsField
+				if signedArgs != nil {
+					args = signedArgs
+					if cmd != originalCommand {
+						_, args = orderedSignedArgs(t, author, identity["server_id"], fixtureBindingID, cmd)
+					}
+					if cmd != originalCommand || meta[nativeOperationSequenceField] != "1" {
+						args = orderedConflictArgs(t, author, args, meta)
+					}
+				}
 			}
 			args = map[string]any{wrapper: args}
 		}
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "shell_exec", "arguments": args, "_meta": meta}})
 		return body
 	}
-	const originalCommand = "printf x >> invocations; printf done"
 	body := makeBody("", originalCommand)
+	var instructionToken string
 
 	call := func(payload []byte) (int, []byte) {
 		t.Helper()
@@ -177,6 +199,9 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		}
 		r.Header.Set("Authorization", "Bearer "+caller)
 		r.Header.Set("Content-Type", "application/json")
+		if instructionToken != "" {
+			r.Header.Set(instructionContextHeader, instructionToken)
+		}
 		resp, err := cluster.Client().Do(r)
 		if err != nil {
 			t.Fatal(err)
@@ -228,7 +253,22 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		useBoundWrapper = true
 		body = makeBody(task.Context, originalCommand)
 		status, raw = call(body)
+		if author != nil {
+			if !bytes.Contains(raw, []byte(errNativeOriginal.Error())) || !bytes.Contains(raw, []byte(`"executed":false`)) {
+				t.Fatalf("unsigned request not refused: %.600s", raw)
+			}
+			owner.mu.Lock()
+			machine := owner.taskMachineIdentityLocked("shell:mac")
+			owner.mu.Unlock()
+			b := SequenceBinding{Subject: "admin", Client: clientID, Connection: stableManagedConnectionID(grant), Author: author.Public().(ed25519.PublicKey), Target: "shell:mac", Machine: machine}
+			proof = orderedSignedProof(t, b, author)
+			fixtureBindingID = b.Selector()
+			meta, signedArgs = orderedSignedArgs(t, author, identity["server_id"], fixtureBindingID, originalCommand)
+			body = makeBody(task.Context, originalCommand)
+			status, raw = call(body)
+		}
 		if maybeLoadInstructions(status, raw) {
+			instructionToken = task.Context
 			body = makeBody(task.Context, originalCommand)
 			status, raw = call(body)
 		}
@@ -237,10 +277,13 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 			t.Fatalf("caller-chosen selector without provisioning must not execute a command: %v", err)
 		}
 		owner.mu.Lock()
-		owner.sequenceAdmissionBindings = &sequenceAdmissionSnapshot{byTarget: map[string]sequenceAdmissionRecord{
-			"shell:mac": {Selector: fixtureBindingID, Target: "shell:mac", Machine: owner.taskMachineIdentityLocked("shell:mac"),
-				Subject: "admin", Client: clientID, Connection: stableManagedConnectionID(grant)},
-		}}
+		if proof == nil {
+			proof = &sequenceAdmissionSnapshot{byTarget: map[string]sequenceAdmissionRecord{
+				"shell:mac": {Selector: fixtureBindingID, Target: "shell:mac", Machine: owner.taskMachineIdentityLocked("shell:mac"),
+					Subject: "admin", Client: clientID, Connection: stableManagedConnectionID(grant)},
+			}}
+		}
+		owner.sequenceAdmissionBindings = proof
 		owner.mu.Unlock()
 		if len(crossClient) == 2 {
 			runBezHarnessNativeAdmissionFixture(t, crossClient[0], dir, owner, enrolled, cluster, fixtureCA, caller, slug, task.Context, fixtureBindingID, crossClient[1], wire)
@@ -275,8 +318,21 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 	}
 	caller = reissued
 	code, again := call(body)
-	if code != 200 || !bytes.Contains(again, []byte(`"server":"mac"`)) {
-		t.Fatalf("retry at ordered ingress lost the reader's answer (HTTP %d)", code)
+	if code != 200 || !bytes.Contains(again, []byte(`"server":"mac"`)) || !bytes.Contains(again, []byte(`"stdout":"done"`)) {
+		t.Fatalf("retry at ordered ingress lost the reader's answer (HTTP %d): %.600s", code, again)
+	}
+	if bound {
+		owner.mu.Lock()
+		deliveries := 0
+		for _, job := range owner.shellJobs {
+			if job.sequenceAdmissionSelector == fixtureBindingID && job.Status == "completed" {
+				deliveries++
+			}
+		}
+		owner.mu.Unlock()
+		if deliveries != 2 {
+			t.Fatalf("expected independent executor deliveries, got %d", deliveries)
+		}
 	}
 	_, conflict := call(makeBody(task.Context, "printf y >> invocations; printf changed"))
 	if !bytes.Contains(conflict, []byte("idempotency_conflict")) {
@@ -297,9 +353,10 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		}
 	}
 	if sequenced {
+		initialSequence := meta[nativeOperationSequenceField]
 		meta[nativeOperationSequenceField] = "9007199254740994"
 		_, renumbered := call(makeBody(task.Context, originalCommand))
-		meta[nativeOperationSequenceField] = "9007199254740993"
+		meta[nativeOperationSequenceField] = initialSequence
 		if !bytes.Contains(renumbered, []byte("idempotency_conflict")) {
 			data, _ := os.ReadFile(filepath.Join(dir, "invocations"))
 			t.Fatalf("renumbered operation was not rejected; physical effects: %q", data)

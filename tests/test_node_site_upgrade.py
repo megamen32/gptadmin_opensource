@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from unittest.mock import patch
 
-from node_update_fixture import staged_update_package
+from node_update_fixture import release_fixture, staged_update_package
 from scripts import gptadmin_node_manage as node
 
 OLD, CAND = '1' * 40, '2' * 40
@@ -75,12 +75,16 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class _Runner:
-    def __init__(self, units=''):
+    def __init__(self, layout, units):
+        self.layout = layout
+        self.running = {}
         self.calls = []
         self.units = units
 
     def run(self, argv, timeout=None):
         self.calls.append(list(argv))
+        if argv[:2] == ['systemctl', 'restart']:
+            self.running[argv[2]] = node.current_target(self.layout) / 'bin/gptadmin-node'
         stdout = self.units if argv[:2] == ['systemctl', 'list-units'] else ''
         return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr='')
 
@@ -96,8 +100,7 @@ class SiteUpgradeBase(unittest.TestCase):
                              config_root=self.root / 'etc')
         layout.versions_root().mkdir(parents=True)
         old = layout.versions_root() / 'old'
-        old.mkdir()
-        (old / 'manifest.json').write_text(json.dumps({'git_commit': OLD, 'build_version': 1}))
+        release_fixture(old, OLD, 1270)
         node.switch_current(layout, old)
         hub = _Hub()
         hub.nodes = [{'name': 'shell:' + readers[0], 'outbound_ws': True, 'routing_ready': True}]
@@ -124,7 +127,7 @@ class SiteUpgradeBase(unittest.TestCase):
             self._continuity(layout, writer, 'srv-1', read_only=False)
         for name in readers:
             self._continuity(layout, name, reader_writer_id, read_only=True)
-        runner = _Runner(unit_lines)
+        runner = _Runner(layout, unit_lines)
         self.hub, self.layout, self.old, self.runner = hub, layout, old, runner
         return hub, layout, runner
 
@@ -139,10 +142,7 @@ class SiteUpgradeBase(unittest.TestCase):
         self.addCleanup(stack.close)
 
         def extract(package, arch, target):
-            target.mkdir(parents=True, exist_ok=True)
-            manifest = {'git_commit': extract_commit, 'build_version': 2}
-            (target / 'manifest.json').write_text(json.dumps(manifest))
-            return manifest
+            return release_fixture(target, extract_commit, 1271)
 
         stack.enter_context(staged_update_package(extract))
         absent = self.root / 'absent.socket'
@@ -150,6 +150,8 @@ class SiteUpgradeBase(unittest.TestCase):
             'require_root': lambda: None,
             'primary_unified_node': lambda runner: False,
             'wait_managed_healthy': lambda *a, **k: {},
+            'service_identity': lambda runner, unit: {'pid': 123, 'active': True,
+                                                       'executable': str(runner.running[unit])},
             'check_disk_floor': lambda *a, **k: None,
             'verify_elf_binary': lambda *a, **k: None,
             # Two updates in one non-root process cannot pass the real
