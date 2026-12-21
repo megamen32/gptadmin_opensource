@@ -210,7 +210,7 @@ def ordered_tools(stage: Path) -> dict[str, Path]:
     with tarfile.open(archive, 'r:') as package:
         package.extractall(source, filter='data')
 
-    triple = 'x86_64-unknown-linux-gnu'
+    triple = 'x86_64-unknown-linux-musl'
     target = stage / 'mesh-target'
     bins = [arg for name in MESH_TOOLS for arg in ('--bin', name)]
     rustup = shutil.which('rustup') or Path.home() / '.cargo/bin/rustup'

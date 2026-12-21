@@ -81,6 +81,57 @@ func TestNodeBearerAdmissionPreservesOriginalCallerAndLocalPolicy(t *testing.T) 
 	}
 }
 
+func TestNodeBearerAdmissionWaitsForHandoffHeartbeat(t *testing.T) {
+	writer, member, token, key := bearerAdmissionNodes(t)
+	orderedMemberFixtureView(t, writer, "member-mesh")
+	writer.membershipMu.Lock()
+	node := writer.membership.Nodes[member.nodeIdentity.NodeID]
+	node.LeaseExpires = time.Now().Add(-time.Minute)
+	node.State = nodeStateOffline
+	writer.membershipMu.Unlock()
+	body, _ := json.Marshal(map[string]string{"token": token})
+	result := make(chan int, 1)
+	go func() { result <- admissionHTTP(writer, key, body).Code }()
+	select {
+	case code := <-result:
+		t.Fatalf("admission returned %d before fresh heartbeat", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	member.membershipMemberTick(&http.Client{Timeout: time.Second}, false)
+	select {
+	case code := <-result:
+		if code != http.StatusOK {
+			t.Fatalf("admission after fresh heartbeat: %d", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("admission did not finish")
+	}
+}
+
+func TestNodeBearerAdmissionRevocationDuringHandoff(t *testing.T) {
+	writer, member, token, key := bearerAdmissionNodes(t)
+	orderedMemberFixtureView(t, writer, "member-mesh")
+	writer.membershipMu.Lock()
+	node := writer.membership.Nodes[member.nodeIdentity.NodeID]
+	node.LeaseExpires = time.Now().Add(-time.Minute)
+	writer.membershipMu.Unlock()
+	body, _ := json.Marshal(map[string]string{"token": token})
+	result := make(chan int, 1)
+	go func() { result <- admissionHTTP(writer, key, body).Code }()
+	select {
+	case code := <-result:
+		t.Fatalf("expired lease returned %d before revocation", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	writer.membershipMu.Lock()
+	node.State = nodeStateDisabled
+	node.LeaseExpires = time.Now().Add(time.Minute)
+	writer.membershipMu.Unlock()
+	if code := <-result; code != http.StatusForbidden {
+		t.Fatalf("disabled member got %d", code)
+	}
+}
+
 func TestNodeBearerAdmissionRejectsInvalidAndDisabledAuthority(t *testing.T) {
 	writer, member, token, nodeKey := bearerAdmissionNodes(t)
 	body, _ := json.Marshal(map[string]string{"token": token})

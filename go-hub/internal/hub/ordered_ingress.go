@@ -277,6 +277,20 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), orderedIngressBudget)
 	defer cancel()
+	for {
+		writer, reason := s.rosterIngressAttempt(ctx)
+		if reason != "coordinator_changed" {
+			return writer, reason
+		}
+		select {
+		case <-ctx.Done():
+			return "", reason
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+func (s *Server) rosterIngressAttempt(ctx context.Context) (string, string) {
 	// A silent peer cannot consume the final live coordinator check's budget.
 	witnesses, stop := context.WithTimeout(ctx, orderedWitnessTimeout)
 	defer stop()

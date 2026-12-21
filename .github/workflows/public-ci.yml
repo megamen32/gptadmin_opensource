@@ -242,7 +242,10 @@ jobs:
         cache-dependency-path: admin-ui/package-lock.json
     - name: Install pinned Rust toolchain for MeshD
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
-      run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y musl-tools
+        rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl
     - name: Build manifest-pinned production Node package
       env:
         PLATFORM: ${{ matrix.platform }}
@@ -945,7 +948,10 @@ jobs:
       NODE_OPTIONS: --max-old-space-size=1536
     steps:
     - name: Install pinned Rust toolchain for the full Ubuntu MeshD bundle
-      run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y musl-tools
+        rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl
     - name: Checkout the verified public source
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:

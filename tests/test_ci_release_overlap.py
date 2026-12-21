@@ -41,7 +41,7 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     assert profile["timeout-minutes"] == 15
     rust = {
         "name": "Install pinned Rust toolchain for the full Ubuntu MeshD bundle",
-        "run": "rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu",
+        "run": "sudo apt-get update\nsudo apt-get install -y musl-tools\nrustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl\n",
     }
     assert rust not in profile["steps"]
     critical = {**profile, "timeout-minutes": 40, "steps": [rust, *profile["steps"]]}

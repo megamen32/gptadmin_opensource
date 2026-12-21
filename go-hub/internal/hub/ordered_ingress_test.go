@@ -40,15 +40,16 @@ func TestOrderedIngressAgreement(t *testing.T) {
 // ingressMesh doubles the mesh daemon: the verified roster view, the transport
 // peer list and the admission observation each member answers.
 type ingressMesh struct {
-	coordinator      string
-	roster           []string
-	peers            []string
-	observations     map[string]orderedObservation
-	hang             map[string]bool
-	dead             map[string]bool
-	firstStatusDelay time.Duration
-	firstCoordinator string
-	failFirstSend    string
+	coordinator        string
+	roster             []string
+	peers              []string
+	observations       map[string]orderedObservation
+	hang               map[string]bool
+	dead               map[string]bool
+	firstStatusDelay   time.Duration
+	firstCoordinator   string
+	statusCoordinators []string
+	failFirstSend      string
 
 	mu    sync.Mutex
 	asked []string
@@ -82,6 +83,9 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		owner := m.coordinator
+		if len(m.statusCoordinators) > 0 {
+			owner, m.statusCoordinators = m.statusCoordinators[0], m.statusCoordinators[1:]
+		}
 		if m.firstCoordinator != "" {
 			owner, m.firstCoordinator = m.firstCoordinator, ""
 		}
@@ -443,6 +447,14 @@ func TestOrderedIngressRecoversDuringCoordinatorTransition(t *testing.T) {
 	w := admit(ingressServer(t, mesh, "c", 7), "/mcp")
 	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
 		t.Fatalf("transient disagreement sent MCP to %q (HTTP %d)", w.Header().Get("X-GPTAdmin-Writer"), w.Code)
+	}
+}
+func TestOrderedIngressRecoversWhenCoordinatorChangesAfterAdmission(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", statusCoordinators: []string{"b", "a"}, roster: ingressRoster,
+		observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}
+	w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+		t.Fatalf("transition after admission refused settled writer: HTTP %d, reason %q", w.Code, w.Header().Get("X-GPTAdmin-Writer-Reason"))
 	}
 }
 
