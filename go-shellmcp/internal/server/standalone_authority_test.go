@@ -62,9 +62,14 @@ func TestStandaloneSignedAuthorityGatesRealExecBeforeDispatch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	files := t.TempDir()
+	dest := filepath.Join(files, "target")
+	if err := os.WriteFile(dest, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	write(config, map[string]any{"owner": "owner", "executor": identity.ServerID, "subject": "client",
 		"owner_public_key": security.B64(ownerPub), "coordinators": []string{"old-coordinator", "next-coordinator"},
-		"legacy_coordinator": "old-coordinator", "signed_state_file": bundle})
+		"legacy_coordinator": "old-coordinator", "signed_state_file": bundle, "ordered_file_root": files})
 	policy := authority.Policy{Owner: "owner", Executor: identity.ServerID, Subject: "client", Version: 1, Rights: []string{"shell.exec"}}
 	fence := authority.Fence{Owner: "owner", Executor: identity.ServerID, Coordinator: "old-coordinator", Epoch: 1}
 	publish := func() {
@@ -82,7 +87,7 @@ func TestStandaloneSignedAuthorityGatesRealExecBeforeDispatch(t *testing.T) {
 	}
 	publish()
 	cfg := Config{Addr: "127.0.0.1:0", Token: "legacy-fixture", IdentityDir: dir, SpillDir: dir, LogLimit: 8192, ExecTimeout: 5,
-		HubPublicKey: security.B64(oldPub), NonceTTL: time.Minute, LocalAuthorityConfig: config}
+		HubPublicKey: security.B64(oldPub), NonceTTL: time.Minute, LocalAuthorityConfig: config, InspectRoots: []string{files}}
 	s := New(cfg)
 	defer s.Close()
 	hs := httptest.NewServer(s.Handler())
@@ -95,7 +100,14 @@ func TestStandaloneSignedAuthorityGatesRealExecBeforeDispatch(t *testing.T) {
 		if _, err := hex.DecodeString(id[len(id)-32:]); err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(map[string]any{"cmd": fmt.Sprintf("printf x >> %q", effect), "authority_epoch": epoch, "authority_request_id": id})
+		payload := map[string]any{"cmd": fmt.Sprintf("printf x >> %q", effect), "authority_epoch": epoch, "authority_request_id": id}
+		if path == "/file/replace-ordered" {
+			delete(payload, "cmd")
+			payload["path"] = dest
+			payload["expected_sha256"] = transferDigest([]byte("before"))
+			payload["data_base64"] = []byte("after")
+		}
+		body, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -134,6 +146,25 @@ func TestStandaloneSignedAuthorityGatesRealExecBeforeDispatch(t *testing.T) {
 	send(hs.URL, "/exec", 2, wrongKey, 1, http.StatusUnauthorized)
 	send(hs.URL, "/exec", 3, nil, 1, http.StatusUnauthorized)
 	send(hs.URL, "/exec/live", 4, oldKey, 1, http.StatusForbidden)
+	const replace = "/file/replace-ordered"
+	send(hs.URL, replace, 10, oldKey, 1, http.StatusForbidden)
+	policy.Version++
+	policy.Rights = []string{authority.OrderedFileReplaceRight}
+	publish()
+	send(hs.URL, replace, 11, oldKey, 1, http.StatusOK)
+	send(hs.URL, replace, 11, oldKey, 1, http.StatusConflict)
+	send(hs.URL, replace, 12, oldKey, 1, http.StatusConflict)
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "after" {
+		t.Fatalf("ordered replacement %q: %v", data, err)
+	}
+	if err := os.WriteFile(dest, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	send(hs.URL, replace, 13, wrongKey, 1, http.StatusUnauthorized)
+	send(hs.URL, replace, 14, nil, 1, http.StatusUnauthorized)
+	dest = bundle
+	send(hs.URL, replace, 15, oldKey, 1, http.StatusForbidden)
+	dest = filepath.Join(files, "target")
 	policy.Version++
 	policy.Rights = []string{"file.read"}
 	publish()
@@ -142,13 +173,18 @@ func TestStandaloneSignedAuthorityGatesRealExecBeforeDispatch(t *testing.T) {
 	policy.Rights = nil
 	publish()
 	send(hs.URL, "/exec", 6, oldKey, 1, http.StatusForbidden)
+	send(hs.URL, replace, 16, oldKey, 1, http.StatusForbidden)
 	policy.Version++
-	policy.Rights = []string{"shell.exec"}
+	policy.Rights = []string{"shell.exec", authority.OrderedFileReplaceRight}
 	fence.Epoch++
 	fence.Coordinator = "next-coordinator"
 	publish()
 	send(hs.URL, "/exec", 7, oldKey, 1, http.StatusForbidden)
 	send(hs.URL, "/exec", 8, oldKey, 2, http.StatusForbidden)
+	send(hs.URL, replace, 17, oldKey, 1, http.StatusForbidden)
+	if data, err := os.ReadFile(dest); err != nil || string(data) != "before" {
+		t.Fatalf("refused replacement changed file %q: %v", data, err)
+	}
 	cfg.LocalAuthorityConfig = filepath.Join(dir, "missing.json")
 	bad := New(cfg)
 	defer bad.Close()

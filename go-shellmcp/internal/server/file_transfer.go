@@ -442,6 +442,13 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 // Publish with an atomic no-replace hard link. A destination is never
 // overwritten, including when it appears concurrently with the final commit.
 func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
+	if _, err := t.dataFile.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return publishTransfer(t, root, rel, t.dataFile, nil)
+}
+
+func publishTransfer(t *binaryTransfer, root *os.Root, rel string, data io.Reader, fence func(func() error) error) error {
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
@@ -454,9 +461,7 @@ func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
 	defer t.parent.Remove(temp)
 	before, err := f.Stat()
 	if err == nil {
-		if _, err = t.dataFile.Seek(0, io.SeekStart); err == nil {
-			_, err = io.Copy(f, t.dataFile)
-		}
+		_, err = io.Copy(f, data)
 	}
 	if err == nil {
 		// Match file_editor: a privileged Node must leave the new private file
@@ -488,7 +493,7 @@ func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
 			return err
 		}
 		if now != t.expected {
-			return errors.New("destination changed since upload_replace began")
+			return errTransferChanged
 		}
 	}
 	parent, err := root.Stat(filepath.Dir(rel))
@@ -496,7 +501,13 @@ func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
 		return errors.New("destination parent changed")
 	}
 	if t.replace {
-		if err = t.parent.Rename(temp, t.name); err != nil {
+		replace := func() error { return t.parent.Rename(temp, t.name) }
+		if fence != nil {
+			err = fence(replace)
+		} else {
+			err = replace()
+		}
+		if err != nil {
 			return fmt.Errorf("atomic replace failed: %w", err)
 		}
 	} else if err = t.parent.Link(temp, t.name); err != nil {
@@ -510,6 +521,8 @@ func transferCommit(t *binaryTransfer, root *os.Root, rel string) error {
 	}
 	return nil
 }
+
+var errTransferChanged = errors.New("destination changed since upload_replace began")
 
 // transferDestinationDigest reads a regular file through the open root and
 // returns its SHA-256, refusing destinations that change while being read.

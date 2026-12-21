@@ -46,10 +46,10 @@ recovery command is included. No native Windows or router claim is made.
 
 An isolated Linux fixture uses the existing synchronous ShellMCP HTTP
 <code>POST /exec</code> route on a loopback-only listener, with the established
-HTTP request signature and nonce verifier. No new HTTP endpoint is added.
+HTTP request signature and nonce verifier. An optional signed file route is described below.
 This mode is disabled by default and unavailable with a non-loopback address,
 Hub connection, queue, heartbeat, SSH execution, or stdio. Other routes except
-the existing version response are blocked in this mode rather than silently
+the existing version response and explicitly enabled file route are blocked rather than silently
 bypassing the signed gate. Existing standalone and fleet defaults are unchanged.
 
 To explicitly select it, <code>SHELLMCP_LOCAL_AUTHORITY_CONFIG</code> identifies an
@@ -81,6 +81,18 @@ offline owner distribution, rekeying, new coordinator onboarding, authenticated
 peer routing or partition-wide exclusivity is claimed.
 
 ## Native durable queue: missing release prerequisite
+
+`POST /file/replace-ordered` also requires `ordered_file_root` in the protected
+config, a canonical directory separate from identity storage, existing local
+write access, and the signed `file.replace.ordered` right. Sign the exact JSON
+body (maximum 1 MiB) as for `/exec`, with `authority_request_id`, `authority_epoch`,
+absolute `path`, lowercase `expected_sha256` and `data_base64`. A dispatch ID
+is consumed before staging. The executor checks the existing file digest under
+the cooperating directory lock, reloads signed state and holds the admission
+fence across rename. Success returns the request ID and new `sha256`. Conflict
+means duplicate or digest mismatch, not proof of an earlier outcome. Do not
+retry an uncertain response with a new ID. External writers ignoring the lock
+are outside this guarantee. Addressed file transfers need no coordinator.
 
 Do not enable this gate on the native queue based on the standalone proof.
 The first-effect seam is inside the existing operation journal's first-run

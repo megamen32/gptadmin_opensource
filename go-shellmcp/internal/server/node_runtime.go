@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
 )
 
 func (s *Server) filterOutput(v any, jobID string) (any, error) {
@@ -136,8 +138,22 @@ func (s *Server) ActiveCallbacks() int {
 // connection; mcpChildTools still validates the child's generation/scope and
 // enforces its tool allowlist.
 func (s *Server) DirectChildTools(ctx context.Context, args map[string]any) (map[string]any, error) {
-	return s.mcpChildTools(ctx, args)
+	result, err := s.mcpChildTools(ctx, args)
+	if err != nil && mcpclient.IsAuthorizationRequired(err) {
+		ref, _ := args["ref"].(string)
+		if scope, e := childConnectionScope(args); e == nil && scope != "" && s.childMCP.CanRetryScopeClose(ref, scope) {
+			if s.childMCP.CloseScope(ref, scope) == nil {
+				return nil, closedCatalogError{err}
+			}
+		}
+	}
+	return result, err
 }
+
+type closedCatalogError struct{ error }
+
+func (e closedCatalogError) Unwrap() error     { return e.error }
+func (closedCatalogError) CatalogScopeClosed() {}
 
 // OutboxPending reports the undelivered outbox entries a drain still waits
 // for. A receipt stops counting once it has had outboxGiveUpAttempts failed

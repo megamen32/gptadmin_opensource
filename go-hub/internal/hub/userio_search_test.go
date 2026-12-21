@@ -149,6 +149,11 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 			if diagnostic["reason_code"] != "child_authorization_required" || strings.Contains(string(body), "SECRET_CHILD_RESPONSE") {
 				t.Fatalf("HTTP schema status=%v reason=%v", failure["status"], diagnostic["reason_code"])
 			}
+			denyList.Store(false)
+			recovered := call("schema", map[string]any{"target": target, "detail": "full"})
+			if recovered["status"] != "completed" || len(searchChildToolMaps(mapValue(recovered["response"])["tools"])) != 122 || calls.Load() != expected {
+				t.Fatalf("next explicit catalog read did not recover: status=%v reason=%v", recovered["status"], mapValue(mapValue(recovered["error"])["diagnostic"])["reason_code"])
+			}
 		}
 	}
 }

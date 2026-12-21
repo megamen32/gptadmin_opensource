@@ -29,6 +29,7 @@ type standaloneAuthorityConfig struct {
 	Coordinators      []string `json:"coordinators"`
 	LegacyCoordinator string   `json:"legacy_coordinator"`
 	SignedStateFile   string   `json:"signed_state_file"`
+	OrderedFileRoot   string   `json:"ordered_file_root,omitempty"`
 }
 
 type standaloneAuthority struct {
@@ -195,6 +196,10 @@ func (s *Server) standaloneExec(a *standaloneAuthority, w http.ResponseWriter, r
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
+	if r.URL.Path == "/file/replace-ordered" {
+		s.standaloneReplace(a, w, r, body)
+		return
+	}
 	var request standaloneExecRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -204,35 +209,47 @@ func (s *Server) standaloneExec(a *standaloneAuthority, w http.ResponseWriter, r
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid standalone execution request"})
 		return
 	}
+	if _, ok := s.reserveStandalone(a, w, request.ID, request.Epoch, now, "shell.exec"); !ok {
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	s.exec(w, r)
+}
+
+func (s *Server) refreshStandalone(a *standaloneAuthority) error {
 	var bundle standaloneAssertions
 	if err := readStandaloneAuthorityFile(s.cfg.IdentityDir, a.cfg.SignedStateFile, &bundle); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "standalone authority state unavailable"})
-		return
-	}
-	attempt := authority.Attempt{Owner: a.cfg.Owner, Executor: a.cfg.Executor, Subject: a.cfg.Subject,
-		Coordinator: a.cfg.LegacyCoordinator, Epoch: request.Epoch, Right: "shell.exec"}
-	if bundle.Policy.Record.Subject != a.cfg.Subject || a.admission.ApplyPolicy(bundle.Policy) != nil ||
-		a.admission.ApplyFence(bundle.Fence) != nil {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "standalone authority refused signed state"})
-		return
-	}
-	err = a.admission.Admit(a.cfg.LegacyCoordinator, attempt, func(checked authority.Attempt) error {
-		// The existing verifier already authenticated exactly these body bytes
-		// including epoch and request ID; no token or request-provided identity maps a subject.
-		if checked != attempt {
-			return authority.ErrDenied
-		}
-		return nil
-	}, func(reserved authority.Attempt) error {
-		if reserved != attempt {
-			return authority.ErrDenied
-		}
-		duplicate, err := s.updateDispatch(request.ID, now, false)
-		if duplicate || errors.Is(err, errStaleDispatch) {
-			return errStandaloneDuplicate
-		}
 		return err
-	})
+	}
+	if bundle.Policy.Record.Subject != a.cfg.Subject || a.admission.ApplyPolicy(bundle.Policy) != nil || a.admission.ApplyFence(bundle.Fence) != nil {
+		return authority.ErrDenied
+	}
+	return nil
+}
+
+func (s *Server) reserveStandalone(a *standaloneAuthority, w http.ResponseWriter, id string, epoch uint64, now time.Time, right string) (authority.Attempt, bool) {
+	attempt := authority.Attempt{Owner: a.cfg.Owner, Executor: a.cfg.Executor, Subject: a.cfg.Subject,
+		Coordinator: a.cfg.LegacyCoordinator, Epoch: epoch, Right: right}
+	err := s.refreshStandalone(a)
+	if err == nil {
+		err = a.admission.Admit(a.cfg.LegacyCoordinator, attempt, func(checked authority.Attempt) error {
+			// The existing verifier already authenticated exactly these body bytes
+			// including epoch and request ID; no token or request-provided identity maps a subject.
+			if checked != attempt {
+				return authority.ErrDenied
+			}
+			return nil
+		}, func(reserved authority.Attempt) error {
+			if reserved != attempt {
+				return authority.ErrDenied
+			}
+			duplicate, err := s.updateDispatch(id, now, false)
+			if duplicate || errors.Is(err, errStaleDispatch) {
+				return errStandaloneDuplicate
+			}
+			return err
+		})
+	}
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if errors.Is(err, authority.ErrDenied) {
@@ -242,10 +259,9 @@ func (s *Server) standaloneExec(a *standaloneAuthority, w http.ResponseWriter, r
 			status = http.StatusConflict
 		}
 		writeJSON(w, status, map[string]any{"error": "standalone authority refused execution"})
-		return
+		return authority.Attempt{}, false
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	s.exec(w, r)
+	return attempt, true
 }
 
 func (s *Server) standaloneAuthorityHandler(a *standaloneAuthority) http.Handler {
@@ -257,6 +273,12 @@ func (s *Server) standaloneAuthorityHandler(a *standaloneAuthority) http.Handler
 		switch r.URL.Path {
 		case "/version":
 			s.version(w, r)
+		case "/file/replace-ordered":
+			if a.cfg.OrderedFileRoot == "" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "ordered replacement unavailable"})
+				return
+			}
+			fallthrough
 		case "/exec":
 			s.standaloneExec(a, w, r)
 		default:

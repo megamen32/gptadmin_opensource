@@ -70,6 +70,28 @@ func TestConnectionPrincipalSeparatesCredentialsAndProfileRevisions(t *testing.T
 	}
 }
 
+func TestFailedPersonalCatalogCannotRetireReplacementOrSibling(t *testing.T) {
+	s := &Server{}
+	child := Agent{AgentID: "child", Meta: map[string]any{"owner_profile_id": "owner", "connection_instance": "gen"}}
+	r := connectionTestRequest("first", "owner", 1)
+	open := func(req *http.Request) string {
+		sess, err := s.modernConnection(child, connectionPrincipal(req))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sess.Scope
+	}
+	other := connectionTestRequest("second", "owner", 1)
+	old, sibling := open(r), open(other)
+	failed := r.WithContext(context.WithValue(r.Context(), connectionContextKey{}, connectionScope{Target: child.AgentID, Key: old, Instance: "gen"}))
+	s.retirePersonalCatalogScope(failed, child)
+	fresh := open(r)
+	s.retirePersonalCatalogScope(failed, child)
+	if fresh == old || open(r) != fresh || open(other) != sibling {
+		t.Fatal("late catalog failure affected the wrong connection")
+	}
+}
+
 func TestConnectionMutableSessionsAreSeparatedAndBound(t *testing.T) {
 	s := &Server{}
 	agent := Agent{AgentID: "child-a"}

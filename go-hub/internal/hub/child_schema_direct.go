@@ -89,6 +89,9 @@ func (s *Server) directChildSchemaForRequest(r *http.Request, candidate Agent) m
 		}
 		payload, err := reader.DirectChildTools(ctx, childConnectionArguments(r, child, map[string]any{"ref": ref}))
 		if err != nil {
+			if _, closed := err.(interface{ CatalogScopeClosed() }); closed {
+				s.retirePersonalCatalogScope(r, child)
+			}
 			return fail("local child schema reader failed", "local_reader", childSchemaLocalReason(err), 0)
 		}
 		structured := mapValue(payload["structuredContent"])
@@ -268,7 +271,7 @@ func childSchemaLocalReason(err error) string {
 		return "admission_expired"
 	case "connector instance changed; initialize a new connection", "mcp child lifecycle changed; initialize a new connection", "mcp connection configuration changed; initialize a new connection", "mcp child configuration changed":
 		return "connector_changed"
-	case "mcp connection is closing", "mcp connection is closed", "mcp connection was closed while acquiring", "mcp remote session is closing":
+	case "mcp connection is closing", "mcp connection is closed", "mcp connection scope is closed", "mcp connection was closed while acquiring", "mcp remote session is closing":
 		return "connection_closed"
 	case "mcp scoped HTTP concurrency exhausted (maximum 8); no request dispatched", "mcp scoped connection capacity exhausted (maximum 128)":
 		return "connection_capacity"

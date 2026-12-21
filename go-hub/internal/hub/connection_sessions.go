@@ -298,12 +298,16 @@ func (s *Server) connectionMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+func modernConnectionID(agent Agent, principal string) string {
+	return "modern:" + connectionDigest(principal, agent.AgentID, connectionMode(agent), firstString(agent.Meta, "connection_instance"))
+}
+
 func (s *Server) modernConnection(agent Agent, principal string) (connectionSession, error) {
 	s.connectionMu.Lock()
 	defer s.connectionMu.Unlock()
 	now := time.Now()
 	instance := firstString(agent.Meta, "connection_instance")
-	id := "modern:" + connectionDigest(principal, agent.AgentID, connectionMode(agent), instance)
+	id := modernConnectionID(agent, principal)
 	if sess, ok := s.connectionSessions[id]; ok && !sess.Closing && now.Before(sess.Expires) {
 		sess.Expires = now.Add(connectionSessionTTL)
 		s.connectionSessions[id] = sess
