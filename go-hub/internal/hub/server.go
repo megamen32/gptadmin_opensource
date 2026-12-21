@@ -12909,7 +12909,12 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		exposeAllowed := name == "discover" && bezhookEnabled(s.cfg.BezHookEnabled) && exposeDiscoveryQuery(firstString(args, "query")) && s.requestHasAdminRole(r) && profileAllowsTool(r, exposeToolName)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true), "mesh": s.meshSummaryLocked()}
+		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true)}
+		// Compact and filtered responses discard topology. Don't wait on heartbeat I/O under the Hub lock.
+		full := args["detail"] == "full" || ((args["detail"] == nil || args["detail"] == "") && s.hubSettingBoolLocked("tool_output_verbose"))
+		if full && firstString(args, "query", "status") == "" {
+			result["mesh"] = s.meshSummaryLocked()
+		}
 		if name == "discover" && fileShareDiscoveryQuery(firstString(args, "query")) && profileAllowsTool(r, fileShareToolName) {
 			result["files"] = map[string]any{"tool": fileShareToolName, "schema": "schema({target:'hub',tool:'file_share'})", "catalog": "control:hub control_catalog({section:'deployment'}) → intents.files"}
 		}

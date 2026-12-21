@@ -21,6 +21,33 @@ func TestTokenCompactDiscoveryExcludesMesh(t *testing.T) {
 	}
 }
 
+func TestDiscoveryDuringMembershipPersistence(t *testing.T) {
+	s := New(Config{CtlToken: "ctl", ConfigDir: t.TempDir()})
+	defer s.Close()
+	request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	call := func(args map[string]any) map[string]any {
+		result := rootMCPResultForContractTest(t, s, request, "tools/call", map[string]any{"name": "discover", "arguments": args})
+		return mapValue(result["structuredContent"])
+	}
+	if call(map[string]any{"detail": "full"})["mesh"] == nil {
+		t.Fatal("full unfiltered discovery must include mesh diagnostics")
+	}
+	s.membershipMu.Lock()
+	release := time.AfterFunc(2*time.Second, s.membershipMu.Unlock)
+	defer func() {
+		if release.Stop() {
+			s.membershipMu.Unlock()
+		} else {
+			t.Error("discovery waited for unrelated membership persistence")
+		}
+	}()
+	for _, args := range []map[string]any{{}, {"detail": "full", "query": "hub"}} {
+		if out := call(args); out["mesh"] != nil || len(outputRows(out["servers"])) == 0 {
+			t.Fatal("missing discovery result or unexpected diagnostics")
+		}
+	}
+}
+
 // Fast unit: exact constraints, disclosure integrity/ownership, UTF-8 pagination,
 // bounded storage and no silent hiding of failures/media. Expected 1s; max 15s.
 func TestTokenSchemaExactAndDisclosure(t *testing.T) {
