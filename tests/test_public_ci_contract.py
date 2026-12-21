@@ -379,7 +379,8 @@ def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
     assert 'tools/select_node_upgrade_base.py "$(cat VERSION)"' in script
     assert 'releases/download/$tag/gptadmin-node-linux-amd64.tar.gz' in script
     verification = r"""printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check"""
-    extraction = 'tar -xzf "$old/previous.tar.gz" -C "$old" bin/gptadmin-node'
+    extraction = 'tar -xzf "$old/previous.tar.gz" -C "$old" bin/'
+    assert extraction in script.splitlines()
     assert script.index(verification) < script.index(extraction)
     assert """.git_commit | select(test("^[0-9a-f]{40}$"))""" in script
     assert """.build_version | tostring | select(test("^[0-9]+$"))""" in script

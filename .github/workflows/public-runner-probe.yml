@@ -13,7 +13,7 @@ concurrency:
 jobs:
   public-runner:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 2
     steps:
       - name: Verify a real standard public runner
         run: |
@@ -25,24 +25,3 @@ jobs:
                             "run_id": os.environ["GITHUB_RUN_ID"]}))
           assert os.environ["GITHUB_REPOSITORY"] == "megamen32/gptadmin_opensource"
           PY
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
-        with:
-          go-version: 1.27.2
-          cache: false
-      - name: Reproduce previous writer restart on the hosted filesystem
-        run: |
-          set -eu
-          curl -fsSL https://github.com/megamen32/gptadmin_opensource/releases/download/v1271/gptadmin-node-linux-amd64.tar.gz -o old.tar.gz
-          echo '64946b3a606f5380d7c86e3c3914b6d7532f646463ca2314286fd38ad4d25f0a  old.tar.gz' | sha256sum -c -
-          tar -xf old.tar.gz bin/gptadmin-node
-          flags='-s -w'
-          for pkg in go-hub/internal/hub go-shellmcp/internal/server; do
-            flags="$flags -X github.com/megamen32/gptadmin/$pkg.BuildVersion=1272 -X github.com/megamen32/gptadmin/$pkg.GitCommit=$GITHUB_SHA"
-          done
-          CGO_ENABLED=0 go build -C go-hub -buildvcs=false -trimpath -ldflags "$flags" -o ../candidate ./cmd/gptadmin-node
-          for i in 1 2 3; do
-            python3 -B tests/e2e/node/planned_replacement_controller.py "$PWD/bin/gptadmin-node" "$PWD/candidate" "$GITHUB_SHA" --previous-version 1271 --candidate-version 1272 --exercise-rollback
-          done
