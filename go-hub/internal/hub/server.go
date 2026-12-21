@@ -7681,6 +7681,19 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			return shellJobResponse(original)
 		}
 	}
+	// A member polls only the coordinator. Read MeshD outside the task and membership locks.
+	if s.ordered != nil && s.quorumNode == nil && s.ordered.id != "" {
+		s.mu.Lock()
+		local := s.localExecutors["shell:"+server] != nil
+		member, enrollmentErr := s.executorEnrollmentLocked("shell:" + server)
+		s.mu.Unlock()
+		if !local && enrollmentErr != nil {
+			return unavailableExecutorQueue(enrollmentErr.Error())
+		}
+		if !local && member != nil && !s.ordered.coordinator() {
+			return unavailableExecutorQueue("ordered writer changed before queue admission")
+		}
+	}
 	s.mu.Lock()
 	attach := r != nil && r.Context().Value(adminMCPAttachKey{}) != nil
 	if attach {

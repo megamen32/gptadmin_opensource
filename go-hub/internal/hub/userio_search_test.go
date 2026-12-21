@@ -23,6 +23,7 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 	const target = "mcp:shell:qa:PersonalQA"
 	token := strings.Repeat("q", 32)
 	var calls atomic.Int32
+	var denyList atomic.Bool
 	child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&req) != nil {
@@ -39,6 +40,10 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 		case "initialize":
 			result = map[string]any{"protocolVersion": params["protocolVersion"], "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "qa", "version": "1"}}
 		case "tools/list":
+			if denyList.Load() {
+				http.Error(w, "SECRET_CHILD_RESPONSE", http.StatusUnauthorized)
+				return
+			}
 			tools := []any{}
 			if params["cursor"] == nil {
 				for n := 0; n < 120; n++ {
@@ -134,6 +139,15 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 			expected++
 			if !strings.Contains(string(data), "qa-empty") || !strings.Contains(string(data), tool) || calls.Load() != expected {
 				t.Fatalf("HTTP exec status=%v code=%v calls=%d", out["status"], mapValue(out["error"])["code"], calls.Load())
+			}
+		}
+		if expected == int32(2*len(bearers)) {
+			denyList.Store(true)
+			failure := call("schema", map[string]any{"target": target, "detail": "full"})
+			diagnostic := mapValue(mapValue(failure["error"])["diagnostic"])
+			body, _ := json.Marshal(failure)
+			if diagnostic["reason_code"] != "child_authorization_required" || strings.Contains(string(body), "SECRET_CHILD_RESPONSE") {
+				t.Fatalf("HTTP schema status=%v reason=%v", failure["status"], diagnostic["reason_code"])
 			}
 		}
 	}

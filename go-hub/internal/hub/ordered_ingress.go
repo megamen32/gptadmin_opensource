@@ -234,6 +234,15 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	witnesses, stop := context.WithTimeout(ctx, orderedWitnessTimeout)
 	defer stop()
 	local, reason := s.localAdmission(ctx)
+	// Let the observer mirror catch up before collecting any witnesses or dispatching.
+	for delay := 25 * time.Millisecond; reason == "coordinator_in_transition"; delay *= 2 {
+		select {
+		case <-witnesses.Done():
+			return "", reason
+		case <-time.After(delay):
+			local, reason = s.localAdmission(witnesses)
+		}
+	}
 	if reason != "" {
 		return "", reason
 	}

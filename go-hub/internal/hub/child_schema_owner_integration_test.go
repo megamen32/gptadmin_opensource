@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -63,6 +64,22 @@ func TestChildSchemaOwnerRealHandlersNoQueue(t *testing.T) {
 		t.Errorf("real handlers did not return schema: HTTP %d %#v", rec.Code, reply)
 	} else if !reflect.DeepEqual(tools[0]["inputSchema"], ownerIntegrationSchema()) {
 		t.Errorf("inputSchema changed: got %#v want %#v", tools[0]["inputSchema"], ownerIntegrationSchema())
+	}
+	owner.mu.Lock()
+	owner.nodeRuntime = &syntheticFailingSchemaReader{err: errors.New("mcp connection is closing")}
+	owner.mu.Unlock()
+	req = httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	ingress.Handler().ServeHTTP(rec, req)
+	var failed map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil {
+		t.Fatal(err)
+	}
+	result = mapValue(mapValue(failed["result"])["structuredContent"])
+	diagnostic := mapValue(mapValue(result["error"])["diagnostic"])
+	if diagnostic["reason_code"] != "connection_closed" || diagnostic["stage"] != "remote_owner" {
+		t.Fatalf("lost owner reason: %v", diagnostic)
 	}
 	owner.mu.Lock()
 	defer owner.mu.Unlock()

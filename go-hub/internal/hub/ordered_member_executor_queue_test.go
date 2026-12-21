@@ -282,6 +282,20 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 	if !bytes.Contains(conflict, []byte("idempotency_conflict")) {
 		t.Fatalf("same request identity and different command must conflict: %.600s", conflict)
 	}
+	if !sequenced {
+		// A client can still reach the previous writer after polls have moved.
+		if err := writeOrderedStatus(owner.ordered.statusFile, []byte(`{"roles":{"coordinator":{"owner_node_id":"next"}}}`)); err != nil {
+			t.Fatal(err)
+		}
+		meta[operationField] = "after-demotion"
+		_, refused := call(makeBody(task.Context, "printf z >> invocations"))
+		owner.mu.Lock()
+		pending := len(owner.shellQueues["mac"])
+		owner.mu.Unlock()
+		if pending != 0 || !bytes.Contains(refused, []byte(`"executed":false`)) || !bytes.Contains(refused, []byte("ordered writer changed")) {
+			t.Fatalf("former writer retained %d routes; missing pre-dispatch refusal=%t", pending, !bytes.Contains(refused, []byte(`"executed":false`)))
+		}
+	}
 	if sequenced {
 		meta[nativeOperationSequenceField] = "9007199254740994"
 		_, renumbered := call(makeBody(task.Context, originalCommand))

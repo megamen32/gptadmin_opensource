@@ -62,6 +62,11 @@ func TestSyntheticLocalChildSchemaFailureReasons(t *testing.T) {
 		err          error
 	}{
 		{"unknown_secret", "unknown", errors.New("SECRET_LOCAL_COOKIE must remain private")},
+		{"fake_401", "unknown", errors.New("HTTP 401 SECRET_TOKEN")},
+		{"expired", "admission_expired", errors.New("scoped child operation admission expired")},
+		{"instance", "connector_changed", errors.New("connector instance changed; initialize a new connection")},
+		{"closing", "connection_closed", errors.New("mcp connection is closing")},
+		{"busy", "connection_capacity", errors.New("mcp scoped HTTP concurrency exhausted (maximum 8); no request dispatched")},
 		{"deadline_wrapped", "timeout", fmt.Errorf("SECRET_LOCAL_DEADLINE: %w", context.DeadlineExceeded)},
 		{"cancelled", "cancelled", context.Canceled},
 		{"exact_notification_sentinel", "notification_limit", errors.New("mcp child: too many notifications before response")},
@@ -120,6 +125,7 @@ func TestSyntheticRemoteChildSchemaFailureReasons(t *testing.T) {
 		{"owner_unauthorized_401", "{\"detail\":\"SECRET_REMOTE_SESSION\"}", "remote_owner", "owner_denied", 401},
 		{"owner_timeout_504", "{\"error\":\"SECRET_REMOTE_OWNER\"}", "remote_owner", "timeout", 504},
 		{"owner_http_503", "{\"detail\":\"SECRET_REMOTE_FILE\"}", "remote_owner", "upstream_http_failure", 503},
+		{"owner_nested_secret", `{"error":{"data":{"code":"child_schema_unavailable","diagnostic":{"stage":"local_reader","reason_code":"SECRET_TOKEN"}}}}`, "remote_owner", "upstream_http_failure", 502},
 		{"owner_source_conflict", `{"code":"auth_control_source_mismatch","error":"SECRET_TOKEN"}`, "remote_owner", "auth_control_source_mismatch", 409},
 		{"owner_snapshot_conflict", `{"code":"auth_snapshot_generation_mismatch","error":"SECRET_TOKEN"}`, "remote_owner", "auth_snapshot_generation_mismatch", 409},
 		{"owner_busy", `{"code":"auth_admission_capacity","error":"SECRET_TOKEN"}`, "remote_owner", "auth_admission_capacity", 429},

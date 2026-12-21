@@ -46,6 +46,7 @@ type ingressMesh struct {
 	observations     map[string]orderedObservation
 	hang             map[string]bool
 	firstStatusDelay time.Duration
+	firstCoordinator string
 
 	mu    sync.Mutex
 	asked []string
@@ -67,8 +68,12 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 		for _, id := range m.roster {
 			alive[id] = map[string]any{"status": "alive"}
 		}
+		owner := m.coordinator
+		if m.firstCoordinator != "" {
+			owner, m.firstCoordinator = m.firstCoordinator, ""
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"owners":      map[string]any{"coordinator": map[string]any{"owner_node_id": m.coordinator}},
+			"owners":      map[string]any{"coordinator": map[string]any{"owner_node_id": owner}},
 			"alive_table": alive,
 		})
 	case "/v1/peers":
@@ -384,6 +389,15 @@ func TestOrderedIngressIgnoresNonRosterTransportPeer(t *testing.T) {
 		if peer == "x" {
 			t.Fatal("node outside the signed roster was asked for admission")
 		}
+	}
+}
+
+func TestOrderedIngressRecoversDuringCoordinatorTransition(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", firstCoordinator: "a", roster: ingressRoster,
+		observations: map[string]orderedObservation{"a": ingressReader, "b": ingressWriter}}
+	w := admit(ingressServer(t, mesh, "c", 7), "/mcp")
+	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+		t.Fatalf("transient disagreement sent MCP to %q (HTTP %d)", w.Header().Get("X-GPTAdmin-Writer"), w.Code)
 	}
 }
 

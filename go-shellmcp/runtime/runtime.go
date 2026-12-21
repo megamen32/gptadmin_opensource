@@ -7,8 +7,13 @@ import (
 	"io"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/connectstdio"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/server"
 )
+
+func ChildAuthorizationRequired(err error) bool {
+	return mcpclient.IsAuthorizationRequired(err)
+}
 
 type StdioFrame = connectstdio.Frame
 type StdioOptions = connectstdio.Options

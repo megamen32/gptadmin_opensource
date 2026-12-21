@@ -14,6 +14,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
 // DirectChildTools is implemented by the embedded ShellMCP executor. A schema
@@ -252,10 +254,24 @@ func childSchemaLocalReason(err error) string {
 	if errors.As(err, &timeout) && timeout.Timeout() {
 		return "timeout"
 	}
-	// Match the exact stable error emitted by the stdio frame reader. Do not
-	// infer this cause from substrings in an untrusted upstream error message.
-	if err != nil && err.Error() == "mcp child: too many notifications before response" {
+	if shell.ChildAuthorizationRequired(err) {
+		return "child_authorization_required"
+	}
+	// Only exact connector errors, never substrings from upstream messages.
+	if err == nil {
+		return "unknown"
+	}
+	switch err.Error() {
+	case "mcp child: too many notifications before response":
 		return "notification_limit"
+	case "scoped child operation admission expired":
+		return "admission_expired"
+	case "connector instance changed; initialize a new connection", "mcp child lifecycle changed; initialize a new connection", "mcp connection configuration changed; initialize a new connection", "mcp child configuration changed":
+		return "connector_changed"
+	case "mcp connection is closing", "mcp connection is closed", "mcp connection was closed while acquiring", "mcp remote session is closing":
+		return "connection_closed"
+	case "mcp scoped HTTP concurrency exhausted (maximum 8); no request dispatched", "mcp scoped connection capacity exhausted (maximum 128)":
+		return "connection_capacity"
 	}
 	return "unknown"
 }
@@ -287,6 +303,16 @@ func childSchemaParseOwnerReply(body []byte) (map[string]any, bool) {
 func childSchemaRemoteResponseReason(status int, body []byte) string {
 	reply, ok := childSchemaParseOwnerReply(body)
 	if ok {
+		if status == http.StatusBadGateway {
+			data := mapValue(mapValue(reply["error"])["data"])
+			diag := mapValue(data["diagnostic"])
+			if data["code"] == "child_schema_unavailable" && diag["stage"] == "local_reader" {
+				switch reason := firstString(diag, "reason_code"); reason {
+				case "child_authorization_required", "admission_expired", "connector_changed", "connection_closed", "connection_capacity", "timeout", "cancelled", "notification_limit", "reader_unavailable":
+					return reason
+				}
+			}
+		}
 		code := firstString(reply, "code")
 		switch code {
 		case "auth_snapshot_not_ready", "auth_writer_not_ready", "auth_admission_unavailable":
