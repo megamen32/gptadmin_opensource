@@ -7557,7 +7557,12 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
         config_source = Path(env.get('GPTADMIN_CONFIG_DIR') or ETC_DIR)
         config_copy = root / 'config'
         if config_source.is_dir():
-            shutil.copytree(config_source, config_copy, symlinks=False)
+            # A rehearsal must not copy live IPC endpoints or start the installed MeshD identity.
+            def runtime_files(directory, names):
+                return [name for name in names if (Path(directory) / name).is_socket() or
+                        (is_node and Path(directory) == config_source and
+                         name in ('ordered-mesh', 'ordered.json', 'ordered-control.json'))]
+            shutil.copytree(config_source, config_copy, symlinks=False, ignore=runtime_files)
         else:
             config_copy.mkdir()
 
@@ -7579,11 +7584,13 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
         if is_node:
             # The candidate's embedded executor owns a separate identity and queue.
             child_env.update({
-                'SHELL_NAME': 'installer-candidate', 'SHELL_IDENTITY_DIR': str(root / 'shell'),
+                'SHELL_NAME': 'installer-candidate-' + secrets.token_hex(8), 'SHELL_IDENTITY_DIR': str(root / 'shell'),
+                'GPTADMIN_REGISTRY_STATE_FILE': str(config_copy / 'registry_state.json'),
                 'SHELLMCP_IDENTITY_DIR': str(root / 'shell'), 'SHELL_SPOOL_DIR': str(root / 'spool'),
                 'SHELL_OUTBOX_DIR': str(root / 'spool/outbox'), 'SHELL_DEFAULT_CWD': str(root),
                 'SHELLMCP_MCP_CONFIG': str(root / 'empty-mcp.json'), 'GPTADMIN_ROOT': str(extracted),
                 'GPTADMIN_NODE_IDENTITY': str(root / 'node-identity.json'),
+                'GPTADMIN_ORDERED_CONFIG_FILE': str(root / 'ordered.json'),
                 'GPTADMIN_QUORUM_CONFIG_FILE': '', 'GPTADMIN_NODE_SEED': '', 'GPTADMIN_NODE_PEERS': '',
                 'GPTADMIN_AUTH_MODE': '', 'GPTADMIN_AUTH_SOURCE_ID': '', 'GPTADMIN_NODE_PUBLIC_URL': '',
                 'GPTADMIN_AUDIT_LOG': str(root / 'candidate-audit.jsonl'),

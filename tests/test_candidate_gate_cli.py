@@ -394,6 +394,7 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
 
 
 def test_real_node_candidate_with_unreachable_issuer(tmp_path):
+    import socket
     root = ROOT
     package = tmp_path / 'full.tar.gz'
     official = os.environ.get('GPTADMIN_TEST_FULL_PACKAGE')
@@ -438,6 +439,14 @@ def test_real_node_candidate_with_unreachable_issuer(tmp_path):
         home, config = tmp_path / 'home', tmp_path / 'config'
         home.mkdir()
         config.mkdir()
+        (config / 'ordered-mesh').mkdir()
+        (config / 'ordered.json').write_text('not a candidate roster')
+        registry = {'agents': {'shell:installer-candidate': {'meta': {'server_id': 'previous-rehearsal'}}}}
+        (config / 'registry_state.json').write_text(json.dumps(registry))
+        for path in ('ordered-mesh/core.sock', 'diagnostic.sock'):
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(config / path))
+                assert (config / path).is_socket()
         base = f'http://127.0.0.1:{server.server_port}'
         (config / 'gptadmin.env').write_text(
             'GPTADMIN_INSTALL_ROLE=node\nINSTALL_HUB=true\nINSTALL_SHELLMCP=false\n'
@@ -462,6 +471,9 @@ def test_real_node_candidate_with_unreachable_issuer(tmp_path):
                                 text=True, timeout=90)
         output = result.stdout + result.stderr
         assert 'Candidate gate passed via https://issuer.invalid (hub)' in output, output
+        assert (config / 'ordered-mesh/core.sock').is_socket()
+        assert (config / 'ordered.json').read_text() == 'not a candidate roster'
+        assert json.loads((config / 'registry_state.json').read_text()) == registry
         Schema.valid = False
         rejected = subprocess.run([sys.executable, str(CLI), '--user', 'update', '--force',
                                    '--pkg-hub', str(package)], env=env, capture_output=True,
