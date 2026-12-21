@@ -1,12 +1,12 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // The suffix routes a lookup without a persistent Server index. It grants no access.
@@ -198,16 +198,26 @@ func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskLi
 		timeout = min(timeout, s.cfg.DefaultTimeout)
 	}
 	s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
-	select {
-	case <-ctx.Done():
+	// A poll bounds discovery of an offline executor, not an in-flight reply.
+	deadline := time.Now().Add(s.cfg.DefaultTimeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case reply := <-read.reply:
+			return s.projectHistoryReply(r, name, id, scope, limit, reply)
+		case <-r.Context().Done():
+		case <-timer.C:
+		}
 		s.mu.Lock()
+		if remaining := time.Until(deadline); read.offer == nil && id != "" && remaining > 0 && r.Context().Err() == nil {
+			s.mu.Unlock()
+			timer.Reset(remaining)
+			continue
+		}
 		delete(s.historyReads, requestID)
 		s.mu.Unlock()
 		return nil, false
-	case reply := <-read.reply:
-		return s.projectHistoryReply(r, name, id, scope, limit, reply)
 	}
 }
 

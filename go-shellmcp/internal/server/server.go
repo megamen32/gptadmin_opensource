@@ -1645,8 +1645,10 @@ func (s *Server) queueLoop(ctx context.Context) {
 				}
 				q.LocalDrain = false // Only the embedded drain adapter may set this.
 				if err = s.stageQueueOffer(q); err != nil {
-					if errors.Is(err, errOfferTooLarge) {
-						_ = s.hub.RefuseOversizedQueueJob(ctx, s.cfg.Name, q.ID)
+					if errors.Is(err, errOfferTooLarge) && s.hub.RefuseOversizedQueueJob(ctx, s.cfg.Name, q.ID) == nil {
+						// An acknowledged refusal removed the offer; other receipts need the next poll.
+						s.endQueuePoll()
+						continue
 					}
 					s.endQueuePoll()
 					select {

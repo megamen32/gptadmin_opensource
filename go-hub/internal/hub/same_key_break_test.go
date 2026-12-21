@@ -107,17 +107,19 @@ type opOffer struct {
 // observes queue responses, can hold a result delivery, and can send the
 // executor's traffic to another Hub. It never creates a job or a result.
 type opRoute struct {
-	name        string
-	url         string
-	target      atomic.Pointer[url.URL]
-	polls       atomic.Int32
-	history     atomic.Int32
-	offers      chan opOffer
-	hold        atomic.Bool
-	expired     atomic.Bool
-	longBackoff bool
-	results     chan string
-	release     chan struct{}
+	name         string
+	url          string
+	target       atomic.Pointer[url.URL]
+	polls        atomic.Int32
+	history      atomic.Int32
+	delayHistory atomic.Bool
+	rejected     chan struct{}
+	offers       chan opOffer
+	hold         atomic.Bool
+	expired      atomic.Bool
+	longBackoff  bool
+	results      chan string
+	release      chan struct{}
 }
 
 func observeOpQueue(t *testing.T, h opHub) *opRoute {
@@ -131,6 +133,12 @@ func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 	r.target.Store(u)
 	p := &httputil.ReverseProxy{Rewrite: func(q *httputil.ProxyRequest) { q.SetURL(r.target.Load()) }}
 	p.ModifyResponse = func(res *http.Response) error {
+		if r.rejected != nil && res.Request.URL.Path == "/queue/"+name+"/reject" && res.StatusCode == http.StatusOK {
+			select {
+			case r.rejected <- struct{}{}:
+			default:
+			}
+		}
 		if res.Request.Method != "GET" || res.Request.URL.Path != "/queue/"+name || res.StatusCode/100 != 2 {
 			return nil
 		}
@@ -153,6 +161,9 @@ func observeNamedQueue(t *testing.T, h opHub, name string) *opRoute {
 		return nil
 	}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Method == "POST" && strings.HasSuffix(q.URL.Path, "/history") && r.delayHistory.Swap(false) {
+			time.Sleep(1500 * time.Millisecond) // beyond one idle poll, within the read deadline
+		}
 		if r.hold.Load() && q.Method == "POST" && strings.HasSuffix(q.URL.Path, "/result") {
 			raw, _ := io.ReadAll(q.Body)
 			var out opOffer
@@ -410,6 +421,48 @@ func TestHistoryMultipleExecutorsReal(t *testing.T) {
 	check(page, second)
 	if page["complete"] != false || fmt.Sprint(page["unavailable_sources"]) != "[shell:alpha]" {
 		t.Fatalf("offline coverage: %v", page)
+	}
+}
+
+func TestHistoryAfterAcknowledgedOversizeRefusal(t *testing.T) {
+	dir := t.TempDir()
+	h := startOpHub(t, t.TempDir())
+	route := observeOpQueue(t, h)
+	route.rejected = make(chan struct{}, 1)
+	startOpExecutor(t, route, dir)
+	task := opStart(t, h, "printf operation-done", "completed-before-refusal")
+	opReceipt(t, h, task)
+	opStart(t, h, "printf refused; #"+strings.Repeat("x", 17000), "too-large")
+	select {
+	case <-route.rejected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("executor did not refuse oversized offer")
+	}
+	opReceipt(t, h, task)
+}
+
+func TestExactHistoryReplyOutlivesIdlePoll(t *testing.T) {
+	dir := t.TempDir()
+	h := startOpHub(t, t.TempDir())
+	route := observeOpQueue(t, h)
+	startOpExecutor(t, route, dir)
+	marker := filepath.Join(dir, "effects")
+	task := opStart(t, h, "echo effect >> "+marker+"; printf operation-done", "history-latency")
+	opReceipt(t, h, task)
+	route.delayHistory.Store(true)
+	req, err := http.NewRequest(http.MethodGet, h.addr+"/mcp-relay/job/"+firstString(task, "taskId")+"?detail=full", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer compact-admin")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK || !bytes.Contains(data, []byte("operation-done")) || route.delayHistory.Load() || opEffects(t, marker) != 1 {
+		t.Fatalf("delayed executor receipt: HTTP %d, %.200s (%v)", resp.StatusCode, data, err)
 	}
 }
 
