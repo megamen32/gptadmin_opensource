@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 )
 
 // MCP Apps mounts: a child MCP that ships an MCP App (a tool whose
@@ -218,6 +220,11 @@ func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) [
 		facade = append(facade, nativeWriteTool(exposeToolDefinition()))
 	}
 	generic, _ := s.genericRootToolsForRequest(r, mounts)
+	if full {
+		facade = effectschema.WithEffects("hub", facade)
+		mounts.Tools = effectschema.WithEffects("child", mounts.Tools)
+		generic.Tools = effectschema.WithEffects("child", generic.Tools)
+	}
 	return append(append(facade, mounts.Tools...), generic.Tools...)
 }
 

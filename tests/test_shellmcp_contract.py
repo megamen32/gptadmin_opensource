@@ -461,6 +461,15 @@ def test_shellmcp_contract_root_daemon_never_uses_implicit_root(command: str, tm
         _cleanup_root_test_dir(tmp_path / "default-user")
 
 
+def test_full_catalog_effects(shellmcp_contract: ShellmcpProcess) -> None:
+    listing, _ = shellmcp_contract.mcp('tools/list', {'detail': 'full'}, 97)
+    effects = {t['name']: t['_meta']['io.gptadmin/effect'] for t in listing['tools']}
+    assert effects['shell_exec'] == {'class': 'unknown', 'requires_ordered_coordinator': False}
+    assert effects['system_info'] == {'class': 'idempotent', 'requires_ordered_coordinator': False}
+    assert effects['file_transfer']['actions']['upload_commit']['class'] == 'transactional'
+    assert effects['mcp_call']['class'] == 'unknown'
+
+
 def test_shellmcp_contract_mcp_protocol_and_tools(shellmcp_contract: ShellmcpProcess) -> None:
     """Exercise the public AirShell MCP server independently of its implementation language."""
     initialized, headers = shellmcp_contract.mcp("initialize", {}, 10)

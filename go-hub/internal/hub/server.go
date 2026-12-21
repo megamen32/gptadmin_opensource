@@ -38,6 +38,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/cloudos"
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -11095,6 +11096,14 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		result, err := s.agentToolsListForRequest(r, agent)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
+				if fullDetailRequested(params["detail"]) {
+					kind, _, _ := strings.Cut(agent.AgentID, ":")
+					if isChildMCPAgent(agent) {
+						kind = "child"
+					}
+					m = cloneMap(m)
+					m["tools"] = effectschema.WithEffects(kind, mcpToolsFromResult(m))
+				}
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
 			}
 		}

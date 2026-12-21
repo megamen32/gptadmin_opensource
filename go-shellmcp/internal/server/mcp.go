@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/fsacl"
 	inspecthost "github.com/megamen32/gptadmin/go-shellmcp/internal/inspect"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
@@ -192,7 +193,14 @@ func (s *Server) handleMCPRequest(ctx context.Context, req mcpRequest) (any, boo
 	case "notifications/initialized", "notifications/cancelled":
 		return nil, false
 	case "tools/list":
-		return mcpResponse(id, mcpCacheable(map[string]any{"tools": s.mcpToolsForContext(ctx)}, 30000, "private")), !isNotification
+		tools := s.mcpToolsForContext(ctx)
+		var options struct {
+			Detail string `json:"detail"`
+		}
+		if json.Unmarshal(req.Params, &options) == nil && options.Detail == "full" {
+			tools = effectschema.WithEffects("shell", tools)
+		}
+		return mcpResponse(id, mcpCacheable(map[string]any{"tools": tools}, 30000, "private")), !isNotification
 	case "tools/call":
 		var params toolCallParams
 		if err := json.Unmarshal(req.Params, &params); err != nil {

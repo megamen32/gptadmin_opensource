@@ -301,6 +301,22 @@ def bezhook_owner(bezhook_enabled: bool, hub_contract: HubProcess) -> HubProcess
     return hub_contract
 
 
+def test_full_catalog_effects(hub_contract: HubProcess) -> None:
+    for endpoint in ('/mcp', '/server/hub/mcp'):
+        compact = hub_contract.rpc(endpoint, 'tools/list', {}, 70)['tools']
+        full = hub_contract.rpc(endpoint, 'tools/list', {'detail': 'full'}, 71)['tools']
+        assert all('io.gptadmin/effect' not in t.get('_meta', {}) for t in compact)
+        effects = {t['name']: t['_meta']['io.gptadmin/effect'] for t in full}
+        assert effects['discover'] == {'class': 'idempotent', 'requires_ordered_coordinator': False}
+        assert all(e['class'] in ('unknown', 'transactional', 'idempotent') and type(e['requires_ordered_coordinator']) is bool
+                   for e in effects.values())
+    for name, ordered in [('status', False), ('settings_set', True)]:
+        selected = _structured_content(hub_contract.rpc('/mcp', 'tools/call', {
+            'name': 'schema', 'arguments': {'target': 'hub', 'tool': name, 'detail': 'full'},
+        }, 72))
+        assert selected['response']['tools'][0]['_meta']['io.gptadmin/effect']['requires_ordered_coordinator'] is ordered
+
+
 def test_bezhook_root_catalog(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:
     hub_contract = bezhook_owner
     tools = hub_contract.rpc("/mcp", "tools/list", {}, 101)["tools"]

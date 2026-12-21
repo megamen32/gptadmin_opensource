@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 )
 
 const operationTTL = 30 * time.Minute
@@ -369,9 +371,19 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 		}
 		return s.preferredSlots(r)
 	}
-	if (name == "schema" || name == "list_mcp_tools" || name == "listMcpTools") && firstString(args, "tool") != "" {
+	if name == "schema" || name == "list_mcp_tools" || name == "listMcpTools" {
 		if value, ok := raw.(map[string]any); ok {
-			raw = compactSchema(value, args)
+			if firstString(args, "tool") != "" {
+				value = compactSchema(value, args)
+			}
+			if args["detail"] == "full" && mapValue(value["response"])["tools"] != nil {
+				kind, _, _ := strings.Cut(firstString(value, "server_id"), ":")
+				value = cloneMap(value)
+				response := cloneMap(mapValue(value["response"]))
+				response["tools"] = effectschema.WithEffects(kind, mcpToolsFromResult(response))
+				value["response"] = response
+			}
+			raw = value
 		}
 	}
 	if (name == "discover" || name == "list_mcp_servers" || name == "listMcpServers") && (firstString(args, "query") != "" || firstString(args, "status") != "") {
