@@ -194,7 +194,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             if protocol == 'mcp':
                 source_id = ''
                 if name == 'nodeB':
-                    # An observed remote coordinator keeps this ordered node a reader.
+                    # This static peer pins the snapshot writer by executor identity.
                     identity_file = nodes['nodeA']['directory'] / 'shellmcp_identity.json'
                     deadline = time.monotonic() + 15
                     while not identity_file.exists() and time.monotonic() < deadline:
@@ -206,12 +206,6 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 env.update(SSL_CERT_FILE=str(certificate), GPTADMIN_AUTH_MODE='writer' if name == 'nodeA' else 'reader',
                            GPTADMIN_AUTH_SOURCE_ID=source_id, OAUTH_CLIENT_SECRET=signer,
                            PUBLIC_ORIGIN='https://peer-auth.example', MCP_RESOURCE='https://peer-auth.example/mcp')
-                if name == 'nodeB':
-                    status = directory / 'ordered-status.json'
-                    status.write_text(json.dumps({'roles': {'coordinator': {'owner': source_id}}}))
-                    ordered = directory / 'ordered.json'
-                    ordered.write_text(json.dumps({'node_id': 'nodeB-peer-fixture', 'status_file': str(status)}))
-                    env['GPTADMIN_ORDERED_CONFIG_FILE'] = str(ordered)
             if file_share:
                 # Root-boundary checks need an explicitly scoped client, not owner access.
                 env['HUB_PUBLIC_URL'] = ingress_origin
@@ -220,13 +214,15 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             node['proc'] = subprocess.Popen([str(binary)], cwd=directory, env=env,
                                             stdout=node['log'], stderr=node['log'])
         if protocol == 'mcp':
-            for name in nodes:
+            for name, node in nodes.items():
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
+                    if node['proc'].poll() is not None:
+                        raise AssertionError(f'{name} exited; see {node["directory"] / "runtime.log"}')
                     try:
                         request(name, '/healthz')
                         break
-                    except (urllib.error.URLError, TimeoutError):
+                    except (urllib.error.URLError, TimeoutError, ConnectionResetError):
                         time.sleep(.05)
                 else:
                     raise AssertionError('node health unavailable before auth sync')
@@ -249,6 +245,8 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             except urllib.error.HTTPError as error:
                 raise AssertionError(f'auth snapshot apply: HTTP {error.code}: {error.read().decode()}') from error
             assert ack['generation'] == snapshot['generation']
+            state = json.loads((nodes['nodeB']['directory'] / 'auth-continuity/state.json').read_text())
+            assert state['read_only'] and state['writer_id'] == ack['writer_id'] == source_id
         stream_versions = {}
         for name, node in nodes.items():
             deadline = time.monotonic() + 20
@@ -261,7 +259,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                     if row is not None:
                         stream_versions[name] = row.get('meta', {}).get('file_stream_version')
                         break
-                except (urllib.error.URLError, TimeoutError):
+                except (urllib.error.URLError, TimeoutError, ConnectionResetError):
                     pass
                 time.sleep(.1)
             else:
