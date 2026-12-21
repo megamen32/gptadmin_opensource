@@ -37,6 +37,10 @@ func (s *Server) ensureQuorumAuthorityMaterialized(ctx context.Context) error {
 
 // The caller must have just verified majority contact, starting in this term.
 func (s *Server) materializeVerifiedQuorumAuthority(ctx context.Context, verifiedTerm uint64) error {
+	if err := s.requireSequencePromotion(); err != nil {
+		s.quorumAuthorityActiveWriter.Store(false)
+		return err
+	}
 	node := s.quorumNode
 	s.quorumAuthorityLoadMu.Lock()
 	defer s.quorumAuthorityLoadMu.Unlock()
@@ -85,6 +89,15 @@ func (s *Server) materializeVerifiedQuorumAuthority(ctx context.Context, verifie
 	if image.AppliedIndex != node.ExternalAppliedIndex() {
 		return errors.New("quorum authority snapshot is behind the committed task state")
 	}
+	if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil {
+		// Projection would change the generation before the new owner had
+		// evidence. Require a fenced offline transition instead.
+		var bundle authSnapshot
+		if json.Unmarshal(image.Values["auth/bundle"], &bundle) != nil || bundle.WriterID != s.authLocalID || s.authState.ReadOnly ||
+			bundle.Generation != s.authState.Generation || authSnapshotDigest(bundle) != s.authState.Digest || snapshot.RequireQueueFence() != nil {
+			return errSequenceProvision
+		}
+	}
 	s.quorumAuthorityTerm.Store(term)
 	if err := s.materializeQuorumAuthority(image.Values); err != nil {
 		return err
@@ -118,6 +131,9 @@ func (s *Server) materializeVerifiedQuorumAuthority(ctx context.Context, verifie
 	// A later replicated revision must pass through materialization itself.
 	s.quorumAuthorityLoadedRevision = revision
 	s.quorumAuthorityLoadedLeader = status.NodeID
+	if err := s.requireSequencePromotion(); err != nil {
+		return err
+	}
 	s.quorumAuthorityActiveWriter.Store(true)
 	return nil
 }

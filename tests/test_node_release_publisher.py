@@ -23,6 +23,9 @@ def package(root, arch='amd64', platform='linux', **changes):
     blobs = {name: b'local-logic-fixture' for name in required}
     blobs['bin/gptadmin-node'] = b'\x7fELF-node-fixture'
     if platform == 'linux':
+        if arch == 'amd64':
+            for name in release.ORDERED_FILES:
+                blobs[name] = b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00'
         blobs['bin/shellmcp'] = b'\x7fELF-shellmcp-fixture'
         blobs['systemd/gptadmin-proxy-route-relay02.service'] = b'[Unit]\nDescription=fixture\n[Service]\nUser=admin\nExecStart=/usr/bin/ssh\n'
         ui_asset = 'public/admin/assets/index-a1b2c3.js'; ui_css = 'public/admin/assets/index-d4e5f6.css'
@@ -36,6 +39,8 @@ def package(root, arch='amd64', platform='linux', **changes):
                 'git_commit': SOURCE, 'build_version': 123, 'source_dirty': False,
                 'files': {name: {'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
                           for name, raw in blobs.items()}}
+    if platform == 'linux' and arch == 'amd64':
+        manifest['mesh_core_commit'] = Path(release.__file__).with_name('mesh_core_commit.txt').read_text().strip()
     manifest.update(changes)
     blobs['manifest.json'] = json.dumps(manifest).encode()
     with tarfile.open(path, 'w:gz') as archive:
@@ -52,6 +57,12 @@ def checksum(path):
 
 
 class NodeReleaseTests(unittest.TestCase):
+    def test_wrong_mesh_revision_refused_even_with_matching_archive_checksum(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = package(root, mesh_core_commit='0' * 40)
+            with self.assertRaisesRegex(ValueError, 'pinned mesh-core'):
+                release.verify_package(path, 'amd64', SOURCE)
+
     def test_oauth_browser_consent_remains_a_mandatory_node_gate(self):
         root = Path(__file__).resolve().parents[1]
         candidates = (root / '.gitpublic/public/.github/workflows/public-ci.yml', root / '.github/workflows/public-ci.yml')

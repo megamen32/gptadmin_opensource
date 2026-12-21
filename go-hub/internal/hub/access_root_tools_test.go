@@ -41,8 +41,10 @@ func TestRootToolsTreeOfflineCache(t *testing.T) {
 	s.agents["shell:fixture"].Status = "offline"
 	s.mu.Unlock()
 	cache := s.childSearchCache()
+	fingerprint := childSearchFingerprint(s, child)
 	cache.mu.Lock()
-	cache.entries["fixture"] = &childSearchSchemaEntry{childID: child.AgentID, fingerprint: "fixture", loadedAt: time.Now(), tools: []map[string]any{{"name": "cached_tool", "description": "must not leak", "secret": "must not leak"}}}
+	cache.entries["fixture"] = &childSearchSchemaEntry{childID: child.AgentID, fingerprint: fingerprint, loadedAt: time.Now(), tools: []map[string]any{{"name": "cached_tool", "description": "must not leak", "secret": "must not leak"}}}
+	cache.entries["previous"] = &childSearchSchemaEntry{childID: child.AgentID, fingerprint: "previous", loadedAt: time.Now(), tools: []map[string]any{{"name": "obsolete_tool"}}}
 	cache.mu.Unlock()
 	w := httptest.NewRecorder()
 	s.writeAccessToolTree(w, httptest.NewRequest("GET", "/", nil))

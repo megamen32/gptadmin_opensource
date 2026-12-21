@@ -1,97 +1,21 @@
 # Tunnels
 
-The hub needs to be reachable from the internet (so your AI / MCP clients can
-connect). You don't need your own domain — GPT‑Админ supports two auto-tunnels.
+For a public HTTPS address without your own domain, choose **FRP** in `gptadmin setup`. Silent setup defaults to FRP. Neither `cloudflared` nor `ngrok` is the default. For local clients only, choose `--tunnel none`.
 
-For a stable public URL with independent ingress paths and third-party DNS providers, see [Ingress adapters](./INGRESS_ADAPTERS.md).
+Run `gptadmin status` to find the Hub URL. If it is unreachable, check `gptadmin tunnel status` and `gptadmin tunnel logs`. For a standalone Hub, append `/mcp` to its public origin. For the shared ChatGPT/Codex connector, keep `https://mcp.bezrabotnyi.com/mcp` even when the underlying FRP address changes.
 
-## FRP (default)
+## Who can read web MCP traffic?
 
-[FRP](https://github.com/fatedier/frp) is a fast reverse proxy. GPT‑Админ runs
-a public FRP server; the installer can auto-register with it.
+With hosted FRP, the client's TLS connection ends at the provider's public HTTPS proxy. The FRP client uses a separate TLS connection to the relay and forwards HTTP to the local Hub. These two encrypted connections do not give the client end-to-end encryption to the Hub.
 
-### Setup
+The client, the operator of the HTTPS proxy and the Hub can read ordinary MCP requests and responses, including authorization headers, tool arguments and results. Providing the tunnel does not itself grant a Hub role.
 
-During `gptadmin setup`, choose option **1** (auto-tunnel via FRP). The installer:
-1. Downloads the FRP client
-2. Registers a random subdomain on the public FRP server
-3. Starts the FRP client as a service alongside the hub
-4. Prints your public URL: `https://random-sub.frp.bezrabotnyi.com`
+## Terminate TLS on your own server
 
-### Pros / cons
+To keep web MCP content off a third-party proxy, point your domain directly at a server you control. Configure a reverse proxy there with a valid certificate and forward requests to the Hub over loopback HTTP on its configured port. In setup, choose **manual** and enter the public HTTPS URL, for example `https://hub.example.com`. The proxy and Hub can both read the traffic. A custom domain alone does not change who terminates TLS.
 
-- ✅ No domain needed, no DNS setup
-- ✅ Fast (direct TCP tunnel)
-- ⚠️ URL is on `frp.bezrabotnyi.com` (shared domain). It can be the selected
-  public origin for that installation, but must not overwrite a different
-  explicit `PUBLIC_ORIGIN`. The managed shared connector uses
-  `https://mcp.bezrabotnyi.com/mcp`.
-- ⚠️ Free FRP server has rate limits
+## Direct HPKE is a separate mode
 
-## Cloudflare Tunnel
+For paired peers, the Mesh SDK's `PrivateStdio` and `GrantPrivateDirect` use separately pinned keys to encrypt MCP messages between the caller and receiver. Relays can see routing metadata but cannot read the encrypted payload. Connecting a web MCP client to an HTTPS URL does not enable this mode.
 
-[Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)
-creates a secure outbound tunnel to Cloudflare's edge. You need a Cloudflare
-account and a domain on Cloudflare.
-
-### Setup
-
-During `gptadmin setup`, choose the Cloudflare option. Or configure later:
-
-```bash
-gptadmin tunnel cloudflare
-```
-
-You'll need:
-- `CLOUDFLARE_TOKEN` — a Cloudflare API token with Tunnel permissions
-- A domain managed by Cloudflare
-
-The CLI:
-1. Installs `cloudflared`
-2. Creates a tunnel
-3. Binds it to a subdomain on your Cloudflare domain
-4. Starts `cloudflared` as a service
-5. Prints your public URL: `https://hub.yourdomain.com`
-
-### Pros / cons
-
-- ✅ Your own domain
-- ✅ Cloudflare's DDoS protection + edge caching
-- ✅ No inbound ports needed on your server
-- ⚠️ Requires a Cloudflare account + domain
-
-## Your own domain (nginx + Certbot)
-
-If you already have a server with a public IP and a domain:
-
-1. Point a DNS A record to your server
-2. Use the provided nginx config template: `deploy/nginx/` (copy and edit)
-3. Get a certificate: `certbot --nginx -d hub.yourdomain.com`
-4. Run the hub on localhost, nginx proxies to it
-
-```bash
-# Example nginx location block
-location / {
-    proxy_pass http://127.0.0.1:25900;
-    proxy_set_header Host $host;
-    proxy_set_header X-Real-IP $remote_addr;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";  # for MCP SSE
-}
-```
-
-## Which to choose?
-
-| Use case | Recommended |
-|----------|-------------|
-| Quick start, no domain | FRP (auto-tunnel) |
-| Own domain, want DDoS protection | Cloudflare Tunnel |
-| Already have a server + domain | nginx + Certbot |
-| Local dev only | none (use `localhost:25900`) |
-
-## See also
-
-- [Getting Started](./GETTING_STARTED.md)
-- [Configuration](./CONFIGURATION.md) — `PUBLIC_ORIGIN` etc.
-- [Hub](./HUB.md)
+See [Getting started](./GETTING_STARTED.md), [Security](./SECURITY_DOCS.md) and [Ingress adapters](./INGRESS_ADAPTERS.md).

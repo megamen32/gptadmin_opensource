@@ -5,6 +5,7 @@ go 1.26.4
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/coder/websocket v1.8.15
+	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/fastschema/qjs v0.0.6
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/gofrs/flock v0.13.0

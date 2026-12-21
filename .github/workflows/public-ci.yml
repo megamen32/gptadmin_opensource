@@ -240,6 +240,9 @@ jobs:
         node-version: 22
         cache: npm
         cache-dependency-path: admin-ui/package-lock.json
+    - name: Install pinned Rust toolchain for MeshD
+      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
     - name: Build manifest-pinned production Node package
       env:
         PLATFORM: ${{ matrix.platform }}
@@ -275,7 +278,7 @@ jobs:
         # The runner image carries a Microsoft package source that at times answers 403; it is not needed here.
         sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables
+        sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables socat
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
         python3 -m venv "$venv"
         "$venv/bin/python" -m pip install 'playwright==1.61.0'
@@ -287,8 +290,11 @@ jobs:
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture"
         venv="$RUNNER_TEMP/gptadmin-ordered-browser"
+        python3 -B tests/e2e/node/direct_stdio_mesh.py --node "$fixture/bin/gptadmin-node" --mesh "$fixture/bin"
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery --client-access
+        sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/oauth_writer_return.py \
+          "$fixture/bin/gptadmin-node" "$fixture/bin" --third-writer
     - name: Verify ordered task transport isolation
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 4
@@ -906,7 +912,7 @@ jobs:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     permissions:
       contents: read
       actions: read
@@ -922,6 +928,8 @@ jobs:
       GOTOOLCHAIN: local
       NODE_OPTIONS: --max-old-space-size=1536
     steps:
+    - name: Install pinned Rust toolchain for the full Ubuntu MeshD bundle
+      run: rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-gnu
     - name: Checkout the verified public source
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:

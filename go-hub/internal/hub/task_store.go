@@ -51,7 +51,8 @@ type persistedRelayTask struct {
 }
 
 type persistedShellTask struct {
-	SequenceAdmissionSelector string `json:"sequence_admission_selector,omitempty"`
+	SequenceAdmissionSelector string          `json:"sequence_admission_selector,omitempty"`
+	NativeReceiptSealed       json.RawMessage `json:"sealed_native_receipt,omitempty"`
 
 	VaultUse               *vaultUseRecord             `json:"vault_use,omitempty"`
 	ReceiptRedactionSealed json.RawMessage             `json:"sealed_receipt_redaction,omitempty"`
@@ -91,6 +92,9 @@ func (s *Server) taskStatePath() string {
 // records. No IDs means an explicit full reconciliation (tests/imports only).
 // A group includes its children so parent links/cancellation commit atomically.
 func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	if s.taskRuntimeClosed {
 		return errors.New("task runtime is closed")
 	}
@@ -205,7 +209,12 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 		if err != nil {
 			return fmt.Errorf("bound shell result: %w", err)
 		}
-		state.Shell[id] = persistedShellTask{SequenceAdmissionSelector: j.sequenceAdmissionSelector, VaultUse: j.VaultUse, ReceiptRedactionSealed: sealedReceipt, LocalExecutor: j.LocalExecutor, ReceiptTarget: j.ReceiptTarget, ChildTaskPollOnly: j.ChildTaskPollOnly, SealedPending: sealedPending, Timeout: j.Timeout, ID: j.ID, RequestKey: j.RequestKey, Revision: j.Revision, OwnerID: j.OwnerID, Caller: j.Caller, MachineID: j.MachineID, Server: j.Server, TraceID: j.TraceID, TraceParent: j.TraceParent, ToolName: j.ToolName, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, Result: shellResult, Error: redactSecretValues(j.Error, j.SecretValues), ApprovalID: j.ApprovalID, ParentTaskID: j.ParentTaskID}
+		row := persistedShellTask{SequenceAdmissionSelector: j.sequenceAdmissionSelector, VaultUse: j.VaultUse, ReceiptRedactionSealed: sealedReceipt, LocalExecutor: j.LocalExecutor, ReceiptTarget: j.ReceiptTarget, ChildTaskPollOnly: j.ChildTaskPollOnly, SealedPending: sealedPending, Timeout: j.Timeout, ID: j.ID, RequestKey: j.RequestKey, Revision: j.Revision, OwnerID: j.OwnerID, Caller: j.Caller, MachineID: j.MachineID, Server: j.Server, TraceID: j.TraceID, TraceParent: j.TraceParent, ToolName: j.ToolName, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, DoneAt: j.DoneAt, Status: j.Status, Result: shellResult, Error: redactSecretValues(j.Error, j.SecretValues), ApprovalID: j.ApprovalID, ParentTaskID: j.ParentTaskID}
+		row.NativeReceiptSealed, err = s.sealNativeReceipt(row, j)
+		if err != nil {
+			return err
+		}
+		state.Shell[id] = row
 	}
 	nowTime := time.Now()
 	for key, entry := range s.idempotency {
@@ -247,8 +256,13 @@ func (s *Server) saveTaskStateLocked(taskIDs ...string) error {
 	}
 	for key, revision := range revisions {
 		if strings.HasPrefix(key, "shell:") {
-			if j := s.shellJobs[strings.TrimPrefix(key, "shell:")]; j != nil {
+			id := strings.TrimPrefix(key, "shell:")
+			if j := s.shellJobs[id]; j != nil {
 				j.Revision = revision
+				j.nativeReceiptSealed = state.Shell[id].NativeReceiptSealed
+				if j.sequenceAdmissionSelector != "" && (j.StartedAt > 0 || taskTerminal(j.Status)) {
+					discardNativeInput(j)
+				}
 			}
 		}
 		if strings.HasPrefix(key, "relay:") {
@@ -410,6 +424,9 @@ func receiptTail(text string, limit int) string {
 }
 
 func (s *Server) loadTaskState() error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	// A restart restores live work and at most one minute of terminal cache.
 	// Historical payloads remain in SQLite and are hydrated by exact ID.
 	state, err := s.readTaskRecordsQuery(fmt.Sprintf("kind = 'idempotency' OR done = 0 OR done >= %f", nowFloat()-taskCacheSeconds), false)
@@ -419,6 +436,9 @@ func (s *Server) loadTaskState() error {
 
 	aliveOwners := map[string]bool{}
 	for _, p := range state.Shell {
+		if p.SequenceAdmissionSelector != "" && s.sequenceAdmissionBindings == nil {
+			return errSequenceProvision
+		}
 		if p.OwnerID != "" {
 			aliveOwners[p.OwnerID] = false
 		}
@@ -469,6 +489,7 @@ func (s *Server) loadTaskState() error {
 			recoveredIDs = append(recoveredIDs, id)
 		}
 		s.shellJobs[id] = &shellJob{sequenceAdmissionSelector: p.SequenceAdmissionSelector, VaultUse: p.VaultUse, receiptRedactionSealed: p.ReceiptRedactionSealed, LocalExecutor: p.LocalExecutor, ReceiptTarget: p.ReceiptTarget, ChildTaskPollOnly: p.ChildTaskPollOnly, quorumPendingSealed: append(json.RawMessage(nil), p.SealedPending...), quorumPendingUnmaterialized: quorumPending, Timeout: p.Timeout, ID: p.ID, RequestKey: p.RequestKey, Revision: p.Revision, OwnerID: p.OwnerID, Caller: p.Caller, MachineID: p.MachineID, Server: p.Server, TraceID: p.TraceID, TraceParent: p.TraceParent, ToolName: p.ToolName, CreatedAt: p.CreatedAt, StartedAt: p.StartedAt, DoneAt: done, Status: status, Result: p.Result, Error: errVal, ApprovalID: p.ApprovalID, ParentTaskID: p.ParentTaskID}
+		s.shellJobs[id].nativeReceiptSealed = p.NativeReceiptSealed
 		if status == "cancelled" && p.StartedAt > 0 && p.Server != "" {
 			s.shellControls[p.Server] = append(s.shellControls[p.Server], shellControl{TaskID: p.ID})
 		}

@@ -3,6 +3,7 @@ import { getLatestJobForServer, readServerResourceJob, sampleServerResources, ty
 import { ErrorNotice, PageHeader, StatusBadge } from "./ui/Primitives";
 import { formatServerLastSeen, formatTimestamp, friendlyServerName, hasServerLastSeen, serverRowQualifier, serverStatusLabel } from "./ui/format";
 import AttachMcpPanel from "./AttachMcpPanel";
+import { reportedBuildLabel } from "./machineData";
 
 type Server = {
   server_id?: string;
@@ -123,14 +124,6 @@ function resourceStateLabel(state: ResourceSampleResult["status"]): string {
 
 function resourceComponentValue(component: ResourceComponent, value: string): string {
   return component.status === "unavailable" ? componentSummary(component) : value;
-}
-
-function reportedBuildLabel(component: string, value: unknown, current: boolean): string {
-  const build = typeof value === "number" || (typeof value === "string" && /^[1-9][0-9]*$/.test(value))
-    ? Number(value)
-    : NaN;
-  if (!Number.isSafeInteger(build) || build <= 0) return `${component}: версия неизвестна`;
-  return current ? `${component}: ${build}` : `${component}: ${build} (последняя известная)`;
 }
 
 export default function AgentsScreen() {

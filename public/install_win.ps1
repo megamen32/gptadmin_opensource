@@ -317,18 +317,38 @@ function Get-WindowsReleaseText([string]$Uri) {
     return [string]$response.Content
 }
 
+function Get-FullReleaseFiles {
+    'gptadmin-release-matrix.json', 'gptadmin-checksums.txt', 'desktop-installers.json', 'gptadmin-setup.exe', 'gptadmin-setup.exe.sha256', 'gptadmin-setup.exe.build.json'
+    foreach ($platform in 'windows','ubuntu','macos','android') {
+        $ext = if ($platform -eq 'windows') { 'zip' } else { 'tar.gz' }
+        foreach ($cpu in 'x64','arm64') {
+            foreach ($kind in 'full','client') { "gptadmin-$platform-$cpu-$kind.$ext" }
+        }
+    }
+    foreach ($platform in 'linux','darwin') {
+        foreach ($cpu in 'amd64','arm64') {
+            "gptadmin-node-$platform-$cpu.tar.gz"
+            "gptadmin-node-$platform-$cpu.tar.gz.sha256"
+        }
+    }
+}
+
 function Get-WindowsReleaseCandidates {
     $repo = 'megamen32/gptadmin_opensource'
     $candidates = @()
+    $required = @(Get-FullReleaseFiles)
     try {
         for ($page = 1; ; $page++) {
             $api = "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"
             $items = @(ConvertFrom-Json -InputObject (Get-WindowsReleaseText $api))
             if ($items.Count -eq 1 -and $items[0] -is [array]) { $items = $items[0] }
             foreach ($release in $items) {
-                if (!$release.draft -and !$release.prerelease -and $release.tag_name -cmatch '^v(0|[1-9][0-9]*)$') {
+                if ($release.draft -eq $false -and $release.prerelease -eq $false -and
+                    $release.name -cin @("Bez Hands $($release.tag_name)", "GPTAdmin $($release.tag_name)") -and
+                    $release.tag_name -cmatch '^v([1-9][0-9]*)$') {
                     $number = [long]$Matches[1]
-                    if (@($release.assets | Where-Object { $_.name -ceq 'gptadmin-release-matrix.json' }).Count) {
+                    $names = @($release.assets | Where-Object { $_.state -ceq 'uploaded' -and $_.size -gt 0 } | ForEach-Object { $_.name })
+                    if (!@($required | Where-Object { $_ -cnotin $names }).Count) {
                         $candidates += [pscustomobject]@{ Tag=$release.tag_name; Version=$number; FromFeed=$false }
                     }
                 }
@@ -345,9 +365,10 @@ function Get-WindowsReleaseCandidates {
         $feed.LoadXml($raw)
         $namespaces = New-Object System.Xml.XmlNamespaceManager($feed.NameTable)
         $namespaces.AddNamespace('a','http://www.w3.org/2005/Atom')
-        $pattern = '^https://github\.com/megamen32/gptadmin_opensource/releases/tag/(v(0|[1-9][0-9]*))$'
-        foreach ($link in $feed.SelectNodes('/a:feed/a:entry/a:link[@rel="alternate"]', $namespaces)) {
-            if ($link.GetAttribute('href') -cmatch $pattern) {
+        $pattern = '^tag:github\.com,[0-9]+:Repository/[0-9]+/(v([1-9][0-9]*))$'
+        foreach ($entry in $feed.SelectNodes('/a:feed/a:entry', $namespaces)) {
+            if ($entry.SelectSingleNode('a:id', $namespaces).InnerText -cmatch $pattern -and
+                $entry.SelectSingleNode('a:title', $namespaces).InnerText -cin @("Bez Hands $($Matches[1])", "GPTAdmin $($Matches[1])")) {
                 $candidates += [pscustomobject]@{ Tag=$Matches[1]; Version=[long]$Matches[2]; FromFeed=$true }
             }
         }
@@ -363,7 +384,9 @@ function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
         if ($release.FromFeed) {
             # Drafts are private. Numeric prereleases can appear in the public feed.
             $page = Get-WindowsReleaseText "$origin/tag/$($release.Tag)"
-            if ($page -match '>\s*Pre-release\s*<') { continue }
+            if (!$page.Contains('/releases/expanded_assets/' + $release.Tag + '"') -or $page -match '>\s*Pre-?release\s*<') { continue }
+            $assets = Get-WindowsReleaseText "$origin/expanded_assets/$($release.Tag)"
+            if (@(Get-FullReleaseFiles | Where-Object { !$assets.Contains('/releases/download/' + $release.Tag + '/' + $_ + '"') }).Count) { continue }
         }
         try {
             $matrix = ConvertFrom-Json -InputObject (Get-WindowsReleaseText "$download/gptadmin-release-matrix.json")
@@ -371,7 +394,13 @@ function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
             if ($release.FromFeed -and [int]$_.Exception.Response.StatusCode -eq 404) { continue }
             throw
         }
-        if ($matrix.schema -cne 'gptadmin.release-matrix/v2' -or [string]$matrix.build_version -cne [string]$release.Version) {
+        $packages = @($matrix.artifacts) + @($matrix.node_artifacts)
+        $expected = @(Get-FullReleaseFiles | Where-Object { $_ -cmatch '\.(zip|tar\.gz)$' })
+        if ($matrix.schema -cne 'gptadmin.release-matrix/v2' -or [string]$matrix.build_version -cne [string]$release.Version -or
+            $matrix.git_commit -cnotmatch '^[0-9a-f]{40}$' -or $matrix.artifacts.Count -ne 16 -or $matrix.node_artifacts.Count -ne 4 -or
+            @($expected | Where-Object { $_ -clike 'gptadmin-node-*' -and $_ -cnotin $matrix.node_artifacts.file }).Count -or
+            @($expected | Where-Object { $_ -cnotlike 'gptadmin-node-*' -and $_ -cnotin $matrix.artifacts.file }).Count -or
+            @($packages | Where-Object { $_.sha256 -cnotmatch '^[0-9a-f]{64}$' }).Count) {
             throw "Release matrix does not match $($release.Tag)."
         }
         $entries = @($matrix.artifacts | Where-Object {

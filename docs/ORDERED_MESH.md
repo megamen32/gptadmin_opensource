@@ -168,6 +168,23 @@ missing set on that node to clear the entry.
 
 ## OAuth consent through the reader
 
+`oauth_writer_return.py NODE MESH_BIN_DIR --third-writer` uses one browser consent,
+then rotates on A, C, B and A again through the same TLS address. With A offline,
+the fixture signs a new priority order to keep C available as B's witness. The
+first handoff waits for the actual grant on both readers, not just a generation
+counter. On C the test drops B's first positive acknowledgement after persistence.
+The writer retries the same receipt and transport ID once on a transport error,
+within the original deadline. A negative vote is final. The return does not wait
+for a test-side snapshot copy.
+
+For a multi-member MeshD roster the coordinator asks peers to persist an
+authenticated successor digest before returning a refresh response. The proof
+binds the public origin and resource. The receipt contains neither bearer nor
+profile. A returning writer can follow the chain only from an existing active
+grant, inheriting its local scope and connection. This does not bootstrap a
+missing registration. During mixed-version updates a lack of compatible
+witnesses returns `temporarily_unavailable`.
+
 The public Node artifact gate runs `ordered_mesh.py --member-recovery --ws-recovery --client-access`.
 The browser enters through TLS and reader-side nginx. The consent request, code exchange,
 refresh and effective access probes must reach the agreed writer. A missing registration

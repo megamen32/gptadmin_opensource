@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
@@ -32,7 +33,14 @@ const (
 
 type orderedControl struct {
 	*quorum.OrderedLwwStore
+	sequencePromotion func() error
+	admission         func() *orderedObservation
+	sequenceVoters    map[string]string
+	configured        bool
 	id, statusFile    string
+	rosterDomain      string
+	rosterFiles       rosterFiles
+	signedRoster      func() (verifiedRoster, error)
 	mesh              *meshcore.Client
 	witnesses         singleflight.Group
 	ownerPinsMigrated bool // guarded by Server.mu
@@ -42,7 +50,8 @@ type orderedControl struct {
 }
 
 type meshRoleView struct {
-	Roles map[string]struct {
+	Limited bool `json:"limited"`
+	Roles   map[string]struct {
 		Owner string `json:"owner_node_id"`
 	} `json:"roles"`
 	Candidates map[string]json.RawMessage `json:"alive_table"`
@@ -63,15 +72,16 @@ func (o *orderedControl) viewContext(ctx context.Context) meshRoleView {
 	var view meshRoleView
 	if o.mesh != nil {
 		if status, err := o.mesh.Status(ctx); err == nil && status != nil {
+			_ = json.Unmarshal(status["limited"], &view.Limited)
 			_ = json.Unmarshal(status["owners"], &view.Roles)
 			_ = json.Unmarshal(status["alive_table"], &view.Candidates)
-			return view
+			return o.rosterView(view)
 		}
 	}
 	if raw, err := os.ReadFile(o.statusFile); err == nil && o.statusFresh() {
 		_ = json.Unmarshal(raw, &view)
 	}
-	return view
+	return o.rosterView(view)
 }
 
 func (o *orderedControl) statusFresh() bool {
@@ -79,17 +89,13 @@ func (o *orderedControl) statusFresh() bool {
 	return err == nil && time.Since(info.ModTime()) <= orderedStatusFreshness
 }
 
-// coordinator is true only when the observed view names this node. Unlike
-// writable, it does not treat an empty or ownerless view as authority.
+// Local executor routing needs the observed coordinator, not a write vote.
 func (o *orderedControl) coordinator() bool {
-	return o.view().Roles["coordinator"].Owner == o.id
+	return (o.sequencePromotion == nil || o.sequencePromotion() == nil) && o.view().Roles["coordinator"].Owner == o.id
 }
 
 func (o *orderedControl) writable() error {
-	if id := o.view().Roles["coordinator"].Owner; id != "" && id != o.id {
-		return fmt.Errorf("ordered writer is %s", id)
-	}
-	return nil
+	return o.confirmWrite("")
 }
 
 // health reports the decision inputs behind the write gate so ingress and
@@ -102,10 +108,31 @@ func (o *orderedControl) health() map[string]any {
 		observer = "none"
 	}
 	detail := map[string]any{
-		"observer":      observer,
-		"coordinator":   view.Roles["coordinator"].Owner,
-		"roster_member": member,
-		"status_fresh":  false,
+		"observer":       observer,
+		"coordinator":    view.Roles["coordinator"].Owner,
+		"roster_member":  member,
+		"roster_limited": view.Limited,
+		"status_fresh":   false,
+	}
+	members := len(view.Candidates)
+	if o.mesh != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), orderedWitnessTimeout)
+		defer cancel()
+		if group, _, _ := o.liveElection(ctx); len(group.ids) > 0 {
+			members = len(group.ids)
+			detail["roster_limited"] = group.limited
+		}
+	}
+	if r := o.RosterState(); r.Members != nil {
+		members = len(r.Members)
+		detail["roster_member"] = r.Allows(o.id)
+	}
+	o.rosterHealth(detail)
+	detail["roster_members"] = members
+	if members == 2 {
+		detail["warning"] = "возможен второй писатель"
+	} else if members >= 3 {
+		detail["write_majority"] = members/2 + 1
 	}
 	if err := o.writable(); err != nil {
 		detail["writable"] = false
@@ -124,7 +151,7 @@ func (o *orderedControl) health() map[string]any {
 // writes beside the node key.
 func orderedStatusFile(status map[string]json.RawMessage) ([]byte, error) {
 	file := make(map[string]json.RawMessage, 5)
-	for _, key := range []string{"epoch", "since_ms", "owner_node_id", "alive_table"} {
+	for _, key := range []string{"epoch", "since_ms", "owner_node_id", "alive_table", "limited"} {
 		if value, ok := status[key]; ok {
 			file[key] = value
 		}
@@ -250,34 +277,59 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	raw, err := os.ReadFile(s.cfg.OrderedConfigFile)
 	var cfg orderedConfig
 	configured := err == nil
+	if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil && !configured {
+		return errSequenceProvision
+	}
 	if configured {
 		if err = json.Unmarshal(raw, &cfg); err != nil {
 			return err
 		}
+		if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil {
+			if snapshot.provisioned.localPath != cfg.NodeID || s.requireSequencePromotion() != nil {
+				return errSequenceProvision
+			}
+			for _, peer := range cfg.Peers {
+				if !s.sequenceVoterEligible(peer.ID, peer.NodeKeyHash) {
+					return errSequenceProvision
+				}
+			}
+		}
 	}
-	if !configured && os.IsNotExist(err) {
-		if provisioned, bootstrapErr := s.bootstrapOrdered(ctx); bootstrapErr == nil {
-			cfg = provisioned
+	if !configured {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		provisioned, bootstrapErr := s.bootstrapOrdered(ctx)
+		if bootstrapErr == nil {
+			cfg, configured = provisioned, true
+		} else {
+			// Only a pristine standalone install can omit the mesh tools.
+			_, statErr := os.Stat(filepath.Join(s.cfg.ConfigDir, "ordered-mesh"))
+			if !os.IsNotExist(statErr) || strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_INVITATION")) != "" ||
+				strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_PEERS_JSON")) != "" || strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_DOMAIN")) != "" {
+				return bootstrapErr
+			}
 		}
 	}
 	if cfg.NodeConfig == "" && cfg.ObserverConfig != "" {
 		dir := filepath.Dir(cfg.ObserverConfig)
-		cfg.NodeConfig = filepath.Join(dir, "mesh-node.json")
-		pubkey, readErr := os.ReadFile(filepath.Join(dir, "domain.key.pub"))
-		if readErr == nil {
-			_ = saveMeshNodeConfig(cfg.NodeConfig, filepath.Join(dir, "node.key"), string(pubkey), filepath.Join(dir, "roster.json"), filepath.Join(dir, "cache.json"), cfg.StatusFile)
-			_ = saveMeshConfig(s.cfg.OrderedConfigFile, cfg)
+		files, err := orderedRosterFiles(cfg)
+		if err != nil {
+			return err
 		}
-	}
-	if cfg.ObserverConfig != "" {
-		s.superviseOrdered(ctx, cfg)
+		cfg.NodeConfig = filepath.Join(dir, "mesh-node.json")
+		if err := saveMeshNodeConfig(cfg.NodeConfig, filepath.Join(dir, "node.key"), files.Pin, files.Path, files.Cache, cfg.StatusFile); err != nil {
+			return err
+		}
+		if err := saveMeshConfig(s.cfg.OrderedConfigFile, cfg); err != nil {
+			return err
+		}
 	}
 	if cfg.NodeID == "" {
 		cfg.NodeID = s.orderedNodeID()
 	}
 	var transport *quorumPrivateTLS
-	// A configured file without peers starts standalone, exactly like a
-	// missing one; the private peer transport only exists with peers.
+	// The private HTTPS transport only exists with explicit peers.
 	if configured && len(cfg.Peers) > 0 {
 		transport, err = prepareQuorumPrivateTLS(cfg.Config)
 		if err != nil {
@@ -291,16 +343,37 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	control := &orderedControl{OrderedLwwStore: store, id: cfg.NodeID, statusFile: cfg.StatusFile, sequencePromotion: s.requireSequencePromotion}
+	if err := bindOrderedRoster(ctx, control, cfg); err != nil {
+		return err
+	}
 	var meshClient *meshcore.Client
 	observer := ""
 	if cfg.ObserverConfig != "" {
 		observer = orderedProcesses(cfg)[0]
+		if _, err := meshExecutable(observer); err != nil {
+			return err
+		}
 	}
 	if cfg.MeshSocket != "" {
-		meshClient, _ = meshcore.New(cfg.MeshSocket)
+		meshClient, err = meshcore.New(cfg.MeshSocket)
+		if err != nil {
+			return err
+		}
 	}
-	s.ordered = &orderedControl{OrderedLwwStore: store, id: cfg.NodeID, statusFile: cfg.StatusFile, mesh: meshClient, observer: observer}
+	control.mesh, control.observer = meshClient, observer
+	control.configured = control.rosterDomain != ""
+	s.ordered = control
+	if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil {
+		s.ordered.sequenceVoters = snapshot.provisioned.voters
+	}
+	if s.authContinuityEnabled() {
+		s.ordered.admission = s.admissionState.Load
+	}
 	s.quorumPrivateTLS = transport
+	if cfg.ObserverConfig != "" {
+		s.superviseOrdered(ctx, cfg)
+	}
 	if err := s.seedOrderedFromLocal(); err != nil {
 		return err
 	}
@@ -317,6 +390,9 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		return err
 	}
 	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
+	if control.signedRoster != nil {
+		go s.maintainOrderedRoster(ctx)
+	}
 	if s.ordered.mesh != nil {
 		if cfg.StatusFile != "" {
 			s.republishOrderedView(ctx, time.Second)
@@ -349,6 +425,9 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		go func() {
 			defer tr.CloseIdleConnections()
 			client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			if control.signedRoster != nil {
+				go s.followRosterHTTPS(ctx, client, id, peer.InternalHubURL+orderedSyncPath)
+			}
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -362,7 +441,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 				if _, ok := s.ordered.view().Candidates[id]; !ok {
 					continue
 				}
-				_ = s.pullOrdered(ctx, client, peer.InternalHubURL+orderedSyncPath)
+				_ = s.pullOrdered(ctx, client, id, peer.InternalHubURL+orderedSyncPath)
 			}
 		}()
 	}
@@ -458,7 +537,11 @@ type orderedExchange struct {
 
 func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
 	peer := s.receiptPeerID(r)
-	if _, ok := s.ordered.view().Candidates[peer]; peer == "" || !ok {
+	if r.Method == http.MethodGet && r.URL.Query().Has(rosterPullKey) {
+		s.ordered.serveRosterHTTPS(w, peer, r.URL.Query().Get(rosterPullKey))
+		return
+	}
+	if _, ok := s.ordered.view().Candidates[peer]; !s.ordered.rosterPeer(peer) || !ok || (s.ordered.mesh != nil && !s.ordered.currentPeer(r.Context(), peer)) {
 		http.Error(w, "peer access required", http.StatusForbidden)
 		return
 	}
@@ -480,7 +563,10 @@ func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, orderedExchange{Records: newer})
 }
 
-func (s *Server) pullOrdered(ctx context.Context, client *http.Client, endpoint string) error {
+func (s *Server) pullOrdered(ctx context.Context, client *http.Client, peer, endpoint string) error {
+	if !s.ordered.rosterPeer(peer) {
+		return errors.New("ordered peer outside roster")
+	}
 	if s.ordered.mesh != nil {
 		return s.pullOrderedMesh(ctx)
 	}
@@ -508,13 +594,7 @@ func (s *Server) pullOrdered(ctx context.Context, client *http.Client, endpoint 
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&reply); err != nil {
 		return err
 	}
-	if len(reply.Records) == 0 {
-		return nil
-	}
-	if err := s.ordered.Merge(ctx, reply.Records); err != nil {
-		return err
-	}
-	return s.projectOrdered(reply.Records)
+	return s.mergeRosterRecords(ctx, peer, reply.Records)
 }
 
 func (s *Server) pullOrderedMesh(ctx context.Context) error {
@@ -531,6 +611,9 @@ func (s *Server) pullOrderedMesh(ctx context.Context) error {
 		_ = json.Unmarshal(raw, &ids)
 	}
 	for _, peer := range ids {
+		if !s.ordered.currentPeer(ctx, peer) {
+			continue
+		}
 		body, err := json.Marshal(have)
 		if err != nil {
 			return err
@@ -540,13 +623,12 @@ func (s *Server) pullOrderedMesh(ctx context.Context) error {
 			continue
 		}
 		var exchange orderedExchange
-		if json.Unmarshal(reply, &exchange) != nil || len(exchange.Records) == 0 {
+		if json.Unmarshal(reply, &exchange) != nil || len(exchange.Records) == 0 || !s.ordered.currentPeer(ctx, peer) {
 			continue
 		}
-		if err := s.ordered.Merge(ctx, exchange.Records); err != nil {
+		if err := s.mergeRosterRecords(ctx, peer, exchange.Records); err != nil {
 			return err
 		}
-		_ = s.projectOrdered(exchange.Records)
 	}
 	return nil
 }
@@ -590,18 +672,54 @@ func (s *Server) handleOrderedMesh(conn net.Conn) {
 	if json.Unmarshal(raw, &request) != nil {
 		return
 	}
+	if s.ordered.answerRosterPull(conn, request.Peer, request.Body) {
+		return
+	}
+	if !s.ordered.rosterPeer(request.Peer) {
+		return
+	}
 	if len(request.Body) > 0 && request.Body[0] == '{' {
-		s.answerOrderedAccess(conn, request.Peer, request.Body)
+		var vote struct {
+			Refresh *refreshRequest   `json:"oauth-rotation-v1"`
+			Write   *orderedWriteVote `json:"ordered-write-v1"`
+			Renew   *renewalProposal  `json:"ordered-renew-v2"`
+		}
+		if json.Unmarshal(request.Body, &vote) != nil {
+			return
+		}
+		if vote.Renew != nil {
+			if s.ordered.witnessRenewal(request.Peer, *vote.Renew) {
+				_, _ = conn.Write(orderedJSON(vote.Renew))
+			}
+			return
+		}
+		if vote.Write != nil {
+			if s.witnessOrderedWrite(request.Peer, *vote.Write) {
+				_, _ = conn.Write(orderedJSON(orderedWriteAck{Node: s.ordered.id, Vote: *vote.Write}))
+			} else {
+				_, _ = conn.Write([]byte("false"))
+			}
+			return
+		}
+		if vote.Refresh != nil {
+			if request.Peer != s.ordered.id {
+				_ = json.NewEncoder(conn).Encode(s.witnessRefresh(request.Peer, *vote.Refresh))
+			}
+			return
+		}
+		if s.ordered.currentPeer(context.Background(), request.Peer) {
+			s.answerOrderedAccess(conn, request.Peer, request.Body)
+		}
 		return
 	}
 	if string(request.Body) == `"ordered-admission-v1"` {
-		if _, ok := s.ordered.view().Candidates[request.Peer]; ok && request.Peer != "" {
+		if s.ordered.currentPeer(context.Background(), request.Peer) {
 			_, _ = conn.Write(orderedJSON(s.orderedAdmission()))
 		}
 		return
 	}
 	var have []quorum.Digest
-	if json.Unmarshal(request.Body, &have) != nil {
+	if json.Unmarshal(request.Body, &have) != nil || !s.ordered.currentPeer(context.Background(), request.Peer) {
 		return
 	}
 	advertised, _ := s.ordered.Digests(context.Background())
@@ -690,7 +808,11 @@ func commitOrderedChanges(o *orderedControl, changes []quorum.Mutation) error {
 	if len(changes) == 0 {
 		return nil
 	}
-	if err := o.writable(); err != nil {
+	digest, err := quorumBatchDigest(changes)
+	if err != nil {
+		return err
+	}
+	if err := o.confirmWrite(fmt.Sprintf("%x", digest)); err != nil {
 		return err
 	}
 	return o.ApplyBatch(context.Background(), changes)

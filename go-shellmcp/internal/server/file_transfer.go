@@ -343,6 +343,7 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		return nil, errors.New("unknown, expired or unauthorized transfer")
 	}
 	receipt := s.transferReceipt(req.ID, t)
+	committed := false
 	switch req.Action {
 	case "upload_status":
 	case "upload_abort", "download_abort":
@@ -397,9 +398,15 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		if e != nil || digest != t.digest {
 			return nil, errors.New("upload size or SHA-256 mismatch")
 		}
-		if e = transferCommit(t, root, rel); e != nil {
+		if req.RecordEffectReceipt && t.replace {
+			e = s.commitRecordedReplacement(ctx, args, req.ID, t, root, rel)
+		} else {
+			e = transferCommit(t, root, rel)
+		}
+		if e != nil {
 			return nil, e
 		}
+		committed = true
 		t.completed = true
 		t.closeData()
 		t.parent.Close()
@@ -432,11 +439,15 @@ func (s *Server) mcpFileTransfer(ctx context.Context, args map[string]any) (map[
 		receipt["data_base64"] = base64.StdEncoding.EncodeToString(data)
 		receipt["chunk_sha256"] = transferDigest(data)
 	}
+	return transferResult(receipt, committed && req.RecordEffectReceipt), nil
+}
+
+func transferResult(receipt map[string]any, recorded bool) map[string]any {
 	structured := map[string]any{"transfer": receipt}
-	if req.Action == "upload_commit" && req.RecordEffectReceipt && t.completed {
+	if recorded {
 		structured["effect_receipt"] = "native_file_commit/v1"
 	}
-	return mcpText("Private file transfer operation completed.", structured), nil
+	return mcpText("Private file transfer operation completed.", structured)
 }
 
 // Publish with an atomic no-replace hard link. A destination is never

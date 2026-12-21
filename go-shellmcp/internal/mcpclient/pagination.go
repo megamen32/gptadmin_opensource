@@ -67,7 +67,10 @@ func listToolsPages(ctx context.Context, request func(context.Context, map[strin
 			return nil, err
 		}
 		next, more := result["nextCursor"]
-		if !more {
+		if !more || next == nil {
+			if result["truncated"] == true || result["schema_complete"] == false || result["schema_completeness"] == "partial" || result["resultType"] == "incomplete" {
+				return nil, errors.New("mcp child: incomplete tools/list without continuation")
+			}
 			return out, nil
 		}
 		cursor, ok := next.(string)

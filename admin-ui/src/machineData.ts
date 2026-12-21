@@ -2,7 +2,8 @@ import type { ProfileToolCatalog, ServerResourceSummary } from "./api";
 import { friendlyServerName } from "./ui/format";
 
 export type MachineCounts = Record<"configured" | "enabled" | "registered" | "ready" | "failed" | "auth_required", number | null>;
-export type Machine = { id: string; name: string; hostname?: string; physicalId?: string; physicalSource?: string; displayAlias?: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string };
+export type Machine = { id: string; name: string; hostname?: string; physicalId?: string; physicalSource?: string; displayAlias?: string; status: string; primaryTarget?: string; primaryAvailable?: boolean; identityVerified?: boolean; targets?: string[]; aliases?: string[]; counts?: MachineCounts; countsComplete?: Record<string, boolean>; catalogComplete?: boolean; catalogFresh?: boolean; lastSeen?: number; statusSource?: string;
+  lifecycle?: string; statusReason?: string; hubBuild?: number; shellBuild?: number; targetBuild?: number };
 export type MachineJob = { id: string; target: string; status: string; tool: string; createdAt?: string | number };
 export type MachineMcp = { target: string; ref: string; name: string; status: string; parentId?: string; enabled?: boolean; transport?: string; machineId?: string; configured?: boolean; registered?: boolean };
 export type MachineOverview = { machines: Machine[]; registered: MachineMcp[]; jobs: MachineJob[] | null; canonical?: boolean; complete?: boolean; displayRevision?: number };
@@ -14,6 +15,59 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+function buildNumber(value: unknown): number | undefined {
+  const build = typeof value === "string" && /^[1-9]\d*$/.test(value) ? Number(value) : value;
+  return finite(build) && Number.isSafeInteger(build) && build > 0 ? build : undefined;
+}
+
+export function reportedBuildLabel(component: string, value: unknown, current: boolean, target?: number): string {
+  const build = buildNumber(value);
+  if (!build) return `${component}: версия неизвестна`;
+  if (!current) return `${component}: ${build} (последняя известная)`;
+  return `${component}: ${build}` + (target && build < target ? ` (устарела, целевая версия ${target})` : "");
+}
+
+export function parseRuntimeOverview(body: Record<string, unknown>) {
+  const shells = new Map<string, { build: number; current: boolean }>();
+  for (const item of Array.isArray(body.servers) ? body.servers : []) {
+    const row = record(item);
+    const id = text(row?.server_id);
+    const build = buildNumber(record(row?.meta)?.build_version);
+    if (row && id.startsWith("shell:") && build) {
+      shells.set(id, { build, current: row.status === "online" && finite(row.last_seen) && row.last_seen > 0 });
+    }
+  }
+  return { hub: buildNumber(record(body.build)?.build_version), shells };
+}
+
+export function machineRuntime(machine: Machine, overview: ReturnType<typeof parseRuntimeOverview> | null, stale: boolean) {
+  const active = machine.primaryAvailable !== false;
+  const current = !stale && active && machine.status === "online";
+  const shell = active ? overview?.shells.get(machine.primaryTarget ?? machine.id) : undefined;
+  const shellCurrent = current && (machine.shellBuild ? !!machine.lastSeen : !!shell?.current);
+  const version = (name: string, build: number | undefined, confirmed: boolean) => {
+    const label = reportedBuildLabel(name, build, confirmed, machine.targetBuild);
+    return confirmed && !machine.targetBuild && build && overview?.hub && build < overview.hub
+      ? `${label} (старее отвечающего Hub)` : label;
+  };
+  const reasons: Record<string, string> = {
+    draining: "Узел завершает работу и не принимает новые задачи.",
+    disabled: "Узел отключён. Выполнение задач недоступно.",
+    awaiting_approval: "Подключение ждёт одобрения администратора.",
+    auth_required: "Для подключения требуется вход.",
+    failed: "Ошибка подключения. Узел не сообщил подробностей.",
+    stale: "Давно не было ответа. Текущую версию подтвердить нельзя.",
+    offline: machine.statusSource === "authenticated_membership" && machine.lifecycle === "ready"
+      ? "Истёк срок подтверждения связи с узлом."
+      : machine.lastSeen ? "Узел не отвечает." : "Связь с узлом не подтверждена.",
+  };
+  return {
+    hub: version("Hub на машине", machine.hubBuild, current && !!machine.lastSeen),
+    shell: version("ShellMCP", machine.shellBuild ?? shell?.build, shellCurrent),
+    reason: stale || !active ? undefined : machine.statusReason || (current ? undefined : reasons[machine.status] || "Доступность узла не подтверждена."),
+  };
+}
 const number = (value: number) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(value);
 
 /** Resolve a registered child against the longest *known* shell id. A prefix
@@ -80,6 +134,8 @@ function parseCanonicalMachines(body: Record<string, unknown>): MachineOverview 
         ...(text(child.transport) ? { transport: text(child.transport) } : {}) });
     }
     return { id, name: text(row.name) || primary, status: text(row.status) || "unknown",
+      lifecycle: text(row.lifecycle), statusReason: text(row.status_reason),
+      hubBuild: buildNumber(row.hub_build_version), shellBuild: buildNumber(row.shell_build_version), targetBuild: buildNumber(row.target_build_version),
       ...(text(row.hostname) ? { hostname: text(row.hostname) } : {}),
       ...(row.identity_verified === true && /^p[0-9a-f]{64}$/.test(text(row.physical_machine_id)) ? { physicalId: text(row.physical_machine_id) } : {}),
       ...(row.identity_verified === true && row.physical_machine_source === "owner_confirmed" ? { physicalSource: "owner_confirmed" } : {}),
@@ -107,7 +163,8 @@ export function parseMachineOverview(value: unknown): MachineOverview {
   for (const row of rows) {
     if (!row) continue;
     const id = text(row.server_id);
-    if (id.startsWith("shell:") && id.length > 6) machines.set(id, { id, name: friendlyServerName(id, text(row.name) || undefined), status: text(row.status) || "unknown" });
+    if (id.startsWith("shell:") && id.length > 6) machines.set(id, { id, name: friendlyServerName(id, text(row.name) || undefined), status: text(row.status) || "unknown",
+      ...(finite(row.last_seen) && row.last_seen > 0 ? { lastSeen: row.last_seen } : {}) });
     if (id.startsWith("mcp:") || text(row.parent_server_id)) {
       const mcp = parseMcp(row);
       if (mcp) registered.set(mcp.target, mcp);

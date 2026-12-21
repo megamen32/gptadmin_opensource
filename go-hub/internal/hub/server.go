@@ -62,6 +62,7 @@ const configuredMCPBearerTokenKind = "configured_opaque_migration"
 var legacyCtlTokenDeadline = time.Date(2026, 7, 27, 0, 0, 0, 0, time.UTC)
 
 type Config struct {
+	OriginalRoutesFile            string
 	OperationSequenceExecutorPins map[string]string
 
 	OperationSequenceV1    bool
@@ -297,6 +298,7 @@ func FromEnv() Config {
 		ExistingMCPBearers:         configuredMCPBearerEnv(),
 	}
 	cfg.OperationSequenceExecutorPins = parseSequenceExecutorPins(os.Getenv("GPTADMIN_OPERATION_SEQUENCE_EXECUTOR_PINS"))
+	cfg.OriginalRoutesFile = os.Getenv("GPTADMIN_ORIGINAL_ROUTES_FILE")
 	cfg.DebugLowSecurity = truthyString(env("DEBUG_VERIFY_WORK_LOW_SECURITY_MODE", "0"))
 	normalizeDebugVerifyWorkLowSecurityMode(&cfg)
 	return cfg
@@ -537,9 +539,11 @@ type shellControl struct {
 }
 
 type shellJob struct {
+	originalPush                bool
 	originalCommand             []byte
 	originalCommandStored       [32]byte
 	sequenceAdmissionSelector   string
+	nativeReceiptSealed         json.RawMessage
 	drainOperation              string
 	ClientKey                   string `json:"-"`
 	ClientOperation             bool   `json:"-"`
@@ -692,10 +696,12 @@ type idempotencyEntry struct {
 }
 
 type Server struct {
+	originalSenders           map[string]*originalSender
 	durableProbeDiagnostic    durableProbeDiagnostic
 	sequenceAdmissionBindings *sequenceAdmissionSnapshot
+	sequenceStartupErr        error
 
-	stoppingPolls        bool // guarded by mu
+	stoppingPolls        bool            // guarded by mu
 	stopSubscriptions    <-chan struct{} // set before serving; ordinary calls keep their shutdown grace
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
@@ -994,6 +1000,13 @@ func New(cfg Config) *Server {
 			s.fleetTransferAllowlistErr = fmt.Errorf("invalid GPTADMIN_FLEET_TRANSFER_DENYLIST: %w", err)
 		}
 	}
+	s.sequenceAdmissionBindings, s.sequenceStartupErr = startupSequenceAdmission(cfg)
+	if s.sequenceStartupErr == nil && cfg.OriginalRoutesFile != "" {
+		s.originalSenders, s.sequenceStartupErr = loadOriginalSenders(cfg)
+	}
+	if s.sequenceStartupErr != nil {
+		return s
+	}
 	s.meshCore, s.meshCoreErr = meshroute.New(cfg.MeshCoreSocket, cfg.MeshCoreHostID)
 	s.nodePeerClient = newNodePeerClient(cfg.DefaultTimeout + 10*time.Second)
 	s.nodeBearerAdmissionClient = newNodeBearerAdmissionClient(cfg.NodeWriterConnectTo)
@@ -1088,8 +1101,12 @@ func New(cfg Config) *Server {
 	}
 	// The quorum startup path selects the durable format before opening a
 	// local task store. A control bootstrap never invokes task restoration.
-	if cfg.QuorumConfigFile == "" {
+	if cfg.QuorumConfigFile == "" && s.sequenceAdmissionBindings == nil {
 		if err := s.loadTaskState(); err != nil {
+			if errors.Is(err, errSequenceProvision) {
+				s.sequenceStartupErr = err
+				return s
+			}
 			log.Printf("task state load failed path=%s err=%v", s.taskStatePath(), err)
 		}
 	}
@@ -1873,7 +1890,13 @@ func (s *Server) registryCleanupLoop() {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	lastCleanup := time.Time{}
+	leaseClosed := false
 	for {
+		// Observe overlapping signed renewals even when no queue request arrives.
+		if !leaseClosed && s.requireSequenceQueue() != nil {
+			leaseClosed = true
+			log.Print("sequence queue authorization closed; fresh admission required")
+		}
 		if s.quorumNode != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			err := s.ensureQuorumAuthorityMaterialized(ctx)
@@ -1890,6 +1913,9 @@ func (s *Server) registryCleanupLoop() {
 		s.mu.Lock()
 		changed := s.refreshAgentLifecycleLocked()
 		expiredJobs, taskErr := s.maintainTaskStateLocked()
+		if !leaseClosed && taskErr == nil {
+			s.resumeOriginalSendersLocked()
+		}
 		if taskErr != nil {
 			log.Printf("task maintenance commit failed: %v", taskErr)
 		}
@@ -1919,6 +1945,9 @@ func (s *Server) registryCleanupLoop() {
 }
 
 func (s *Server) ListenAndServe() error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", s.cfg.Addr)
 	if err != nil {
 		_ = s.Close()
@@ -1942,10 +1971,16 @@ func (s *Server) ServeWithExecutor(ctx context.Context, listener net.Listener, s
 func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, start func(http.Handler) func(), reader func(http.Handler) (func(), error)) error {
 	defer s.Close()
 	defer listener.Close()
+	if err := s.checkSequenceLocalExecutor(); err != nil {
+		return err
+	}
 	if s.cfg.PollMaxTimeout < 0 {
 		return fmt.Errorf("MCP_RELAY_POLL_MAX_TIMEOUT must be an integer from 5 to 120 seconds")
 	}
 	if err := s.InitializeAuthContinuity(); err != nil {
+		return err
+	}
+	if err := s.requireSequenceQueue(); err != nil {
 		return err
 	}
 	if err := s.startOrdered(ctx); err != nil {
@@ -1956,7 +1991,9 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 	}
 	// Local worker state belongs to this node. Opening, seeding and restoring
 	// the control quorum never invoke this local task runtime operation.
-	if s.quorumControlOnly() {
+	// Provisioned queues also wait for the authority runtime lock and the
+	// verified local registration before ordinary (non-Raft) recovery.
+	if s.quorumControlOnly() || (s.cfg.QuorumConfigFile == "" && s.sequenceAdmissionBindings != nil) {
 		s.mu.Lock()
 		err := s.loadTaskState()
 		s.mu.Unlock()
@@ -2231,6 +2268,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/approvals/", s.requireCtl(s.adminApproval))
 	mux.HandleFunc("/admin/api/client-roles/", s.requireCtl(s.trackAccessOperation(s.adminClientRole)))
 	mux.HandleFunc("/admin/api/clients", s.requireCtl(s.adminClients))
+	mux.HandleFunc("/admin/api/direct-mcp/pair-confirmation", s.requireCtl(s.adminPairConfirmation))
 	mux.HandleFunc("/admin/api/plugins/grepmesh-browser", s.adminBrowserGrepMeshEnrollment)
 	mux.HandleFunc("/admin/login", s.adminLogin)
 	mux.HandleFunc("/admin/logout", s.adminLogout)
@@ -2487,7 +2525,8 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		role := "reader"
 		// A legacy-auth node has no auth continuity to promote: it writes
 		// locally whenever the mesh does not fence it.
-		if s.ordered.writable() == nil && (s.effectiveAuthMode() == "writer" || !s.authContinuityEnabled()) {
+		orderedHealth := s.ordered.health()
+		if orderedHealth["writable"] == true && (s.effectiveAuthMode() == "writer" || !s.authContinuityEnabled()) {
 			role = "writer"
 			writerID = nodeID
 		}
@@ -2497,7 +2536,7 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if raw, err := os.ReadFile(s.cfg.LegacyQuorumConfigFile); err == nil {
 			_ = json.Unmarshal(raw, &legacy)
 		}
-		response := map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": s.ordered.health()}
+		response := map[string]any{"ok": true, "mesh_mode": "ordered", "node_id": nodeID, "role": role, "writer_id": writerID, "cluster_id": legacy.ClusterID, "ordered": orderedHealth}
 		response["local_executor_gate_supported"] = true
 		// Task persistence can hold mu across disk I/O. This diagnostic is immutable.
 		if dangling := s.danglingAccessProfiles.Load(); dangling != nil && len(*dangling) > 0 {
@@ -4544,6 +4583,9 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				if job == nil || job.Status != "queued" {
 					return nil, false, nil
 				}
+				if job.originalPush || job.quorumPendingUnmaterialized && job.sequenceAdmissionSelector != "" {
+					return nil, false, errOriginalPushReserved
+				}
 				if !s.localShellReceiptMatchesLocked(r, job) {
 					// A pinned transfer can be isolated, but an ordinary
 					// credential or receipt mismatch still fails closed.
@@ -4677,6 +4719,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		if remaining <= 0 {
+			// A successful idle poll can otherwise pin a standalone client to
+			// the fallback reader long after the writer has returned.
+			if !embedded && s.localExecutors["shell:"+name] == nil {
+				s.markIdleQueueRouteLocked(w, r)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
 			return
 		}
@@ -4903,6 +4950,11 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	if !s.executorOwnsReceiptLocked(r, job.Server) || !s.localShellReceiptMatchesLocked(r, job) {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "executor credential does not own job"})
+		return
+	}
+	if (job.originalPush || job.quorumPendingUnmaterialized && job.sequenceAdmissionSelector != "") && job.Status == "queued" {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"detail": "original has no dispatch lease"})
 		return
 	}
 	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/child-task-resume") {
@@ -6983,7 +7035,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 	}
 	ack := r.URL.Query().Get("ack") == "true" || r.URL.Query().Get("ack") == "1"
 	if response, found := s.childSchemaJobForRequest(r, jobID); found {
-		writeJSON(w, http.StatusOK, s.formatToolOutput(s.withSchemaContractMetadata(response), "", outputDetail))
+		writeJSON(w, http.StatusOK, s.formatSchemaJobOutput(s.withSchemaContractMetadata(response), outputDetail))
 		return
 	}
 	s.mu.Lock()
@@ -7621,6 +7673,12 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			}
 		}
 	}
+	var binding nativeOperationSequenceBinding
+	var sequenced bool
+	if r != nil {
+		binding, sequenced = r.Context().Value(nativeOperationSequenceKey{}).(nativeOperationSequenceBinding)
+	}
+	push := binding.admissionSelector != "" && s.originalSenders[server] != nil
 	if !background {
 		// Synchronous callers must not spend their whole tool timeout queued
 		// behind a shell that stopped polling: its queue has no reader, so
@@ -7628,14 +7686,23 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		// queue behaviour for shells that may return.
 		if agent := s.shellQueueAgentState(target); agent != nil {
 			switch strings.ToLower(agent.Status) {
-			case "stale", "offline", "failed", "disabled", "awaiting_approval":
+			case "stale", "offline", "failed":
+				if push {
+					break // The authenticated service does not depend on a live poll.
+				}
+				fallthrough
+			case "disabled", "awaiting_approval":
 				return map[string]any{"server_id": target, "status": "failed",
 					"error": "shell agent " + target + " is " + agent.Status + " and has no active queue poller; retry when the host returns"}
 			}
 		}
 	}
 	id, createdAt := s.newOwnerTaskID(s.localReadbackOwnerID())
-	id = id[:len(id)-8] + historySuffix(server)
+	if binding.admissionSelector == "" {
+		id = id[:len(id)-8] + historySuffix(server)
+	} else if s.taskStatePath() == "" || strings.HasSuffix(id, historySuffix(server)) {
+		return sequenceExecutorRefusal()
+	}
 	// Only the Hub can authorize poll-only dispatch for an exact, admitted managed child.
 	pollOnly := false
 	if toolName == "mcp_call" {
@@ -7678,7 +7745,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	if r != nil {
 		job.ClientKey, job.ClientOperation = r.Context().Value(clientOperationKey{}).(string)
 	}
-	if background && job.ClientOperation && job.RequestKey != "" && toolName == "shell_exec" && r.URL.Path == "/mcp-relay/call" {
+	if !sequenced && background && job.ClientOperation && job.RequestKey != "" && toolName == "shell_exec" && r.URL.Path == "/mcp-relay/call" {
 		if original := s.completedRelayJob(r, target, job); original != nil {
 			return shellJobResponse(original)
 		}
@@ -7723,23 +7790,26 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	}
 	// Freeze enrollment through queue publication, including the durable
 	// mutation. Any earlier verification is only preliminary.
-	var sequenceLocked bool
-	if r != nil {
-		if binding, ok := r.Context().Value(nativeOperationSequenceKey{}).(nativeOperationSequenceBinding); ok {
-			s.membershipMu.Lock()
-			sequenceLocked = true
-			current := s.sequenceExecutorIdentityBothLocked(target, job.MachineID)
-			if current == "" || binding.machine != current || binding.target != target || binding.operation != job.RequestKey || !s.sequenceAdmissionBindings.matches(binding.admissionSelector, target, current, job.Caller) {
-				s.membershipMu.Unlock()
-				s.mu.Unlock()
-				return sequenceExecutorRefusal()
-			}
-			job.sequenceAdmissionSelector = binding.admissionSelector
+	if sequenced {
+		s.membershipMu.Lock()
+		current := s.sequenceExecutorIdentityBothLocked(target, job.MachineID)
+		if current == "" || binding.machine != current || binding.target != target || binding.operation != job.RequestKey || !s.sequenceAdmissionBindings.matches(binding.admissionSelector, target, current, job.Caller) ||
+			binding.admissionSelector != "" && !s.prepareSignedOfferBothLocked(binding, job) {
+			s.membershipMu.Unlock()
+			s.mu.Unlock()
+			return sequenceExecutorRefusal()
+		}
+		job.sequenceAdmissionSelector = binding.admissionSelector
+		job.originalPush = push
+		if job.originalPush && s.originalSenders[server].route.Executor != binding.signed.executor {
+			s.membershipMu.Unlock()
+			s.mu.Unlock()
+			return sequenceExecutorRefusal()
 		}
 	}
 	var fenced bool
 	var releaseMember func()
-	if sequenceLocked {
+	if sequenced {
 		fenced = s.orderedMemberAdmissionFencedBothLocked("shell:" + server)
 		releaseMember = s.membershipMu.Unlock
 	} else {
@@ -7771,6 +7841,9 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 	s.shellQueues[server] = append(s.shellQueues[server], job.ID)
 	releaseMember()
 	s.recordVaultUsesLocked(r, job.ID)
+	if job.originalPush {
+		s.startOriginalSenderLocked(server)
+	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	if background {
@@ -10322,8 +10395,12 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refreshToken := strings.TrimSpace(r.Form.Get("refresh_token"))
-	record, ok := s.oauthRefreshTokenRecord(refreshToken, clientID, resource)
-	if !ok {
+	record, lookupErr := s.lookupOAuthRefresh(r.Context(), refreshToken, clientID, resource)
+	if errors.Is(lookupErr, errOAuthClientStateUnavailable) {
+		writeOAuthAccessIssueFailure(w, lookupErr)
+		return
+	}
+	if lookupErr != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
 		return
 	}
@@ -10337,9 +10414,12 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if !s.rotateOAuthRefreshToken(refreshToken, record, newRecord) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is no longer valid"})
+	if err := s.commitOAuthRefresh(r.Context(), refreshToken, record, &newRecord); err != nil {
+		writeOAuthAccessIssueFailure(w, err)
 		return
+	}
+	if s.ordered != nil && s.ordered.mesh != nil {
+		newRefreshToken = s.refreshSuccessor(refreshToken, refreshStep{ID: newRecord.ID, Issued: newRecord.IssuedAt, Expires: newRecord.ExpiresAt})
 	}
 	s.authAudit("oauth_refresh_ok", r, map[string]any{"client_id": record.ClientID, "resource": record.Audience, "scope": record.Scope, "refresh_token": s.secretForAudit(refreshToken)})
 	writeJSON(w, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
@@ -10418,63 +10498,91 @@ func oauthRefreshWithID(id, clientID, resource, scope string, now time.Time) (st
 	token := "gptr_" + record.ID + "_" + base64.RawURLEncoding.EncodeToString(secret)
 	digest := sha256.Sum256([]byte(token))
 	record.TokenDigest = hex.EncodeToString(digest[:])
-	record.TokenValue = token
 	return token, record, nil
 }
 
 func (s *Server) oauthRefreshTokenRecord(token, clientID, resource string) (managedMCPToken, bool) {
+	record, err := s.lookupOAuthRefresh(context.Background(), token, clientID, resource)
+	return record, err == nil
+}
+
+func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resource string) (managedMCPToken, error) {
 	parts := strings.SplitN(token, "_", 3)
 	if len(parts) != 3 || parts[0] != "gptr" || parts[1] == "" || parts[2] == "" || clientID == "" {
-		return managedMCPToken{}, false
+		return managedMCPToken{}, errOAuthConnectionInactive
 	}
 	digest := sha256.Sum256([]byte(token))
-	now := s.now().Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.refreshManagedMCPStateLocked(); err != nil {
-		return managedMCPToken{}, false
+	if s.refreshManagedMCPStateLocked() != nil || s.refreshOAuthClientsStateLocked() != nil {
+		return managedMCPToken{}, errOAuthClientStateUnavailable
 	}
-	if err := s.refreshOAuthClientsStateLocked(); err != nil || s.oauthClients[clientID].Revoked || s.oauthClients[clientID].FirstGrant {
-		return managedMCPToken{}, false
+	if s.oauthClients[clientID].Revoked || s.oauthClients[clientID].FirstGrant {
+		return managedMCPToken{}, errOAuthConnectionInactive
 	}
+	if err := s.advanceRefreshLocked(ctx, clientID); err != nil {
+		return managedMCPToken{}, errOAuthClientStateUnavailable
+	}
+	now := s.now().Unix()
 	record, ok := s.managedMCP[parts[1]]
 	if record.ID != parts[1] {
-		return managedMCPToken{}, false
+		return managedMCPToken{}, errOAuthConnectionInactive
 	}
 	if record.OAuthBindingID != "" {
 		c, exists := s.oauthClients[record.OAuthBindingID]
 		if !exists || c.Revoked || c.RegistrationID != clientID || record.OAuthBindingID != oauthBindingPrefix+stableManagedConnectionID(record) {
-			return managedMCPToken{}, false
+			return managedMCPToken{}, errOAuthConnectionInactive
 		}
 	}
 	if !ok || record.TokenKind != "oauth_refresh" || record.RevokedAt != 0 || record.ExpiresAt <= now || record.ClientID != clientID || (resource != "" && !s.migrationEquivalentResource(record.Audience, resource)) || record.TokenDigest == "" || !hmac.Equal([]byte(record.TokenDigest), []byte(hex.EncodeToString(digest[:]))) {
-		return managedMCPToken{}, false
+		return managedMCPToken{}, errOAuthConnectionInactive
 	}
-	return record, true
+	return record, nil
 }
 
 func (s *Server) rotateOAuthRefreshToken(token string, oldRecord, newRecord managedMCPToken) bool {
+	return s.commitOAuthRefresh(context.Background(), token, oldRecord, &newRecord) == nil
+}
+
+func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord managedMCPToken, newRecord *managedMCPToken) error {
 	digest := sha256.Sum256([]byte(token))
-	now := s.now().Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.refreshManagedMCPStateLocked(); err != nil {
-		return false
+	if s.refreshManagedMCPStateLocked() != nil || s.refreshOAuthClientsStateLocked() != nil || s.authWriteErrorLocked() != nil {
+		return errOAuthClientStateUnavailable
 	}
+	now := s.now().Unix()
 	stored, ok := s.managedMCP[oldRecord.ID]
 	if !ok || stored.TokenKind != "oauth_refresh" || stored.RevokedAt != 0 || stored.ExpiresAt <= now || stored.TokenDigest == "" || !hmac.Equal([]byte(stored.TokenDigest), []byte(hex.EncodeToString(digest[:]))) {
-		return false
+		return errOAuthConnectionInactive
+	}
+	client := s.oauthClients[stored.ClientID]
+	if client.Revoked || client.FirstGrant || stored.OAuthBindingID != oldRecord.OAuthBindingID || stored.ClientID != oldRecord.ClientID || stored.Scope != oldRecord.Scope || stored.Audience != oldRecord.Audience {
+		return errOAuthConnectionInactive
+	}
+	if stored.OAuthBindingID != "" {
+		binding, exists := s.oauthClients[stored.OAuthBindingID]
+		if !exists || binding.Revoked || binding.FirstGrant || binding.RegistrationID != stored.ClientID || stored.OAuthBindingID != oauthBindingPrefix+stableManagedConnectionID(stored) {
+			return errOAuthConnectionInactive
+		}
+	}
+	if err := s.confirmRefresh(ctx, token, stored, newRecord); err != nil {
+		return err
+	}
+	if _, exists := s.managedMCP[newRecord.ID]; exists {
+		return errOAuthClientStateUnavailable
 	}
 	stored.RevokedAt = now
+	stored.TokenValue = ""
 	newRecord.OAuthRedirectDigest = stored.OAuthRedirectDigest
 	newRecord.ConnectionID = stableManagedConnectionID(stored)
 	newRecord.OAuthBindingID = stored.OAuthBindingID
 	s.managedMCP[stored.ID] = stored
-	s.managedMCP[newRecord.ID] = newRecord
+	s.managedMCP[newRecord.ID] = *newRecord
 	if err := s.saveManagedMCPStateLocked(); err != nil {
-		return false
+		return errOAuthClientStateUnavailable
 	}
-	return true
+	return nil
 }
 
 func agentSlug(v string) string {
@@ -11114,12 +11222,12 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
 				if fullDetailRequested(params["detail"]) {
-					kind, _, _ := strings.Cut(agent.AgentID, ":")
+					target := agent.AgentID
 					if isChildMCPAgent(agent) {
-						kind = "child"
+						target = "child"
 					}
 					m = cloneMap(m)
-					m["tools"] = effectschema.WithEffects(kind, mcpToolsFromResult(m))
+					m["tools"] = effectschema.ForTarget(target, mcpToolsFromResult(m))
 				}
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
 			}
@@ -11149,8 +11257,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			// local rehearsal codec is not a native authorization contract.
 			return nil, map[string]any{"code": -32602, "message": "sealed local original is not supported on native MCP", "data": map[string]any{"executed": false}}, false
 		}
-		var envelopeErr error
-		args, envelopeErr = nativeSequencedArguments(meta, args, strings.HasPrefix(agent.AgentID, "shell:") && name == "shell_exec")
+		args, signed, envelopeErr := nativeIngressArguments(meta, args, strings.HasPrefix(agent.AgentID, "shell:") && name == "shell_exec")
 		if envelopeErr != nil {
 			return nil, map[string]any{"code": -32602, "message": envelopeErr.Error(), "data": map[string]any{"executed": false}}, false
 		}
@@ -11204,7 +11311,10 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			machine := s.taskMachineIdentityLocked(agent.AgentID)
 			s.membershipMu.Lock()
 			verified := s.sequenceExecutorIdentityBothLocked(agent.AgentID, machine)
-			selectorAllowed := s.sequenceAdmissionBindings.matches(firstString(meta, nativeSequenceAdmissionSelectorField), agent.AgentID, verified, taskCallerFromRequest(r))
+			selector := firstString(meta, nativeSequenceAdmissionSelectorField)
+			caller := taskCallerFromRequest(r)
+			selectorAllowed := s.sequenceAdmissionBindings.matches(selector, agent.AgentID, verified, caller) &&
+				(selector == "" || s.signedRouteBothLocked(signed, selector, agent.AgentID, verified, caller))
 			s.membershipMu.Unlock()
 			s.mu.Unlock()
 			if verified == "" || !selectorAllowed {
@@ -11214,6 +11324,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if err != nil {
 				return nil, map[string]any{"code": -32602, "message": err.Error(), "data": map[string]any{"executed": false}}, false
 			}
+			binding.signed = signed
 			r = r.WithContext(context.WithValue(r.Context(), nativeOperationSequenceKey{}, binding))
 		}
 		if shellExec || asTask && isChildMCPAgent(agent) {
@@ -11689,6 +11800,9 @@ func (s *Server) agentResourceRead(r *http.Request, agent Agent, uri string) (an
 		return s.childMCPResourceRequest(r, agent, "resources/read", map[string]any{"uri": uri})
 	}
 	if strings.HasPrefix(agent.AgentID, "shell:") {
+		if strings.HasPrefix(uri, nativeReceiptPrefix) {
+			return s.nativeReceiptResource(r, agent.AgentID, uri), nil
+		}
 		if strings.HasPrefix(uri, "gptadmin://task/") {
 			return s.taskOutputResourceRead(r, uri, agent.AgentID), nil
 		}
@@ -13067,7 +13181,7 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 			started := time.Now()
 			result = s.directChildSchemaForRequest(r, child)
 			if firstString(result, "status") == "completed" {
-				s.repairFailedChildSearch(r, child, started, mapValue(result["response"])["tools"])
+				s.repairFailedChildSearch(r, child, started, mapValue(result["response"]))
 			}
 		} else {
 			waitBudget := s.cfg.DefaultTimeout

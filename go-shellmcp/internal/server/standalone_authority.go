@@ -36,11 +36,15 @@ type standaloneAuthority struct {
 	cfg             standaloneAuthorityConfig
 	admission       *authority.Admission
 	legacyPublicKey string
+	rosterMode      bool
+	coordinator     string
+	proof           authority.CoordinatorProof
 }
 
 type standaloneAssertions struct {
-	Policy authority.SignedPolicy `json:"policy"`
-	Fence  authority.SignedFence  `json:"fence"`
+	Policy authority.SignedPolicy  `json:"policy"`
+	Fence  authority.SignedFence   `json:"fence"`
+	Roster *authority.SignedRoster `json:"roster,omitempty"`
 }
 
 type standaloneExecRequest struct {
@@ -52,6 +56,10 @@ type standaloneExecRequest struct {
 // A standalone override is not an enrollment path: both files must already
 // sit directly in the same service-private identity directory as the old key.
 func readStandaloneAuthorityFile(dir, path string, dst any) error {
+	return readPrivateAuthorityJSON(dir, path, dst, 64<<10)
+}
+
+func readPrivateAuthorityJSON(dir, path string, dst any, limit int64) error {
 	if !filepath.IsAbs(dir) || !filepath.IsAbs(path) || filepath.Dir(path) != dir ||
 		!filepath.IsLocal(filepath.Base(path)) {
 		return errStandaloneAuthority
@@ -61,7 +69,7 @@ func readStandaloneAuthorityFile(dir, path string, dst any) error {
 		return errStandaloneAuthority
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 64<<10 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > limit {
 		return errStandaloneAuthority
 	}
 	root, err := os.OpenRoot(dir)
@@ -74,7 +82,7 @@ func readStandaloneAuthorityFile(dir, path string, dst any) error {
 		return errStandaloneAuthority
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(f, (64<<10)+1))
+	d := json.NewDecoder(io.LimitReader(f, limit+1))
 	d.DisallowUnknownFields()
 	if err := d.Decode(dst); err != nil || d.Decode(new(any)) != io.EOF {
 		return errStandaloneAuthority
@@ -170,10 +178,15 @@ func (s *Server) openStandaloneAuthority() (*standaloneAuthority, error) {
 	a, err := authority.OpenSigned(s.cfg.IdentityDir, authority.ExplicitTrust{Owner: cfg.Owner, Executor: cfg.Executor,
 		OwnerPublicKey: ed25519.PublicKey(ownerKey), Coordinators: cfg.Coordinators,
 		CoordinatorBinding: cfg.LegacyCoordinator + ":" + security.B64(legacyBytes) + ";subject:" + cfg.Subject}, true)
-	if err != nil || bundle.Policy.Record.Subject != cfg.Subject || a.ApplyPolicy(bundle.Policy) != nil || a.ApplyFence(bundle.Fence) != nil {
+	if err != nil {
 		return nil, errStandaloneAuthority
 	}
-	return &standaloneAuthority{cfg, a, security.B64(legacyBytes)}, nil
+	adapter := &standaloneAuthority{cfg: cfg, admission: a, legacyPublicKey: security.B64(legacyBytes),
+		rosterMode: bundle.Roster != nil, coordinator: cfg.LegacyCoordinator}
+	if adapter.install(bundle) != nil {
+		return nil, errStandaloneAuthority
+	}
+	return adapter, nil
 }
 
 func authorityRequestID(id string, now time.Time) bool {
@@ -196,6 +209,19 @@ func (s *Server) standaloneExec(a *standaloneAuthority, w http.ResponseWriter, r
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 		return
 	}
+	if a.rosterMode {
+		// The ID selects a key in the owner-signed roster, never a subject.
+		request := *a
+		request.coordinator = r.Header.Get("X-GPTAdmin-Coordinator")
+		sig, err := security.B64Decode(r.Header.Get("X-GPTAdmin-Coordinator-Signature"))
+		if err != nil || len(sig) != ed25519.SignatureSize || request.coordinator == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "coordinator signature required"})
+			return
+		}
+		request.proof = authority.CoordinatorProof{Signature: sig, CanonicalRequest: security.Canonical(r.Method, r.URL.Path,
+			r.Header.Get("X-GPTAdmin-Timestamp"), r.Header.Get("X-GPTAdmin-Nonce"), body)}
+		a = &request
+	}
 	if r.URL.Path == "/file/replace-ordered" {
 		s.standaloneReplace(a, w, r, body)
 		return
@@ -205,11 +231,11 @@ func (s *Server) standaloneExec(a *standaloneAuthority, w http.ResponseWriter, r
 	dec.DisallowUnknownFields()
 	now := time.Now()
 	if dec.Decode(&request) != nil || dec.Decode(new(any)) != io.EOF || request.Background ||
-		request.Epoch == 0 || !authorityRequestID(request.ID, now) || shell.ValidateCommandSpec(request.Request) != nil {
+		(request.Epoch == 0 && !a.rosterMode) || !authorityRequestID(request.ID, now) || shell.ValidateCommandSpec(request.Request) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid standalone execution request"})
 		return
 	}
-	if _, ok := s.reserveStandalone(a, w, request.ID, request.Epoch, now, "shell.exec"); !ok {
+	if _, ok := s.reserveStandalone(a, w, request.ID, request.Epoch, "shell.exec"); !ok {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -221,34 +247,59 @@ func (s *Server) refreshStandalone(a *standaloneAuthority) error {
 	if err := readStandaloneAuthorityFile(s.cfg.IdentityDir, a.cfg.SignedStateFile, &bundle); err != nil {
 		return err
 	}
-	if bundle.Policy.Record.Subject != a.cfg.Subject || a.admission.ApplyPolicy(bundle.Policy) != nil || a.admission.ApplyFence(bundle.Fence) != nil {
-		return authority.ErrDenied
-	}
-	return nil
+	return a.install(bundle)
 }
 
-func (s *Server) reserveStandalone(a *standaloneAuthority, w http.ResponseWriter, id string, epoch uint64, now time.Time, right string) (authority.Attempt, bool) {
+func (a *standaloneAuthority) install(bundle standaloneAssertions) error {
+	if a.rosterMode != (bundle.Roster != nil) || bundle.Policy.Record.Subject != a.cfg.Subject || a.admission.ApplyPolicy(bundle.Policy) != nil {
+		return authority.ErrDenied
+	}
+	if !a.rosterMode {
+		return a.admission.ApplyFence(bundle.Fence)
+	}
+	if bundle.Fence.Record != (authority.Fence{}) || len(bundle.Fence.Signature) != 0 {
+		return authority.ErrDenied
+	}
+	for _, c := range bundle.Roster.Record.Coordinators {
+		if security.B64(c.PublicKey) == a.legacyPublicKey {
+			return authority.ErrDenied
+		}
+	}
+	return a.admission.ApplyRoster(*bundle.Roster)
+}
+
+func (s *Server) reserveStandalone(a *standaloneAuthority, w http.ResponseWriter, id string, epoch uint64, right string) (authority.Attempt, bool) {
 	attempt := authority.Attempt{Owner: a.cfg.Owner, Executor: a.cfg.Executor, Subject: a.cfg.Subject,
-		Coordinator: a.cfg.LegacyCoordinator, Epoch: epoch, Right: right}
+		Coordinator: a.coordinator, Epoch: epoch, Right: right}
 	err := s.refreshStandalone(a)
+	reserve := func(reserved authority.Attempt) error {
+		duplicate, err := s.updateDispatch(id, time.Time{}, false)
+		if duplicate || errors.Is(err, errStaleDispatch) {
+			return errStandaloneDuplicate
+		}
+		if err == nil {
+			attempt = reserved
+		}
+		return err
+	}
 	if err == nil {
-		err = a.admission.Admit(a.cfg.LegacyCoordinator, attempt, func(checked authority.Attempt) error {
-			// The existing verifier already authenticated exactly these body bytes
-			// including epoch and request ID; no token or request-provided identity maps a subject.
-			if checked != attempt {
-				return authority.ErrDenied
+		if a.rosterMode {
+			var current uint64
+			current, err = a.admission.AdmitOrdered(attempt, a.proof, func() error {
+				return s.checkStandaloneSwitch(id)
+			}, reserve)
+			if errors.Is(err, authority.ErrStale) {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "stale coordinator", "authority_epoch": current})
+				return authority.Attempt{}, false
 			}
-			return nil
-		}, func(reserved authority.Attempt) error {
-			if reserved != attempt {
-				return authority.ErrDenied
-			}
-			duplicate, err := s.updateDispatch(id, now, false)
-			if duplicate || errors.Is(err, errStaleDispatch) {
-				return errStandaloneDuplicate
-			}
-			return err
-		})
+		} else {
+			err = a.admission.Admit(a.coordinator, attempt, func(checked authority.Attempt) error {
+				if checked != attempt {
+					return authority.ErrDenied
+				}
+				return nil
+			}, reserve)
+		}
 	}
 	if err != nil {
 		status := http.StatusServiceUnavailable

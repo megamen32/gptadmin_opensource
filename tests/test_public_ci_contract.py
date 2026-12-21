@@ -84,6 +84,8 @@ def test_oauth_browser_contract_blocks_node_publication():
     ordered = next(s for s in steps[:upload] if 'ordered_mesh.py' in s.get('run', '') and '--client-access' in s['run'])
     install = steps[steps.index(ordered) - 1]
     assert install.get('name') == 'Install ordered recovery browser dependencies'
+    assert 'socat' in install['run']
+    assert 'tests/e2e/node/oauth_writer_return.py' in ordered['run'] and '--third-writer' in ordered['run']
     assert 'playwright install' in install['run']
     assert install['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
     assert not install.get('continue-on-error')

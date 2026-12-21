@@ -24,6 +24,19 @@ import (
 const memberQueuePrefix = "/admin/api/nodes/executor/queue/"
 const memberIngressHeader = "X-GPTAdmin-Member-Ingress"
 
+func (s *Server) markIdleQueueRouteLocked(w http.ResponseWriter, r *http.Request) {
+	// The ordered role lookup can contact the mesh observer.
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	if s.servesExecutorQueues() {
+		return
+	}
+	w.Header().Set("X-GPTAdmin-Queue-Route", "reader")
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
+	}
+}
+
 // Only publish the operator-configured public voter origins. Membership
 // endpoints advertised by ordinary executors are not trusted Hub addresses.
 func (s *Server) quorumExecutorOrigins() []string {

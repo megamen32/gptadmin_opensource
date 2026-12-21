@@ -14,7 +14,9 @@ import (
 	"time"
 )
 
-const releasePageSize, releasePageBudget, releasePageBytes = 20, 5, 2 * 1024 * 1024
+// Keep asset-heavy pages small. Allow 20 full pages plus a short
+// terminating page, all within the same discovery deadline.
+const releasePageSize, releasePageBudget, releasePageBytes = 20, 21, 2 * 1024 * 1024
 
 var releaseRepository = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
@@ -92,8 +94,10 @@ func NextGitHubBuild(ctx context.Context, repo string, client *http.Client, inst
 	if !releaseRepository.MatchString(repo) || strings.Contains(repo, "..") {
 		return 0, errors.New("invalid published ShellMCP release repository")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{}
 	}
 	var rows []publishedRelease
 	for page := 1; page <= releasePageBudget; page++ {
@@ -128,8 +132,8 @@ func fetchPublishedReleasePage(ctx context.Context, client *http.Client, endpoin
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("published ShellMCP release index HTTP %d; update deferred", resp.StatusCode)
 	}
-	if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.Hostname() != "api.github.com" || resp.Request.URL.Scheme != "https" {
-		return nil, errors.New("published ShellMCP release index escaped its origin")
+	if resp.Request == nil || resp.Request.URL == nil || resp.Request.URL.String() != endpoint {
+		return nil, errors.New("published ShellMCP release index escaped its requested endpoint")
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, releasePageBytes+1))
 	if err != nil {

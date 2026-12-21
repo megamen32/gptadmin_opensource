@@ -1396,6 +1396,10 @@ def main(*, shadow=None, admitted_voter=None):
             if args.check:
                 print(json.dumps({'verified':True,'updated':False,'tag':release['tag_name'],
                                   'source':manifest['git_commit'],'used_rate_limit_fallback':used_fallback}));return
+            # Use one verified controller for the whole transaction, including the
+            # first instance. Refreshing /usr/local during an update only affects
+            # the next exec and otherwise mixes two lifecycle implementations.
+            controller = root/'verify/scripts/gptadmin_node_manage.py' if version >= 1271 else MANAGER
             # From 1248 a site with a local writer and readers changes in the
             # guarded site-upgrade order: readers behind the writer drain fence
             # first, the writer last. The read-only dry-run plan decides.
@@ -1404,7 +1408,7 @@ def main(*, shadow=None, admitted_voter=None):
                 kind,readers='unmanaged',None
             else:
                 try:
-                    probe=subprocess.run(['python3',str(MANAGER),'site-upgrade','--dry-run',
+                    probe=subprocess.run(['python3',str(controller),'site-upgrade','--dry-run',
                                           '--package',str(package),'--target-revision',source],
                                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                          timeout=SITE_DRY_RUN_TIMEOUT_SECS)
@@ -1422,7 +1426,7 @@ def main(*, shadow=None, admitted_voter=None):
                 return
             if kind=='guarded':
                 try:
-                    result=subprocess.run(['python3',str(MANAGER),'site-upgrade',
+                    result=subprocess.run(['python3',str(controller),'site-upgrade',
                                            '--package',str(package),'--target-revision',source,
                                            '--wait-secs','130','--operation-deadline-secs','180'],
                                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,
@@ -1475,7 +1479,7 @@ def main(*, shadow=None, admitted_voter=None):
                 record(STATE/'hold.json',{'complete':False,'source':source,
                     'verified_instances':results,'reason':'manager_in_progress','instance':name})
                 try:
-                    update_argv=['python3',str(MANAGER),'update','--name',name,'--package',str(package),
+                    update_argv=['python3',str(controller),'update','--name',name,'--package',str(package),
                                  '--expected-revision',live_versions[name]['git_commit'],
                                  '--wait-secs','130','--require-drain','--operation-deadline-secs','180']
                     result=subprocess.run(update_argv,

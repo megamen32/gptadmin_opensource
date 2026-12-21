@@ -3,6 +3,7 @@ module github.com/megamen32/gptadmin/go-shellmcp
 go 1.26.0
 
 require (
+	github.com/cloudflare/circl v1.6.5
 	github.com/coder/websocket v1.8.15
 	github.com/gofrs/flock v0.13.0
 	github.com/megamen32/mesh-core/bindings/go v0.0.0-20261202055148-036c9d22fbff

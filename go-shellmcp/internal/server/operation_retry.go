@@ -351,7 +351,7 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 				var receipt outboxReceipt
 				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
 				var out hub.TaskResult
-				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job {
+				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job && (!location.sequenced || out.OperationID == r.Key) {
 					b.Slots[i] = completedOperation(r, out, nil, now.Add(s.cfg.ReplayWindow))
 					dirty = true
 					continue
@@ -570,7 +570,9 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		defer lease.Unlock()
 	}
 	if err != nil {
-		if !capacity {
+		// A refused Rights gate is not a terminal operation. Keep the sealed
+		// handoff; no generic replay may acknowledge an unverified claim.
+		if !capacity && len(gates) == 0 {
 			s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
 		}
 		return
@@ -578,17 +580,19 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	if waiting != nil {
 		ok, err := waiting.TryLockContext(ctx, 100*time.Millisecond)
 		if err != nil || !ok {
-			if !original {
+			if !original && len(gates) == 0 {
 				s.deliverOperationReplay(report(operationFailure(to, "task_outcome_unknown")), op)
 			}
 			return
 		}
 		waiting.Unlock()
 		if err := s.pruneOperationLocation(location, time.Now()); err != nil {
-			s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
+			if len(gates) == 0 {
+				s.deliverOperationReplay(report(operationFailure(to, "operation_journal_unavailable")), op)
+			}
 			return
 		}
-		if original {
+		if original || len(gates) != 0 {
 			return
 		}
 		if err := s.waitForDetachedTerminal(ctx, key[0], op); err != nil {
@@ -603,6 +607,14 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		return
 	}
 	if lease == nil {
+		if len(gates) != 0 {
+			// The gated adapter reads the committed original itself. Never
+			// relabel a signed operation's receipt for another delivery.
+			if !original && replay.Error != nil {
+				report(replay)
+			}
+			return
+		}
 		if original {
 			return
 		}
@@ -630,14 +642,22 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	}
 	out := s.protectReceipt(report(rawResult))
 	out.OperationID = op
-	aead, cipherErr := s.handoffCipher()
-	stored, _ := sealPortableReceipt(aead, hub.TaskResult{Result: out.Portable, Error: out.Error, Process: out.Process, RedactionVersion: out.RedactionVersion})
-	out.Portable = nil
-	if cipherErr != nil {
-		stored = nil
-	}
-	if err := s.storeProtectedOutbox(out); err != nil {
-		return
+	var stored []byte
+	_, native := input.(nativeJournalInput)
+	if native {
+		// Native delivery is reconstructed from the committed slot. Publishing
+		// an outbox first would let its background sender outrun the commit.
+		if data, err := json.Marshal(out); err != nil || len(data) > replayBytes {
+			out = operationFailure(hub.TaskResult{ID: to.ID, OperationID: op}, "operation_completed_result_unavailable")
+		}
+	} else {
+		if aead, cipherErr := s.handoffCipher(); cipherErr == nil {
+			stored, _ = sealPortableReceipt(aead, hub.TaskResult{Result: out.Portable, Error: out.Error, Process: out.Process, RedactionVersion: out.RedactionVersion})
+		}
+		out.Portable = nil
+		if err := s.storeProtectedOutbox(out); err != nil {
+			return
+		}
 	}
 	err = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		r := b.Slots[slot]
@@ -647,6 +667,9 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		b.Slots[slot] = completedOperation(r, out, stored, time.Now().Add(s.cfg.ReplayWindow))
 		return true, nil
 	})
+	if native {
+		return
+	}
 	if err == nil {
 		s.finishQueueOffer(out.ID)
 	}

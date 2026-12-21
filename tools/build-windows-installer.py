@@ -13,6 +13,25 @@ import subprocess
 import tempfile
 
 
+def maintenance_script(bootstrap: str, maintenance: str) -> str:
+    # Share the reviewed bootstrap functions without executing its setup entry point.
+    helpers = []
+    for name in ('Test-SystemPrincipal', 'Get-OwnedProcess', 'Stop-OwnedRuntime', 'Get-WindowsPackageArch',
+                 'Get-WindowsReleaseText', 'Get-FullReleaseFiles', 'Get-WindowsReleaseCandidates', 'Resolve-WindowsReleasePackage',
+                 'Assert-WindowsPackage', 'Install-PackagedBezHook', 'Install-UserStartup',
+                 'Install-Task', 'Wait-HubHealth'):
+        match = re.search(rf'^function {name}\b.*?^}}$', bootstrap, re.M | re.S)
+        if not match:
+            raise ValueError(f'Missing Windows bootstrap helper: {name}')
+        helpers.append(match.group())
+    launchers = bootstrap.index('    @"\n@echo off', bootstrap.index('function Write-Config {'))
+    end = bootstrap.index('\n}', bootstrap.index('Set-Content -Path $RunScript -Encoding UTF8', launchers))
+    helpers.append('function Restore-Launchers {\n' + bootstrap[launchers:end] + '\n}')
+    reader = bootstrap.index('if ($LocalHub -and $saved.BEZHANDS_MANAGED_READER_IDENTITY_DIR) {')
+    helpers.append('function Assert-Reader {\n' + bootstrap[reader:bootstrap.index('\n$priorTaskXml', reader)] + '\n}')
+    return '\n\n'.join([*helpers, maintenance])
+
+
 def find_makensis(explicit: str | None) -> str:
     if explicit:
         return explicit
@@ -44,6 +63,7 @@ def main() -> None:
     output = args.output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     sources = [root / "deploy/install_win.ps1", root / "deploy/windows-gui/bridge.ps1", root / "deploy/windows-gui/setup.nsi"]
+    sources.append(root / 'deploy/windows-gui/maintenance.ps1')
     status = root / 'desktop-status'
     sources.extend(sorted(status.glob('*.go')) + [status / 'go.mod', status / 'go.sum'])
     if (root / "public/install_win.ps1").read_bytes() != sources[0].read_bytes():
@@ -61,6 +81,9 @@ def main() -> None:
         for source in sources[:2]:
             # Windows PowerShell 5.1 needs a BOM for non-ASCII UI messages.
             (staging / source.name).write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+        (staging / 'maintenance.ps1').write_text(maintenance_script(
+            sources[0].read_text(encoding='utf-8-sig'), sources[3].read_text(encoding='utf-8-sig')),
+            encoding='utf-8-sig')
         shutil.copyfile(license_path, staging / "LICENSE")
         command = [find_makensis(args.makensis), prefix + "V3", prefix + "WX",
                    prefix + "INPUTCHARSET", "UTF8",
@@ -69,6 +92,7 @@ def main() -> None:
                    prefix + "DSTATUS_DIR=" + str(staging),
                    prefix + "DINSTALL_SCRIPT=" + str(staging / "install_win.ps1"),
                    prefix + "DBRIDGE_SCRIPT=" + str(staging / "bridge.ps1"),
+                   prefix + "DMAINTENANCE_SCRIPT=" + str(staging / "maintenance.ps1"),
                    prefix + "DLICENSE_FILE=" + str(staging / "LICENSE"), str(sources[2])]
         subprocess.run(command, check=True)
     data = output.read_bytes()

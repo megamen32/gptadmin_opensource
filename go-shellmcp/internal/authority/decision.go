@@ -24,6 +24,7 @@ type state struct {
 	Pins     Pins
 	Policies map[string]durablePolicy
 	Fence    durableFence
+	Roster   *durableRoster `json:",omitempty"`
 }
 
 func validID(s string) bool {
@@ -106,10 +107,14 @@ func fenceDecision(old durableFence, f Fence, pins Pins) (next durableFence, cha
 }
 
 func allowAdmission(current state, authenticatedCoordinator string, a Attempt) bool {
-	fence, policy := current.Fence, current.Policies[a.Subject]
+	fence := current.Fence
+	return (current.Roster != nil) == a.rosterAuthenticated && authorizedSubject(current, a) && a.Epoch > 0 && a.Epoch == fence.Epoch && !fence.Conflict &&
+		authenticatedCoordinator == a.Coordinator && a.Coordinator != "" && a.Coordinator == fence.Coordinator
+}
+
+func authorizedSubject(current state, a Attempt) bool {
+	policy := current.Policies[a.Subject]
 	return a.Owner == current.Pins.Owner && a.Executor == current.Pins.Executor &&
-		a.Epoch > 0 && a.Epoch == fence.Epoch && !fence.Conflict &&
-		authenticatedCoordinator == a.Coordinator && a.Coordinator == fence.Coordinator &&
 		policy.Version > 0 && !policy.Conflict && slices.Contains(policy.Rights, a.Right)
 }
 
@@ -118,7 +123,11 @@ func validState(s state, pins Pins) bool {
 		return false
 	}
 	f := s.Fence
-	if f.Epoch == 0 && (f.Conflict || f.Coordinator != "") ||
+	if s.Roster != nil {
+		if !validRosterState(s) {
+			return false
+		}
+	} else if f.Epoch == 0 && (f.Conflict || f.Coordinator != "") ||
 		f.Conflict && f.Coordinator != "" ||
 		f.Epoch > 0 && !f.Conflict && !slices.Contains(pins.Coordinators, f.Coordinator) {
 		return false

@@ -12,16 +12,23 @@ import (
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub"
 	"github.com/megamen32/gptadmin/go-hub/internal/node"
+	"github.com/megamen32/gptadmin/go-hub/internal/sequencecli"
 	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "sequence-authority" {
+		if err := sequencecli.Run(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) > 1 && os.Args[1] == "--mesh-pair" {
 		if err := meshPair(ctx, os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			if len(os.Args) > 4 && os.Args[4] == "json" {
-				printPairError(err)
+				printMeshStatus(os.Args[2], err)
 			} else {
 				log.Print(err)
 			}
@@ -30,7 +37,16 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--mesh-stdio" {
-		if err := meshStdio(ctx, os.Args[2:], os.Stdin, os.Stdout); err != nil {
+		args := os.Args[2:]
+		if len(args) == 4 && args[0] == "--json" {
+			err := meshStdio(ctx, args[1:], os.Stdin, os.Stdout)
+			printMeshStatus("connect", err)
+			if err != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		if err := meshStdio(ctx, args, os.Stdin, os.Stdout); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -67,6 +83,15 @@ func main() {
 		}()
 	}
 	cfg := hub.FromEnv()
+	if len(os.Args) > 1 && os.Args[1] == "provision-sequence" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: gptadmin-node provision-sequence SIGNED_MANIFEST")
+		}
+		if err := hub.ProvisionStoppedSequenceDomain(cfg, os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	executor := shell.FromEnv()
 	executor = applyExecutorDefaults(cfg, executor)
 	listener, activated, err := hub.AdoptSystemdTCPListener()
@@ -92,13 +117,13 @@ func main() {
 		}
 	}
 	log.Printf("gptadmin-node listening addr=%s", listener.Addr())
-	var runErr error
-	if activated {
-		runErr = node.RunActivated(ctx, listener, cfg, executor)
-	} else {
-		runErr = node.Run(ctx, listener, cfg, executor)
+	var start func(context.Context, *shell.Server) (func(), error)
+	if service := os.Getenv("GPTADMIN_DIRECT_SERVICE"); service != "" {
+		start = func(ctx context.Context, live *shell.Server) (func(), error) {
+			return startDirect(ctx, live, executor, cfg.ConfigDir, service, os.Getenv("GPTADMIN_MESH_CORE_SOCKET"))
+		}
 	}
-	if err := runErr; err != nil {
+	if err := node.RunWithDirect(ctx, listener, activated, cfg, executor, start); err != nil {
 		log.Fatal(err)
 	}
 }

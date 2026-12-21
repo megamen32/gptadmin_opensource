@@ -23,6 +23,9 @@ import (
 const quorumMinimumVoters = 3
 
 func (s *Server) openQuorum() error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	if s.cfg.QuorumConfigFile == "" {
 		return nil
 	}
@@ -50,12 +53,18 @@ func (s *Server) configureQuorum() error {
 	}
 	localPeerFound := false
 	for _, peer := range config.Peers {
+		if !s.sequenceVoterEligible(peer.ID, peer.NodeKeyHash) {
+			return errSequenceProvision
+		}
 		hubURL := strings.TrimSpace(peer.HubURL)
 		parsed, parseErr := url.Parse(hubURL)
 		if parseErr != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.Path != "" && parsed.Path != "/" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return fmt.Errorf("quorum voter %q requires an enrolled public HTTPS hub_url", peer.ID)
 		}
 		if peer.ID == strings.TrimSpace(config.NodeID) {
+			if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil && snapshot.provisioned.localPath != peer.ID {
+				return errSequenceProvision
+			}
 			localPeerFound = true
 			if s.cfg.NodePublicURL == "" || strings.TrimRight(s.cfg.NodePublicURL, "/") != strings.TrimRight(hubURL, "/") {
 				return errors.New("local quorum hub_url must match GPTADMIN_NODE_PUBLIC_URL")
@@ -132,6 +141,9 @@ func (s *Server) configureQuorum() error {
 }
 
 func (s *Server) taskQuorumReady() error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	node := s.quorumNode
 	if node == nil {
 		return nil
@@ -158,6 +170,9 @@ func (s *Server) taskQuorumReady() error {
 }
 
 func (s *Server) taskQuorumReplicaReady() error {
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	node := s.quorumNode
 	if node == nil {
 		return nil
@@ -269,6 +284,9 @@ func (s *Server) quorumVoterPromotionLoop() {
 				continue
 			}
 			if !s.quorumPeerReplicaReady(peer) {
+				continue
+			}
+			if !s.sequenceVoterEligible(peer.ID, peer.NodeKeyHash) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

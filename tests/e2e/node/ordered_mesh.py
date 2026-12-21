@@ -113,7 +113,10 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         run("openssl","req","-newkey","rsa:2048","-nodes","-subj",f"/CN={name}.test","-keyout",d/"tls.key","-out",d/"req")
         (d/"ext").write_text(f"subjectAltName=DNS:{name}.test\nextendedKeyUsage=serverAuth,clientAuth\n")
         run("openssl","x509","-req","-in",d/"req","-CA",ca,"-CAkey",str(ca)+".key","-CAcreateserial","-days","1","-extfile",d/"ext","-out",d/"tls.crt")
-    (root/"draft").write_text(json.dumps(dict(domain_id="t11",version=1,issued_at_hlc=dict(physical_ms=1,logical=0),nodes=nodes,relays=[])))
+    now = int(time.time())
+    draft = dict(domain_id="t11", format="mesh-roster/2", serial=1, issued_at=now,
+                 expires_at=now+86400, max_staleness=86400, revoked_nodes=[], nodes=nodes, relays=[])
+    (root/"draft").write_text(json.dumps(draft))
     (root/"signed").write_bytes(run(signer,"sign",root/"draft","--key",root/"domain.key"))
     if node_replacement or legacy_transition or legacy_lifecycle:
         sys.path.insert(0, str(Path(__file__).resolve().parents[3]/'scripts'))
@@ -151,6 +154,8 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         else:
             meshd = launch([mesh/"mesh-node","--config",d/"mesh.json"],d,env)
         cfg=dict(node_id=node["node_id"],peers=peers,status_file=str(d/"status"),tls_key_file=str(d/"tls.key"),tls_cert_file=str(d/"tls.crt"),tls_ca_file=str(ca))
+        # This fixture supervises the observer separately from the Node process.
+        cfg['node_config'] = str(d/'mesh.json')
         if member_recovery:
             cfg.update(mesh_socket=str(d/"core.sock"), service_socket=str(d/"control.sock"))
         (d/"ordered.json").write_text(json.dumps(cfg))
@@ -186,6 +191,7 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         elif commit_handoff or node_replacement:
             (d/'ordered-control.json.epoch').write_text('1')
             env['GPTADMIN_QA_COMMIT_BIN'] = str(mesh)
+        env['GPTADMIN_MESH_ROSTER_BIN'] = str(signer)
         processes.append((meshd, launch([routing_writer if routing_writer and i == 0 else initial_binary],d,env)))
         configs.append(env)
         if i == 0:

@@ -121,6 +121,33 @@ function Invoke-NativeInstaller([hashtable]$Arguments) {
     } finally { $process.Dispose() }
 }
 
+function Complete-Installation {
+    $after = Get-Installation $directory
+    if ($after.role -ne $role) { throw 'Не удалось подтвердить выбранный режим установки.' }
+    $result = @{} + $after
+    $result.status = 'installed'
+    $result.admin_url = $after.hub_url.TrimEnd('/') + '/admin'
+    $result.maintenance = $maintenance
+    $result.message = if ($maintenance -eq 'reinstall') {
+        'Bez Hands переустановлен. Настройки, данные и подключение сохранены.'
+    } elseif ($role -eq 'node') {
+        if ($installed.role) {
+            'GPT Admin обновлён. Откройте панель управления. Настройки, данные и учётные данные сохранены.'
+        } else {
+            'GPT Admin установлен. Откройте панель управления. Данные для входа сохранены на этом компьютере.'
+        }
+    } elseif ($installed.role) {
+        'GPT Admin обновлён. Настройки подключения сохранены. Статус компьютера можно посмотреть в центре управления.'
+    } else {
+        "GPT Admin установлен. Подтвердите компьютер «$($after.name)» в вашем центре управления. До подтверждения удалённый доступ не включён."
+    }
+    $setupDir = Join-Path $directory 'setup'
+    New-Item -ItemType Directory -Force -Path $setupDir | Out-Null
+    $receipt = @{status='installed';role=$after.role;hub_url=$after.hub_url;scope=$after.scope;install_id=$after.install_id;installed_at=[DateTime]::UtcNow.ToString('o')}
+    [IO.File]::WriteAllText((Join-Path $setupDir 'install-result.json'), ($receipt | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+    Write-Result $result
+}
+
 try {
     $request = Read-Values $RequestFile
     $directory = $request.install_dir
@@ -137,6 +164,11 @@ try {
     }
     if ($Action -ne 'uninstall' -and $request.fingerprint -ne $installed.fingerprint) {
         throw 'Настройки программы изменились. Закройте и заново откройте установщик.'
+    }
+    $maintenance = [string]$request.maintenance
+    if ($installed.role -and !$maintenance) { $maintenance = 'update' }
+    if ($maintenance -and (!$installed.role -or $maintenance -notin @('update','reinstall'))) {
+        throw 'Выберите обновление или переустановку существующей копии.'
     }
     $role = [string]$request.role
     if ($Action -eq 'uninstall') { $role = $installed.role }
@@ -194,28 +226,13 @@ try {
         if ($response.StatusCode -ne 200) { throw 'Центр управления пока не готов принимать подключения.' }
     }
     Write-Output 'Downloading the verified release and configuring startup...'
-    Invoke-NativeInstaller $arguments
-    $after = Get-Installation $directory
-    if ($after.role -ne $role) { throw 'Не удалось подтвердить выбранный режим установки.' }
-    $result = @{} + $after
-    $result.status = 'installed'
-    $result.admin_url = $after.hub_url.TrimEnd('/') + '/admin'
-    $result.message = if ($role -eq 'node') {
-        if ($installed.role) {
-            'GPT Admin обновлён. Откройте панель управления. Настройки, данные и учётные данные сохранены.'
-        } else {
-            'GPT Admin установлен. Откройте панель управления. Данные для входа сохранены на этом компьютере.'
-        }
-    } elseif ($installed.role) {
-        'GPT Admin обновлён. Настройки подключения сохранены. Статус компьютера можно посмотреть в центре управления.'
+    if ($maintenance) {
+        . (Join-Path $PSScriptRoot 'maintenance.ps1')
+        Invoke-Maintenance $installed $maintenance
     } else {
-        "GPT Admin установлен. Подтвердите компьютер «$($after.name)» в вашем центре управления. До подтверждения удалённый доступ не включён."
+        Invoke-NativeInstaller $arguments
+        Complete-Installation
     }
-    $setupDir = Join-Path $directory 'setup'
-    New-Item -ItemType Directory -Force -Path $setupDir | Out-Null
-    $receipt = @{status='installed';role=$after.role;hub_url=$after.hub_url;scope=$after.scope;install_id=$after.install_id;installed_at=[DateTime]::UtcNow.ToString('o')}
-    [IO.File]::WriteAllText((Join-Path $setupDir 'install-result.json'), ($receipt | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
-    Write-Result $result
 } catch {
     $message = $_.Exception.Message
     Write-Result @{status='error';message=$message}

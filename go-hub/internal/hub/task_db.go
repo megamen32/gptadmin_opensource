@@ -231,6 +231,9 @@ func (s *Server) withTaskReadDatabaseContext(ctx context.Context, fn func(*sql.T
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return errTaskSchemaNeedsInit
 	} else if err != nil {
@@ -308,6 +311,9 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 			gate.RUnlock()
 		}
 	}()
+	if err := s.requireSequenceQueue(); err != nil {
+		return err
+	}
 	db, err := openTaskDatabase(path)
 	if err != nil {
 		return err
@@ -331,6 +337,9 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 		return err
 	}
 	if err = fn(store); err != nil {
+		return err
+	}
+	if err := s.requireSequenceQueue(); err != nil {
 		return err
 	}
 	if err = s.commitTaskQuorumChanges(store); err != nil {
@@ -675,6 +684,7 @@ func (s *Server) initializeLocalTaskSchema(store *taskTransaction) error {
 		`CREATE INDEX IF NOT EXISTS task_records_inventory ON task_records(json_extract(payload,'$.created_at') DESC,key DESC) WHERE kind IN ('shell','relay')`,
 		`CREATE INDEX IF NOT EXISTS task_records_status ON task_records(kind,json_extract(payload,'$.status')) WHERE kind IN ('shell','relay')`,
 		`CREATE INDEX IF NOT EXISTS task_records_server_page ON task_records(json_extract(payload,'$.server'),json_extract(payload,'$.created_at') DESC,key DESC) WHERE kind='shell'`,
+		`CREATE INDEX IF NOT EXISTS task_records_shell_request ON task_records(json_extract(payload,'$.request_key')) WHERE kind='shell' AND json_extract(payload,'$.request_key') IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS task_controls (task_id TEXT PRIMARY KEY, server TEXT NOT NULL, next_attempt REAL NOT NULL DEFAULT 0)`,
 		`CREATE INDEX IF NOT EXISTS task_controls_server ON task_controls(server,next_attempt)`,
 		`CREATE TABLE IF NOT EXISTS task_requests (key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, owner TEXT NOT NULL, created REAL NOT NULL, job_id TEXT NOT NULL DEFAULT '', response BLOB, status INTEGER NOT NULL DEFAULT 0)`,

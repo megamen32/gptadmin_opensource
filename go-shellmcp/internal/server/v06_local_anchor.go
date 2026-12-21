@@ -11,7 +11,9 @@ import (
 )
 
 type explicitV06LocalAnchor struct {
-	domain, executor, owner string
+	Domain   string `json:"domain"`
+	Executor string `json:"executor"`
+	Owner    string `json:"owner_public_key"`
 }
 
 // This new private opt-in file has no precedence rules: duplicate, unknown,
@@ -22,7 +24,7 @@ func (a *explicitV06LocalAnchor) UnmarshalJSON(raw []byte) error {
 	if err != nil || opening != json.Delim('{') {
 		return errStandaloneAuthority
 	}
-	fields := map[string]*string{"domain": &a.domain, "executor": &a.executor, "owner_public_key": &a.owner}
+	fields := map[string]*string{"domain": &a.Domain, "executor": &a.Executor, "owner_public_key": &a.Owner}
 	for d.More() {
 		token, err := d.Token()
 		name, ok := token.(string)
@@ -43,8 +45,7 @@ func (a *explicitV06LocalAnchor) UnmarshalJSON(raw []byte) error {
 }
 
 // openExplicitV06Rights initializes only the opt-in local store from a
-// separate service-private file. It is not called by normal startup, does
-// not read ambient config, and is not an enrollment or grant path.
+// separate service-private file. It is not an enrollment or grant path.
 func (s *Server) openExplicitV06Rights(path string) (*authority.V06RightsStore, error) {
 	if path == "" {
 		return nil, nil
@@ -56,12 +57,17 @@ func (s *Server) openExplicitV06Rights(path string) (*authority.V06RightsStore, 
 	if err := readStandaloneAuthorityFile(s.cfg.IdentityDir, path, &binding); err != nil {
 		return nil, err
 	}
-	owner, err := security.B64Decode(binding.owner)
-	if err != nil || len(owner) != ed25519.PublicKeySize || security.B64(owner) != binding.owner ||
-		binding.executor != s.identity.ServerID {
-		return nil, errStandaloneAuthority
+	anchor, err := binding.anchor(s.identity.ServerID)
+	if err != nil {
+		return nil, err
 	}
-	return authority.OpenV06Rights(s.cfg.IdentityDir, originalenvelope.Anchor{
-		Domain: binding.domain, Executor: binding.executor, Owner: originalenvelope.PublicKey(owner),
-	}, true)
+	return authority.OpenV06Rights(s.cfg.IdentityDir, anchor, true)
+}
+
+func (a explicitV06LocalAnchor) anchor(executor string) (originalenvelope.Anchor, error) {
+	owner, err := security.B64Decode(a.Owner)
+	if err != nil || len(owner) != ed25519.PublicKeySize || security.B64(owner) != a.Owner || a.Executor != executor {
+		return originalenvelope.Anchor{}, errStandaloneAuthority
+	}
+	return originalenvelope.Anchor{Domain: a.Domain, Executor: executor, Owner: originalenvelope.PublicKey(owner)}, nil
 }

@@ -60,6 +60,9 @@ func (c *Client) ListenResourceScoped(ctx context.Context, agent supervisor.Agen
 		if err != nil {
 			return err
 		}
+		if callCtx.Err() != nil || p.ctx.Err() != nil || !p.client.definitionCurrent(effective) {
+			return errors.New("mcp connection is closed")
+		}
 		var message map[string]any
 		if json.Unmarshal(data, &message) != nil || message == nil {
 			return errors.New("invalid managed child event")

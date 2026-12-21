@@ -27,6 +27,7 @@ func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
 }
 
 type Config = server.Config
+type OriginalTransportConfig = server.OriginalTransportConfig
 type Server = server.Server
 type FileStreamSpec = server.FileStreamSpec
 

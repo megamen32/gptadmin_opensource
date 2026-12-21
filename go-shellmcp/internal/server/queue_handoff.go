@@ -37,7 +37,16 @@ func (s *Server) handoffCipher() (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
+type stagedOffer struct {
+	hub.QueueJob
+	RightsVersion uint64 `json:"local_rights_version,omitempty"`
+}
+
 func (s *Server) sealOffer(q hub.QueueJob) ([]byte, error) {
+	return s.sealStagedOffer(stagedOffer{QueueJob: q})
+}
+
+func (s *Server) sealStagedOffer(q stagedOffer) ([]byte, error) {
 	aead, err := s.handoffCipher()
 	if err != nil {
 		return nil, err
@@ -54,7 +63,12 @@ func (s *Server) sealOffer(q hub.QueueJob) ([]byte, error) {
 }
 
 func (s *Server) readOffer(path, id string) (hub.QueueJob, error) {
-	var q hub.QueueJob
+	offer, err := s.readStagedOffer(path, id)
+	return offer.QueueJob, err
+}
+
+func (s *Server) readStagedOffer(path, id string) (stagedOffer, error) {
+	var q stagedOffer
 	f, err := os.Open(path)
 	if err != nil {
 		return q, err
@@ -76,16 +90,20 @@ func (s *Server) readOffer(path, id string) (hub.QueueJob, error) {
 		return q, err
 	}
 	if err = json.Unmarshal(plain, &q); err != nil {
-		return hub.QueueJob{}, err
+		return stagedOffer{}, err
 	}
 	if !operationwire.OriginalCommandSizeAllowed(q.OriginalCommand) {
-		return hub.QueueJob{}, errOfferTooLarge
+		return stagedOffer{}, errOfferTooLarge
 	}
 	return q, nil
 }
 
 // A queue offer is durable before its owner can mark it running.
 func (s *Server) stageQueueOffer(q hub.QueueJob) error {
+	return s.stageFencedOffer(q, 0)
+}
+
+func (s *Server) stageFencedOffer(q hub.QueueJob, version uint64) error {
 	if !operationwire.OriginalCommandSizeAllowed(q.OriginalCommand) {
 		return errOfferTooLarge
 	}
@@ -107,11 +125,12 @@ func (s *Server) stageQueueOffer(q hub.QueueJob) error {
 	defer lock.Unlock()
 	path := filepath.Join(dir, q.ID+".json")
 	if _, err := os.Stat(path); err == nil {
-		old, err := s.readOffer(path, q.ID)
+		old, err := s.readStagedOffer(path, q.ID)
 		if err != nil {
 			return err
 		}
-		if old.OperationID != q.OperationID || !bytes.Equal(old.OriginalCommand, q.OriginalCommand) {
+		if old.ID != q.ID || old.RightsVersion != version || old.OperationID != q.OperationID || !bytes.Equal(old.OriginalCommand, q.OriginalCommand) ||
+			version != 0 && !sameNativeDelivery(old.QueueJob, q) {
 			return errors.New("offer identity conflict")
 		}
 		return nil
@@ -133,12 +152,15 @@ func (s *Server) stageQueueOffer(q hub.QueueJob) error {
 	if count >= duplicateOutboxLimit {
 		return errDispatchBusy
 	}
-	raw, err := s.sealOffer(q)
+	raw, err := s.sealStagedOffer(stagedOffer{q, version})
 	if err != nil {
 		return err
 	}
 	// Only the bounded binary payload is outside the normal envelope budget.
 	limit := replayBytes
+	if len(q.OriginalCommand) != 0 {
+		limit += base64.StdEncoding.EncodedLen(len(q.OriginalCommand))
+	}
 	if q.ToolName == "file_transfer" && q.Arguments["action"] == "upload_chunk" {
 		data, _ := q.Arguments["data_base64"].(string)
 		limit += min(len(data), base64.StdEncoding.EncodedLen(transferChunkLimit))
@@ -184,7 +206,7 @@ func (s *Server) retryCapacityCount() (int, error) {
 func (s *Server) StageLocalDrain(name, fingerprint string, data []byte) error {
 	var q hub.QueueJob
 	if s.identity == nil || name != s.identity.Name || fingerprint != s.identity.Fingerprint ||
-		json.Unmarshal(data, &q) != nil || len(q.OriginalCommand) != 0 || q.ToolName != "shell_exec" || q.Record == nil || q.Record.ID != q.ID || !q.DurableOffer {
+		json.Unmarshal(data, &q) != nil || originalOffer(q) || q.ToolName != "shell_exec" || q.Record == nil || q.Record.ID != q.ID || !q.DurableOffer {
 		return errors.New("invalid embedded executor handoff")
 	}
 	q.LocalDrain = true
@@ -261,8 +283,15 @@ func (s *Server) recoverQueueOffers(ctx context.Context) {
 			s.finishQueueOffer(id)
 			continue
 		}
-		q, err := s.readOffer(path, id)
-		if err != nil || q.ID != id || !q.DurableOffer || len(q.OriginalCommand) != 0 {
+		offer, err := s.readStagedOffer(path, id)
+		q := offer.QueueJob
+		if err != nil || q.ID != id || !q.DurableOffer {
+			continue
+		}
+		if originalOffer(q) || offer.RightsVersion != 0 {
+			if offer.RightsVersion != 0 {
+				_ = s.acceptNativeOffer(ctx, q, offer.RightsVersion)
+			}
 			continue
 		}
 		if q.LocalDrain && !s.beginQueuePoll() {

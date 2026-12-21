@@ -155,7 +155,7 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 	needsDurable := false
 	for _, id := range queue {
 		job := s.shellJobs[id]
-		if job == nil || job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
+		if job == nil || job.originalPush || job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
 			continue
 		}
 		if inspected == 16 {
@@ -169,7 +169,7 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "task state unavailable; retry"})
 			return true
 		}
-		if job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
+		if job.originalPush || job.quorumPendingUnmaterialized || job.Status != "queued" || !s.localShellDeliveryFencedLocked(job) || *job.LocalExecutor != identity || (!eligible && !job.offlineShell) {
 			continue
 		}
 		if job.RequestKey != "" && r.URL.Query().Get("durable_accept") != "1" {
@@ -244,6 +244,9 @@ func shellQueuePayload(job *shellJob, settings any) map[string]any {
 
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
 	opaque := len(job.originalCommand) != 0
+	if job.sequenceAdmissionSelector != "" && (!opaque || !strings.HasPrefix(job.RequestKey, operationwire.Prefix)) {
+		return nil, errDurableAcceptanceCapability
+	}
 	if opaque && (r == nil || r.URL.Query().Get(operationwire.OriginalCommandCapability) != "1" ||
 		r.URL.Query().Get("durable_accept") != "1" || job.RequestKey == "" ||
 		job.ClientOperation || job.ToolName != "shell_exec" || strings.HasSuffix(job.ID, historySuffix(job.Server)) ||
@@ -297,8 +300,9 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 			machine := s.taskMachineIdentityLocked(target)
 			s.membershipMu.Lock()
 			verified := s.sequenceExecutorIdentityBothLocked(target, machine)
+			signedOK := !opaque || s.signedOfferBothLocked(job, target, verified)
 			s.membershipMu.Unlock()
-			if _, valid := operationwire.Parse(job.RequestKey); !valid || verified == "" || job.MachineID != verified || !s.sequenceAdmissionBindings.matches(job.sequenceAdmissionSelector, target, verified, job.Caller) {
+			if _, valid := operationwire.Parse(job.RequestKey); !valid || verified == "" || job.MachineID != verified || !signedOK || !s.sequenceAdmissionBindings.matches(job.sequenceAdmissionSelector, target, verified, job.Caller) {
 				return nil, errShellQueueMachineChanged
 			}
 			operationID = job.RequestKey
@@ -324,12 +328,8 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 }
 
 func (s *Server) commitShellQueueDispatchLocked(w http.ResponseWriter, job *shellJob) bool {
-	previousStatus, previousStarted := job.Status, job.StartedAt
-	job.Status = "running"
-	job.StartedAt = nowFloat()
-	if err := s.saveTaskStateLocked(job.ID); err != nil {
+	if err := s.leaseShellQueueJobLocked(job); err != nil {
 		log.Printf("task dispatch commit failed: %v", err)
-		job.Status, job.StartedAt = previousStatus, previousStarted
 		if errors.Is(err, errVaultOutboxFull) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "secret audit backlog full; retry polling", "retryable": true, "executed": false})
 		} else {
@@ -338,6 +338,17 @@ func (s *Server) commitShellQueueDispatchLocked(w http.ResponseWriter, job *shel
 		return false
 	}
 	return true
+}
+
+func (s *Server) leaseShellQueueJobLocked(job *shellJob) error {
+	previousStatus, previousStarted := job.Status, job.StartedAt
+	job.Status = "running"
+	job.StartedAt = nowFloat()
+	if err := s.saveTaskStateLocked(job.ID); err != nil {
+		job.Status, job.StartedAt = previousStatus, previousStarted
+		return err
+	}
+	return nil
 }
 
 func writeShellQueueEnvelope(w http.ResponseWriter, encoded []byte) {

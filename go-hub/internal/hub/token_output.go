@@ -270,6 +270,11 @@ func (s *Server) expandOperation(r *http.Request, args map[string]any) map[strin
 	if dec.Decode(&value) != nil {
 		return fail("stored result unreadable")
 	}
+	if item.Facade == "schema" {
+		if catalog, ok := value.(map[string]any); ok {
+			value = fullSchemaEffects(catalog)
+		}
+	}
 	pointer, _ := args["path"].(string)
 	value, e = jsonPointer(value, pointer)
 	if e != nil {
@@ -359,6 +364,18 @@ func (s *Server) appsSDKCallForRequest(r *http.Request, name string, args map[st
 	return ensureSchemaToolGuidance(s.presentTokenOutput(r, name, args, raw), args)
 }
 
+func fullSchemaEffects(payload map[string]any) map[string]any {
+	response := mapValue(payload["response"])
+	if !validChildToolsArray(response["tools"]) {
+		return payload
+	}
+	out := cloneMap(payload)
+	view := cloneMap(response)
+	view["tools"] = effectschema.ForTarget(firstString(payload, "server_id"), mcpToolsFromResult(response))
+	out["response"] = view
+	return out
+}
+
 func (s *Server) presentTokenOutput(r *http.Request, name string, args map[string]any, raw any) (presented any) {
 	r = requestWithInstructionContext(r, args)
 	defer func() {
@@ -370,21 +387,6 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			return raw
 		}
 		return s.preferredSlots(r)
-	}
-	if name == "schema" || name == "list_mcp_tools" || name == "listMcpTools" {
-		if value, ok := raw.(map[string]any); ok {
-			if firstString(args, "tool") != "" {
-				value = compactSchema(value, args)
-			}
-			if (args["detail"] == "full" || firstString(args, "tool") != "") && mapValue(value["response"])["tools"] != nil {
-				kind, _, _ := strings.Cut(firstString(value, "server_id"), ":")
-				value = cloneMap(value)
-				response := cloneMap(mapValue(value["response"]))
-				response["tools"] = effectschema.WithEffects(kind, mcpToolsFromResult(response))
-				value["response"] = response
-			}
-			raw = value
-		}
 	}
 	if (name == "discover" || name == "list_mcp_servers" || name == "listMcpServers") && (firstString(args, "query") != "" || firstString(args, "status") != "") {
 		if value, ok := raw.(map[string]any); ok {
@@ -444,24 +446,28 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			raw = value
 		}
 	}
-	full := args["detail"] == "full"
-	if args["detail"] == nil || args["detail"] == "" {
-		s.mu.Lock()
-		full = s.hubSettingBoolLocked("tool_output_verbose")
-		s.mu.Unlock()
-	}
+	full := s.fullToolOutput(args["detail"])
 	execution := name == "execute" || name == "call_mcp_tool" || name == "callMcpTool"
-	if full {
-		return raw
-	}
 	payload, ok := raw.(map[string]any)
 	if !ok {
 		return raw
 	}
+	schema := name == "schema" || name == "list_mcp_tools" || name == "listMcpTools"
+	selected := schema && firstString(args, "tool") != ""
+	if selected {
+		payload = compactSchema(payload, args)
+	}
+	schemaJob := nodePeerJobTool(name) && mapValue(payload["response"])["schema_completeness"] != nil
+	if selected || (full && (schema || schemaJob)) {
+		payload = fullSchemaEffects(payload)
+	}
+	if full {
+		return payload
+	}
 	out := payload
 	readableGrepMesh := false
 	originFacade := name
-	schemaResult := name == "schema" || name == "list_mcp_tools" || name == "listMcpTools" || ((name == "job" || name == "get_mcp_job" || name == "getMcpJob") && mapValue(payload["response"])["tools"] != nil)
+	schemaResult := schema || (nodePeerJobTool(name) && mapValue(payload["response"])["tools"] != nil)
 	if schemaResult && name != "schema" {
 		name = "schema"
 		args = cloneMap(args)

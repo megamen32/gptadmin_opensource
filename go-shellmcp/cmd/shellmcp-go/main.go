@@ -11,6 +11,25 @@ import (
 )
 
 func main() {
+	// Offline owner decisions must never start the executor.
+	if len(os.Args) > 1 && os.Args[1] == "sign-roster" {
+		if err := signRoster(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "issue-v06-rights" || os.Args[1] == "revoke-v06-rights") {
+		if err := signV06Rights(os.Args[1], os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "install-v06-rights" {
+		if err := installV06Rights(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if handled, err := server.DetachedWorkerCLI(ctx, os.Args[1:]); handled {

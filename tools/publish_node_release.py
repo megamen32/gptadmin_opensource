@@ -85,7 +85,9 @@ def verify_package(path, arch, source, platform='linux'):
                     first = True
                     for block in iter(lambda: stream.read(1024**2), b''):
                         h.update(block)
-                        if first and member.name in EXECUTABLES:
+                        if first and member.name in ORDERED_FILES:
+                            headers[member.name] = block[:20]
+                        elif first and member.name in EXECUTABLES:
                             headers[member.name] = block[:8]
                         first = False
                         if index is not None:
@@ -96,6 +98,17 @@ def verify_package(path, arch, source, platform='linux'):
         listed_members = set(members) - {'manifest.json'}
         required = LINUX_FILES if platform == 'linux' else DARWIN_FILES
         ordered_members = listed_members & ORDERED_FILES if platform == 'linux' else set()
+        if platform == 'linux' and arch == 'amd64':
+            pin = Path(__file__).with_name('mesh_core_commit.txt').read_text().strip()
+            if ordered_members != ORDERED_FILES or not manifest or manifest.get('mesh_core_commit') != pin:
+                raise ValueError('Linux amd64 requires the complete pinned mesh-core bundle')
+            for name in ordered_members:
+                header = headers.get(name, b'')
+                if (not members[name].mode & 0o111 or not header.startswith(b'\x7fELF\x02\x01')
+                        or header[18:20] != b'\x3e\x00'):
+                    raise ValueError(f'{name} is not an amd64 ELF executable')
+        elif ordered_members:
+            raise ValueError('mesh-core bundle requires Linux amd64')
         ui_members = listed_members - required - ordered_members
         if (not required <= listed_members or (platform == 'linux' and (UI_INDEX not in ui_members
                 or len(ui_members) < 2

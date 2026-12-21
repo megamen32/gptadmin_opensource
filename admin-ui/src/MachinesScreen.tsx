@@ -1,9 +1,9 @@
 import TaskList from "./TaskList";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { adminMcpAttachRequest, getFilesystemRoots, getMachinesOverview, getProfileToolCatalog, putFilesystemRoots, readServerResourceJob, sampleServerResources, type ProfileToolCatalog, type ResourceSampleResult } from "./api";
+import { adminMcpAttachRequest, getFilesystemRoots, getMachinesOverview, getRuntimeOverview, getProfileToolCatalog, putFilesystemRoots, readServerResourceJob, sampleServerResources, type ProfileToolCatalog, type ResourceSampleResult } from "./api";
 import AttachMcpPanel from "./AttachMcpPanel";
 import V2Dialog from "./V2Dialog";
-import { filterMachineMcps, machineStatusLabel, machineToolCount, mergeMachineMcps, parseMachineMcpInventory, parseMachineOverview, resourceGauges, runningMachineJobs, type MachineMcpInventory, type MachineOverview, type ResourceGauge } from "./machineData";
+import { filterMachineMcps, machineRuntime, machineStatusLabel, machineToolCount, mergeMachineMcps, parseMachineMcpInventory, parseMachineOverview, parseRuntimeOverview, reportedBuildLabel, resourceGauges, runningMachineJobs, type MachineMcpInventory, type MachineOverview, type ResourceGauge } from "./machineData";
 import { formatTimestamp } from "./ui/format";
 import { groupPhysicalMachines } from "./physicalMachines";
 import MachineDisplayControls from "./MachineDisplayControls";
@@ -104,6 +104,8 @@ function MachineFileRoots({ machine }: { machine: string }) {
 
 export default function MachinesScreen() {
   const [overview, setOverview] = useState<MachineOverview | null>(null);
+  const [runtime, setRuntime] = useState<ReturnType<typeof parseRuntimeOverview> | null>(null);
+  const [runtimeError, setRuntimeError] = useState(false);
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [selected, setSelected] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("machine_id") ?? "");
@@ -135,10 +137,17 @@ export default function MachinesScreen() {
     const controller = new AbortController();
     setOverviewLoading(true);
     setOverviewError(null);
+    setRuntime(null);
+    setRuntimeError(false);
     void getMachinesOverview(controller.signal).then((body) => {
       const next = parseMachineOverview(body);
       if (controller.signal.aborted) return;
       setOverview(next);
+      if (next.canonical) {
+        void getRuntimeOverview(controller.signal).then((data) => {
+          if (!controller.signal.aborted) setRuntime(parseRuntimeOverview(data));
+        }).catch(() => { if (!controller.signal.aborted) setRuntimeError(true); });
+      } else setRuntime(parseRuntimeOverview(body));
       setSelected((current) => next.machines.some((machine) => machine.id === current) ? current : next.machines[0]?.id ?? "");
     }).catch(() => {
       if (!controller.signal.aborted) setOverviewError("Не удалось обновить машины и задачи. Нет данных о текущем состоянии.");
@@ -188,7 +197,8 @@ export default function MachinesScreen() {
   };
 
   const machines = overview?.machines ?? [];
-  const machine = machines.find((item) => item.id === selected);
+  const versions = selectedMachine && machineRuntime(selectedMachine, runtime, overviewLoading || !!overviewError);
+  const machine = selectedMachine;
   const scopedInventory: InventoryState | null = canonical ? { machineId: selected, loading: false, error: null, data: { servers: (overview?.registered ?? []).filter((row) => row.machineId === selected), complete: machine?.catalogComplete === true } } : inventory?.machineId === selected ? inventory : null;
   const mcps = mergeMachineMcps(selected, machines, overview?.registered ?? [], scopedInventory?.data ?? null);
   const shownMcps = filterMachineMcps(mcps, query, catalog);
@@ -213,6 +223,8 @@ export default function MachinesScreen() {
   return <div className="v2-page v2-machines-page">
     <header className="v2-page-header"><h1>Машины и MCP</h1><button type="button" className="v2-button" disabled={overviewLoading} onClick={() => setRevision((value) => value + 1)}>{overviewLoading ? "Обновляем…" : "Обновить"}</button></header>
     {overviewError && <div className="v2-error" role="alert">{overviewError}</div>}
+    {runtimeError && <p className="v2-notice">Не удалось получить сводку версий от Hub.</p>}
+    {runtime && <p className="v2-muted">{reportedBuildLabel("Отвечающий Hub", runtime.hub, true)}</p>}
     {overviewLoading && !overview && <div className="v2-loading" role="status">Загружаем машины…</div>}
     {!overviewLoading && machines.length === 0 && <div className="v2-card v2-empty">{overview ? "Машины пока не подключены." : "нет данных"}</div>}
     {machines.length > 0 && <>
@@ -223,6 +235,10 @@ export default function MachinesScreen() {
           <div className="v2-machine-tabs">{selectedGroup.instances.map((instance) => <button key={instance.id} type="button" className="v2-button" aria-pressed={selected === instance.id} onClick={() => selectTab(instance.id)}>{instance.name} · {machineStatusLabel(instance.status)}</button>)}</div>
         </section>}
         <div className="v2-machine-resource-heading"><span className="v2-muted">{machineStatusLabel(machine.status)}{summary?.sampled_at ? ` · Измерено ${formatTimestamp(summary.sampled_at)}` : ""}</span><button type="button" className="v2-text-button" disabled={resource?.busy || machine.status !== "online" || machine.primaryAvailable === false} onClick={() => void sampleResources()}>{resource?.busy ? "Измеряем…" : resource?.result?.status === "pending" ? "Проверить измерение" : summary ? "Обновить измерение" : "Измерить ресурсы"}</button></div>
+        {versions && <section className="v2-machine-identity" aria-label="Версии на машине">
+          <p>{versions.hub} · {versions.shell}</p>
+          {versions.reason && <p className="v2-notice">{versions.reason}</p>}
+        </section>}
         {overview?.displayRevision !== undefined && machine.identityVerified && machine.primaryAvailable &&
           <MachineDisplayControls key={`${machine.id}:${overview.displayRevision}`} machine={machine} revision={overview.displayRevision}
             candidates={machines.filter((item) => item.id !== machine.id && item.identityVerified && item.primaryAvailable && !item.physicalId)}

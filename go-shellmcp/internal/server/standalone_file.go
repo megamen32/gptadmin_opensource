@@ -17,6 +17,7 @@ import (
 )
 
 type orderedReplacement struct {
+	Action   string `json:"action,omitempty"`
 	ID       string `json:"authority_request_id"`
 	Epoch    uint64 `json:"authority_epoch"`
 	Path     string `json:"path"`
@@ -29,7 +30,7 @@ func (s *Server) standaloneReplace(a *standaloneAuthority, w http.ResponseWriter
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	now := time.Now()
-	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || req.Epoch == 0 || !authorityRequestID(req.ID, now) || req.Data == nil || len(req.Expected) != 64 || strings.ToLower(req.Expected) != req.Expected {
+	if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || (req.Epoch == 0 && !a.rosterMode) || !authorityRequestID(req.ID, now) || req.Data == nil || len(req.Expected) != 64 || strings.ToLower(req.Expected) != req.Expected {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid ordered replacement"})
 		return
 	}
@@ -37,7 +38,15 @@ func (s *Server) standaloneReplace(a *standaloneAuthority, w http.ResponseWriter
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid expected digest"})
 		return
 	}
-	attempt, ok := s.reserveStandalone(a, w, req.ID, req.Epoch, now, authority.OrderedFileReplaceRight)
+	if req.Action == "check" {
+		s.checkStandaloneReplacement(a, w, r, req)
+		return
+	}
+	if req.Action != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid ordered replacement action"})
+		return
+	}
+	attempt, ok := s.reserveStandalone(a, w, req.ID, req.Epoch, authority.OrderedFileReplaceRight)
 	if !ok {
 		return
 	}
@@ -53,7 +62,7 @@ func (s *Server) standaloneReplace(a *standaloneAuthority, w http.ResponseWriter
 		writeJSON(w, status, map[string]any{"error": "ordered replacement refused or unconfirmed"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"authority_request_id": req.ID, "sha256": transferDigest(req.Data)})
+	writeJSON(w, http.StatusOK, map[string]any{"authority_request_id": req.ID, "sha256": transferDigest(req.Data), "effect_outcome": "completed"})
 }
 
 func (s *Server) replaceUnderFence(a *standaloneAuthority, r *http.Request, req orderedReplacement, attempt authority.Attempt) error {
@@ -102,6 +111,14 @@ func (s *Server) replaceUnderFence(a *standaloneAuthority, r *http.Request, req 
 		if err := s.refreshStandalone(a); err != nil {
 			return err
 		}
-		return a.admission.CommitOrderedFile(attempt.Coordinator, attempt, authorize, func(authority.Attempt) error { return rename() })
+		return a.admission.CommitOrderedFile(attempt.Coordinator, attempt, authorize, func(authority.Attempt) error {
+			if err := rename(); err != nil {
+				return err
+			}
+			if err := syncCommitParent(parent); err != nil {
+				return err
+			}
+			return s.saveOrderedCommit(attempt, req, time.Now())
+		})
 	})
 }

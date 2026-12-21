@@ -19,14 +19,15 @@ import (
 // Run owns listener. The existing durable queue remains the sole execution
 // path, reached over this same listener; no standalone shell service is needed.
 func Run(ctx context.Context, listener net.Listener, cfg hub.Config, executorConfig shell.Config) error {
-	return run(ctx, listener, false, cfg, executorConfig)
+	return RunWithDirect(ctx, listener, false, cfg, executorConfig, nil)
 }
 
 func RunActivated(ctx context.Context, listener net.Listener, cfg hub.Config, executorConfig shell.Config) error {
-	return run(ctx, listener, true, cfg, executorConfig)
+	return RunWithDirect(ctx, listener, true, cfg, executorConfig, nil)
 }
 
-func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Config, executorConfig shell.Config) error {
+// RunWithDirect binds an optional local service to the registered executor for its lifetime.
+func RunWithDirect(ctx context.Context, listener net.Listener, activated bool, cfg hub.Config, executorConfig shell.Config, start func(context.Context, *shell.Server) (func(), error)) error {
 	defer listener.Close()
 	if err := executorConfig.Validate(); err != nil {
 		return err
@@ -79,6 +80,9 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	}
 	router := hub.New(cfg)
 	defer router.Close()
+	if err := router.CheckSequenceStartup(); err != nil {
+		return err
+	}
 	previousLog := log.Writer()
 	log.SetOutput(router.ProtectedLog(previousLog))
 	defer log.SetOutput(previousLog)
@@ -98,6 +102,13 @@ func run(ctx context.Context, listener net.Listener, activated bool, cfg hub.Con
 	router.SetLocalFileShareExecutor(executor)
 	if err := router.RegisterLocalExecutor(name, identity, executorConfig.Token); err != nil {
 		return err
+	}
+	if start != nil {
+		stop, err := start(ctx, executor)
+		if err != nil {
+			return err
+		}
+		defer stop()
 	}
 	// Drain readiness reads the executor's callbacks and outbox depth.
 	router.SetNodeRuntimeCounters(executor)

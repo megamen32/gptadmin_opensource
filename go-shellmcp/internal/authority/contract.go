@@ -18,6 +18,8 @@ type Fence struct {
 type Attempt struct {
 	Owner, Executor, Subject, Coordinator, Right string
 	Epoch                                        uint64
+	// Set only after verifying the second signature, never decoded from a request.
+	rosterAuthenticated bool
 }
 
 type Pins struct {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import PairConfirmationPanel from "./PairConfirmationPanel";
 import {
   ApiError, getAccessAudit, getAccessInventory, getAccessProfiles, getClientAccess, getConnectionPage, getConnectionCredentialsPage,
   type AccessAuditEvent, type AccessProfile, type ConnectionPage,
@@ -319,6 +320,7 @@ export default function ConnectionsScreen() {
       <button className="v2-button v2-primary" type="button" onClick={() => setNewOpen(true)} disabled={loading || Boolean(loadError) || busy}>+ Выдать доступ</button>
       <button className="v2-icon-button" type="button" aria-label="Обновить подключения" title="Обновить" onClick={() => setRevision((value) => value + 1)} disabled={loading || busy || moreAudit}>↻</button>
     </div></header>
+    <PairConfirmationPanel revision={revision} />
     <label className="v2-muted"><input type="checkbox" checked={showInactive} disabled={busy || loading || moreClients} onChange={(event) => setShowInactive(event.target.checked)} />Показать неактивные</label>
     {loadError && <div className="v2-error" role="alert">{loadError} <button className="v2-text-button" onClick={() => setRevision((value) => value + 1)}>Повторить</button></div>}
     {error && <div className="v2-error" role="alert">{error}{requiresRefresh && <button className="v2-text-button" onClick={() => setRevision((value) => value + 1)}>Обновить состояние</button>}</div>}

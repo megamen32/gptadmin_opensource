@@ -14,7 +14,7 @@ Review the [public release artifacts](https://github.com/megamen32/gptadmin_open
 
 ## Install a Node
 
-On the [landing page](https://became.bezrabotnyi.com/), select your OS. Download the [Windows installer](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe) ([SHA-256](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe.sha256)) or the [Linux/macOS setup script](https://became.bezrabotnyi.com/install.sh). The Unix download is a Bash script, not a graphical installer. Alternatively, copy the command for your terminal:
+On the [landing page](https://became.bezrabotnyi.com/), select your OS. Download the [Windows installer](https://became.bezrabotnyi.com/download/windows/gptadmin-setup.exe) ([SHA-256](https://became.bezrabotnyi.com/download/windows/gptadmin-setup.exe.sha256)) or the [Linux/macOS setup script](https://became.bezrabotnyi.com/install.sh). The Unix download is a Bash script, not a graphical installer. Alternatively, copy the command for your terminal:
 
 ```bash
 # 1. Install (Linux / macOS — auto-detects user/system mode)
@@ -28,7 +28,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 
 On Unix, a fresh install opens interactive setup for a full Node; rerunning the script updates an existing installation. For an executor-only machine,
 use the explicit [ShellMCP install](docs/SHELLMCP.md#install-a-managed-executor).
-If the landing host is unavailable, the [GitHub installer](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh) is an alternative; the two served scripts may be updated at different times.
+If the landing host is unavailable, use the GitHub scripts for [Linux/macOS](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh) or [Windows](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install_win.ps1). Both select the highest complete stable release and check the package SHA-256 before installation.
 
 ## Try a read-only command
 

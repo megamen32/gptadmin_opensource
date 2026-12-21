@@ -773,6 +773,17 @@ emit_release_bundle() {
     cp -f "$hub" "$tmp/bin/gptadmin-hub$suffix"
     if [[ "$goos" == linux || "$goos" == darwin ]]; then
       build_unix_node "$goos" "$goarch" "$tmp/bin/gptadmin-node"
+      if [[ "$platform" == ubuntu && "$goarch" == amd64 ]]; then
+        python3 -B - "$tmp" <<'PY'
+from pathlib import Path
+import shutil, sys, tempfile
+from tools.build_node import ordered_tools
+
+with tempfile.TemporaryDirectory() as stage:
+    for name, source in ordered_tools(Path(stage)).items():
+        shutil.copy2(source, Path(sys.argv[1]) / name)
+PY
+      fi
     elif [[ "$platform" == windows ]]; then
       cp -f "$ART_DIR/gptadmin_hub/windows_$goarch/gptadmin-node.exe" "$tmp/bin/gptadmin-node.exe"
       CGO_ENABLED=0 GOOS=windows GOARCH="$goarch" go -C go-hub build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -o "$tmp/bin/gptadmin-reader-identity.exe" ./cmd/gptadmin-reader-identity

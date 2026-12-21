@@ -68,6 +68,11 @@ export async function getProfileToolCatalog(): Promise<ProfileToolCatalog> {
   return { sources, truncated: body.truncated, ...(typeof body.root_tools_supported === "boolean" ? { root_tools_supported: body.root_tools_supported } : {}), default_root_tools: parseStringList(body.default_root_tools, "default_root_tools"), eligible_default_root_tools: parseStringList(body.eligible_default_root_tools, "eligible_default_root_tools") };
 }
 
+export async function getRuntimeOverview(signal: AbortSignal): Promise<Record<string, unknown>> {
+  const response = await request("/admin/api/overview?limit=1", { signal, cache: "no-store" });
+  return asRecord(await responseJSON(response), "Нет данных о версиях.");
+}
+
 /** Canonical read-only machine projection; old nodes retain their legacy view. */
 export async function getMachinesOverview(signal?: AbortSignal): Promise<Record<string, unknown>> {
   let response: Response;
@@ -747,6 +752,28 @@ export async function requestInstructionSet(id: string, edit?: { content: string
 export async function getAccessProfiles(signal?: AbortSignal): Promise<AccessProfile[]> {
   const response = await request(accessProfilesEndpoint, { cache: "no-store", signal });
   return parseProfileEnvelope(await responseJSON(response));
+}
+
+export type PairConfirmation = {
+  peer: string;
+  target: string;
+  words: [string, string, string];
+  tools: string[];
+  expires_ms: number;
+  now_ms: number;
+};
+
+export async function getPairConfirmation(signal: AbortSignal): Promise<PairConfirmation | null> {
+  const response = await request("/admin/api/direct-mcp/pair-confirmation", { signal, cache: "no-store" });
+  if (response.status === 204) return null;
+  const pair = await responseJSON(response) as PairConfirmation;
+  const label = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+  if (!pair || !label(pair.peer) || !label(pair.target) || !Array.isArray(pair.words) || pair.words.length !== 3 ||
+      !pair.words.every(word => label(word) && !/\s/u.test(word)) || !Array.isArray(pair.tools) || !pair.tools.every(label) ||
+      !Number.isSafeInteger(pair.now_ms) || !Number.isSafeInteger(pair.expires_ms) || !Number.isFinite(new Date(pair.expires_ms).valueOf())) {
+    throw new ApiError(502, "Некорректные данные сверки.");
+  }
+  return pair.expires_ms > pair.now_ms ? pair : null;
 }
 
 const grepMeshBrowserEndpoint = "/admin/api/plugins/grepmesh-browser";

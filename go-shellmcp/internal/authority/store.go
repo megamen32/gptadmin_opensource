@@ -94,6 +94,9 @@ func (l *localStore) applyFence(authenticatedOwner string, f Fence) error {
 		return ErrDenied
 	}
 	return l.withState(func(s state) error {
+		if s.Roster != nil {
+			return ErrDenied
+		}
 		next, change, decision := fenceDecision(s.Fence, f, l.pins)
 		if change {
 			s.Fence = next

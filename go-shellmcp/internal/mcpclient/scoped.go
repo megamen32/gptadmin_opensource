@@ -43,6 +43,7 @@ type scopedPartition struct {
 	active                  int
 	lastUsed                time.Time
 	closing                 bool
+	catalogFailed           bool
 }
 
 // ValidateScope accepts only opaque Hub-created connection partitions.
@@ -263,6 +264,18 @@ func (c *Client) RequestScoped(ctx context.Context, agent supervisor.Agent, scop
 	}
 	p, effective, err := c.acquireScope(agent, scope, ctx)
 	if err != nil {
+		// The first DELETE may itself have failed. Allow DirectChildTools to
+		// retry cleanup for this exact failed catalog, never a normal close.
+		if method == "tools/list" && ValidateScope(scope) == nil {
+			c.mu.Lock()
+			for _, prior := range c.scoped {
+				if prior.ref == agent.Ref && prior.scope == strings.ToLower(scope) && prior.catalogFailed && prior.closing {
+					err = failedCatalogScope{err}
+					break
+				}
+			}
+			c.mu.Unlock()
+		}
 		return nil, err
 	}
 	defer c.releaseScope(p)
@@ -285,6 +298,7 @@ func (c *Client) RequestScoped(ctx context.Context, agent supervisor.Agent, scop
 			close(p.closeAttempt.done)
 			callErr = errors.Join(callErr, c.rememberClosedScopeLocked(p.ref, p.scope, time.Now()))
 			if method == "tools/list" {
+				p.catalogFailed = true
 				callErr = failedCatalogScope{callErr}
 			}
 		}
@@ -340,7 +354,11 @@ func (c *Client) disposePartitions(parts []*scopedPartition) error {
 
 func (c *Client) closePartitions(ref, scope string) error {
 	c.mu.Lock()
-	c.scopedEpoch++
+	// A single close is fenced by its tombstone, a ref close by its
+	// generation. Only a pool shutdown invalidates sibling acquisitions.
+	if ref == "" {
+		c.scopedEpoch++
+	}
 	if ref != "" && scope == "" {
 		c.generations[ref]++
 	}

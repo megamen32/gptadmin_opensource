@@ -84,6 +84,7 @@ def run(root, mesh, binary, stack):
     cli.chmod(0o700)
     env = dict(os.environ, HOME=str(root), GPTADMIN_HOME=str(root), GPTADMIN_CONFIG_DIR=str(root), GPTADMIN_INSTALL_MODE='user')
     env['GPTADMIN_MESH_CORE_SOCKET'] = str(root / 'client.sock')
+    (root / 'owner').mkdir(mode=0o700)
     owner = dict(env, GPTADMIN_MESH_CORE_SOCKET=str(root / 'qa.sock'), GPTADMIN_CONFIG_DIR=str(root / 'owner'))
     def issue(ttl=30):
         proc = stack.enter_context(subprocess.Popen([cli, 'invite', 'qa/echo', '--peer', nodes[0]['node_id'],
@@ -110,6 +111,9 @@ def run(root, mesh, binary, stack):
     accepted = json.loads(invite.communicate(timeout=10)[0])
     if invite.returncode or len(joined['words']) != 3 or joined['words'] != accepted['words']:
         raise RuntimeError('pairing confirmation mismatch')
+    confirmation = json.loads((root / 'owner/direct-mcp/pair-confirmation.json').read_text())
+    if confirmation['words'] != joined['words'] or confirmation['peer'] != nodes[0]['node_id']:
+        raise RuntimeError('owner confirmation not bound to guest')
     if pair(ticket, False).returncode == 0:
         raise RuntimeError('invitation reused')
     path = root / 'connections/qa/echo.json'

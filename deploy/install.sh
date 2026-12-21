@@ -2,13 +2,14 @@
 set -euo pipefail
 # Validate explicit requests before reading the layout or replacing the CLI.
 case "${GPTADMIN_INSTALL_ACTION:-}" in
-  ""|update|setup) ;;
-  *) echo "ERROR: unknown GPTADMIN_INSTALL_ACTION (use update or setup)" >&2; exit 2 ;;
+  ""|update|setup|reinstall) ;;
+  *) echo "ERROR: unknown GPTADMIN_INSTALL_ACTION (use update, setup or reinstall)" >&2; exit 2 ;;
 esac
 
 # GitHub is the canonical bootstrap and binary source.
 _default_releases_url=https://github.com/megamen32/gptadmin_opensource/releases/latest/download
 RELEASES_URL=${RELEASES_URL:-$_default_releases_url}
+_custom_cli=${CLI_URL:-}
 CLI_URL=${CLI_URL:-https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/cli.py}
 
 case "${GPTADMIN_INSTALL_ROLE:-}" in
@@ -91,51 +92,78 @@ have python3 || err "python3 required"
 # The moving GitHub Latest may be a historical Node-only release. Keep both
 # bootstrap layouts on the same numeric Full selector before reading a matrix.
 resolve_default_full_release() {
-  local _repo _version _page _result _count _candidate
+  local _repo _version
   _repo=https://github.com/megamen32/gptadmin_opensource
-  download_file "$_repo/releases.atom" "$TMP_DIR/releases.atom" >&2
-  _version=$(python3 - "$TMP_DIR/releases.atom" <<'PY'
-import pathlib, re, sys, xml.etree.ElementTree as ET
-data = pathlib.Path(sys.argv[1]).read_bytes()
-if len(data) > 1024 * 1024 or b'<!doctype' in data.lower() or b'<!entity' in data.lower():
-    sys.exit('Invalid release feed')
-ns = '{http://www.w3.org/2005/Atom}'
-root = ET.fromstring(data)
-if root.tag != ns + 'feed': sys.exit('Invalid release feed')
-versions = []
-for entry in root.findall(ns + 'entry'):
-    match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)', entry.findtext(ns + 'id', ''))
-    if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]): versions.append(int(match[1]))
-if versions: print(max(versions))
+  _version=$(python3 - "$_repo" "$TMP_DIR" <<'PY'
+import itertools, json, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
+repo, tmp = sys.argv[1:]
+base = repo + '/releases'
+bundles = {f'gptadmin-{os}-{arch}-{edition}.{ext}'
+           for os, ext in [('windows','zip'), ('macos','tar.gz'), ('ubuntu','tar.gz'), ('android','tar.gz')]
+           for arch in ('x64','arm64') for edition in ('client','full')}
+nodes = {f'gptadmin-node-{os}-{arch}.tar.gz' for os in ('linux','darwin') for arch in ('amd64','arm64')}
+required = bundles | nodes | {n + '.sha256' for n in nodes} | {
+    'gptadmin-checksums.txt', 'gptadmin-release-matrix.json', 'desktop-installers.json',
+    'gptadmin-setup.exe', 'gptadmin-setup.exe.sha256', 'gptadmin-setup.exe.build.json'}
+
+def read(url, limit=8*1024*1024):
+    path = pathlib.Path(tmp, 'metadata')
+    subprocess.run(['curl', '-fsSL', '--max-time', '45', url, '-o', str(path)], check=True)
+    if path.stat().st_size > limit: sys.exit('Release metadata exceeds installer limit')
+    return path.read_bytes()
+
+def stable(tag, title):
+    return re.fullmatch(r'v[1-9][0-9]*', tag) and title in ('GPTAdmin ' + tag, 'Bez Hands ' + tag)
+
+def api_versions():
+    for page in itertools.count(1):
+        releases = json.loads(read(f'https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page={page}'))
+        if not isinstance(releases, list) or len(releases) > 100: sys.exit('Invalid release list')
+        for release in releases:
+            tag = release.get('tag_name', '')
+            if release.get('draft') is not False or release.get('prerelease') is not False or not stable(tag, release.get('name')):
+                continue
+            names = {a['name'] for a in release['assets'] if a.get('state') == 'uploaded' and a.get('size', 0) > 0}
+            if required <= names: yield int(tag[1:])
+        if len(releases) < 100: return
+
+def feed_versions():
+    data = read(base + '.atom', 1024*1024)
+    if b'<!doctype' in data.lower() or b'<!entity' in data.lower(): sys.exit('Invalid release feed')
+    ns = '{http://www.w3.org/2005/Atom}'
+    root = ET.fromstring(data)
+    if root.tag != ns + 'feed': sys.exit('Invalid release feed')
+    tags = set()
+    for entry in root.findall(ns + 'entry'):
+        match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/(v[1-9][0-9]*)', entry.findtext(ns + 'id', ''))
+        if match and stable(match[1], entry.findtext(ns + 'title')): tags.add(match[1])
+    for tag in sorted(tags, key=lambda t: int(t[1:]), reverse=True):
+        html = read(base + '/tag/' + tag).decode()
+        if '/releases/expanded_assets/' + tag + '"' not in html or re.search(r'>\s*Pre-?release\s*<', html, re.I): continue
+        assets = read(base + '/expanded_assets/' + tag).decode()
+        if all('/releases/download/' + tag + '/' + name + '"' in assets for name in required):
+            yield int(tag[1:])
+            return
+
+try:
+    version = max(api_versions(), default=None)
+except subprocess.CalledProcessError:
+    version = next(feed_versions(), None)
+if version is None: sys.exit('No published full release was found')
+data = read(f'{base}/download/v{version}/gptadmin-release-matrix.json', 4*1024*1024)
+matrix = json.loads(data)
+if (matrix.get('schema') != 'gptadmin.release-matrix/v2' or type(matrix.get('build_version')) is not int
+        or matrix['build_version'] != version or not re.fullmatch('[0-9a-f]{40}', matrix.get('git_commit', ''))):
+    sys.exit('Release matrix does not match the selected Full release version')
+for key, names in [('artifacts', bundles), ('node_artifacts', nodes)]:
+    entries = matrix.get(key, [])
+    if (len(entries) != len(names) or {e['file'] for e in entries} != names
+            or any(not re.fullmatch('[0-9a-f]{64}', e.get('sha256', '')) for e in entries)):
+        sys.exit('Invalid full release matrix: ' + key)
+pathlib.Path(tmp, 'matrix.json').write_bytes(data)
+print(version)
 PY
   )
-  if [ -z "$_version" ]; then
-    # Atom exposes only ten releases and ignores page parameters; use the
-    # paginated API when Node releases have displaced every full release.
-    _page=1
-    while :; do
-      download_file "https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=$_page" "$TMP_DIR/releases.json" >&2
-      _result=$(python3 - "$TMP_DIR/releases.json" <<'PY'
-import json, pathlib, re, sys
-data = pathlib.Path(sys.argv[1]).read_bytes()
-if len(data) > 8 * 1024 * 1024: sys.exit('Release list exceeds installer limit')
-releases = json.loads(data)
-if not isinstance(releases, list) or len(releases) > 100: sys.exit('Invalid release list')
-versions = []
-for release in releases:
-    match = re.fullmatch(r'v([1-9][0-9]*)', release.get('tag_name', ''))
-    if match and release.get('name') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]) and release.get('draft') is False and release.get('prerelease') is False and any(asset.get('name') == 'gptadmin-release-matrix.json' for asset in release.get('assets', [])):
-        versions.append(int(match[1]))
-print(len(releases), max(versions, default=0))
-PY
-      )
-      read -r _count _candidate <<< "$_result"
-      if [ "$_candidate" -gt "${_version:-0}" ]; then _version=$_candidate; fi
-      [ "$_count" -eq 100 ] || break
-      _page=$((_page + 1))
-    done
-    [ "${_version:-0}" -gt 0 ] || err "No published full release was found"
-  fi
   RELEASES_URL="$_repo/releases/download/v$_version"
   _resolved_full_version="$_version"
 }
@@ -159,8 +187,9 @@ if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current
   _resolved_full_version=''
   if [ "$RELEASES_URL" = "$_default_releases_url" ]; then
     resolve_default_full_release
+  else
+    download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/gptadmin-release-matrix.json"
   fi
-  download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/gptadmin-release-matrix.json"
   _node_pkg_select="$(python3 - "$TMP_DIR/matrix.json" "$_node_arch" "$_resolved_full_version" <<'PY'
 import json, pathlib, sys
 matrix = json.loads(pathlib.Path(sys.argv[1]).read_bytes())
@@ -247,7 +276,10 @@ trap 'rm -rf "$TMP_DIR"; if [ -n "$_cli_tmp" ]; then rm -f "$_cli_tmp"; fi' EXIT
 resolve_packages() {
 if [ "$RELEASES_URL" = "$_default_releases_url" ] && { [ -z "${PKG_ALL_URL:-}" ] || [ -z "${PKG_SHELLMCP_URL:-}" ]; }; then
   resolve_default_full_release
-  download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" >&2
+  if [ -z "${PKG_ALL_URL:-}" ]; then
+    [ -n "$_custom_cli" ] || CLI_URL=''
+    export PKG_BASE_URL="$RELEASES_URL"
+  fi
   python3 - "$TMP_DIR/matrix.json" "$_resolved_full_version" "${PKG_ALL_URL:+custom}" "${PKG_SHELLMCP_URL:+custom}" "gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}" <<'PY'
 import json, pathlib, sys
 data = pathlib.Path(sys.argv[1]).read_bytes()
@@ -269,14 +301,16 @@ if ! { { [ "${GPTADMIN_INSTALL_ROLE:-}" = executor ] && [ -n "${PKG_SHELLMCP_URL
 fi
 
 # 1) CLI
-if download_file "$CLI_URL" "$TMP_DIR/gptadmin.py"; then
+if [ -n "$CLI_URL" ] && download_file "$CLI_URL" "$TMP_DIR/gptadmin.py"; then
   echo "[1/2] Downloaded Python CLI"
 else
-  echo "[1/2] CLI not found at $CLI_URL — fallback to package"
+  echo "[1/2] Loading CLI from verified package"
   [ -n "${PKG_ALL_URL:-}" ] || resolve_packages
   download_file "$PKG_ALL_URL" "$TMP_DIR/pkg.tar.gz"
   _bootstrap_matrix="${PKG_ALL_URL%/*}/gptadmin-release-matrix.json"
-  if [ -n "${GPTADMIN_RELEASE_MATRIX_URL:-}" ]; then
+  if [ -n "${_resolved_full_version:-}" ] && [ "${PKG_ALL_URL%/*}" = "$RELEASES_URL" ]; then
+    cp "$TMP_DIR/matrix.json" "$TMP_DIR/bootstrap-matrix.json"
+  elif [ -n "${GPTADMIN_RELEASE_MATRIX_URL:-}" ]; then
     download_file "$GPTADMIN_RELEASE_MATRIX_URL" "$TMP_DIR/bootstrap-matrix.json"
     _matrix_status=0
     python3 - "$TMP_DIR/bootstrap-matrix.json" "$PKG_ALL_URL" <<'PY' || _matrix_status=$?
@@ -312,9 +346,23 @@ with path.open('rb') as source:
         actual = h.hexdigest()
 if actual != digest: sys.exit('Bootstrap archive digest mismatch')
 PY
-  mkdir -p "$TMP_DIR/pkg" && tar -xzf "$TMP_DIR/pkg.tar.gz" -C "$TMP_DIR/pkg"
-  [ -f "$TMP_DIR/pkg/cli/gptadmin.py" ] || err "cli/gptadmin.py not found in package"
-  cp "$TMP_DIR/pkg/cli/gptadmin.py" "$TMP_DIR/gptadmin.py"
+  python3 - "$TMP_DIR/pkg.tar.gz" "$TMP_DIR/gptadmin.py" <<'PY'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], 'r:gz') as archive:
+    for member in archive:
+        if member.name in ('./cli/gptadmin.py', 'cli/gptadmin.py') and member.isfile():
+            pathlib.Path(sys.argv[2]).write_bytes(archive.extractfile(member).read())
+            break
+    else: sys.exit('cli/gptadmin.py not found in package')
+PY
+  if [ -z "$CLI_URL" ]; then
+    _verified_package_url="$PKG_ALL_URL"
+    _cached="$TMP_DIR/${PKG_ALL_URL##*/}"
+    mv "$TMP_DIR/pkg.tar.gz" "$_cached"
+    mv "$TMP_DIR/matrix.json" "$TMP_DIR/gptadmin-release-matrix.json"
+    if [ "$PKG_HUB_URL" = "$PKG_ALL_URL" ]; then PKG_HUB_URL="$_cached"; fi
+    export PKG_ALL_URL="$_cached"
+  fi
 fi
 [ -n "${PKG_ALL_URL:-}" ] || PKG_ALL_URL="$RELEASES_URL/gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-full.tar.gz"
 PKG_HUB_URL=${PKG_HUB_URL:-$PKG_ALL_URL}
@@ -347,8 +395,10 @@ if [ -z "$ACTION" ]; then
   ACTION="setup"
 fi
 
-if [ "$ACTION" = "update" ]; then
-  "$CLI_PATH" update --$INSTALL_MODE --pkg-all "$PKG_ALL_URL" --pkg-hub "$PKG_HUB_URL" --pkg-shellmcp "$PKG_SHELLMCP_URL" || err "update failed"
+if [ "$ACTION" = "update" ] || [ "$ACTION" = "reinstall" ]; then
+  _update_args=(update --$INSTALL_MODE --pkg-all "$PKG_ALL_URL" --pkg-hub "$PKG_HUB_URL" --pkg-shellmcp "$PKG_SHELLMCP_URL")
+  if [ "$ACTION" = "reinstall" ]; then _update_args+=(--force); fi
+  "$CLI_PATH" "${_update_args[@]}" || err "$ACTION failed"
 elif [ "$ACTION" = "setup" ]; then
   if ! tty_usable && [ -z "${GPTADMIN_INSTALL_SILENT:-}" ]; then
     echo "Терминала нет — ставлю без вопросов (как GPTADMIN_INSTALL_SILENT=1)."
@@ -379,7 +429,7 @@ cat <<EOF
 \n✅ GPTAdmin CLI установлен: $CLI_PATH
 Режим установки: $INSTALL_MODE
 Настройка ролей: gptadmin setup --help
-Пакет: $PKG_ALL_URL
+Пакет: ${_verified_package_url:-$PKG_ALL_URL}
 Использование (примеры):
   gptadmin update           # обновить существующую установку
   gptadmin status

@@ -39,8 +39,8 @@ func (s *Server) migrateOrderedOwnerPinsLocked() error {
 			continue
 		}
 		meta["membership_catalog_owners"] = cloneMap(pins)
-		if !s.ordered.coordinator() {
-			return errors.New("ordered coordinator changed during owner migration")
+		if err := s.ordered.writable(); err != nil {
+			return err
 		}
 		if err := s.ordered.ReplaceCurrent(record, orderedJSON(row)); err != nil {
 			return err
@@ -71,6 +71,9 @@ func (s *Server) reconcileOrderedAuthority() error {
 	}
 	if s.authLocalID == "" {
 		return errors.New("ordered local auth identity is missing")
+	}
+	if err := s.ordered.writable(); err != nil {
+		return err
 	}
 	next := s.authState
 	next.WriterID = s.authLocalID

@@ -12,11 +12,40 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	meshcore "github.com/megamen32/mesh-core/bindings/go"
 )
+
+// PairOffer describes requested access only. The host grants access separately.
+type PairOffer struct {
+	Tools      []string `json:"tools,omitempty"`
+	ReadRoots  []string `json:"read_roots,omitempty"`
+	WriteRoots []string `json:"write_roots,omitempty"`
+}
+
+func (o PairOffer) valid() bool {
+	if len(o.Tools) == 0 {
+		return len(o.ReadRoots) == 0 && len(o.WriteRoots) == 0
+	}
+	for _, tool := range o.Tools {
+		if !servicePath.MatchString("local/" + tool) {
+			return false
+		}
+	}
+	for _, roots := range [][]string{o.ReadRoots, o.WriteRoots} {
+		for _, root := range roots {
+			if !filepath.IsAbs(root) || filepath.Clean(root) != root || !utf8.ValidString(root) || strings.IndexFunc(root, unicode.IsControl) >= 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 type invitation struct {
 	Version int    `json:"version"`
@@ -25,6 +54,7 @@ type invitation struct {
 	Target  string `json:"target"`
 	Nonce   string `json:"nonce"`
 	Expires int64  `json:"expires_ms"`
+	*PairOffer
 }
 
 var peerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -34,6 +64,14 @@ var invalidPair = errors.New("invalid_or_expired_invitation")
 type Connection struct {
 	socket, service string
 	inv             invitation
+}
+
+// Requested returns the request covered by the confirmation words, not a grant.
+func (c Connection) Requested() PairOffer {
+	if c.inv.PairOffer == nil {
+		return PairOffer{}
+	}
+	return PairOffer{slices.Clone(c.inv.Tools), slices.Clone(c.inv.ReadRoots), slices.Clone(c.inv.WriteRoots)}
 }
 
 // Each short compound encodes ten bits of the authenticated transcript.
@@ -63,6 +101,14 @@ func identity(ctx context.Context, socket string) (*meshcore.Client, string, err
 
 // Invite publishes a one-use ticket once the local pairing listener is ready.
 func Invite(ctx context.Context, socket, target, guest, path string, ttl int, publish func(string, time.Time) error) ([]string, error) {
+	return InviteWithOffer(ctx, socket, target, guest, path, ttl, PairOffer{}, publish)
+}
+
+// InviteWithOffer binds requested tools and host folders to the same one-use ticket.
+func InviteWithOffer(ctx context.Context, socket, target, guest, path string, ttl int, offer PairOffer, publish func(string, time.Time) error) ([]string, error) {
+	if !offer.valid() {
+		return nil, invalidPair
+	}
 	_, self, err := identity(ctx, socket)
 	if err != nil {
 		return nil, err
@@ -75,12 +121,15 @@ func Invite(ctx context.Context, socket, target, guest, path string, ttl int, pu
 		return nil, err
 	}
 	expires := time.Now().Add(time.Duration(ttl) * time.Second)
-	inv := invitation{1, self, guest, target, nonce, expires.UnixMilli()}
+	inv := invitation{1, self, guest, target, nonce, expires.UnixMilli(), &offer}
 	raw, err := json.Marshal(inv)
 	if err != nil {
 		return nil, err
 	}
 	ticket := base64.RawURLEncoding.EncodeToString(raw)
+	if len(ticket) > 2048 {
+		return nil, invalidPair
+	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, errors.New("pair_socket_unavailable")
@@ -92,6 +141,9 @@ func Invite(ctx context.Context, socket, target, guest, path string, ttl int, pu
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	if err := listener.SetDeadline(expires); err != nil {
+		return nil, err
+	}
+	if err := preparePair(ctx, socket, guest, inv, ticket); err != nil {
 		return nil, err
 	}
 	if err := publish(ticket, expires); err != nil {
@@ -125,11 +177,17 @@ func Pair(ctx context.Context, socket, ticket string) (Connection, []string, err
 	ticket = strings.TrimSpace(ticket)
 	data, err := base64.RawURLEncoding.Strict().DecodeString(ticket)
 	var inv invitation
-	if err != nil || json.Unmarshal(data, &inv) != nil || inv.Version != 1 || inv.Guest != self || inv.Host == self || !peerID.MatchString(inv.Host) || !peerID.MatchString(inv.Nonce) || !servicePath.MatchString(inv.Target) || inv.Expires <= time.Now().UnixMilli() {
+	if err != nil || json.Unmarshal(data, &inv) != nil || (inv.PairOffer != nil && !inv.PairOffer.valid()) {
+		return Connection{}, nil, invalidPair
+	}
+	if inv.Version != 1 || inv.Guest != self || inv.Host == self || !peerID.MatchString(inv.Host) || !peerID.MatchString(inv.Nonce) || !servicePath.MatchString(inv.Target) || inv.Expires <= time.Now().UnixMilli() {
 		return Connection{}, nil, invalidPair
 	}
 	id, err := meshRequestID()
 	if err != nil {
+		return Connection{}, nil, err
+	}
+	if err := preparePair(ctx, socket, inv.Host, inv, ticket); err != nil {
 		return Connection{}, nil, err
 	}
 	reply, err := client.Send(ctx, meshcore.SendRequest{Peer: inv.Host, Service: "bezhands-pair", TaskID: id, Body: ticket})

@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bezhands-mesh"
+version = "1.0.0"
+requires-python = ">=3.9"
+description = "Python bindings for the Bez Hands mesh CLI"
+
+[tool.setuptools]
+py-modules = ["bezhands_mesh"]

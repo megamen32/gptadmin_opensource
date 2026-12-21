@@ -37,11 +37,15 @@ func (s *Server) refreshTaskRecordsLocked(ids ...string) error {
 						s.shellJobs[id] = j
 					}
 					ownedHere := s.taskOwner != nil && p.OwnerID != "" && p.OwnerID == s.taskOwner.id
-					if !ownedHere {
+					if p.SequenceAdmissionSelector != "" && p.Status != "queued" {
+						discardNativeInput(j)
+					} else if !ownedHere {
 						j.quorumPendingSealed = append([]byte(nil), p.SealedPending...)
 						j.quorumPendingUnmaterialized = p.Status == "queued" && p.StartedAt == 0 && len(p.SealedPending) > 0
 					}
 					j.RequestKey = p.RequestKey
+					j.sequenceAdmissionSelector = p.SequenceAdmissionSelector
+					j.nativeReceiptSealed = p.NativeReceiptSealed
 					j.ID = p.ID
 					j.Revision = p.Revision
 					j.OwnerID = p.OwnerID

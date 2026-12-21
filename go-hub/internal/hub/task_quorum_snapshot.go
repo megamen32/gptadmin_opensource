@@ -30,6 +30,9 @@ func (f *taskQuorumSnapshotFile) Close() error {
 }
 
 func (s *Server) snapshotTaskQuorumState(sequence uint64) (io.ReadCloser, int64, error) {
+	if err := s.requireSequenceQueue(); err != nil {
+		return nil, 0, err
+	}
 	if s.quorumControlOnly() {
 		return s.snapshotControlState(sequence)
 	}
@@ -182,6 +185,11 @@ func withTaskSnapshotRead(path string, fn func(*sql.Tx) error) error {
 }
 
 func (s *Server) restoreTaskQuorumState(sequence uint64, source io.Reader, size int64) error {
+	// A live lease authenticates the old state, never a replacement image.
+	// Stop before reading any bytes; a new restore epoch needs offline proof.
+	if s.sequenceStartupErr != nil || (s.sequenceAdmissionBindings != nil && s.sequenceAdmissionBindings.provisioned != nil) {
+		return errSequenceProvision
+	}
 	if s.quorumControlOnly() {
 		return s.restoreControlState(sequence, source, size)
 	}

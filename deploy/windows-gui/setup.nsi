@@ -46,6 +46,8 @@ Var HelpLabel
 Var Role
 Var HubUrl
 Var ExistingRole
+Var Maintenance
+Var ReinstallChoice
 Var Scope
 Var Fingerprint
 Var InstallId
@@ -78,6 +80,7 @@ Var SecretsPref
 !define MUI_WELCOMEPAGE_TEXT "Bez Hands помогает управлять компьютерами с помощью ИИ.$\r$\n$\r$\nВыберите, как вы хотите использовать программу. Установщик загрузит нужную сборку и настроит запуск вместе с Windows.$\r$\n$\r$\nПотребуется подключение к интернету."
 !insertmacro MUI_PAGE_WELCOME
 Page custom ChooseRole LeaveRole
+Page custom ChooseMaintenance LeaveMaintenance
 Page custom ChooseProviders LeaveProviders
 !insertmacro MUI_PAGE_INSTFILES
 Page custom FinishPage
@@ -92,6 +95,7 @@ Page custom FinishPage
   FileClose $0
   WriteINIStr "$RequestFile" setup install_dir "$INSTDIR"
   WriteINIStr "$RequestFile" setup role "$Role"
+  WriteINIStr "$RequestFile" setup maintenance "$Maintenance"
   WriteINIStr "$RequestFile" setup hub_url "$HubUrl"
   WriteINIStr "$RequestFile" setup fingerprint "$Fingerprint"
   WriteINIStr "$RequestFile" setup hub_port "$HubPort"
@@ -117,6 +121,7 @@ Function .onInit
   SetOutPath "$PLUGINSDIR"
   File "${INSTALL_SCRIPT}"
   File "${BRIDGE_SCRIPT}"
+  File "${MAINTENANCE_SCRIPT}"
   StrCpy $RequestFile "$PLUGINSDIR\request.ini"
   StrCpy $ResultFile "$PLUGINSDIR\result.ini"
   StrCpy $PowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
@@ -159,6 +164,15 @@ Function .onInit
   ReadINIStr $Fingerprint "$ResultFile" result fingerprint
   ReadINIStr $InstallId "$ResultFile" result install_id
   StrCpy $Role $ExistingRole
+  ${GetParameters} $Parameters
+  ${If} $ExistingRole != ""
+    StrCpy $Maintenance update
+    ClearErrors
+    ${GetOptions} $Parameters "/REINSTALL" $0
+    ${IfNot} ${Errors}
+      StrCpy $Maintenance reinstall
+    ${EndIf}
+  ${EndIf}
   StrCpy $TrayAction run
   StrCpy $RegistryKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPTAdmin-$InstallId"
   ${If} $Scope == user
@@ -171,7 +185,6 @@ Function .onInit
   ${AndIf} $INSTDIR != "$LOCALAPPDATA\gptadmin"
     StrCpy $MenuFolder "GPT Admin ($InstallId)"
   ${EndIf}
-  ${GetParameters} $Parameters
   ClearErrors
   ${GetOptions} $Parameters "/NOBROWSERUSE" $0
   ${IfNot} ${Errors}
@@ -207,6 +220,37 @@ Function .onInit
   ${GetOptions} $Parameters "/NAME=" $DeviceName
   ClearErrors
   ${GetOptions} $Parameters "/RESULTFILE=" $AutomationResult
+FunctionEnd
+
+Function ChooseMaintenance
+  ${If} $ExistingRole == ""
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Bez Hands уже установлен" "Настройки, данные и подключение сохранятся."
+  nsDialogs::Create 1018
+  Pop $Dialog
+  ${NSD_CreateRadioButton} 0 0 100% 14u "Обновить"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 44u 100% 14u "Переустановить"
+  Pop $ReinstallChoice
+  ${If} $Maintenance == reinstall
+    ${NSD_Check} $ReinstallChoice
+  ${Else}
+    ${NSD_Check} $0
+  ${EndIf}
+  ${NSD_CreateLabel} 12u 17u 96% 24u "Установить новую версию, если она доступна."
+  Pop $0
+  ${NSD_CreateLabel} 12u 61u 96% 32u "Заново установить файлы программы и восстановить запуск, даже если версия уже актуальна."
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function LeaveMaintenance
+  ${NSD_GetState} $ReinstallChoice $0
+  StrCpy $Maintenance update
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $Maintenance reinstall
+  ${EndIf}
 FunctionEnd
 
 Function ChooseProviders
@@ -430,6 +474,8 @@ SectionEnd
 Function FinishPage
   ${If} $ExistingRole == ""
     !insertmacro MUI_HEADER_TEXT "Bez Hands установлен" "Выберите следующий шаг."
+  ${ElseIf} $Maintenance == reinstall
+    !insertmacro MUI_HEADER_TEXT "Bez Hands переустановлен" "Выберите следующий шаг."
   ${Else}
     !insertmacro MUI_HEADER_TEXT "Bez Hands обновлён" "Выберите следующий шаг."
   ${EndIf}

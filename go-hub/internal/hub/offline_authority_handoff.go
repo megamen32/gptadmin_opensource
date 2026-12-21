@@ -377,6 +377,13 @@ func handoffConfig(cfg Config) (Config, error) {
 }
 
 func handoffLock(cfg Config) (*flock.Flock, error) {
+	if err := refuseSequenceHandoff(cfg); err != nil {
+		return nil, err
+	}
+	return sequenceRuntimeLock(cfg)
+}
+
+func sequenceRuntimeLock(cfg Config) (*flock.Flock, error) {
 	path := filepath.Join(cfg.ConfigDir, "auth-continuity", "runtime.lock")
 	if err := regularAuthPath(path, false); err != nil {
 		return nil, err

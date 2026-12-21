@@ -3,12 +3,13 @@ import base64
 import hashlib
 import json
 import secrets
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
 
 
-def consent_gate(root, password):
+def consent_gate(root, password, handoff=None):
     origin = 'https://qa.test'
     ingress = 'https://localhost:4448'
     callback = origin + '/connect/callback'
@@ -73,6 +74,50 @@ def consent_gate(root, password):
             if allowed:
                 assert response.json()['status'] == 'completed' and 'resource sample for a' in response.text()
 
+        if handoff:
+            tokens = authorize('Continuity')
+            original = identity(tokens)
+            spent = []
+
+            def rotate(phase):
+                previous = tokens['refresh_token']
+                def read():
+                    response = guest.post(ingress + '/mcp', headers={'Authorization': 'Bearer ' + tokens['access_token'],
+                        'Accept': 'application/json, text/event-stream'}, data=dict(jsonrpc='2.0', id=41, method='tools/list'))
+                    assert response.status == 200, (phase, 'MCP access', response.status)
+                    host = phase.split()[0]
+                    effect = guest.post(ingress + '/mcp-relay/call', headers={'Authorization': 'Bearer ' + tokens['access_token']},
+                        data=dict(target='shell:' + host, tool='system_resource_summary', arguments={}))
+                    assert effect.status == 200, (phase, 'read tool', effect.status)
+                    receipt = effect.json()
+                    task = receipt.get('job_id') or receipt.get('task_id')
+                    deadline = time.monotonic() + 25
+                    while receipt['status'] in ('running', 'queued', 'pending'):
+                        assert task and time.monotonic() < deadline, (phase, 'unfinished read tool')
+                        time.sleep(.2)
+                        effect = guest.get(ingress + '/mcp-relay/job/' + task + '?detail=full',
+                                           headers={'Authorization': 'Bearer ' + tokens['access_token']})
+                        assert effect.status == 200, (phase, 'read receipt', effect.status)
+                        receipt = effect.json()
+                    assert receipt['status'] == 'completed' and 'resource sample for ' + host in effect.text(), (
+                        phase, 'read tool', receipt['status'], receipt.get('code'), sorted(receipt))
+                    return sorted(t['name'] for t in response.json()['result']['tools'])
+                before = read()
+                updated = exchange(grant_type='refresh_token', refresh_token=previous)
+                spent.append(previous)
+                for old in spent:
+                    denied = guest.post(ingress + '/oauth/token', form=dict(client_id=client, resource=resource,
+                        grant_type='refresh_token', refresh_token=old))
+                    assert denied.status == 400 and denied.json()['error'] == 'invalid_grant', (phase, 'spent grant', denied.status)
+                assert identity(updated) == original and updated['refresh_token'] != previous, phase
+                tokens.update(updated)
+                assert before and read() == before, (phase, 'tool access changed')
+                print(phase, 'original connection and rotated bearer accepted', flush=True)
+                return before, hashlib.sha256(tokens['refresh_token'].encode()).hexdigest()
+
+            handoff(rotate)
+            browser.close()
+            return
         a = authorize('Work', restricted=True)
         b = authorize('Personal')
         assert identity(a) != identity(b)

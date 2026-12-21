@@ -1,6 +1,7 @@
 package authority
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net"
@@ -70,8 +71,33 @@ func (r *V06LocalRightsReceiver) Receive(conn *net.UnixConn) error {
 		return ErrDenied
 	}
 	carry, err := r.check.DecodeCarry(env.Body)
-	if err != nil || carry.Recipient != r.store.anchor.Executor {
+	if err != nil {
 		return ErrDenied
 	}
-	return r.store.applyLocalCarry(r.check.Subject, carry.Recipient, &v06RightsCarry{Version: carry.Version, Digest: carry.Digest, Rights: carry.Rights}, r.check.DigestCanonicalRights)
+	return r.store.receiveCarry(r.check.Subject, carry, r.check.DigestCanonicalRights)
+}
+
+func (s *V06RightsStore) receiveCarry(subject originalenvelope.PublicKey, carry V06LocalCarry, digest func([]byte) [32]byte) error {
+	if s == nil || carry.Recipient != s.anchor.Executor {
+		return ErrDenied
+	}
+	return s.applyLocalCarry(subject, carry.Recipient, &v06RightsCarry{Version: carry.Version, Digest: carry.Digest, Rights: carry.Rights}, digest)
+}
+
+// ReceiveNativeRights persists a verified update before checking permission to
+// execute: a revocation must survive denial of its accompanying command.
+func (s *V06RightsStore) ReceiveNativeRights(executor string, command originalenvelope.NativeCommand) error {
+	op := command.Operation()
+	if s == nil || op.Domain != s.anchor.Domain || op.Executor != executor || executor != s.anchor.Executor {
+		return ErrDenied
+	}
+	signed, digest, present, err := command.CarriedRights()
+	if err != nil {
+		return ErrDenied
+	}
+	if !present {
+		return nil
+	}
+	return s.receiveCarry(op.Subject, V06LocalCarry{Recipient: op.Executor, Version: signed.Record.Version,
+		Digest: digest, Rights: signed}, sha256.Sum256)
 }

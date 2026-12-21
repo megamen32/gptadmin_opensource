@@ -35,17 +35,28 @@ func compactExecPresentation(name string, args map[string]any, value any) any {
 	return out
 }
 
-func (s *Server) formatToolOutput(raw map[string]any, tool string, detail any) map[string]any {
-	full := detail == "full"
-	if detail == nil || detail == "" {
-		s.mu.Lock()
-		full = s.hubSettingBoolLocked("tool_output_verbose")
-		s.mu.Unlock()
+func (s *Server) fullToolOutput(detail any) bool {
+	if detail != nil && detail != "" {
+		return detail == "full"
 	}
-	if full {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hubSettingBoolLocked("tool_output_verbose")
+}
+
+func (s *Server) formatToolOutput(raw map[string]any, tool string, detail any) map[string]any {
+	if s.fullToolOutput(detail) {
 		return raw
 	}
 	return compactToolOutput(raw, tool)
+}
+
+// Only use on a confirmed schema receipt: ordinary job data may also contain tools.
+func (s *Server) formatSchemaJobOutput(raw map[string]any, detail any) map[string]any {
+	if s.fullToolOutput(detail) {
+		return fullSchemaEffects(raw)
+	}
+	return compactToolOutput(raw, "")
 }
 
 // Only reshape envelopes owned by GPTAdmin. Never recursively strip keys from

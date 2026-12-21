@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 )
 
 // These resources are optional documentation. Listing never loads a child
@@ -308,13 +310,7 @@ func (s *Server) fetchSchemaResource(r *http.Request, target mcpSchemaResourceTa
 		}
 		return entry
 	}
-	raw := outputRows(response["tools"])
-	tools := searchChildToolMaps(response["tools"])
-	if len(raw) != len(tools) {
-		entry.failure = "invalid_schema"
-		return entry
-	}
-	tools = toolsForRequest(r, target.id, tools)
+	tools := toolsForRequest(r, target.id, mcpToolsFromResult(response))
 	if len(tools) > mcpSchemaMaxTools {
 		entry.failure = "oversize"
 		return entry
@@ -337,7 +333,8 @@ func (s *Server) fetchSchemaResource(r *http.Request, target mcpSchemaResourceTa
 			entry.complete, entry.completeness = false, "upstream_truncated"
 		}
 	}
-	encoded, err := json.Marshal(tools)
+	// Include the exported declarations in the resource's size, digest and cache.
+	encoded, err := json.Marshal(effectschema.ForTarget(target.id, tools))
 	if err != nil {
 		entry.failure = "invalid_schema"
 		return entry

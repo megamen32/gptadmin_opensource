@@ -6,13 +6,28 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
 )
 
 var ErrInvalidFrame = errors.New("invalid MCP stdio frame")
+
+const MeshFrameBytes = 128 * 1024
+
+// Validate applies the same framing rules to an individual MeshD delivery.
+func Validate(payload []byte) error {
+	if len(payload) > MeshFrameBytes {
+		return ErrInvalidFrame
+	}
+	_, err := needsOperationID(payload)
+	return err
+}
 
 // Frame contains the original JSON and optional transport-only operation ID.
 // The authorized transport must retain the ID through receipt recovery. It must
@@ -54,7 +69,10 @@ func Pump(ctx context.Context, input io.Reader, options Options) error {
 		}
 		f := Frame{Payload: bytes.Clone(line)}
 		if needsID {
-			f.OperationID, err = options.NewOperationID()
+			f.OperationID, err = ExplicitOperationID(line)
+			if err == nil && f.OperationID == "" {
+				f.OperationID, err = options.NewOperationID()
+			}
 			if err != nil {
 				return err
 			}
@@ -67,6 +85,36 @@ func Pump(ctx context.Context, input io.Reader, options Options) error {
 		}
 	}
 	return scanner.Err()
+}
+
+// ExplicitOperationID maps the existing MCP transport metadata to a MeshD
+// task ID. Neither the JSON-RPC correlation ID nor tool arguments are keys.
+func ExplicitOperationID(raw []byte) (string, error) {
+	var fields map[string]json.RawMessage
+	var params, meta map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return "", ErrInvalidFrame
+	}
+	if value, ok := fields["params"]; ok && json.Unmarshal(value, &params) != nil {
+		return "", ErrInvalidFrame
+	}
+	if value, ok := params["_meta"]; ok && json.Unmarshal(value, &meta) != nil {
+		return "", ErrInvalidFrame
+	}
+	var key string
+	for _, name := range []string{"com.gptadmin/operationID", "com.gptadmin/idempotencyKey"} {
+		if value, ok := meta[name]; ok {
+			var id string
+			if json.Unmarshal(value, &id) != nil || id == "" || len(id) > 200 || strings.TrimSpace(id) != id || key != "" && key != id {
+				return "", ErrInvalidFrame
+			}
+			key = id
+		}
+	}
+	if key == "" || operationwire.Digest(key) {
+		return key, nil
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("paired-mcp/v1\x00"+key))), nil
 }
 
 // Parsing rejects duplicate top-level keys; routing and execution must not

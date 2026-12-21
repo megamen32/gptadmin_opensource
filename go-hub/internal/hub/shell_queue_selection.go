@@ -3,6 +3,7 @@ package hub
 import "errors"
 
 var errReceiptRedactionCapability = errors.New("worker lacks receipt redaction capability")
+var errOriginalPushReserved = errors.New("original reserved for direct delivery")
 var errDurableAcceptanceCapability = errors.New("worker lacks recoverable acceptance capability")
 
 // A pinned transfer remains ineligible on a changed physical route. This is
@@ -32,7 +33,7 @@ func chooseShellQueueEnvelope(queue []string, maxBytes int, inspect func(string)
 			return choice, nil
 		}
 		payload, pending, err := inspect(id)
-		if errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) || errors.Is(err, errDurableAcceptanceCapability) {
+		if errors.Is(err, errOriginalPushReserved) || errors.Is(err, errReceiptRedactionCapability) || errors.Is(err, errShellQueueMachineChanged) || errors.Is(err, errDurableAcceptanceCapability) {
 			choice.NeedsReceiptRedaction = choice.NeedsReceiptRedaction || errors.Is(err, errReceiptRedactionCapability)
 			choice.NeedsDurableAcceptance = choice.NeedsDurableAcceptance || errors.Is(err, errDurableAcceptanceCapability)
 			deferred = append(deferred, id)

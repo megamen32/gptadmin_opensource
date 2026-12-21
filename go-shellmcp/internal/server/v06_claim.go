@@ -18,14 +18,14 @@ import (
 
 var errV06OutcomeUnverified = errors.New("original operation outcome not durably verified")
 
-// performLocalV06Claim is a private isolated adapter, with no production
-// dispatch caller. The supplied tool implementation must be the same local
-// registered one used to derive expected; this is not a new tool entry point.
+// Only an independently authenticated native offer may enter from the queue.
+// The draft local adapter remains isolated from connected executors.
 func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06RightsStore,
 	expected originalenvelope.Expected, envelope originalenvelope.Envelope, job string,
-	run func(originalenvelope.Verified, originalenvelope.Operation) hub.TaskResult) (hub.TaskResult, error) {
-	if s == nil || s.identity == nil || s.identity.ServerID == "" || s.hub != nil || s.cfg.HubURL != "" ||
-		!s.cfg.OperationSequenceV1 || store == nil || run == nil || !safeReceiptID(job) || ctx.Err() != nil {
+	run func(originalenvelope.Verified, originalenvelope.Operation) hub.TaskResult, native ...nativeAdmission) (hub.TaskResult, error) {
+	if s == nil || s.identity == nil || s.identity.ServerID == "" || len(native) > 1 ||
+		len(native) == 0 && (s.hub != nil || s.cfg.HubURL != "" || ctx.Err() != nil) ||
+		!s.cfg.OperationSequenceV1 || store == nil || run == nil || !safeReceiptID(job) {
 		return hub.TaskResult{}, authority.ErrDenied
 	}
 	expected.Arguments = bytes.Clone(expected.Arguments)
@@ -39,6 +39,15 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 		envelope.Rights.Record.NotAfter = &at
 	}
 	command := envelope.Operation.Record
+	var input any = command.CommandHash
+	if len(native) == 1 {
+		n := native[0]
+		if store != s.nativeRights || s.usesSSH() || n.version == 0 || n.job != job {
+			return hub.TaskResult{}, authority.ErrDenied
+		}
+		command = n.command.Operation()
+		input = nativeJournalInput{job, n.digest}
+	}
 	// Use the existing seq1 journal. The private stream namespace is bound to
 	// the domain/executor/public subject and never the revision of its Rights.
 	scope, err := json.Marshal([]any{"bza/local-v06/operation-stream-v1", command.Domain, command.Executor, command.Subject})
@@ -54,27 +63,55 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 	}
 	var verified originalenvelope.Verified
 	var claimErr error
+	var ran bool
+	var refusal hub.TaskResult
 	gate := func(claim func() error) error {
-		claimErr = store.WithVerifiedV06Claim(s.identity.ServerID, time.Now, expected, envelope, func(v originalenvelope.Verified) error {
-			if err := ctx.Err(); err != nil {
+		reserve := func(v originalenvelope.Verified) error {
+			if err := ctx.Err(); err != nil && len(native) == 0 {
 				return err
+			}
+			if len(native) == 1 && v.RightsVersion != native[0].version {
+				return authority.ErrDenied
 			}
 			verified = v
 			return claim()
-		})
+		}
+		if len(native) == 1 {
+			claimErr = store.WithNativeClaim(s.identity.ServerID, time.Now, native[0].command, reserve)
+		} else {
+			claimErr = store.WithVerifiedV06Claim(s.identity.ServerID, time.Now, expected, envelope, reserve)
+		}
 		return claimErr
 	}
-	input := command.CommandHash
 	s.performObservedOperation(ctx, address, hub.TaskResult{ID: job}, input, func() hub.TaskResult {
+		ran = true
 		if err := ctx.Err(); err != nil {
+			// Consume the accepted sequence even for a pre-start cancellation.
+			// Otherwise the encrypted handoff could start it after a restart.
+			if len(native) == 1 {
+				return operationFailure(hub.TaskResult{ID: job}, "cancelled")
+			}
 			return operationFailure(hub.TaskResult{ID: job}, "task_outcome_unknown")
 		}
 		out := run(verified, command)
 		out.ID = job
 		return out
-	}, nil, nil, gate)
+	}, func(out hub.TaskResult) {
+		if !ran {
+			refusal = out
+		}
+	}, nil, gate)
 	if claimErr != nil {
 		return hub.TaskResult{}, claimErr
+	}
+	if verified.RightsVersion == 0 {
+		return hub.TaskResult{}, authority.ErrDenied
+	}
+	if refusal.Error != nil {
+		if len(native) == 1 {
+			s.deliverOperationReplay(refusal, "")
+		}
+		return hub.TaskResult{}, errV06OutcomeUnverified
 	}
 	// The ordinary observer is called before outbox/journal completion. Do
 	// not turn a write failure after an effect into a receipt or a replay.
@@ -82,21 +119,37 @@ func (s *Server) performLocalV06Claim(ctx context.Context, store *authority.V06R
 	if err != nil {
 		return hub.TaskResult{}, errV06OutcomeUnverified
 	}
-	location, _, valid := operationAddress(address)
+	location, sequence, valid := operationAddress(address)
 	if !valid {
 		return hub.TaskResult{}, errV06OutcomeUnverified
 	}
 	var out hub.TaskResult
+	var receipt json.RawMessage
 	err = s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
+		if b.Retired[sequence.Stream].tooOld(sequence.Sequence) || b.Unknown.match(sha256.Sum256([]byte(address)), false) {
+			return false, errV06OutcomeUnverified
+		}
 		for _, record := range b.Slots {
 			if record.Key == address && record.Digest == digest && record.Expires != 0 && len(record.Receipt) != 0 {
-				return false, json.Unmarshal(record.Receipt, &out)
+				if len(native) == 1 && record.Job != job {
+					return false, errV06OutcomeUnverified
+				}
+				receipt = record.Receipt
+				return false, json.Unmarshal(receipt, &out)
 			}
 		}
 		return false, errV06OutcomeUnverified
 	})
 	if err != nil || out.ID == "" {
 		return hub.TaskResult{}, errV06OutcomeUnverified
+	}
+	if len(native) == 1 {
+		if out.ID != job || out.OperationID != address {
+			return hub.TaskResult{}, errV06OutcomeUnverified
+		}
+		if err := s.deliverNativeReceipt(ctx, native[0], receipt); err != nil {
+			return out, err
+		}
 	}
 	if detail, ok := out.Error.(map[string]any); ok && detail["code"] == "task_outcome_unknown" {
 		return out, errV06OutcomeUnverified

@@ -36,13 +36,14 @@ func (h HLC) Compare(other HLC) int {
 }
 
 type ControlRecord struct {
-	Namespace string          `json:"namespace"`
-	Key       string          `json:"key"`
-	HLC       HLC             `json:"hlc"`
-	NodeID    string          `json:"node_id"`
-	Value     json.RawMessage `json:"value,omitempty"`
-	Deleted   bool            `json:"deleted,omitempty"`
-	ExpiresAt int64           `json:"expires_at,omitempty"`
+	RosterSerial uint64          `json:"roster_serial,omitempty"`
+	Namespace    string          `json:"namespace"`
+	Key          string          `json:"key"`
+	HLC          HLC             `json:"hlc"`
+	NodeID       string          `json:"node_id"`
+	Value        json.RawMessage `json:"value,omitempty"`
+	Deleted      bool            `json:"deleted,omitempty"`
+	ExpiresAt    int64           `json:"expires_at,omitempty"`
 }
 
 func (r ControlRecord) identity() string { return r.Namespace + "\x00" + r.Key }
@@ -71,6 +72,7 @@ type orderedImage struct {
 // Merge uses HLC and NodeID as a deterministic tie breaker, so partitions
 // converge after any later anti-entropy exchange.
 type OrderedLwwStore struct {
+	roster  func() RosterState
 	mu      sync.Mutex
 	commit  func([]byte) error
 	path    string
@@ -182,7 +184,7 @@ func (s *OrderedLwwStore) Put(_ context.Context, namespace, key string, value []
 	if ttl > 0 {
 		r.ExpiresAt = s.now().Add(ttl).UnixMilli()
 	}
-	return r, s.installLocked([]ControlRecord{r})
+	return s.installLocalLocked(r)
 }
 
 // Seed imports a local snapshot without overwriting an existing ordered
@@ -201,7 +203,11 @@ func (s *OrderedLwwStore) Seed(_ context.Context, namespace, key string, value [
 	if ttl > 0 {
 		record.ExpiresAt = s.now().Add(ttl).UnixMilli()
 	}
-	return s.installLocked([]ControlRecord{record})
+	if s.RosterState().Limited {
+		return nil // A bootstrap snapshot cannot grant new rights in limited mode.
+	}
+	_, err := s.installLocalLocked(record)
+	return err
 }
 
 // ReplaceCurrent updates only the observed revision, never a later merge or deletion.
@@ -214,14 +220,15 @@ func (s *OrderedLwwStore) ReplaceCurrent(expected ControlRecord, value []byte) e
 		return errors.New("ordered store: invalid or obsolete replacement")
 	}
 	r.HLC, r.NodeID, r.Value = s.tick(HLC{}), s.nodeID, append([]byte(nil), value...)
-	return s.installLocked([]ControlRecord{r})
+	_, err := s.installLocalLocked(r)
+	return err
 }
 
 func (s *OrderedLwwStore) Delete(_ context.Context, namespace, key string) (ControlRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := ControlRecord{Namespace: namespace, Key: key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Deleted: true}
-	return r, s.installLocked([]ControlRecord{r})
+	return s.installLocalLocked(r)
 }
 
 func (s *OrderedLwwStore) Digests(_ context.Context) ([]Digest, error) {
@@ -255,8 +262,12 @@ func (s *OrderedLwwStore) Pull(_ context.Context, digests []Digest) ([]ControlRe
 func (s *OrderedLwwStore) Merge(_ context.Context, records []ControlRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	roster := s.RosterState()
 	winners := make([]ControlRecord, 0, len(records))
 	for _, r := range records {
+		if !roster.Accepts(r) {
+			continue // Old rights must not advance the clock or block unrelated current rows.
+		}
 		if r.Namespace == "" || r.Key == "" || r.NodeID == "" || (!r.Deleted && !json.Valid(r.Value)) {
 			return errors.New("invalid ordered record")
 		}
@@ -376,8 +387,12 @@ func (s *OrderedLwwStore) ApplyBatch(ctx context.Context, mutations []Mutation) 
 		return err
 	}
 	records := make([]ControlRecord, 0, len(mutations))
+	roster := s.RosterState()
+	if roster.Limited || !roster.Allows(s.nodeID) {
+		return ErrRosterLimited
+	}
 	for _, m := range mutations {
-		records = append(records, ControlRecord{Namespace: m.Namespace, Key: m.Key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Value: m.Record.Value, Deleted: m.Record.Deleted})
+		records = append(records, ControlRecord{RosterSerial: roster.Serial, Namespace: m.Namespace, Key: m.Key, HLC: s.tick(HLC{}), NodeID: s.nodeID, Value: m.Record.Value, Deleted: m.Record.Deleted})
 	}
 	return s.installLocked(records)
 }

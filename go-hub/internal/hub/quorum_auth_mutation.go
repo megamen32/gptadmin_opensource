@@ -10,6 +10,13 @@ import (
 // its existing local store is written. The caller owns s.mu and the store lock.
 // It returns a rollback for the rare local-write failure after quorum commit.
 func (s *Server) quorumPrepareAuthMutationLocked(tokens *managedMCPTokenState, clients *oauthClientsState, profiles *accessProfilesState) (func() error, error) {
+	if s.ordered != nil && s.quorumNode == nil {
+		// Profile changes already vote on their ordered policy batch.
+		if tokens != nil || clients != nil {
+			return nil, s.ordered.confirmImage("auth", []any{tokens, clients})
+		}
+		return nil, nil
+	}
 	if s.quorumNode == nil || s.cfg.QuorumConfigFile == "" {
 		return nil, nil
 	}

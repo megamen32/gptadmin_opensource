@@ -9,7 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,8 +25,13 @@ func (o *orderedControl) liveWriter(ctx context.Context) string {
 
 // liveWriterCause also names why the views cannot authorize routing yet.
 func (o *orderedControl) liveWriterCause(ctx context.Context) (string, string) {
+	_, writer, reason := o.liveElection(ctx)
+	return writer, reason
+}
+
+func (o *orderedControl) liveElection(ctx context.Context) (orderedElectorate, string, string) {
 	if o.mesh == nil || o.id == "" {
-		return "", "mesh_view_unavailable"
+		return orderedElectorate{}, "", "mesh_view_unavailable"
 	}
 	raw, mirrorErr := os.ReadFile(o.statusFile)
 	var mirror, live meshRoleView
@@ -40,7 +45,35 @@ func (o *orderedControl) liveWriterCause(ctx context.Context) (string, string) {
 	} else if liveErr = json.Unmarshal(status["owners"], &live.Roles); liveErr == nil {
 		liveErr = json.Unmarshal(status["alive_table"], &live.Candidates)
 	}
-	return trustedCoordinator(mirror, live, mirrorErr, liveErr, o.statusFresh(), o.id)
+	writer, reason := trustedCoordinator(mirror, live, mirrorErr, liveErr, o.statusFresh(), o.id)
+	group, err := electorate(status["roster"], time.Now().Unix())
+	var node string
+	if raw := status["node_id"]; raw != nil && (json.Unmarshal(raw, &node) != nil || node != o.id) {
+		return group, "", "node_not_in_view"
+	}
+	var limited bool
+	if raw := status["limited"]; raw != nil && json.Unmarshal(raw, &limited) != nil {
+		return group, "", "invalid_roster"
+	}
+	roster := o.RosterState()
+	group.limited = group.limited || limited || mirror.Limited || roster.Limited
+	switch {
+	case group.limited:
+		return group, "", "roster_limited"
+	case reason != "":
+		return group, "", reason
+	case err != nil || !o.matchesRoster(group, roster) || !slices.Contains(group.ids, o.id) || !slices.Contains(group.ids, writer):
+		return group, "", "invalid_roster"
+	}
+	// Skip known-dead destinations without shrinking the signed electorate.
+	group.dead = make(map[string]bool)
+	for _, id := range group.ids {
+		var candidate struct{ Status string }
+		if json.Unmarshal(live.Candidates[id], &candidate) == nil && candidate.Status == "dead" {
+			group.dead[id] = true
+		}
+	}
+	return group, writer, ""
 }
 
 // trustedCoordinator decides which coordinator public routing may name from the
@@ -67,6 +100,7 @@ func trustedCoordinator(mirror, live meshRoleView, mirrorErr, liveErr error, mir
 
 type orderedObservation struct {
 	Node, Writer     string
+	Roster           string
 	Digest, Receipts string
 	Generation       uint64
 	Writable         bool
@@ -82,6 +116,8 @@ func agreementRefusal(a, b orderedObservation) string {
 		return "same_node"
 	case a.Writer != b.Writer:
 		return "coordinator_disagreement"
+	case a.Roster != b.Roster:
+		return "roster_disagreement"
 	case a.Writable == b.Writable:
 		return "no_single_writer"
 	case a.Generation == 0 || b.Generation == 0:
@@ -112,6 +148,9 @@ func agreedWriter(a, b orderedObservation) string {
 }
 
 func (s *Server) orderedAdmission() orderedObservation {
+	if s.requireSequencePromotion() != nil {
+		return orderedObservation{}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	observation, _ := s.localAdmission(ctx)
@@ -139,7 +178,7 @@ func (s *Server) markAuthPendingLocked() {
 // localAdmission is what this node can state about the coordinator and its own
 // authority, or why it cannot state anything yet.
 func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string) {
-	writer, reason := s.ordered.liveWriterCause(ctx)
+	group, writer, reason := s.ordered.liveElection(ctx)
 	if writer == "" {
 		return orderedObservation{}, reason
 	}
@@ -169,6 +208,10 @@ func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string
 	}
 	view := *state
 	view.Node, view.Writer = s.ordered.id, writer
+	view.Roster = group.fingerprint
+	if writer == view.Node && s.requireSequencePromotion() != nil {
+		return orderedObservation{}, "local_authority_unavailable"
+	}
 	view.Writable = view.Writable && writer == view.Node
 	return view, ""
 }
@@ -182,6 +225,10 @@ func (s *Server) orderedIngress(w http.ResponseWriter, r *http.Request) {
 		switch path {
 		case "/mcp", "/mcp-relay/call", "/servers":
 			writer, reason = "independent", ""
+		default:
+			if limitedAccessPath(path) && s.ordered.RosterState().Limited {
+				writer, reason = "independent", ""
+			}
 		}
 	}
 	if writer == "" {
@@ -246,8 +293,12 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	if reason != "" {
 		return "", reason
 	}
-	roster := s.ordered.rosterContext(ctx)
-	remotes := s.rosterObservations(witnesses, local, roster)
+	group, owner, cause := s.ordered.liveElection(ctx)
+	if cause != "" || owner != local.Writer || group.fingerprint != local.Roster {
+		return "", "coordinator_changed"
+	}
+	roster := group.ids
+	remotes := s.rosterObservations(witnesses, local, group)
 	writer := agreeRosterWriter(local, remotes, roster)
 	if writer == "" {
 		return "", "peer_unanswered"
@@ -257,7 +308,7 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	if !rosterWriterAgreed(local, remotes, writer) {
 		return "", "writer_behind"
 	}
-	if s.ordered.liveWriter(ctx) != writer {
+	if current, owner, reason := s.ordered.liveElection(ctx); reason != "" || owner != writer || current.fingerprint != local.Roster {
 		return "", "coordinator_changed"
 	}
 	return writer, ""
@@ -277,24 +328,8 @@ func writerObservation(local orderedObservation, remotes []orderedObservation, w
 	return orderedObservation{}
 }
 
-// roster lists the signed mesh NodeIds the observer verified. Its alive table
-// is keyed by roster member, never by transport peer.
-func (o *orderedControl) roster() []string {
-	return o.rosterContext(context.Background())
-}
-
-func (o *orderedControl) rosterContext(ctx context.Context) []string {
-	ids := make([]string, 0)
-	for id := range o.viewContext(ctx).Candidates {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
-}
-
-// agreeRosterWriter names the writer two distinct roster members agree on, or
-// "" when no pair agrees, two pairs name different writers or the local node
-// is not a roster member.
+// Count distinct members that agree with the writer's authority. Two-member
+// public ingress keeps its existing requirement that both members agree.
 func agreeRosterWriter(local orderedObservation, remotes []orderedObservation, roster []string) string {
 	member := make(map[string]bool, len(roster))
 	for _, id := range roster {
@@ -303,21 +338,31 @@ func agreeRosterWriter(local orderedObservation, remotes []orderedObservation, r
 	if !member[local.Node] {
 		return ""
 	}
-	observations := []orderedObservation{local}
+	observations := map[string]orderedObservation{local.Node: local}
 	for _, remote := range remotes {
 		if member[remote.Node] && remote.Node != local.Node {
-			observations = append(observations, remote)
+			if old, ok := observations[remote.Node]; ok && old != remote {
+				return ""
+			}
+			observations[remote.Node] = remote
 		}
 	}
 	var writer string
-	for i, a := range observations {
-		for _, b := range observations[i+1:] {
-			if agreed := agreedWriter(a, b); agreed != "" {
-				if writer != "" && writer != agreed {
-					return ""
-				}
-				writer = agreed
+	for _, candidate := range observations {
+		if !candidate.Writable || candidate.Node == "" || candidate.Node != candidate.Writer || candidate.Roster != local.Roster {
+			continue
+		}
+		votes := 1
+		for _, witness := range observations {
+			if agreedWriter(candidate, witness) == candidate.Node {
+				votes++
 			}
+		}
+		if votes >= 2 {
+			if writer != "" || votes <= len(member)/2 {
+				return ""
+			}
+			writer = candidate.Node
 		}
 	}
 	return writer
@@ -333,8 +378,7 @@ func rosterSettled(writer string, local orderedObservation, remotes []orderedObs
 	// A member still to answer may name another writer, so every answering
 	// member must name this one. A reader ahead of the writer would be caught
 	// by the final writer check, so a remote writer is settled only once
-	// every member answered; the local writer is its own authority and needs
-	// one agreeing witness.
+	// every member answered; a local writer already has its majority here.
 	for _, remote := range remotes {
 		if remote.Node != "" && remote.Writer != writer {
 			return false
@@ -369,11 +413,12 @@ func rosterWriterAgreed(local orderedObservation, remotes []orderedObservation, 
 // rosterObservations asks every other roster member at once and stops once the
 // silent members cannot change the decision: one down member must not delay
 // every public request by its timeout.
-func (s *Server) rosterObservations(ctx context.Context, local orderedObservation, roster []string) []orderedObservation {
+func (s *Server) rosterObservations(ctx context.Context, local orderedObservation, group orderedElectorate) []orderedObservation {
+	roster := group.ids
 	replies := make(chan orderedObservation, len(roster))
 	peers := 0
 	for _, peer := range roster {
-		if peer == local.Node {
+		if peer == local.Node || group.dead[peer] {
 			continue
 		}
 		peers++
@@ -381,12 +426,15 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 			// Share only an in-flight observation. A down member must not occupy
 			// every MeshD connection, including the live coordinator recheck.
 			flight := s.ordered.witnesses.DoChan(peer, func() (any, error) {
+				if !s.ordered.rosterPeer(peer) {
+					return orderedObservation{}, nil
+				}
 				probe, cancel := context.WithTimeout(context.Background(), orderedWitnessTimeout)
 				defer cancel()
 				request := meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"}
 				raw, err := s.ordered.mesh.Send(probe, request)
 				// Retry only a lost read of the named writer, never a dissenting observation.
-				if err != nil && peer == local.Writer && probe.Err() == nil {
+				if err != nil && peer == local.Writer && probe.Err() == nil && s.ordered.rosterPeer(peer) {
 					request.TaskID = newRequestTraceID()
 					raw, err = s.ordered.mesh.Send(probe, request)
 				}
@@ -418,6 +466,15 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 	return remotes
 }
 
+func limitedAccessPath(path string) bool {
+	const prefix = "/admin/api/client-access/"
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	_, failure := clientAccessIDFromPath(path, prefix)
+	return failure == nil
+}
+
 // Restrict dispatch before the ordinary snapshot, bearer and tool gates.
 // No caller-supplied read-only hint, execution reference or arbitrary script.
 func (s *Server) independentRequest(r *http.Request) bool {
@@ -425,7 +482,7 @@ func (s *Server) independentRequest(r *http.Request) bool {
 		return false
 	}
 	if r.Method == http.MethodGet {
-		return r.URL.Path == "/mcp" || r.URL.Path == "/servers"
+		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
 	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/mcp" && r.URL.Path != "/mcp-relay/call") {
 		return false

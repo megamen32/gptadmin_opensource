@@ -122,9 +122,7 @@ func New() *Client {
 	}
 }
 
-// SetAgentValidator installs a final registry check used before a newly
-// initialized process becomes active. Close generation checks and this hook
-// together prevent stale request snapshots from reviving removed definitions.
+// SetAgentValidator checks the registry on dispatch and process publication.
 func (c *Client) SetAgentValidator(validator func(supervisor.Agent) bool) {
 	c.mu.Lock()
 	c.validator = validator
@@ -347,9 +345,19 @@ func (c *Client) Notify(ctx context.Context, agent supervisor.Agent, method stri
 	return session.enc.Encode(rpcRequest{JSONRPC: "2.0", Method: method, Params: requestParams})
 }
 
+func (c *Client) definitionCurrent(agent supervisor.Agent) bool {
+	c.mu.Lock()
+	validate := c.validator
+	c.mu.Unlock()
+	return validate == nil || validate(agent)
+}
+
 func (c *Client) session(ctx context.Context, agent supervisor.Agent, method string, params any) (map[string]any, error) {
 	if !agent.Enabled {
 		return nil, fmt.Errorf("mcp child %q is disabled", agent.Ref)
+	}
+	if !c.definitionCurrent(agent) {
+		return nil, errors.New("mcp child configuration changed")
 	}
 	switch agent.Transport {
 	case "stdio":

@@ -31,18 +31,19 @@ import (
 )
 
 type Client struct {
-	OperationSequenceV1 bool
-	LocalFilter         bool
-	BaseURL             string
-	HTTP                *http.Client
-	Identity            *security.Identity
-	Token               string
-	LocalReceipt        http.Handler
-	LocalQueue          http.Handler
-	routes              hubroute.Origins
-	unpinned            *http.Client
-	routeMu             sync.Mutex
-	cache               string
+	OperationSequenceV1  bool
+	OriginalCommandReady func() bool
+	LocalFilter          bool
+	BaseURL              string
+	HTTP                 *http.Client
+	Identity             *security.Identity
+	Token                string
+	LocalReceipt         http.Handler
+	LocalQueue           http.Handler
+	routes               hubroute.Origins
+	unpinned             *http.Client
+	routeMu              sync.Mutex
+	cache                string
 }
 
 // Queue arguments may use the Hub's existing 64 MiB request envelope.
@@ -90,16 +91,15 @@ func (c *Client) learnQuorumRoutes(raw string) {
 }
 
 func newHTTPClient(dnsServer, resolveTo string) *http.Client {
-	client := &http.Client{Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// Queue route refreshes must not evict unrelated default-client connections.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	client := &http.Client{Transport: transport, Timeout: 90 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	dnsServer = strings.TrimSpace(dnsServer)
 	resolveTo = strings.TrimSpace(resolveTo)
 	if resolveTo != "" && net.ParseIP(resolveTo) == nil {
 		resolveTo = ""
 	}
 	roots := configuredRootCAs()
-	if dnsServer == "" && resolveTo == "" && roots == nil {
-		return client
-	}
 
 	resolver := net.DefaultResolver
 	if dnsServer != "" {
@@ -120,12 +120,10 @@ func newHTTPClient(dnsServer, resolveTo string) *http.Client {
 	}
 
 	dialer := &net.Dialer{}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
 	if roots != nil {
 		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
 	if dnsServer == "" && resolveTo == "" {
-		client.Transport = transport
 		return client
 	}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -160,7 +158,6 @@ func newHTTPClient(dnsServer, resolveTo string) *http.Client {
 		}
 		return nil, fmt.Errorf("configured DNS server returned no addresses for %q", host)
 	}
-	client.Transport = transport
 	return client
 }
 
@@ -369,6 +366,9 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 		q.Set("durable_accept", "1")
 		if c.OperationSequenceV1 {
 			q.Set(operationwire.Capability, "1")
+			if c.OriginalCommandReady != nil && c.OriginalCommandReady() {
+				q.Set(operationwire.OriginalCommandCapability, "1")
+			}
 		}
 	}
 	if timeout > 0 {
@@ -745,6 +745,12 @@ func (c *Client) doRequest(ctx context.Context, method, p string, body []byte, m
 	}
 	if int64(len(b)) > maxBytes {
 		return nil, nil, fmt.Errorf("Hub response exceeds %d bytes", maxBytes)
+	}
+	// Drain the idle reader reply before retiring its pooled connection.
+	// Only the next independent probe/poll selects a new route.
+	if pollTimeout > 0 && c.LocalQueue == nil && resp.StatusCode == http.StatusOK && resp.Header.Get("X-GPTAdmin-Queue-Route") == "reader" {
+		client.CloseIdleConnections()
+		c.routes.Failed(origin)
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(b))
 	return resp, b, nil

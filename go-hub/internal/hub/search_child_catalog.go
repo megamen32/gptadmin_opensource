@@ -49,17 +49,30 @@ type childSearchSchemaEntry struct {
 	loadedAt      time.Time
 	attemptedAt   time.Time
 	tools         []map[string]any
+	localFailure  bool
 	err           string
 	refreshing    bool
 	done          chan struct{}
 }
 
 type childSearchSchemaCache struct {
+	snapshotMu  sync.Mutex
 	closed      bool
 	wg          sync.WaitGroup
 	subscribers map[string]searchCatalogSubscriber
 	mu          sync.Mutex
 	entries     map[string]*childSearchSchemaEntry
+}
+
+// Serialize capture with publication so a slow sibling cannot restore an
+// older catalog after a successful refresh or revocation.
+func (c *childSearchSchemaCache) persist(s *Server) {
+	c.snapshotMu.Lock()
+	defer c.snapshotMu.Unlock()
+	c.mu.Lock()
+	snapshot := buildSearchSnapshot(c.entries)
+	c.mu.Unlock()
+	s.writeSearchSnapshot("child", snapshot)
 }
 
 // registeredRootSchemaCache mirrors the child cache for independently
@@ -303,6 +316,8 @@ func childSearchFingerprint(s *Server, child Agent) string {
 	parentID := firstString(child.Meta, "parent_server_id")
 	s.mu.Lock()
 	if parent := s.agents[parentID]; parent != nil {
+		descriptor["approved"] = truthy(parent.Meta["approved"])
+		descriptor["disabled"] = parent.Status == "disabled"
 		for _, raw := range sliceValue(parent.Meta["mcp_agents"]) {
 			candidate := mapValue(raw)
 			if firstString(candidate, "ref") == firstString(child.Meta, "child_ref") {
@@ -351,6 +366,26 @@ func childSearchCacheKey(r *http.Request, child Agent) string {
 	return childSearchScope(r) + "\x00" + child.AgentID
 }
 
+func catalogChildAllowed(r *http.Request, child Agent) bool {
+	if !profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
+		return false
+	}
+	if r != nil {
+		if scope, ok := r.Context().Value(connectionContextKey{}).(connectionScope); ok {
+			return scope.Target == child.AgentID && scope.Key != "" && scope.Instance != "" && scope.Instance == firstString(child.Meta, "connection_instance")
+		}
+	}
+	return true
+}
+
+func (c *childSearchSchemaCache) recentFailureLocked(s *Server, key, fingerprint string, child Agent) *childSearchSchemaEntry {
+	failure := c.entries[key]
+	if failure != nil && failure.err != "" && childSearchEntryFresh(failure, fingerprint) && !s.childSearchGenerationChanged(failure, child) {
+		return failure
+	}
+	return nil
+}
+
 func cloneChildSearchTools(tools []map[string]any) []map[string]any {
 	b, _ := json.Marshal(tools)
 	var out []map[string]any
@@ -372,8 +407,15 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 	}
 	// Bound queued work as well as network concurrency. Pending children are
 	// picked up by completion/heartbeat, not one waiting goroutine per target.
-	if current := c.entries[key]; current != nil && current.refreshing {
-		return current.done
+	if current := c.entries[key]; current != nil {
+		if current.refreshing {
+			return current.done
+		}
+		if current.err == "" && childSearchEntryFresh(current, fingerprint) && !s.childSearchGenerationChanged(current, child) {
+			ready := make(chan struct{})
+			close(ready)
+			return ready
+		}
 	}
 	active := 0
 	for _, current := range c.entries {
@@ -393,17 +435,16 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 		entry.tools = nil
 		entry.loadedAt = time.Time{}
 		entry.err = ""
+		entry.localFailure = false
 		entry.attemptedAt = time.Time{}
 		entry.fingerprint = fingerprint
 	}
 	entry.catalogDigest = s.childSearchCatalogDigest(child)
 	generation := entry.catalogDigest
-	entry.versioned = s.childSearchHasGeneration(child)
+	entry.versioned = generation != ""
+	entry.fingerprint = fingerprint
 	entry.childID = child.AgentID
 	entry.parentID = firstString(child.Meta, "parent_server_id")
-	if entry.refreshing {
-		return entry.done
-	}
 	entry.refreshing, entry.done = true, make(chan struct{})
 	done := entry.done
 	request := r
@@ -432,18 +473,30 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 		}
 		startedAt := time.Now()
 		observedHealth := s.childProtocolHealthSnapshot(child)
-		response := s.directChildSchemaForRequest(request, child)
+		var response map[string]any
+		if catalogChildAllowed(request, child) && s.catalogScopeOpen(request) {
+			response = s.directChildSchemaForRequest(request, child)
+		} else {
+			response = map[string]any{"error": map[string]any{"message": "child schema access denied", "diagnostic": map[string]any{"reason_code": "access_denied"}}}
+		}
 		<-childSearchRefreshSlots
+		open := s.catalogScopeOpen(request)
 		var tools []map[string]any
 		failure := ""
+		body := mapValue(response["response"])
+		partial := schemaEnumerationMetadata(body)["schema_completeness"] == "partial"
+		diagnostic := mapValue(mapValue(response["error"])["diagnostic"])
+		reason := firstString(diagnostic, "reason_code")
 		if firstString(response, "status") == "completed" {
-			tools = boundedSearchChildTools(searchChildToolMaps(mapValue(response["response"])["tools"]))
-			if len(tools) == 0 {
+			tools = boundedSearchChildTools(searchChildToolMaps(body["tools"]))
+			if partial {
+				failure = "child returned an incomplete catalog"
+			} else if len(tools) == 0 && !truthy(body["schema_complete"]) {
 				failure = "child returned no tools"
 			}
 		} else {
 			failure = firstString(mapValue(response["error"]), "message")
-			if reason := firstString(mapValue(mapValue(response["error"])["diagnostic"]), "reason_code"); reason != "" && failure != "" {
+			if reason != "" && failure != "" {
 				// Diagnostics originate from the bounded, allowlisted schema reader.
 				failure += " [" + reason + "]"
 			}
@@ -451,29 +504,41 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 				failure = "child schema refresh did not complete"
 			}
 		}
-		var pendingSnapshot searchSchemaSnapshot
 		var persistSnapshot bool
 		c.mu.Lock()
 		current := c.entries[key]
 		if current == entry {
 			current.refreshing = false
 			if childSearchFingerprint(s, child) == fingerprint && s.childSearchCatalogDigest(child) == generation {
-				persist := failure == "" || (len(current.tools) > 0 && current.err != failure)
+				persistSnapshot = failure == "" || partial || (len(current.tools) > 0 && current.err != failure)
+				switch reason {
+				case "child_authorization_required", "access_denied", "owner_denied", "connector_changed", "connection_closed":
+					current.tools, current.loadedAt = nil, time.Time{}
+				}
 				current.fingerprint, current.attemptedAt = fingerprint, time.Now()
 				current.err = failure
-				if failure == "" {
+				current.localFailure = firstString(diagnostic, "stage") == "local_reader"
+				if firstString(child.Meta, "owner_profile_id") != "" && !strings.HasPrefix(request.URL.Path, "/connection/") {
+					root := request.WithContext(context.WithValue(request.Context(), connectionContextKey{}, nil))
+					rootKey := childSearchCacheKey(root, child)
+					if !open && failure != "" && current.localFailure {
+						c.entries[rootKey] = &childSearchSchemaEntry{childID: child.AgentID, parentID: current.parentID, fingerprint: fingerprint, catalogDigest: generation, attemptedAt: current.attemptedAt, err: failure, localFailure: true}
+					} else if old := c.entries[rootKey]; old != nil && old.attemptedAt.Before(startedAt) {
+						delete(c.entries, rootKey)
+					}
+				}
+				if !open {
+					persistSnapshot = persistSnapshot || len(current.tools) > 0
+					delete(c.entries, key)
+				} else if failure == "" || partial && len(tools) > 0 {
 					current.loadedAt = current.attemptedAt
 					// Preserve when this successful read began as well as when it
 					// completed, so an in-flight failure is not later erased.
 					current.attemptedAt = startedAt
 					current.tools = cloneChildSearchTools(tools)
-					s.recoverChildProtocolHealth(child, startedAt, current.loadedAt, observedHealth)
-				}
-				if persist {
-					// Snapshot the value records under the lock; the marshal,
-					// fsync and rename happen after release.
-					pendingSnapshot = buildSearchSnapshot(c.entries)
-					persistSnapshot = true
+					if failure == "" {
+						s.recoverChildProtocolHealth(child, startedAt, current.loadedAt, observedHealth)
+					}
 				}
 			}
 		}
@@ -481,7 +546,7 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 		if persistSnapshot {
 			// Persist before signalling done: subscribers treat done as proof the
 			// refreshed catalog is durable across a restart.
-			s.writeSearchSnapshot("child", pendingSnapshot)
+			c.persist(s)
 		}
 		close(done)
 		c.refreshParent(s, "")
@@ -489,22 +554,39 @@ func (c *childSearchSchemaCache) startChildSearchRefresh(s *Server, r *http.Requ
 	return done
 }
 
-// An explicit authenticated tools/list can supersede an older failed search
+// An explicit authenticated tools/list can supersede an older search
 // for this caller, but never a newer observation or a different generation.
-func (s *Server) repairFailedChildSearch(r *http.Request, child Agent, started time.Time, raw any) {
-	c := s.childSearchCache()
-	key := childSearchCacheKey(r, child)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e := c.entries[key]
-	if e == nil || e.err == "" || e.refreshing || !e.attemptedAt.Before(started) ||
-		e.fingerprint != childSearchFingerprint(s, child) || s.childSearchGenerationChanged(e, child) {
+func (s *Server) repairFailedChildSearch(r *http.Request, child Agent, started time.Time, body map[string]any) {
+	raw := body["tools"]
+	if !truthy(schemaEnumerationMetadata(body)["schema_complete"]) {
 		return
 	}
-	if tools := boundedSearchChildTools(searchChildToolMaps(raw)); len(tools) > 0 {
-		e.tools = cloneChildSearchTools(tools)
-		e.err, e.attemptedAt, e.loadedAt = "", started, time.Now()
+	c := s.childSearchCache()
+	key := childSearchCacheKey(r, child)
+	if r == nil || !catalogChildAllowed(r, child) || !validChildToolsArray(raw) || !s.catalogScopeOpen(r) {
+		return
 	}
+	c.mu.Lock()
+	e := c.entries[key]
+	rootKey := childSearchCacheKey(r.WithContext(context.WithValue(r.Context(), connectionContextKey{}, nil)), child)
+	if e == nil && rootKey != key && !strings.HasPrefix(r.URL.Path, "/connection/") {
+		// A successful explicit read may be on a replacement personal scope.
+		if previous := c.entries[rootKey]; previous != nil && previous.err != "" {
+			e = previous
+		}
+	}
+	if e == nil || e.refreshing || !e.attemptedAt.Before(started) || e.fingerprint != childSearchFingerprint(s, child) || s.childSearchGenerationChanged(e, child) {
+		c.mu.Unlock()
+		return
+	}
+	if rootKey != key && c.entries[rootKey] == e {
+		delete(c.entries, rootKey)
+	}
+	e.tools = boundedSearchChildTools(searchChildToolMaps(raw))
+	e.err, e.localFailure, e.attemptedAt, e.loadedAt = "", false, started, time.Now()
+	c.entries[key] = e
+	c.mu.Unlock()
+	c.persist(s)
 }
 
 func (s *Server) childProtocolHealthSnapshot(child Agent) string {
@@ -615,34 +697,21 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 	}
 	s.mu.Lock()
 	visible := s.publicAgentsLocked(r)
-	// Catalog transport completeness is distinct from schema-cache freshness.
+	localParents := make(map[string]bool, len(s.localExecutors))
+	for id, executor := range s.localExecutors {
+		localParents[id] = executor != nil
+	}
 	// Include visible parents even when their retained catalog has zero children.
+	incomplete := map[string]bool{}
 	for _, parent := range visible {
 		if !strings.HasPrefix(parent.AgentID, "shell:") || firstString(parent.Meta, "membership_catalog_status") != "incomplete" {
 			continue
 		}
-		parentAllowed := profileAllowsTarget(r, parent.AgentID) && agentOwnerConnectionAllowed(r, parent)
-		reasons := []string{}
-		if targetFilter == "" && parentAllowed {
-			reasons = append(reasons, parent.AgentID)
-		}
-		for _, child := range visible {
-			if !isChildMCPAgent(child) || firstString(child.Meta, "parent_server_id") != parent.AgentID ||
-				!profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
-				continue
-			}
-			if targetFilter != "" && targetFilter != child.AgentID && targetFilter != exposedAgentSlug(child) && targetFilter != "child:"+exposedAgentSlug(child) {
-				continue
-			}
-			if parentAllowed {
-				reasons = append(reasons, parent.AgentID)
-			} else {
-				reasons = append(reasons, child.AgentID)
-			}
-		}
-		for _, id := range reasons {
+		_, scoped := r.Context().Value(connectionContextKey{}).(connectionScope)
+		incomplete[parent.AgentID] = !scoped && profileAllowsTarget(r, parent.AgentID) && agentOwnerConnectionAllowed(r, parent)
+		if targetFilter == "" && incomplete[parent.AgentID] {
 			coverage["complete"] = false
-			coverage["failure_reasons"].(map[string]string)[id] = "member executor catalog incomplete"
+			coverage["failure_reasons"].(map[string]string)[parent.AgentID] = "member executor catalog incomplete"
 		}
 	}
 	s.mu.Unlock()
@@ -653,17 +722,27 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 			continue
 		}
 		childRequest := s.personalChildRequest(r, child)
-		if !profileAllowsTarget(childRequest, child.AgentID) || !agentOwnerConnectionAllowed(childRequest, child) {
+		if !catalogChildAllowed(childRequest, child) {
 			continue
+		}
+		parent := firstString(child.Meta, "parent_server_id")
+		if allowed, partial := incomplete[parent]; partial {
+			id := child.AgentID
+			if allowed {
+				id = parent
+			}
+			coverage["complete"] = false
+			coverage["failure_reasons"].(map[string]string)[id] = "member executor catalog incomplete"
 		}
 		requests[child.AgentID] = childRequest
 		children = append(children, child)
 	}
 	cache := s.childSearchCache()
-	cache.subscribe(s, r)
+	bootstrap := cache.subscribe(s, r)
 	active := map[string]bool{}
 	for _, child := range children {
 		active[childSearchCacheKey(requests[child.AgentID], child)] = true
+		active[childSearchCacheKey(r, child)] = true
 	}
 	cache.mu.Lock()
 	for key := range cache.entries {
@@ -674,12 +753,22 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 	cache.mu.Unlock()
 	type refresh struct{ done <-chan struct{} }
 	refreshes := make([]refresh, 0, childSearchColdLimit)
+	refill := false
 	for _, child := range children {
+		rootKey := childSearchCacheKey(r, child)
 		r := requests[child.AgentID]
 		key, fingerprint := childSearchCacheKey(r, child), childSearchFingerprint(s, child)
 		cache.mu.Lock()
 		entry := cache.entries[key]
 		fresh := childSearchEntryFresh(entry, fingerprint) && !s.childSearchGenerationChanged(entry, child)
+		if entry == nil && rootKey != key && targetFilter == "" && cache.recentFailureLocked(s, rootKey, fingerprint, child) != nil {
+			cache.mu.Unlock()
+			continue
+		}
+		if fresh && targetFilter != "" && entry.localFailure {
+			// An explicit read may retry immediately. Background work keeps the backoff.
+			fresh = false
+		}
 		// A heartbeat can replay an older failure after a successful schema
 		// read. A matching fresh snapshot is evidence even after reload.
 		if fresh && entry.err == "" && !entry.refreshing {
@@ -692,8 +781,15 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 		}
 		cache.mu.Unlock()
 		if targetFilter == "" {
-			continue
-		} // Query path is cache-only; bootstrap/heartbeat own refresh.
+			if fresh || !s.childCatalogRefreshable(child) {
+				continue
+			}
+			refill = true
+			// Join a bounded set of embedded reads, never wait for remote owners.
+			if !localParents[firstString(child.Meta, "parent_server_id")] || len(refreshes) >= childSearchColdLimit {
+				continue
+			}
+		}
 		if !fresh && len(refreshes) < childSearchWarmLimit {
 			if done := cache.startChildSearchRefresh(s, r, child, key, fingerprint); done != nil {
 				refreshes = append(refreshes, refresh{done})
@@ -705,6 +801,10 @@ func (s *Server) childSearchCatalogForRequest(r *http.Request, targetFilter stri
 			coverage["complete"] = false
 			coverage["failure_reasons"].(map[string]string)[child.AgentID] = "child schema refresh admission limit reached"
 		}
+	}
+	if refill && !bootstrap {
+		// Local catalog replacement need not arrive via a network heartbeat.
+		cache.scheduleRefresh(s, "", childSearchScope(r))
 	}
 	waitCtx, cancelWait := context.WithTimeout(r.Context(), childSearchRefreshWait)
 	defer cancelWait()
@@ -728,11 +828,13 @@ waitRefreshes:
 	s.mu.Unlock()
 	unreachable := []string{}
 	for i, child := range children {
-		if current, ok := currentChildren[child.AgentID]; ok {
+		if current, ok := currentChildren[child.AgentID]; ok && catalogChildAllowed(requests[child.AgentID], current) {
 			children[i] = current
 			if childSearchUnreachable(current) && !containsString(unreachable, current.AgentID) {
 				unreachable = append(unreachable, current.AgentID)
 			}
+		} else {
+			delete(currentChildren, child.AgentID)
 		}
 	}
 	coverage["unreachable"] = unreachable
@@ -741,13 +843,30 @@ waitRefreshes:
 			continue
 		}
 		// Recheck ACL immediately before copying schema into the caller's catalog.
+		rootKey := childSearchCacheKey(r, child)
 		r := requests[child.AgentID]
-		if !profileAllowsTarget(r, child.AgentID) || !agentOwnerConnectionAllowed(r, child) {
+		if !catalogChildAllowed(r, child) {
+			continue
+		}
+		if !s.catalogScopeOpen(r) {
+			reason := "child catalog connection is closed"
+			fingerprint := childSearchFingerprint(s, child)
+			cache.mu.Lock()
+			if failure := cache.recentFailureLocked(s, rootKey, fingerprint, child); failure != nil {
+				reason = failure.err
+			}
+			cache.mu.Unlock()
+			coverage["complete"] = false
+			coverage["failed"] = intFromAny(coverage["failed"]) + 1
+			coverage["failure_reasons"].(map[string]string)[child.AgentID] = reason
 			continue
 		}
 		key, fingerprint := childSearchCacheKey(r, child), childSearchFingerprint(s, child)
 		cache.mu.Lock()
 		entry := cache.entries[key]
+		if entry == nil && rootKey != key {
+			entry = cache.recentFailureLocked(s, rootKey, fingerprint, child)
+		}
 		if entry != nil && entry.fingerprint != "" && (entry.fingerprint != fingerprint || s.childSearchGenerationChanged(entry, child)) {
 			delete(cache.entries, key)
 			entry = nil
@@ -755,6 +874,9 @@ waitRefreshes:
 		terminallyUnreachable := childSearchUnreachable(child)
 		if entry != nil && entry.fingerprint == fingerprint && !entry.loadedAt.IsZero() {
 			if terminallyUnreachable || entry.err != "" || !childSearchEntryFresh(entry, fingerprint) {
+				if len(entry.tools) > 0 {
+					coverage["complete"] = false
+				}
 				if coverage["last_successful_refresh"] == nil {
 					coverage["last_successful_refresh"] = map[string]string{}
 				}
@@ -783,6 +905,10 @@ waitRefreshes:
 		// reachable catalog complete and do not ask the client to poll again.
 		failedRead := entry != nil && entry.err != "" && !entry.refreshing
 		if terminallyUnreachable || failedRead {
+			if terminallyUnreachable && s.childCatalogRefreshable(child) && !failedRead {
+				coverage["complete"] = false
+				coverage["pending"] = intFromAny(coverage["pending"]) + 1
+			}
 			if !containsString(stringSlice(coverage["unreachable"]), child.AgentID) {
 				coverage["unreachable"] = append(stringSlice(coverage["unreachable"]), child.AgentID)
 			}
@@ -835,12 +961,19 @@ func childSearchToolDefinitions(s *Server, target string) []map[string]any {
 	if !ok {
 		return nil
 	}
+	s.mu.Lock()
+	child, exists := s.exposedAgentByIDLocked(target)
+	s.mu.Unlock()
+	if !exists || !isChildMCPAgent(child) {
+		return nil
+	}
+	fingerprint := childSearchFingerprint(s, child)
 	cache := v.(*childSearchSchemaCache)
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	var out []map[string]any
 	for _, entry := range cache.entries {
-		if entry.childID != target || entry.fingerprint == "" || entry.loadedAt.IsZero() {
+		if entry.childID != target || entry.fingerprint != fingerprint || entry.loadedAt.IsZero() || s.childSearchGenerationChanged(entry, child) {
 			continue
 		}
 		for _, tool := range cloneChildSearchTools(entry.tools) {
@@ -906,10 +1039,11 @@ func (s *Server) invalidateChildSearchSchemas(parentID string) {
 	}
 	cache := v.(*childSearchSchemaCache)
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
 	for key, entry := range cache.entries {
 		if entry.parentID == parentID {
 			delete(cache.entries, key)
 		}
 	}
+	cache.mu.Unlock()
+	cache.persist(s)
 }

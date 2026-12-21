@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
 import gzip
 import getpass
 import io
@@ -700,6 +701,11 @@ def _install_cli_executable_from_file(src: Path):
     shutil.copy2(src, tmp)
     os.chmod(tmp, 0o755)
     os.replace(tmp, CLI_PATH)
+    if CLI_PATH.name == 'gptadmin':
+        try:
+            CLI_PATH.with_name('bezhands').symlink_to(CLI_PATH.name)
+        except FileExistsError:
+            pass  # Never replace an existing command.
 
 
 def _copy_pkg_runtime_payloads(tdp: Path):
@@ -1117,10 +1123,25 @@ def _install_bezhook(src: Path):
     _ensure_macos_login_path(link.parent)
 
 
+def _node_mesh_tools(package: Path) -> tuple[Path, ...]:
+    tools = tuple(package / 'bin' / name for name in ('meshd', 'mesh-node', 'mesh-roster'))
+    if not any(os.path.lexists(tool) or os.path.lexists(BIN_DIR / tool.name) for tool in tools):
+        return ()
+    if any(tool.is_symlink() or not tool.is_file() or not _binary_looks_native(tool) for tool in tools):
+        die('The Node package must include native meshd, mesh-node and mesh-roster together.')
+    if sys.platform == 'linux':
+        for tool in tools:
+            with tool.open('rb') as source:
+                if source.read(4) != b'\x7fELF':
+                    die(f'Invalid packaged Node executable: {tool.name}')
+    return tools
+
+
 def install_component_from_pkg(pkg_tgz: Path, component: str):
     with tempfile.TemporaryDirectory() as td:
         tdp = Path(td)
         extract_tgz(pkg_tgz, tdp)
+        mesh_tools = _node_mesh_tools(tdp) if component == 'node' else ()
         _copy_pkg_runtime_payloads(tdp)
         _install_bezhook(tdp / 'bin' / 'bezhook')
         adapter = tdp / 'bin' / 'computer-use-adapter'
@@ -1134,6 +1155,10 @@ def install_component_from_pkg(pkg_tgz: Path, component: str):
             if not src.is_file() or not _binary_looks_native(src):
                 die('The full package has no native bin/gptadmin-node for this platform.')
             dst = BIN_DIR / 'gptadmin-node'
+            # The update transaction snapshots BIN_DIR and stops the service before replacement.
+            for tool in mesh_tools:
+                _install_runtime_binary(tool, BIN_DIR / tool.name)
+                _macos_unquarantine_and_codesign(BIN_DIR / tool.name)
             _install_runtime_binary(src, dst)
             _macos_unquarantine_and_codesign(dst)
             _install_grepmesh_binary_from_pkg(tdp)
@@ -1764,8 +1789,10 @@ WantedBy=timers.target
     def svc_restart(name: str, _unit_path: Path):
         run(_systemctl_cmd('restart', name))
 
-    def svc_disable_stop(name: str, _unit_path: Path):
-        run(_systemctl_cmd('disable', '--now', name), check=False)
+    def svc_disable_stop(name: str, _unit_path: Path, *, report=False):
+        result = run(_systemctl_cmd('disable', '--now', name), check=False)
+        if report:
+            return result.returncode == 0
 
     def svc_status_multi(names_and_paths):
         names = [n for n, p in names_and_paths if p.exists()]
@@ -3356,7 +3383,7 @@ def setup_interactive(args):
                                  any(getattr(args, slot, None) for slot in ('browser_use', 'computer_use')))
     if args.stage_only:
         print('Staged installation only; services have not been started.')
-        return
+        return {'status': 'staged', 'hub': install_hub, 'shellmcp': install_shellmcp}
     write_hub_unit(install_hub, install_shellmcp)
     write_shellmcp_unit(install_hub, install_shellmcp)
     grepmesh_ready = _configure_builtin_grepmesh(env, install_grepmesh) if install_shellmcp or role == 'node' else False
@@ -3408,7 +3435,8 @@ def setup_interactive(args):
         svc_disable_stop(svc_grepmesh_name(), UNIT_PATH_GREPMESH)
     if install_shellmcp:
         svc_enable_start(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
-        maybe_import_and_install_mcp_from_desktop_clients()
+        if not getattr(args, 'json', False):
+            maybe_import_and_install_mcp_from_desktop_clients()
     svc_autoupdate_enable_start(env_read())
     if IS_USER_INSTALL and sys.platform == 'linux':
         ensure_user_linger()
@@ -3474,6 +3502,10 @@ def setup_interactive(args):
             print('Завершите OAuth-подключение через страницу Hub.')
         else:
             print('Для подключения облачного клиента настройте публичный HTTPS-адрес. Проверка: gptadmin urls')
+    if getattr(args, 'json', False):
+        return {'status': 'installed', 'services': installed, 'hub': install_hub, 'shellmcp': install_shellmcp,
+                'hub_url': _machine_url(env.get('HUB_PUBLIC_URL') or env.get('HUB_URL')),
+                'device_approval_required': install_shellmcp and not install_hub}
 
 # ===== Commands =====
 
@@ -3794,6 +3826,30 @@ def _mcp_node_public_result(value):
 
 def _mcp_node_print(value):
     print(json.dumps(_mcp_node_public_result(value), ensure_ascii=False, indent=2))
+
+
+def _machine_mcp_servers(servers, name=None):
+    def summary(spec):
+        public = {'enabled': spec.get('enabled', True) is True}
+        for key in ('transport', 'stdio_format', 'status'):
+            if spec.get(key) in ('stdio', 'sse', 'http', 'streamable-http', 'auto', 'framed', 'ndjson',
+                                 'jsonl', 'content-length', 'running', 'stopped', 'failed', 'online', 'offline'):
+                public[key] = spec[key]
+        return public
+
+    if name and name not in servers:
+        return {'error': 'server_not_found'}
+    return {'mcpServers': {ref: summary(spec) for ref, spec in servers.items() if not name or ref == name},
+            'config_redacted': True}
+
+
+def _mcp_node_report(args, response):
+    if not getattr(args, 'json', False):
+        return _mcp_node_print(response)
+    rows = response.get('agents')
+    if not isinstance(rows, list):
+        rows = [response['agent']]
+    return _machine_mcp_servers({row['ref']: row for row in rows}, args.name)
 
 
 def _mcp_node_add(client, args):
@@ -4209,8 +4265,7 @@ def cmd_mcp_list(args):
     cfg = _mcp_config()
     servers = cfg.get('mcpServers') or {}
     if args.json:
-        print(json.dumps(cfg, ensure_ascii=False, indent=2))
-        return
+        return _machine_mcp_servers(servers)
     if not servers:
         print(f'No MCP servers configured. Add one: gptadmin mcp add gptadminmcp --url https://.../mcp')
         return
@@ -4290,8 +4345,7 @@ def cmd_mcp_catalog(args):
     """Display curated capabilities before an operator activates one."""
     payload = _mcp_catalog_payload()
     if getattr(args, 'json', False):
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
+        return payload
     print(f"Catalog: {payload['catalog_version']} ({payload['source']})")
     for definition in payload['definitions']:
         print(f"{definition['id']}\t{definition['version']}\t{definition['risk_level']}\t{definition['provenance']}")
@@ -4347,6 +4401,8 @@ def _validate_mcp_extension_manifest(path: Path) -> dict:
 def cmd_mcp_extension_validate(args):
     """Validate and print an extension manifest without installing it."""
     manifest = _validate_mcp_extension_manifest(Path(args.manifest).expanduser())
+    if getattr(args, 'json', False):
+        return {'valid': True, 'manifest': {key: manifest[key] for key in ('schema', 'id', 'version', 'kind', 'risk_level')}}
     print(json.dumps({'valid': True, 'manifest': manifest}, ensure_ascii=False, indent=2))
 
 
@@ -4589,6 +4645,7 @@ def _simple_mcp_add(args):
             if not isinstance(tools.get('tools'), list):
                 raise RuntimeError('could not read server tools; check URL, command and authentication')
             print(f'{ref}: ready (mcp:shell:{host}:{ref})')
+        return {'ref': ref, 'status': 'waiting_for_oauth' if args.oauth else 'configured' if args.owner_profile else 'ready'}
     except (RuntimeError, ValueError, OSError, KeyError):
         print(f'{ref}: failed (mcp:shell:{host}:{ref}); check source and authentication', file=sys.stderr)
         raise
@@ -4785,9 +4842,11 @@ def cmd_mcp_edit(args):
 def cmd_mcp_render(args):
     client = _mcp_unified_client()
     if client is not None:
-        return _mcp_node_print(client.call('mcp_manage', {'action': 'list'}))
+        return _mcp_node_report(args, client.call('mcp_manage', {'action': 'list'}))
     cfg = _mcp_config()
     _mcp_sync_go_supervisor_config(cfg)
+    if getattr(args, 'json', False):
+        return {'path': str(MCP_SUPERVISOR_CONFIG)}
     print(MCP_SUPERVISOR_CONFIG)
 
 
@@ -4861,9 +4920,11 @@ def cmd_mcp_status(args):
     client = _mcp_unified_client()
     if client is not None:
         request = {'action': 'status', 'ref': args.name} if args.name else {'action': 'list'}
-        return _mcp_node_print(client.call('mcp_manage', request))
+        return _mcp_node_report(args, client.call('mcp_manage', request))
     cfg = _mcp_config()
     _mcp_sync_go_supervisor_config(cfg)
+    if getattr(args, 'json', False):
+        return _machine_mcp_servers(cfg.get('mcpServers') or {}, args.name)
     print(f'Native ShellMCP supervisor config: {MCP_SUPERVISOR_CONFIG}')
 
 
@@ -4871,8 +4932,10 @@ def cmd_mcp_cat(args):
     client = _mcp_unified_client()
     if client is not None:
         request = {'action': 'config', 'ref': args.name} if args.name else {'action': 'list'}
-        return _mcp_node_print(client.call('mcp_manage', request))
+        return _mcp_node_report(args, client.call('mcp_manage', request))
     cfg = _mcp_config()
+    if getattr(args, 'json', False):
+        return _machine_mcp_servers(cfg.get('mcpServers') or {}, args.name)
     if args.name:
         print(json.dumps((cfg.get('mcpServers') or {}).get(args.name, {}), ensure_ascii=False, indent=2))
     else:
@@ -5064,6 +5127,7 @@ def cmd_mcp_import(args):
     _mcp_refresh_generated_configs(cfg)
     print(f'Imported {n} MCP server(s) from {args.format}: {path}')
     print(f'GPTAdmin config: {MCP_CONFIG_FILE}')
+    return {'imported': n}
 
 
 def cmd_mcp_export(args):
@@ -5084,13 +5148,14 @@ def cmd_mcp_export(args):
             out['mcpServers'][name]['cwd'] = spec.get('cwd')
     _mcp_external_write(args.format, path, out, merge=not args.no_merge)
     print(f'Exported {len(out["mcpServers"])} MCP server(s) to {args.format}: {path}')
+    return {'exported': len(out['mcpServers'])}
 
 
 def cmd_mcp_sync(args):
     # Import first, then export merged config back to the same user-facing file.
-    cmd_mcp_import(args)
+    imported = cmd_mcp_import(args)
     export_args = argparse.Namespace(format=args.format, user=args.user, path=args.path, name=None, no_merge=False)
-    cmd_mcp_export(export_args)
+    return {**imported, **cmd_mcp_export(export_args)}
 
 
 def maybe_import_and_install_mcp_from_desktop_clients():
@@ -5181,6 +5246,41 @@ def svc_autoupdate_disable_stop():
         svc_daemon_reload()
 
 
+def _machine_services(units):
+    return [{'name': label, 'status': _doctor_service_runtime(label)[0]} for label, _ in units]
+
+
+def _machine_autoupdate(env):
+    return {'enabled': auto_update_enabled(env), 'interval_seconds': auto_update_interval_seconds(env),
+            'services': _machine_services([(n, p) for n, p in autoupdate_unit_pairs() if p.exists()])}
+
+
+def _machine_url(value, endpoint=False):
+    try:
+        parsed = urllib.parse.urlsplit(value or '')
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return None
+        host = parsed.hostname
+        if ':' in host:
+            host = f'[{host}]'
+        origin = f'{parsed.scheme}://{host}' + (f':{parsed.port}' if parsed.port is not None else '')
+        if endpoint and re.fullmatch(r'/(?:server/[\w.-]+/)?(?:admin|healthz|mcp|actions/openapi\.yaml)', parsed.path):
+            return origin + parsed.path
+        return origin
+    except (TypeError, ValueError):
+        return None
+
+
+def _machine_version(value):
+    return value if re.fullmatch(r'\d+(?:\.\d+)*', str(value)) else None
+
+
+def _machine_tunnel(env):
+    mode = env.get('TUNNEL_MODE') or ('frp' if env.get('FRP_ENABLE') == 'true' else
+                                     'cloudflare' if env.get('CLOUDFLARE_TUNNEL_ENABLE') == 'true' else '')
+    return mode if mode in ('frp', 'cloudflare', 'manual', 'none', '') else 'unknown'
+
+
 def print_autoupdate_status(env: dict):
     enabled = auto_update_enabled(env)
     state = c_green('enabled') if enabled else c_red('disabled')
@@ -5195,6 +5295,8 @@ def cmd_autoupdate(args):
     env = env_read()
     action = getattr(args, 'action', None) or 'status'
     if action == 'status':
+        if getattr(args, 'json', False):
+            return _machine_autoupdate(env)
         print_header('GPTAdmin Auto-update')
         print_autoupdate_status(env)
         return
@@ -5203,13 +5305,13 @@ def cmd_autoupdate(args):
         env.setdefault('GPTADMIN_AUTO_UPDATE_INTERVAL_SEC', '21600')
         env_set_many(env)
         svc_autoupdate_enable_start(env)
-        return
+        return {'enabled': True, 'interval_seconds': auto_update_interval_seconds(env)}
     if action == 'disable':
         env['GPTADMIN_AUTO_UPDATE'] = 'false'
         env_set_many(env)
         svc_autoupdate_disable_stop()
         print('GPTAdmin auto-update disabled.')
-        return
+        return {'enabled': False}
     if action == 'run':
         args.hub = False
         args.shellmcp = False
@@ -5219,8 +5321,7 @@ def cmd_autoupdate(args):
         args.pkg_hub = None
         args.pkg_shellmcp = None
         args.auto = True
-        cmd_update(args)
-        return
+        return cmd_update(args)
     die('unknown auto-update action. Use: status, enable, disable, run')
 
 
@@ -5270,6 +5371,8 @@ def cmd_config_shellmcp(args):
     env_set_many(env)
     if UNIT_PATH_SHELLMCP.exists():
         svc_restart(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
+    if getattr(args, 'json', False):
+        return {'transport': transport, 'hub_url': _machine_url(env.get('HUB_URL'))}
     print('ShellMCP transport configured:')
     print(f"  SHELLMCP_TRANSPORT={env.get('SHELLMCP_TRANSPORT', 'polling')}")
     print(f"  HUB_URL={env.get('HUB_URL', '')}")
@@ -5282,14 +5385,17 @@ def cmd_config_shellmcp(args):
 cmd_config_shell = cmd_config_shellmcp  # legacy internal alias
 
 
-def cmd_version(_):
+def cmd_version(args):
     """Print version and build info."""
     try:
         v = (Path(__file__).parent / 'VERSION').read_text().strip()
     except Exception:
         v = _installed_build_info(env_read(), True).get('build_version') or 'unknown'
-    print(f'GPTAdmin {c_bold(v)}')
     import platform
+    if getattr(args, 'json', False):
+        return {'version': str(v), 'python': platform.python_version(), 'platform': platform.system(),
+                'architecture': platform.machine(), 'home': str(INSTALL_DIR)}
+    print(f'GPTAdmin {c_bold(v)}')
     print(f'  {c_dim("Python:")}    {platform.python_version()}')
     print(f'  {c_dim("Platform:")}  {platform.system()} {platform.machine()}')
     mode = 'user' if _early_install_mode_user() else 'system'
@@ -5661,6 +5767,10 @@ def restore_backup_archive(archive: Path, target: Path) -> dict:
     """Atomically restore a verified archive into a new target directory."""
     manifest = verify_backup_archive(archive)
     target = Path(target).resolve()
+    domain = hashlib.sha256(os.fsencode(target)).hexdigest() + '.json'
+    if (any(Path(item['path']).name == 'sequence-admission-v1.json' for item in manifest['files'])
+            or any(os.path.lexists(Path(base) / 'gptadmin/sequence-v1' / domain) for base in ('/etc', '/run'))):
+        raise ValueError('sequenced queue restore requires an isolated deployment-authority restore and fresh epoch')
     if target.exists():
         raise ValueError('restore target must not already exist')
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -5690,15 +5800,17 @@ def cmd_backup(args):
     try:
         if args.backup_cmd == 'create':
             manifest = create_backup_archive(Path(args.source), Path(args.archive))
-            print(json.dumps({'ok': True, 'archive': str(Path(args.archive)), 'file_count': len(manifest['files']), 'format': BACKUP_FORMAT}))
         elif args.backup_cmd == 'verify':
             manifest = verify_backup_archive(Path(args.archive))
-            print(json.dumps({'ok': True, 'archive': str(Path(args.archive)), 'file_count': len(manifest['files']), 'format': BACKUP_FORMAT}))
         elif args.backup_cmd == 'restore':
             manifest = restore_backup_archive(Path(args.archive), Path(args.target))
-            print(json.dumps({'ok': True, 'target': str(Path(args.target)), 'file_count': len(manifest['files']), 'format': BACKUP_FORMAT}))
         else:
             die('backup command is required: create, verify or restore')
+        key = 'target' if args.backup_cmd == 'restore' else 'archive'
+        result = {'ok': True, key: str(Path(getattr(args, key))), 'file_count': len(manifest['files']), 'format': BACKUP_FORMAT}
+        if getattr(args, 'json', False):
+            return result
+        print(json.dumps(result))
     except (OSError, ValueError, tarfile.TarError, json.JSONDecodeError) as exc:
         die(f'backup failed: {exc}')
 
@@ -5707,8 +5819,9 @@ def cmd_doctor(args):
     """Health check — services, ports, config, tokens."""
     report = _doctor_report()
     if args.json:
-        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
-        return
+        return {**report, 'hub_url': _machine_url(report['hub_url']),
+                'remote_build': _machine_version(report['remote_build']),
+                'checks': [{'name': check['name'], 'status': check['status']} for check in report['checks']]}
 
     print_header('GPTAdmin Doctor')
     for check in report['checks']:
@@ -5755,8 +5868,29 @@ def _probe_hub_status(url: str, timeout: float = 4.0) -> tuple[str, int, str]:
     except (OSError, ValueError, urllib.error.URLError):
         return 'unreachable', round((time.monotonic() - started) * 1000), ''
 
-def cmd_status(_):
+def cmd_status(args):
     units = installed_units()
+    if getattr(args, 'json', False):
+        env = env_read()
+        hub_url = env.get('HUB_URL') or env.get('PUBLIC_ORIGIN')
+        services = _machine_services(units)
+        result = {'installed': bool(units), 'services': services, 'hub_url': _machine_url(hub_url),
+                  'auto_update': _machine_autoupdate(env), 'hub_health': None,
+                  'tunnel_mode': _machine_tunnel(env),
+                  'ok': bool(units) and all(item['status'] == 'ok' for item in services)}
+        if env.get('INSTALL_SHELLMCP') == 'true':
+            transport = env.get('SHELLMCP_TRANSPORT', 'polling')
+            result['transport'] = transport if transport in ('polling', 'webhook', 'websocket') else 'unknown'
+            result['enrollment'] = 'not_measured'
+        if units and hub_url:
+            state, latency, detail = _probe_hub_status(hub_url)
+            result['hub_health'] = {'state': state, 'latency_ms': latency, 'detail': detail}
+            result['ok'] = result['ok'] and state == 'reachable'
+        if not units:
+            result['error'] = 'not_installed'
+        elif not result['ok']:
+            result['error'] = 'unhealthy'
+        return result
     if not units:
         print_warn('Нет установленных сервисов.')
         print_info('Запусти: ' + c_bold('gptadmin setup'))
@@ -5840,14 +5974,20 @@ def set_startup_instructions_file(source: Path, destination: Path | None = None)
 def cmd_instructions(args):
     path = startup_instructions_path()
     if args.instructions_cmd == 'path':
+        if getattr(args, 'json', False):
+            return {'path': str(path)}
         print(path)
         return
     if args.instructions_cmd == 'show':
+        if getattr(args, 'json', False):
+            return {'path': str(path), 'bytes': len(read_startup_instructions(path).encode()), 'content_redacted': True}
         # This is the only instructions command that emits file contents.
         sys.stdout.write(read_startup_instructions(path))
         return
     if args.instructions_cmd == 'set-file':
         written = set_startup_instructions_file(Path(args.source).expanduser(), path)
+        if getattr(args, 'json', False):
+            return {'path': str(written), 'restart_required': True}
         print(f'Startup instructions installed: {written}')
         print('Restart the hub to apply them: gptadmin hub restart')
         return
@@ -5856,36 +5996,78 @@ def cmd_instructions(args):
 
 def cmd_start(_):
     need_root()
-    svc_start_multi(installed_units(starting=True))
+    units = installed_units(starting=True)
+    svc_start_multi(units)
+    return {'services': [name for name, _ in units], 'ok': bool(units)}
 
 def cmd_stop(_):
     need_root()
-    svc_stop_multi(installed_units())
+    units = installed_units()
+    svc_stop_multi(units)
+    return {'services': [name for name, _ in units]}
 
 def cmd_restart(_):
     need_root()
-    for name, path in installed_units(starting=True):
+    units = installed_units(starting=True)
+    for name, path in units:
         svc_restart(name, path)
+    return {'services': [name for name, _ in units], 'ok': bool(units)}
 
 def cmd_enable(_):
     need_root()
-    for name, path in installed_units(starting=True):
+    units = installed_units(starting=True)
+    for name, path in units:
         svc_enable_start(name, path)
     env = env_read()
     env.setdefault('GPTADMIN_AUTO_UPDATE', 'true')
     env_set_many(env)
     svc_autoupdate_enable_start(env)
+    return {'services': [name for name, _ in units], 'auto_update_enabled': auto_update_enabled(env)}
 
-def cmd_disable(_):
+def cmd_disable(args):
     need_root()
-    for name, path in installed_units():
-        svc_disable_stop(name, path)
+    units = installed_units()
+    failed = []
+    options = {'report': True} if not IS_MACOS and getattr(args, 'json', False) else {}
+    for name, path in units:
+        if svc_disable_stop(name, path, **options) is False:
+            failed.append(name)
     svc_autoupdate_disable_stop()
+    return {'services': [name for name, _ in units], 'failed': failed, 'ok': not failed}
 
 def _log_file(label: str) -> Path:
     if IS_MACOS:
         return LOG_DIR / f'{label.split(".")[-1]}.log'
     return None  # journalctl handles it on Linux
+
+def _machine_logs(units):
+    # Return a finite activity snapshot. Free-form MESSAGE and file contents
+    # can contain arbitrary credentials, even when the journal fields are safe.
+    if IS_MACOS:
+        files = [cloudflared_log_file() if label == svc_cloudflared_name() else _log_file(label)
+                 for label in units]
+        return {'content_redacted': True, 'files': [str(path) for path in files if path.is_file()]}
+    if not units:
+        return {'content_redacted': True, 'entries': []}
+    filters = [arg for label in units for arg in ('-u', label)]
+    cmd = _journalctl_cmd(*filters, '--no-pager', '-n', '200', '-o', 'json', '--output-fields=PRIORITY')
+    entries = []
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as child:
+        for _ in range(200):
+            line = child.stdout.readline(4096)
+            if not line:
+                break
+            if not line.endswith(b'\n'):
+                child.kill()
+                return {'error': 'invalid_log_record'}
+            record = json.loads(line)
+            entries.append({'time_us': int(record['__REALTIME_TIMESTAMP']), 'priority': int(record.get('PRIORITY', 6))})
+        while child.stdout.read(65536):
+            pass
+        if child.wait():
+            return {'error': 'logs_unavailable'}
+    return {'content_redacted': True, 'entries': entries}
+
 
 def cmd_logs(args):
     svc = args.service
@@ -5894,7 +6076,13 @@ def cmd_logs(args):
     if svc in ('cloudflare', 'cloudflared', 'cf'):
         svc = 'cloudflared'
     if svc not in ('hub', 'shell', 'frpc', 'cloudflared', 'all'):
+        if getattr(args, 'json', False):
+            return {'error': 'invalid_arguments'}
         die('unknown service. Use: hub, shellmcp, shell, frpc, cloudflared, all')
+    if getattr(args, 'json', False):
+        names = {'hub': svc_hub_name(), 'shell': svc_shellmcp_name(),
+                 'frpc': svc_frpc_name(), 'cloudflared': svc_cloudflared_name()}
+        return _machine_logs([n for n, _ in installed_units()] if svc == 'all' else [names[svc]])
     if IS_MACOS:
         mapping = {
             'hub':   (SVC_HUB_LABEL, UNIT_PATH_HUB, _log_file(SVC_HUB_LABEL)),
@@ -5922,6 +6110,12 @@ def cmd_logs(args):
 
 def cmd_tokens(args):
     env = env_read()
+    if getattr(args, 'json', False):
+        return {'hub_url': _machine_url(env.get('HUB_URL') or env.get('PUBLIC_ORIGIN')),
+                'agent_configured': bool(env.get('SHELLMCP_TOKEN')),
+                'bridge_configured': bool(env.get('MCP_BRIDGE_KEY') and env.get('MCP_BRIDGE_KEY') != env.get('CTL_TOKEN')),
+                'clients': {k[9:-11].lower(): bool(v) for k, v in env.items()
+                            if k.startswith('GPTADMIN_') and k.endswith('_MCP_BEARER')}}
     show_shell = getattr(args, 'show_shellmcp', False) if hasattr(args, 'show_shellmcp') else False
     print_header('GPTAdmin Connections')
     print(f'  Hub URL              {env.get("HUB_URL", env.get("PUBLIC_ORIGIN", c_dim("(not set)")))}')
@@ -5976,6 +6170,7 @@ def cmd_port(args):
         write_cloudflared_unit(cloudflared_bin, env)
         svc_restart(svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED)
     print(f'Локальный порт хаба изменён на {port}.')
+    return {'port': args.port}
 
 def cmd_seturl(args):
     need_root()
@@ -5989,14 +6184,19 @@ def cmd_seturl(args):
     if UNIT_PATH_CLOUDFLARED.exists():
         svc_disable_stop(svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED)
     print(f'HUB_PUBLIC_URL/HUB_URL = {url}; tunnels disabled.')
+    return {'hub_url': _machine_url(url), 'tunnel_enabled': False}
 
 # FRP subcommands
 
-def cmd_tunnel_status(_):
+def cmd_tunnel_status(args):
     units = []
     units.extend(frpc_installed_units(env_read()))
     if UNIT_PATH_CLOUDFLARED.exists():
         units.append((svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED))
+    if getattr(args, 'json', False):
+        services = _machine_services(units)
+        return {'configured': bool(units), 'services': services,
+                'ok': all(item['status'] == 'ok' for item in services)}
     if units:
         svc_status_multi(units)
     else:
@@ -6160,8 +6360,11 @@ def cmd_urls(args):
         'warnings': warnings,
     }
     if getattr(args, 'json', False):
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
-        return
+        return {**payload, 'local_hub_url': _machine_url(local_hub), 'public_hub_url': _machine_url(public_hub),
+                'tunnel_mode': _machine_tunnel(env),
+                'endpoints': [{**row, 'url': _machine_url(row['url'], True),
+                               'status': row.get('status') if row.get('status') in ('online', 'offline', 'unknown') else None}
+                              for row in endpoints]}
     print_header('GPTAdmin URLs')
     print(f'  install scope: {payload["install_scope"]}')
     print(f'  env file:      {payload["env_file"]}')
@@ -6210,15 +6413,19 @@ def cmd_urls(args):
         print()
         print_warn('server list is unavailable; open the Hub connection page or run with sudo/--system')
 
-def cmd_tunnel_logs(_):
+def cmd_tunnel_logs(args):
     env = env_read()
     if env.get('TUNNEL_MODE') == 'cloudflare' or env.get('CLOUDFLARE_TUNNEL_ENABLE', 'false') == 'true':
+        if getattr(args, 'json', False):
+            return _machine_logs([svc_cloudflared_name()])
         if IS_MACOS:
             svc_logs_one(svc_cloudflared_name(), cloudflared_log_file())
         else:
             run(['journalctl', '-u', SYSTEMD_CLOUDFLARED, '-e', '-n', '200', '-f'], check=False)
     else:
         units = frpc_installed_units(env)
+        if getattr(args, 'json', False):
+            return _machine_logs([name for name, path in units if path.exists()])
         if IS_MACOS:
             svc_logs_all([(name, path, _log_file(name)) for name, path in units])
         else:
@@ -6424,6 +6631,7 @@ def cmd_tunnel_enable(args):
         _finish_reader_activation(pending)
     print('FRP tunnel enabled.')
     print(f"FRP URL: {env['HUB_PUBLIC_URL']}")
+    return {'enabled': True, 'hub_url': _machine_url(env['HUB_PUBLIC_URL'])}
 
 def cmd_tunnel_disable(_):
     need_root()
@@ -6436,6 +6644,7 @@ def cmd_tunnel_disable(_):
         svc_disable_stop(svc_cloudflared_name(), UNIT_PATH_CLOUDFLARED)
     env['FRP_ENABLE'] = 'false'; env['CLOUDFLARE_TUNNEL_ENABLE'] = 'false'; env['TUNNEL_MODE'] = 'manual'; env_set_many(env)
     print('Tunnel disabled.')
+    return {'enabled': False}
 
 
 
@@ -7162,6 +7371,13 @@ def _transactional_update(func):
     return wrapped
 
 
+def _machine_profile(key, profile, changed=False):
+    public = {k: v for k, v in profile.items() if isinstance(v, bool)}
+    if profile.get('mode') in ('normal', 'maximum', 'custom'):
+        public['mode'] = profile['mode']
+    return {key: public, 'restart_bound': changed}
+
+
 def cmd_security_profile(args):
     """Read or persist the process security profile used by unit generation."""
     path = ETC_DIR / 'security_state.json'
@@ -7175,6 +7391,8 @@ def cmd_security_profile(args):
     if not isinstance(current, dict):
         current = {'mode': 'normal', 'allow_privileged_execution': True}
     if not getattr(args, 'mode', None):
+        if getattr(args, 'json', False):
+            return _machine_profile('process_profile', current)
         print(json.dumps({'process_profile': current}, ensure_ascii=False, indent=2))
         return
 
@@ -7213,6 +7431,8 @@ def cmd_security_profile(args):
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    if getattr(args, 'json', False):
+        return _machine_profile('process_profile', profile, True)
     print(json.dumps({'process_profile': profile, 'restart_bound': True}, ensure_ascii=False, indent=2))
 
 
@@ -7230,6 +7450,8 @@ def cmd_security_bearer(args):
         current = {'mode': 'normal'}
     mode = getattr(args, 'mode', None)
     if not mode:
+        if getattr(args, 'json', False):
+            return _machine_profile('bearer_profile', current)
         print(json.dumps({'bearer_profile': current}, ensure_ascii=False, indent=2))
         return
     keys = ('issuer', 'audience', 'resource', 'scope', 'subject', 'issued_at', 'expiry', 'pkce')
@@ -7254,6 +7476,8 @@ def cmd_security_bearer(args):
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    if getattr(args, 'json', False):
+        return _machine_profile('bearer_profile', profile, True)
     print(json.dumps({'bearer_profile': profile, 'restart_bound': True}, ensure_ascii=False, indent=2))
 
 
@@ -7546,6 +7770,9 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
         extracted.mkdir()
         extract_tgz(pkg_tgz, extracted)
         is_node = env.get('GPTADMIN_INSTALL_ROLE') == 'node'
+        if is_node:
+            for tool in _node_mesh_tools(extracted):
+                os.chmod(tool, 0o755)
         candidates = [extracted / 'bin' / 'gptadmin-node'] if is_node else _platform_hub_candidates(extracted)
         candidate = next((path for path in candidates if path.is_file() and _binary_looks_native(path)), None)
         if candidate is None:
@@ -7592,6 +7819,9 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                 'SHELLMCP_MCP_CONFIG': str(root / 'empty-mcp.json'), 'GPTADMIN_ROOT': str(extracted),
                 'GPTADMIN_NODE_IDENTITY': str(root / 'node-identity.json'),
                 'GPTADMIN_ORDERED_CONFIG_FILE': str(root / 'ordered.json'),
+                # The isolated identity cannot consume the installed node's invitation.
+                'GPTADMIN_ORDERED_INVITATION': '', 'GPTADMIN_ORDERED_PEERS_JSON': '',
+                'GPTADMIN_MESHD_BIN': '', 'GPTADMIN_MESH_NODE_BIN': '', 'GPTADMIN_MESH_ROSTER_BIN': '',
                 'GPTADMIN_QUORUM_CONFIG_FILE': '', 'GPTADMIN_NODE_SEED': '', 'GPTADMIN_NODE_PEERS': '',
                 'GPTADMIN_AUTH_MODE': '', 'GPTADMIN_AUTH_SOURCE_ID': '', 'GPTADMIN_NODE_PUBLIC_URL': '',
                 'GPTADMIN_AUDIT_LOG': str(root / 'candidate-audit.jsonl'),
@@ -7956,7 +8186,7 @@ def cmd_update(args):
         die('No installed components detected. Use --hub and/or --shellmcp, or run: gptadmin setup')
     if getattr(args, 'auto', False) and not auto_update_enabled(env):
         print('GPTAdmin auto-update is disabled; skipping automatic update.')
-        return
+        return {'status': 'skipped', 'reason': 'disabled'}
     pkg_all = args.pkg_all or platform_pkg_url_default()
     pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
     pkg_shellmcp = args.pkg_shellmcp or platform_pkg_url_default('client')
@@ -7998,7 +8228,7 @@ def cmd_update(args):
                 f"git_commit={remote_info.get('git_commit') or 'unknown'}."
             )
             print('Use `gptadmin update --force` to reinstall anyway.')
-            return
+            return {'status': 'up_to_date', 'build_version': _machine_version(installed_info.get('build_version'))}
 
     fence_required = update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False)))
     require_executor = fence_required and requires_executor_gate(env)
@@ -8188,6 +8418,8 @@ def cmd_update(args):
     if install_hub:
         print(f"Hub URL: {env.get('HUB_PUBLIC_URL') or env.get('HUB_URL') or '—'}")
         print(f"OAuth resource: {env.get('MCP_RESOURCE') or env.get('PUBLIC_ORIGIN') or '—'}")
+    return {'status': 'updated', 'build_version': _machine_version(remote_info.get('build_version')),
+            'hub': install_hub, 'shellmcp': install_shellmcp}
 
 
 # ===== AI client MCP auto-configuration =====
@@ -8306,6 +8538,8 @@ def cmd_mcp_token(args):
     if save:
         env_set_many(update)
         _set_process_env_for_gui_clients({env_key: token})
+    if getattr(args, 'json', False):
+        return {'saved': save, 'access': access_mode, 'ttl_days': ttl_days, 'url': _machine_url(url, True)}
     print(f'MCP token issued: {client_id}')
     print(f'URL: {url}')
     print(f'Env: {env_key}' + ('' if save else '  # not saved'))
@@ -8320,6 +8554,8 @@ def cmd_auth_diagnose(args):
     origin = canonical_public_url(env.get('PUBLIC_ORIGIN') or env.get('HUB_PUBLIC_URL') or env.get('HUB_URL') or '')
     resource = canonical_public_url(env.get('MCP_RESOURCE') or origin)
     secret = env.get('OAUTH_CLIENT_SECRET') or ''
+    report = {'origin': _machine_url(origin), 'resource': _machine_url(resource, True),
+              'signing_key_configured': bool(secret), 'metadata': 'not_checked'}
     print('Auth diagnostics (secrets redacted)')
     print(f'CLI env file: {ENV_FILE}')
     print(f'Hub env file: {env.get("GPTADMIN_ENV_FILE") or ENV_FILE}')
@@ -8338,24 +8574,28 @@ def cmd_auth_diagnose(args):
             print(f'Hub advertised issuer: {advertised_issuer or "<missing>"}')
             print(f'Hub advertised resource: {advertised_resource or "<missing>"}')
             if advertised_issuer != origin or advertised_resource != resource:
+                report['metadata'] = 'mismatch'
                 print('Hub metadata verdict: configured origin/resource mismatch')
             else:
+                report['metadata'] = 'matches'
                 print('Hub metadata verdict: matches configured contract')
         else:
+            report['metadata'] = 'unavailable'
             print('Hub metadata verdict: unavailable')
+    report['ok'] = report['metadata'] in ('matches', 'not_checked')
     token = str(getattr(args, 'token', '') or '').strip()
     if not token:
-        return
+        return report
     parts = token.split('.')
     if len(parts) != 3:
         print('Token verdict: malformed JWT')
-        return
+        return {**report, 'error': 'malformed_token'}
     try:
         header = json.loads(base64.urlsafe_b64decode(parts[0] + '=' * (-len(parts[0]) % 4)))
         claims = json.loads(base64.urlsafe_b64decode(parts[1] + '=' * (-len(parts[1]) % 4)))
     except Exception:
         print('Token verdict: malformed JWT payload')
-        return
+        return {**report, 'error': 'malformed_payload'}
     signing_input = f'{parts[0]}.{parts[1]}'.encode()
     valid_signature = bool(secret) and hmac.compare_digest(_b64url_bytes(hmac.new(secret.encode(), signing_input, hashlib.sha256).digest()), parts[2])
     print(f'Token key id: {header.get("kid") or claims.get("kid") or "<missing>"}')
@@ -8363,17 +8603,19 @@ def cmd_auth_diagnose(args):
     print(f'Token audience: {claims.get("aud") or "<missing>"}')
     print(f'Token resource: {claims.get("resource") or "<missing>"}')
     if not valid_signature:
-        print('Token verdict: invalid signature')
+        verdict = 'invalid signature'
     elif claims.get('iss') and canonical_public_url(str(claims.get('iss'))) != origin:
-        print('Token verdict: issuer mismatch')
+        verdict = 'issuer mismatch'
     elif canonical_public_url(str(claims.get('aud') or '')) != resource:
-        print('Token verdict: audience mismatch')
+        verdict = 'audience mismatch'
     elif canonical_public_url(str(claims.get('resource') or '')) != resource:
-        print('Token verdict: resource mismatch')
+        verdict = 'resource mismatch'
     elif str(header.get('kid') or claims.get('kid') or '') != (env.get('GPTADMIN_JWT_KEY_ID') or 'gptadmin-hs256-v1'):
-        print('Token verdict: key id mismatch')
+        verdict = 'key id mismatch'
     else:
-        print('Token verdict: local contract accepted')
+        verdict = 'local contract accepted'
+    print(f'Token verdict: {verdict}')
+    return {**report, 'verdict': verdict, 'ok': report['ok'] and verdict == 'local contract accepted'}
 
 
 def configure_ai_mcp_clients(env: dict, *, rotate: bool = False, clients: set[str] | None = None, print_custom: bool = False) -> dict:
@@ -8440,6 +8682,11 @@ def cmd_mcp_connect(args):
         selected = {'claude-code', 'codex', 'opencode', 'vscode'}
     results = configure_ai_mcp_clients(env, rotate=bool(getattr(args, 'fresh', False)), clients=selected)
     url = results.pop('_url')
+    if getattr(args, 'json', False):
+        clients = {k: 'error' if v.startswith('error:') else 'skipped' if v.startswith('skip:') else 'configured'
+                   for k, v in results.items()}
+        return {'clients': clients, 'url': _machine_url(url, True),
+                'ok': 'error' not in clients.values() and 'configured' in clients.values()}
     print('GPTAdmin MCP client install: ' + ', '.join(f'{k}={v}' for k, v in results.items()))
     print(f'URL: {url}')
     if results.get('zed', '').startswith('error:'):
@@ -9805,15 +10052,15 @@ def _notice_place_refresh_plugin(apply: bool) -> dict:
     return result
 
 
-def cmd_notice_place(args) -> None:
+def cmd_notice_place(args):
     """Show or install the single canonical Notice Place point per AI client."""
     action = getattr(args, 'notice_place_cmd', None) or 'status'
     clients = list(getattr(args, 'client', None) or NOTICE_PLACE_CLIENTS)
     if action == 'status':
         reports = [_notice_place_status(client) for client in clients]
         if getattr(args, 'json', False):
-            print(json.dumps(reports, ensure_ascii=False, indent=2))
-            return
+            fields = ('client', 'entries', 'canonical', 'aliases', 'plugin', 'canonical_source')
+            return {'reports': [{k: row[k] for k in fields if k in row} for row in reports]}
         for report in reports:
             entries = report['entries']
             canonical = report.get('canonical')
@@ -9831,8 +10078,10 @@ def cmd_notice_place(args) -> None:
     if getattr(args, 'refresh_plugin', False):
         reports.append(_notice_place_refresh_plugin(apply))
     if getattr(args, 'json', False):
-        print(json.dumps(reports, ensure_ascii=False, indent=2))
-        return
+        rows = [{'client': row['client'], 'status': row['status'] if row['status'] in ('ok', 'dry-run') else 'error',
+                 **{k: len(row[k]) for k in ('added', 'renamed', 'normalized', 'disabled', 'updated') if k in row}}
+                for row in reports]
+        return {'reports': rows, 'ok': all(row['status'] != 'error' for row in rows)}
     for report in reports:
         print(
             f"{report.get('client')}: status={report.get('status', 'ok')}"
@@ -9867,10 +10116,19 @@ def safe_rm(p: Path):
     except Exception as e:
         print(f'WARN: не удалось удалить {p}: {e}', file=sys.stderr)
 
-def run_indicator(action):
+def run_indicator(action, machine=False):
     helper = INSTALL_DIR / 'setup' / 'gptadmin-status'
     if not IS_USER_INSTALL or not helper.is_file():
         die('Install the desktop indicator using the per-user desktop installer first.')
+    if machine and action == 'status':
+        code, raw = _bounded_receipt([helper, action], limit=256)
+        if code:
+            return _machine_exit(code)
+        state = raw.decode().strip()
+        if state not in ('Server + Client running', 'Server + Client disconnected', 'Client stopped',
+                         'Client running · Server disconnected', 'Client running · Server reachable'):
+            return {'error': 'invalid_result'}
+        return {'status': state, 'ok': not state.endswith(('disconnected', 'stopped'))}
     if action == 'show':
         if sys.platform == 'linux' and not os.environ.get('DBUS_SESSION_BUS_ADDRESS'):
             die('Run this command inside your desktop session.')
@@ -9918,6 +10176,9 @@ def cmd_uninstall(args):
     hook = CLI_PATH.with_name('bezhook')
     if hook.is_symlink() and hook.readlink() == BIN_DIR / 'bezhook':
         hook.unlink()
+    alias = CLI_PATH.with_name('bezhands')
+    if CLI_PATH.name == 'gptadmin' and alias.is_symlink() and alias.readlink() == Path(CLI_PATH.name):
+        alias.unlink()
     safe_rm(INSTALL_DIR)
 
     removed_cli = False
@@ -10043,35 +10304,345 @@ def maybe_update_hint(args):
     )
 
 
+def _mesh_cli_args(argv):
+    options = argv[:argv.index('--')] if '--' in argv else argv
+    if '--json' not in options:
+        return None, argv
+    for index, token in enumerate(options):
+        if token in ('--user', '--system', '--json'):
+            continue
+        if token in ('invite', 'pair', 'connect', 'direct'):
+            if '--json' not in options[:index]:
+                return token, argv
+            scope = [arg for arg in options[:index] if arg != '--json']
+            return token, [*scope, token, '--json', *argv[index + 1:]]
+        break
+    return None, argv
+
+
+def _mesh_error(command, code, status=1):
+    print(json.dumps({'command': command, 'ok': False, 'error': code}), file=sys.stderr)
+    raise SystemExit(status)
+
+
+def _run_mesh_command(args):
+    if not args.json:
+        return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, TypeError, RecursionError):
+        _mesh_error(args.cmd, 'invalid_connection')
+    except OSError:
+        _mesh_error(args.cmd, 'connection_unavailable' if args.cmd == 'connect' else 'mesh_node_unavailable')
+
+
+def _direct_keys(args):
+    paths = (args.private_key_file, args.peer_public_key_file)
+    if paths == (None, None):
+        return None
+    if not all(path and Path(path).is_absolute() for path in paths):
+        if args.json:
+            _mesh_error(args.cmd, 'direct_key_files_required')
+        raise SystemExit('Expected both --private-key-file and --peer-public-key-file as absolute paths')
+    return {'private_key_file': paths[0], 'peer_public_key_file': paths[1]}
+
+
+class _DirectSetupError(Exception):
+    pass
+
+
+def _direct_mesh_config(text, service, routes):
+    # Keep comments and unrelated settings verbatim. Accept edits only if the
+    # complete parsed document differs by precisely the requested routes.
+    before = tomllib.loads(text)
+    services = before.get('services', {})
+    live = before.get('live_services', [])
+    if (not isinstance(services, dict) or not isinstance(live, list)
+            or not all(isinstance(v, str) for v in [*services.values(), *live])
+            or not isinstance(before.get('domain_pubkey'), str) or not before['domain_pubkey']):
+        raise _DirectSetupError('invalid_mesh_config')
+    for name, path in routes.items():
+        if name in services and services[name] != path:
+            raise _DirectSetupError('mesh_service_conflict')
+    def quote(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    if service not in live:
+        live = [*live, service]
+        if 'live_services' not in before:
+            text = f'live_services = {quote(live)}\n' + text
+        else:
+            match = re.search(r'(?m)^[ \t]*(?:live_services|"live_services"|\'live_services\')[ \t]*=[ \t]*\[', text)
+            if not match:
+                raise _DirectSetupError('unsupported_mesh_config')
+            text = text[:match.end()] + quote(service) + ', ' + text[match.end():]
+            live = [service, *before['live_services']]
+    missing = {k: v for k, v in routes.items() if k not in services}
+    if missing:
+        header = re.search(r'(?m)^[ \t]*\[[ \t]*(?:services|"services"|\'services\')[ \t]*\][ \t]*(?:#.*)?$', text)
+        entries = ''.join(f'{quote(k)} = {quote(v)}\n' for k, v in missing.items())
+        if header:
+            text = text[:header.end()] + '\n' + entries.rstrip('\n') + text[header.end():]
+        elif 'services' not in before:
+            text = text.rstrip('\n') + '\n\n[services]\n' + entries
+        else:
+            # Inline maps cannot be extended by a second table declaration.
+            inline = re.search(r'(?m)^[ \t]*services[ \t]*=[ \t]*\{', text)
+            if inline:
+                insert = ', '.join(entries.splitlines()) + (', ' if services else '')
+                text = text[:inline.end()] + insert + text[inline.end():]
+            else:
+                text = ''.join('services.' + line for line in entries.splitlines(True)) + text
+    expected = {**before, 'services': {**services, **routes}, 'live_services': live}
+    if tomllib.loads(text) != expected:
+        raise _DirectSetupError('unsupported_mesh_config')
+    return text, before.get('socket_path')
+
+
+def _direct_setup_plan(env_text, mesh_text, directory, requested):
+    env = _env_values(env_text)
+    if env.get('GPTADMIN_INSTALL_ROLE') != 'node':
+        raise _DirectSetupError('installed_node_required')
+    configured = env.get('GPTADMIN_CONFIG_DIR') or str(Path(env.get('GPTADMIN_ROOT') or '.') / 'config')
+    if env.get('SHELLMCP_LOCAL_AUTHORITY_CONFIG') or configured != str(directory):
+        raise _DirectSetupError('node_config_conflict')
+    service = requested if requested is not None else env.get('GPTADMIN_DIRECT_SERVICE') or 'shellmcp'
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', service) or service == 'bezhands-pair':
+        raise _DirectSetupError('invalid_service')
+    routes = {service: str(directory / 'direct-mcp/service.sock'), 'bezhands-pair': str(directory / 'pair.sock')}
+    mesh_text, socket = _direct_mesh_config(mesh_text, service, routes)
+    if (not isinstance(socket, str) or not re.fullmatch(r'/[A-Za-z0-9_./@+-]+', socket)
+            or os.path.normpath(socket) != socket or socket.startswith('//') or socket in routes.values()
+            or socket.endswith('/')
+            or directory / 'direct-mcp' in (Path(socket), *Path(socket).parents)
+            or any(len(os.fsencode(p)) > 107 for p in [socket, *routes.values()])):
+        raise _DirectSetupError('invalid_mesh_socket')
+    settings = {'GPTADMIN_DIRECT_SERVICE': service, 'GPTADMIN_MESH_CORE_SOCKET': socket}
+    for key, value in settings.items():
+        if env.get(key) and env[key] != value:
+            raise _DirectSetupError('node_config_conflict')
+        if not env.get(key):
+            env_text = env_text.rstrip('\n') + f'\n{key}={value}\n'
+    return env_text, mesh_text, {'service': service, 'mesh_socket': socket,
+                                 'service_socket': routes[service], 'pair_socket': routes['bezhands-pair']}
+
+
+def _direct_stage(stack, path, text, info):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        stack.callback(Path(tmp.name).unlink, missing_ok=True)
+        tmp.write(text.encode())
+        tmp.flush()
+        os.fchown(tmp.fileno(), info.st_uid, info.st_gid)
+        os.fchmod(tmp.fileno(), stat.S_IMODE(info.st_mode))
+        os.fsync(tmp.fileno())
+    return tmp.name
+
+
+def _direct_install_files(files):
+    import fcntl
+
+    with ExitStack() as stack:
+        dirs = []
+        for directory in sorted({p.parent for p, *_ in files}):
+            fd = os.open(directory, os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            dirs.append(fd)
+        staged = [(path, _direct_stage(stack, path, updated, info))
+                  for path, original, updated, info in files if original != updated]
+        # MeshD and Node may live on separate filesystems. Publish Node last,
+        # restoring MeshD if the second rename fails. A retry also heals a crash.
+        if len(staged) == 2:
+            mesh, original, _, info = files[0]
+            rollback = _direct_stage(stack, mesh, original, info)
+        for path, original, _, info in files:
+            now = path.lstat()
+            if not os.path.samestat(now, info) or now.st_ctime_ns != info.st_ctime_ns or path.read_bytes() != original.encode():
+                raise _DirectSetupError('configuration_changed')
+        if not staged:
+            return False
+        os.replace(staged[0][1], staged[0][0])
+        if len(staged) == 2:
+            try:
+                os.replace(staged[1][1], staged[1][0])
+            except OSError:
+                os.replace(rollback, mesh)
+                raise
+        for fd in dirs:
+            os.fsync(fd)
+        return True
+
+
+def _direct_check_directory(directory):
+    # Mirror Node's trustedPath; a runtime directory may appear at MeshD start.
+    for path in (directory, *directory.parents):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if info.st_uid not in (0, os.geteuid()):
+            raise _DirectSetupError('mesh_node_user_mismatch')
+        if not stat.S_ISDIR(info.st_mode) or (info.st_mode & 0o022 and (
+                path == directory or not info.st_mode & stat.S_ISVTX)):
+            raise _DirectSetupError('unsafe_socket_directory')
+
+
+def _direct_setup(args):
+    if not sys.platform.startswith('linux') or not tomllib:
+        raise _DirectSetupError('linux_python_3_11_required')
+    base = Path(os.environ.get('XDG_CONFIG_HOME') or USER_HOME / '.config') if IS_USER_INSTALL else Path('/etc')
+    mesh = args.mesh_config or base / 'mesh-core/meshd.toml'
+    if not (BIN_DIR / 'gptadmin-node').is_file() or not ENV_FILE.is_file():
+        raise _DirectSetupError('installed_node_required')
+    if not mesh.is_file():
+        raise _DirectSetupError('meshd_config_required')
+    if not ETC_DIR.is_absolute() or ETC_DIR.resolve() != ETC_DIR:
+        raise _DirectSetupError('invalid_node_directory')
+    _direct_check_directory(ETC_DIR)
+    _direct_check_directory(mesh.absolute().parent)
+    env_info, mesh_info = ENV_FILE.lstat(), mesh.lstat()
+    if any(not stat.S_ISREG(i.st_mode) or i.st_nlink != 1 or i.st_mode & 0o022
+           or i.st_uid not in (0, os.geteuid()) for i in (env_info, mesh_info)):
+        raise _DirectSetupError('unsafe_configuration')
+    original_env, original_mesh = ENV_FILE.read_bytes().decode(), mesh.read_bytes().decode()
+    env, config, result = _direct_setup_plan(original_env, original_mesh, ETC_DIR, args.service)
+    grants = ETC_DIR / 'direct-mcp/grants.json'
+    if grants.parent.exists() or grants.parent.is_symlink():
+        info = grants.parent.lstat()
+        if info.st_mode != stat.S_IFDIR | 0o700 or info.st_uid != os.geteuid():
+            raise _DirectSetupError('unsafe_direct_directory')
+    if grants.is_symlink() or (grants.exists() and not grants.is_file()):
+        raise _DirectSetupError('unsafe_grants_file')
+    if grants.exists():
+        current = json.loads(grants.read_bytes())
+        if not isinstance(current, dict) or current.get('service') != result['service']:
+            raise _DirectSetupError('existing_grants_conflict')
+    _direct_check_directory(Path(result['mesh_socket']).parent)
+    changed = _direct_install_files([(mesh, original_mesh, config, mesh_info),
+                                     (ENV_FILE, original_env, env, env_info)])
+    ctl = 'systemctl --user' if IS_USER_INSTALL else 'systemctl'
+    return {**result, 'changed': changed, 'mesh_config': str(mesh), 'node_env': str(ENV_FILE),
+            'restart': [f'{ctl} restart mesh-core-meshd.service', f'{ctl} restart {SYSTEMD_HUB}']}
+
+
+def cmd_direct_setup(args):
+    try:
+        result = _direct_setup(args)
+    except (_DirectSetupError, OSError, ValueError) as exc:
+        code = str(exc) if isinstance(exc, _DirectSetupError) else (
+            'configuration_io_error' if isinstance(exc, OSError) else 'invalid_configuration')
+        if args.json:
+            _mesh_error('direct', code)
+        raise SystemExit(code)
+    if args.json:
+        print(json.dumps({'command': 'direct', 'action': 'setup', 'ok': True, **result}))
+    else:
+        print(f"{result['service']} → {result['service_socket']}\nДля применения настроек:")
+        print(*result['restart'], sep='\n')
+
+
+def cmd_direct(args):
+    request = {'action': args.action, 'service': args.service, 'peer': args.peer}
+    if args.action == 'grant':
+        request['grant'] = {'tools': args.tool, 'read_roots': args.read_root, 'write_roots': args.write_root}
+        if args.managed_ref is not None:
+            if not args.managed_ref.strip():
+                _mesh_error('direct', 'invalid_managed_ref')
+            request['grant']['managed_ref'] = args.managed_ref
+        keys = _direct_keys(args)
+        if keys:
+            request['keys'] = keys
+    directory = ETC_DIR / 'direct-mcp'
+    endpoint = directory / 'control.sock'
+    try:
+        for path, kind, mode in ((directory, stat.S_ISDIR, 0o700), (endpoint, stat.S_ISSOCK, 0o600)):
+            info = path.lstat()
+            if not kind(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != mode:
+                raise OSError
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(10)
+            client.connect(str(endpoint))
+            client.sendall(json.dumps(request, ensure_ascii=False).encode())
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile('rb') as response:
+                code = response.read(128)
+    except (OSError, ValueError):
+        code = b'unavailable'
+    if code != b'ok':
+        error = 'direct_denied' if code == b'denied' else 'direct_control_unavailable'
+        if args.json:
+            _mesh_error('direct', error)
+        raise SystemExit(error)
+    if args.json:
+        print(json.dumps({'command': 'direct', 'ok': True, 'action': args.action,
+                          'peer': args.peer, 'service': args.service}))
+    else:
+        print(f'{args.action}: {args.peer} / {args.service}: OK')
+
+
 def cmd_mesh_pair(args):
+    if not os.environ.get('GPTADMIN_MESH_CORE_SOCKET'):
+        socket = env_read().get('GPTADMIN_MESH_CORE_SOCKET')
+        if socket:
+            os.environ['GPTADMIN_MESH_CORE_SOCKET'] = socket
     node = str(BIN_DIR / 'gptadmin-node')
     flags = [node, '--mesh-pair', args.cmd, str(ETC_DIR), 'json' if args.json else 'text']
     if args.cmd == 'invite':
         flags.extend([args.target, args.peer, args.socket or str(ETC_DIR / 'pair.sock'), str(args.ttl)])
+        if args.tool or args.read_root or args.write_root:
+            flags.append(json.dumps({'tools': args.tool, 'read_roots': args.read_root, 'write_roots': args.write_root}))
     elif args.invitation != '-':
         raise SystemExit(subprocess.run(flags, input=args.invitation, text=True).returncode)
     os.execv(node, flags)
 
 
 def cmd_connect(args):
+    def fail(code, message):
+        if args.json:
+            _mesh_error('connect', code)
+        raise SystemExit(message)
+
     name = r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}'
     if not re.fullmatch(f'{name}/{name}', args.target):
-        raise SystemExit('Expected machine/service')
+        fail('invalid_target', 'Expected machine/service')
     upstream = ETC_DIR / 'connections' / (args.target + '.json')
     if not upstream.is_file() or upstream.is_symlink() or upstream.stat().st_mode & 0o077:
-        raise SystemExit('A private managed connection file is required')
+        fail('private_connection_required', 'A private managed connection file is required')
     config = json.loads(upstream.read_text())
-    if 'mesh_socket' in config or 'peer' in config:
-        if set(config) != {'mesh_socket', 'peer'} or not re.fullmatch('[0-9a-f]{64}', config['peer']):
-            raise SystemExit('Expected one pinned mesh peer and socket')
+    if not isinstance(config, dict):
+        fail('invalid_connection', 'Expected a managed connection object')
+    keys = _direct_keys(args)
+    if keys or 'mesh_socket' in config or 'peer' in config:
+        if (set(config) != {'mesh_socket', 'peer'} or not isinstance(config['mesh_socket'], str)
+                or not isinstance(config['peer'], str) or not re.fullmatch('[0-9a-f]{64}', config['peer'])):
+            fail('invalid_connection', 'Expected one pinned mesh peer and socket')
         node = str(BIN_DIR / 'gptadmin-node')
-        os.execl(node, node, '--mesh-stdio', config['mesh_socket'], config['peer'], args.target.split('/')[1])
+        mode = ['--json'] if args.json else []
+        if keys:
+            route = dict(keys, peer=config['peer'], service=args.target.split('/')[1])
+            os.execl(node, node, '--mesh-stdio', *mode, '--private', config['mesh_socket'], json.dumps(route))
+        os.execl(node, node, '--mesh-stdio', *mode, config['mesh_socket'], config['peer'], args.target.split('/')[1])
     root = Path(__file__).resolve().parent
     for folder in (root / 'scripts', INSTALL_DIR / 'cli/scripts', root / 'tools'):
         helper = folder / 'managed_mcp_stdio.py'
         if helper.is_file():
-            os.execl(sys.executable, sys.executable, '-I', str(helper), '--upstream', str(upstream))
-    raise SystemExit('Managed MCP stdio adapter is missing')
+            argv = [sys.executable, '-I', str(helper), '--upstream', str(upstream)]
+            if not args.json:
+                os.execl(sys.executable, *argv)
+            # Inherit MCP streams; only forward structured adapter diagnostics.
+            with subprocess.Popen(argv, stderr=subprocess.PIPE) as adapter:
+                for line in adapter.stderr:
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(event, dict) and 'event' in event:
+                        print(json.dumps(event), file=sys.stderr, flush=True)
+            if adapter.returncode:
+                _mesh_error('connect', 'connection_failed')
+            print(json.dumps({'command': 'connect', 'ok': True}), file=sys.stderr)
+            return
+    fail('adapter_missing', 'Managed MCP stdio adapter is missing')
 
 
 NODE_MANAGED_HELPER = Path('/usr/local/lib/gptadmin/gptadmin_node_manage.py')
@@ -10098,7 +10669,10 @@ def cmd_oauth_registration_status(args):
     result = client.request('GET', path)
     if result.get('status') not in ('active', 'revoked', 'absent', 'unavailable', 'non_authoritative_reader') or result.get('recovery_eligibility') != 'unavailable':
         die('OAuth registration diagnosis unavailable: invalid response')
-    print(json.dumps({'status': result['status'], 'recovery_eligibility': 'unavailable'}))
+    public = {'status': result['status'], 'recovery_eligibility': 'unavailable'}
+    if getattr(args, 'json', False):
+        return public
+    print(json.dumps(public))
 
 
 def _set_server_install_defaults(env, directory, scope):
@@ -10296,7 +10870,7 @@ def _run_server_update(args, path):
         if not auto_update_enabled(env_read()):
             message = 'Automatic updates disabled by local settings'
             print(message, file=sys.stderr)
-            return
+            return {'status': 'skipped', 'reason': 'disabled'}
         result = _dispatch_install(args)
         success = True
         return result
@@ -10333,7 +10907,7 @@ def _run_install_command(args):
                 scheduled = os.fstat(schedule.fileno())
             except FileNotFoundError:
                 print('Bez Hands schedule is disabled; skipping automatic update.')
-                return
+                return {'status': 'skipped', 'reason': 'schedule_disabled'}
         if server_update:
             # Reserve the accepted request before waiting for any other writer.
             request_lock = os.open(INSTALL_DIR / 'update.lock', os.O_CREAT | os.O_RDWR, 0o600)
@@ -10360,7 +10934,7 @@ def _run_install_command(args):
                 current = None
             if current is None or not os.path.samestat(scheduled, current) or scheduled.st_ctime_ns != current.st_ctime_ns:
                 print('Bez Hands schedule changed; skipping automatic update.')
-                return
+                return {'status': 'skipped', 'reason': 'schedule_changed'}
         result = _dispatch_install(args)
         # Keep the job bound to this installation through dispatch. The
         # launchd child waits on the same lock, then checks the directory.
@@ -10385,12 +10959,148 @@ def _run_install_command(args):
     return result
 
 
+def _machine_options(argv):
+    end = argv.index('--') if '--' in argv else len(argv)
+    if '--json' not in argv[:end] or _mesh_cli_args(argv)[0]:
+        return False, argv
+    # A native MCP executable owns its remaining flags, even without a separator.
+    positional = [i for i in range(end) if argv[i] not in ('--user', '--system', '--json')]
+    if [argv[i] for i in positional[:2]] == ['mcp', 'add'] and len(positional) >= 4:
+        name, executable = (argv[i] for i in positional[2:4])
+        if not name.startswith(('-', 'http:', 'https:')) and not executable.startswith('-'):
+            end = positional[3]
+    if '--json' not in argv[:end]:
+        return False, argv
+    return True, [arg for arg in argv[:end] if arg != '--json'] + argv[end:]
+
+
+@contextmanager
+def _machine_stdio(read_grant):
+    # Child processes inherit descriptors, not Python's redirect_stdout. Discard
+    # human progress and diagnostics at the source, including on exceptions.
+    with ExitStack() as stack:
+        null = stack.enter_context(open(os.devnull, 'r+b'))
+        for stream in (sys.stdout, sys.stderr):
+            stream.flush()
+        for fd in ((1, 2) if read_grant else (0, 1, 2)):
+            saved = os.dup(fd)
+            stack.callback(os.close, saved)
+            stack.callback(os.dup2, saved, fd)
+            os.dup2(null.fileno(), fd)
+        stack.callback(sys.stdout.flush)
+        stack.callback(sys.stderr.flush)
+        yield
+
+
+def _machine_exit(code):
+    if code in (0, None):
+        return {}
+    if code == 2:
+        return {'error': 'invalid_arguments'}
+    if code in (130, -2):
+        return {'error': 'interrupted'}
+    return {'error': 'command_failed'}
+
+
+def _bounded_receipt(command, *, limit, env=None):
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE) as child:
+        raw = child.stdout.read(limit + 1)
+        while child.stdout.read(65536):
+            pass
+        return child.wait(), raw
+
+
+def _node_machine(manager, args, env=None):
+    # A grant has no delivery channel other than the secret-bearing response.
+    if args[:1] == ['grant']:
+        return {'error': 'secret_output_required'}
+    if not IS_MACOS and args[:1] == ['install'] and '--yes' not in args:
+        return {'error': 'confirmation_required'}
+    # site-upgrade can produce many progress records. Only a single bounded
+    # receipt is eligible for projection.
+    limit = 1 << 20
+    code, raw = _bounded_receipt([sys.executable, str(manager), *args], limit=limit, env=env)
+    if code:
+        return _machine_exit(code)
+    if len(raw) > limit:
+        return {'details_omitted': True}
+    try:
+        result = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {'details_omitted': True}
+    if not isinstance(result, dict):
+        return {'details_omitted': True}
+    fields = ('ok', 'enabled', 'updated', 'installed', 'managed', 'unchanged', 'prepared', 'active',
+              'identity_present', 'launchd_loaded', 'joined', 'activated')
+    summary = {k: result[k] for k in fields if isinstance(result.get(k), bool)}
+    if 'build_version' in result:
+        summary['build_version'] = _machine_version(result['build_version'])
+    if isinstance(result.get('service'), dict):
+        summary['service'] = {k: result['service'][k] for k in ('active', 'enabled')
+                              if result['service'].get(k) in ('active', 'inactive', 'failed', 'enabled', 'disabled', 'unknown')}
+    if isinstance(result.get('health'), dict):
+        status = result['health'].get('healthz')
+        summary['healthz'] = status if isinstance(status, int) else None
+        if args[:1] == ['status'] and summary['healthz'] != 200:
+            summary['error'] = 'unhealthy'
+    return summary or {'details_omitted': True}
+
+
 def main():
+    machine, argv = _machine_options(sys.argv[1:])
+    if not machine:
+        _main(argv)
+        return
+    receipt = {'command': 'gptadmin', 'install_scope': INSTALL_SCOPE}
+    if argv[:1] in (['--system'], ['--user']) and argv[1:2] in (['node'], ['config-shell'], ['config-shellmcp']):
+        argv = argv[1:]
+    read_grant = argv[:2] in (['node', 'join'], ['node', 'install']) and '--join-grant-stdin' in argv and not sys.stdin.isatty()
+    try:
+        with _machine_stdio(read_grant):
+            result = _main(argv, receipt) or {}
+    except SystemExit as exc:
+        result = _machine_exit(exc.code)
+    except KeyboardInterrupt:
+        result = _machine_exit(130)
+    except PermissionError:
+        result = {'error': 'permission_denied'}
+    except subprocess.TimeoutExpired:
+        result = {'error': 'timeout'}
+    except Exception:
+        # Exceptions can include credentials, argv, service output or full URLs.
+        result = {'error': 'command_failed'}
+    if not isinstance(result, dict):
+        result = {'error': 'invalid_result'}
+    if result.get('ok') is False:
+        result.setdefault('error', 'command_failed')
+    error = result.get('error')
+    if error and receipt['command'] in ('update', 'auto-update run', 'autoupdate run'):
+        result['status'] = 'failed'
+    usage = ('invalid_arguments', 'confirmation_required', 'interactive_only', 'secret_output_required')
+    code = 0 if not error else 2 if error in usage else 130 if error == 'interrupted' else 1
+    try:
+        output = json.dumps({**result, **receipt, 'ok': code == 0, 'exit_code': code}, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        code = 1
+        output = json.dumps({**receipt, 'ok': False, 'exit_code': code, 'error': 'invalid_result'})
+    print(output)
+    raise SystemExit(code)
+
+
+def _main(argv, receipt=None):
     # Installation scope was selected from argv during module bootstrap.
-    guided = _mcp_guided_add_args(sys.argv[1:])
+    machine = receipt is not None
+    guided = _mcp_guided_add_args(argv)
     if guided is not None:
         try:
-            _simple_mcp_add(_parse_simple_mcp_add(guided))
+            if machine:
+                receipt['command'] = 'mcp add'
+            parsed = _parse_simple_mcp_add(guided)
+            if machine:
+                private = parsed.oauth or parsed.bearer or parsed.header_file or parsed.header_secret or parsed.bearer_secret
+                if not (parsed.url or parsed.command) or parsed.bearer == '' or (private and not parsed.owner_profile):
+                    return {'error': 'invalid_arguments'}
+            return _simple_mcp_add(parsed)
         except RuntimeError as error:
             print(f'MCP add failed: {error}', file=sys.stderr)
             raise SystemExit(1) from None
@@ -10400,8 +11110,14 @@ def main():
         return
     # The portable Node lifecycle owns its instance paths and service transaction.
     # Dispatch before legacy parsing/update hints, including `node --help`.
-    if len(sys.argv) > 1 and sys.argv[1] == 'node':
-        node_args = sys.argv[2:]
+    if argv[:1] == ['node']:
+        node_args = argv[1:]
+        if machine:
+            receipt['command'] = 'node'
+            if node_args and node_args[0] in ('install', 'status', 'update', 'join', 'grant', 'autoupdate', 'uninstall',
+                                              'client-access', 'instruction-set', 'shellmcp', 'proxy-route', 'site-upgrade',
+                                              'ui-publish', 'socket-prepare', 'rollback'):
+                receipt['command'] += ' ' + node_args[0]
         if node_args[:2] == ['join', '--activate-user']:
             manager = _node_manager(Path(sys.argv[0]))
             if INSTALL_SCOPE != 'user' or os.geteuid() == 0 or len(node_args) != 3 or manager is None:
@@ -10421,14 +11137,30 @@ def main():
         if node_args[:1] == ['join'] and '--stage-user' in node_args:
             stage_env = {**os.environ, 'GPTADMIN_INSTALL_MODE': INSTALL_SCOPE,
                          'GPTADMIN_CONFIG_DIR': str(ETC_DIR), 'GPTADMIN_HOME': str(INSTALL_DIR)}
+            if machine:
+                return _node_machine(manager, node_args, stage_env)
             os.execve(sys.executable, [sys.executable, str(manager), *node_args], stage_env)
+        if machine:
+            return _node_machine(manager, node_args)
         os.execv(sys.executable, [sys.executable, str(manager), *node_args])
     # Backward-compatible command aliases, hidden from help.
-    if len(sys.argv) > 1 and sys.argv[1] in ('config-shell', 'config-shellmcp'):
-        legacy = sys.argv[1]
-        sys.argv[1:2] = ['config', 'shellmcp']
+    if argv[:1] in (['config-shell'], ['config-shellmcp']):
+        argv = ['config', 'shellmcp', *argv[1:]]
         # Keep old --shellmcp-url accepted by the ShellMCP config parser.
-    ap = argparse.ArgumentParser(prog='gptadmin', description='GPTAdmin manager (hub + shell agents)')
+    mesh_command, argv = _mesh_cli_args(argv)
+
+    class CLIParser(argparse.ArgumentParser):
+        def error(self, message):
+            if mesh_command:
+                # argparse can echo the invitation or other sensitive arguments.
+                _mesh_error(mesh_command, 'invalid_arguments', 2)
+            if machine:
+                receipt['command'] = self.prog.removeprefix('gptadmin ')
+                raise SystemExit(2)
+            super().error(message)
+
+    ap = CLIParser(prog='gptadmin', description='GPTAdmin manager (hub + shell agents)')
+    ap.add_argument('--json', action='store_true', help='Non-interactive JSON: exit 0 success, 1 failure, 2 usage; put before MCP command tails')
     ap.add_argument('--user', action='store_true', help='Use per-user install paths/services (default when not root)')
     ap.add_argument('--system', action='store_true', help='Use system install paths/services (default when root)')
     sub = ap.add_subparsers(dest='cmd')
@@ -10595,9 +11327,9 @@ def main():
     ap_mcp_token_top.add_argument('name', nargs='?', help='client_id / имя токена, например codex-work')
     ap_mcp_token_top.add_argument('--ttl-days', type=int, default=DEFAULT_MCP_TOKEN_TTL_DAYS)
     ap_mcp_token_top.add_argument('--env-key', help='Имя переменной для сохранения в gptadmin.env')
-    token_delivery = ap_mcp_token_top.add_mutually_exclusive_group()
-    token_delivery.add_argument('--no-save', action='store_true', help='Только напечатать token, не сохранять в gptadmin.env')
-    token_delivery.add_argument('--save', action='store_true', help='Явно сохранить и напечатать token')
+    delivery_args = ap_mcp_token_top.add_mutually_exclusive_group()
+    delivery_args.add_argument('--no-save', action='store_true', help='Только напечатать token, не сохранять в gptadmin.env')
+    delivery_args.add_argument('--save', action='store_true', help='Явно сохранить и напечатать token')
     ap_mcp_token_top.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token_top.set_defaults(func=cmd_mcp_token)
 
@@ -10607,14 +11339,40 @@ def main():
     ap_auth_diag.set_defaults(func=cmd_auth_diagnose)
     connect = sub.add_parser('connect', help='Подключить сохранённый сервис через MCP stdio')
     connect.add_argument('target', metavar='machine/service')
+    connect.add_argument('--json', action='store_true', help='JSON status on stderr; stdout carries MCP only')
     connect.set_defaults(func=cmd_connect)
     invite = sub.add_parser('invite', help='Одноразовое подключение к сервису между узлами MeshD')
     invite.add_argument('target', metavar='machine/service')
     invite.add_argument('--peer', required=True, help='Публичный ключ приглашённой машины')
     invite.add_argument('--socket', help='Локальный сокет службы bezhands-pair в MeshD')
     invite.add_argument('--ttl', type=int, default=300, help='Срок действия в секундах')
+    invite.add_argument('--tool', action='append', default=[], help='Запросить инструмент (можно повторять). Права выдаются отдельно')
+    invite.add_argument('--read-root', action='append', default=[], help='Запросить чтение абсолютного каталога на хосте')
+    invite.add_argument('--write-root', action='append', default=[], help='Запросить запись в абсолютный каталог на хосте')
     pair = sub.add_parser('pair', help='Принять приглашение и сохранить подключение')
     pair.add_argument('invitation', help='Приглашение или - для чтения из stdin')
+    direct = sub.add_parser('direct', allow_abbrev=False, help='Локальные права доступа к MCP через MeshD')
+    direct.add_argument('--json', action='store_true')
+    actions = direct.add_subparsers(dest='action', required=True)
+    setup = actions.add_parser('setup', allow_abbrev=False, help='Связать установленный Node с MeshD без выдачи прав и перезапуска')
+    setup.add_argument('--service', help='Имя службы MeshD (по умолчанию текущее или shellmcp)')
+    setup.add_argument('--mesh-config', '--meshd-config', type=Path, help='Путь к установленному meshd.toml')
+    setup.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
+    setup.set_defaults(func=cmd_direct_setup)
+    grant = actions.add_parser('grant', allow_abbrev=False, help='Заменить права гостя для службы')
+    grant.add_argument('--managed-ref', help='Имя подключённого MCP-сервиса на принимающей машине')
+    grant.add_argument('--tool', action='append', required=True, help='Разрешённый инструмент (можно повторять)')
+    grant.add_argument('--read-root', action='append', default=[], help='Абсолютный каталог чтения')
+    grant.add_argument('--write-root', action='append', default=[], help='Абсолютный каталог записи')
+    for command in (grant, connect):
+        command.add_argument('--private-key-file', help='HPKE: абсолютный путь к закрытому ключу P-256 (PKCS#8 PEM, 0600)')
+        command.add_argument('--peer-public-key-file', help='HPKE: абсолютный путь к доверенному ключу другой стороны (P-256 SPKI PEM)')
+    revoke = actions.add_parser('revoke', allow_abbrev=False, help='Отозвать права и прервать запросы')
+    for command in (grant, revoke):
+        command.add_argument('--service', required=True, help='Локальное имя службы MeshD')
+        command.add_argument('--peer', required=True, help='Публичный ключ гостя')
+        command.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
+        command.set_defaults(func=cmd_direct)
     for command in (invite, pair):
         command.add_argument('--json', action='store_true')
         command.set_defaults(func=cmd_mesh_pair)
@@ -10660,9 +11418,9 @@ def main():
     ap_mcp_token.add_argument('name', nargs='?', help='client_id / имя токена')
     ap_mcp_token.add_argument('--ttl-days', type=int, default=DEFAULT_MCP_TOKEN_TTL_DAYS)
     ap_mcp_token.add_argument('--env-key')
-    token_delivery = ap_mcp_token.add_mutually_exclusive_group()
-    token_delivery.add_argument('--no-save', action='store_true')
-    token_delivery.add_argument('--save', action='store_true')
+    delivery_args = ap_mcp_token.add_mutually_exclusive_group()
+    delivery_args.add_argument('--no-save', action='store_true')
+    delivery_args.add_argument('--save', action='store_true')
     ap_mcp_token.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token.set_defaults(func=cmd_mcp_token)
 
@@ -10755,11 +11513,28 @@ def main():
     indicator = sub.add_parser('indicator', help='Показать или скрыть значок GPTAdmin без перезапуска службы')
     indicator.add_argument('action', choices=['show', 'hide', 'status'])
 
-    args = ap.parse_args()
-    if args.cmd == 'connect':
-        return cmd_connect(args)
-    if args.cmd in ('invite', 'pair'):
-        return cmd_mesh_pair(args)
+    args = ap.parse_args(argv)
+    if args.cmd in ('invite', 'pair', 'connect', 'direct'):
+        return _run_mesh_command(args)
+    if machine:
+        args.json = True
+        if not args.cmd or (args.cmd != 'indicator' and not hasattr(args, 'func')):
+            return {'error': 'invalid_arguments'}
+        receipt['command'] = ' '.join([args.cmd] + [value for key, value in vars(args).items()
+            if (key.endswith('_cmd') or key in ('config_target', 'action')) and value])
+        if args.cmd == 'indicator':
+            return run_indicator(args.action, machine=True)
+        if args.func is cmd_mcp_edit:
+            return {'error': 'interactive_only'}
+        if args.func is setup_interactive and not args.silent:
+            return {'error': 'confirmation_required'}
+        if args.func is cmd_config_shellmcp and (not args.transport or not (args.hub_url or env_read().get('HUB_URL'))):
+            return {'error': 'invalid_arguments'}
+        if args.func is cmd_mcp_token:
+            if not (args.name or '').strip():
+                return {'error': 'invalid_arguments'}
+            if token_delivery(args.readonly, args.no_save, args.save) != 'save':
+                return {'error': 'secret_output_required'}
     if args.cmd == 'indicator':
         return run_indicator(args.action)
     if not getattr(args, 'cmd', None):
@@ -10770,7 +11545,8 @@ def main():
         ap_instructions.print_help(); return
     # Best-effort update hint (silent on any error, auto-update off, new version available).
     try:
-        maybe_update_hint(args)
+        if not machine:
+            maybe_update_hint(args)
     except Exception:
         pass
     # Serialize all writers of the environment restored by update rollback.
@@ -10779,7 +11555,7 @@ def main():
                      cmd_enable, cmd_disable, cmd_start, cmd_stop, cmd_restart, cmd_mcp_token, cmd_mcp_connect, cmd_mcp_install) or (
             args.func is cmd_autoupdate and args.action != 'status'):
         return _run_install_command(args)
-    args.func(args)
+    return args.func(args)
 
 if __name__ == '__main__':
     main()

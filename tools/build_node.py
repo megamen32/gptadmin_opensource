@@ -34,6 +34,9 @@ BRIDGE_PACKAGE_FILE = 'bin/gptadmin-mcp-bridge'
 PROXY_ROUTE_UNIT_SOURCE = 'scripts/systemd/gptadmin-proxy-route-relay02.service'
 PROXY_ROUTE_UNIT_PACKAGE_PATH = 'systemd/gptadmin-proxy-route-relay02.service'
 SECRET_INPUT_PAGE = 'public/secret-input/index.html'
+MESH_COMMIT = Path(__file__).with_name('mesh_core_commit.txt').read_text().strip()
+MESH_SOURCE_SHA256 = '7c18853af35c6be5bf725ea06f565c7b3885ef1fbd5e7c4fde04c84a0b5d9fd4'
+MESH_TOOLS = ('meshd', 'mesh-node', 'mesh-roster')
 
 
 def build_admin_ui() -> dict[str, Path]:
@@ -187,28 +190,38 @@ def probe_node_binary(binary: Path, *, commit: str, version: int, instructions: 
 
 
 def ordered_tools(stage: Path) -> dict[str, Path]:
-    """Copy the observer executables from the verified native release archive."""
-    archive = os.environ.get('GPTADMIN_ORDERED_TOOLS_ARCHIVE')
-    if not archive:
-        archive = stage / 'ordered-tools.tar.gz'
-        url = ('https://github.com/megamen32/mesh-core/releases/download/'
-               'v0.1.0-7f3473eb62c2/mesh-core-meshd-linux-x86_64.tar.gz')
-        with urllib.request.urlopen(url, timeout=120) as source, archive.open('xb') as output:
-            shutil.copyfileobj(source, output)
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        if digest != 'fa90040a7ea8a6f5e071b8725afd0d6763ff2d071ac908ef85499e182226ca1c':
-            raise RuntimeError('ordered tools release archive checksum mismatch')
-    files = {}
-    with tarfile.open(archive, 'r:gz') as package:
-        for name in ('meshd', 'mesh-node', 'mesh-roster'):
-            member = package.getmember(name)
-            if not member.isfile():
-                raise RuntimeError(f'{name} must be a regular file')
-            target = stage / 'bin' / name
-            with package.extractfile(member) as source, target.open('xb') as output:
-                shutil.copyfileobj(source, output)
-            target.chmod(0o755)
-            files['bin/' + name] = target
+    """Build the pinned roster v2 tools from Git objects, never a working tree."""
+    if os.environ.get('GPTADMIN_ORDERED_TOOLS_ARCHIVE'):
+        raise RuntimeError('unverified ordered tools archive; use GPTADMIN_MESH_CORE_REPO instead')
+    repo = os.environ.get('GPTADMIN_MESH_CORE_REPO', 'https://github.com/megamen32/mesh-core.git')
+    objects = stage / 'mesh.git'
+    subprocess.run(['git', 'init', '--quiet', '--bare', objects], check=True)
+    subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', '--', repo, MESH_COMMIT],
+                   cwd=objects, check=True)
+    source = stage / 'mesh-core'
+    source.mkdir()
+    archive = stage / 'mesh-source.tar'
+    # mesh-roster embeds the example rosters at compile time.
+    subprocess.run(['git', '--no-replace-objects', '-c', 'tar.umask=0002', 'archive',
+                    '--format=tar', '-o', archive, MESH_COMMIT, 'Cargo.toml', 'Cargo.lock',
+                    'src', 'examples/rosters'], cwd=objects, check=True)
+    if digest(archive) != MESH_SOURCE_SHA256:
+        raise RuntimeError('mesh-core source archive checksum mismatch')
+    with tarfile.open(archive, 'r:') as package:
+        package.extractall(source, filter='data')
+
+    triple = 'x86_64-unknown-linux-gnu'
+    target = stage / 'mesh-target'
+    bins = [arg for name in MESH_TOOLS for arg in ('--bin', name)]
+    rustup = shutil.which('rustup') or Path.home() / '.cargo/bin/rustup'
+    subprocess.run([rustup, 'run', '1.96.1', 'cargo', 'build', '--release', '--locked',
+                    '--features', 'service', '--target', triple, '--target-dir', target, *bins],
+                   cwd=source, env=dict(os.environ, RUSTFLAGS=f'--remap-path-prefix={stage}=/build'),
+                   check=True)
+    files = {'bin/' + name: target / triple / 'release' / name for name in MESH_TOOLS}
+    for path in files.values():
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise RuntimeError(f'{path.name} must be a regular executable')
     return files
 
 
@@ -291,6 +304,8 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
         }
         if platform == 'linux':
             manifest['node_cpu_leaves'] = True
+            if arch == 'amd64':
+                manifest['mesh_core_commit'] = MESH_COMMIT
         manifest_path = stage / 'manifest.json'
         manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
         output.mkdir(parents=True, exist_ok=True)

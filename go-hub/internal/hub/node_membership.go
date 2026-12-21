@@ -72,16 +72,17 @@ const (
 )
 
 type nodeJoinGrant struct {
-	LocalID          string    `json:"local_id,omitempty"`
-	LocalFingerprint string    `json:"local_fingerprint,omitempty"`
-	Name             string    `json:"name"`
-	SecretHash       string    `json:"secret_hash"`
-	IssuedAt         time.Time `json:"issued_at"`
-	ExpiresAt        time.Time `json:"expires_at"`
-	Used             bool      `json:"used"`
-	UsedBy           string    `json:"used_by,omitempty"`
-	UsedAt           time.Time `json:"used_at,omitempty"`
-	FRPRelayIPv4     string    `json:"frp_relay_ipv4,omitempty"`
+	PendingInvitation string    `json:"pending_invitation,omitempty"`
+	LocalID           string    `json:"local_id,omitempty"`
+	LocalFingerprint  string    `json:"local_fingerprint,omitempty"`
+	Name              string    `json:"name"`
+	SecretHash        string    `json:"secret_hash"`
+	IssuedAt          time.Time `json:"issued_at"`
+	ExpiresAt         time.Time `json:"expires_at"`
+	Used              bool      `json:"used"`
+	UsedBy            string    `json:"used_by,omitempty"`
+	UsedAt            time.Time `json:"used_at,omitempty"`
+	FRPRelayIPv4      string    `json:"frp_relay_ipv4,omitempty"`
 }
 
 type nodeMember struct {
@@ -96,6 +97,7 @@ type nodeMember struct {
 	LastSeen           time.Time                `json:"last_seen"`
 	LeaseExpires       time.Time                `json:"lease_expires"`
 	Build              string                   `json:"build,omitempty"`
+	HubBuildVersion    int                      `json:"hub_build_version,omitempty"`
 	SnapshotRev        uint64                   `json:"snapshot_revision,omitempty"`
 	LocalID            string                   `json:"local_id,omitempty"`
 	LocalFingerprint   string                   `json:"local_fingerprint,omitempty"`
@@ -414,6 +416,7 @@ func (s *Server) ensureWriterSelfEntry() {
 	self.LastSeen = now
 	self.LeaseExpires = now.Add(nodeLeaseTTL)
 	self.Build = GitCommit
+	self.HubBuildVersion = machineBuild(BuildVersion)
 	err := s.persistMembershipStateLocked(s.membership)
 	s.membershipMu.Unlock()
 	if err != nil {
@@ -640,7 +643,7 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 	action := strings.TrimPrefix(r.URL.Path, "/admin/api/nodes")
 	if s.ordered != nil && r.Method == http.MethodPost {
 		switch action {
-		case "/join", "/join-user", "/grant", "/grant-user", "/disable", "/enable", "/heartbeat", "/catalog-owner":
+		case "/join", "/join-preflight", "/join-user", "/grant", "/grant-user", "/disable", "/enable", "/heartbeat", "/catalog-owner":
 			if err := s.ordered.writable(); err != nil {
 				writeJSON(w, http.StatusConflict, map[string]any{"detail": err.Error()})
 				return
@@ -656,6 +659,8 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 		s.requireCtl(s.nodeCatalogOwner)(w, r)
 	case "/join", "/join-user":
 		s.nodeMembershipJoin(w, r)
+	case "/join-preflight":
+		s.orderedJoinPreflight(w, r)
 	case "/heartbeat":
 		s.nodeMembershipHeartbeat(w, r)
 	case "/connect":
@@ -852,6 +857,7 @@ type nodeJoinRequest struct {
 	LocalID          string        `json:"local_id"`
 	LocalFingerprint string        `json:"local_fingerprint,omitempty"`
 	OrderedNodeID    string        `json:"ordered_node_id,omitempty"`
+	OrderedRoot      string        `json:"ordered_domain_pubkey,omitempty"`
 }
 
 func (s *Server) writerRedirect(w http.ResponseWriter, r *http.Request) bool {
@@ -936,7 +942,8 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 	s.membershipMu.Lock()
 	staged := r.URL.Path == "/admin/api/nodes/join-user"
 	grant, ok := s.membership.Grants[nodeGrantIndex(bearer, staged)]
-	if !ok || (grant.Used && (grant.FRPRelayIPv4 == "" || grant.UsedBy != request.NodeID)) || !now.Before(grant.ExpiresAt) {
+	if !ok || grant == nil || (grant.Used && (grant.UsedBy != request.NodeID ||
+		(grant.FRPRelayIPv4 == "" && !pendingOrderedJoin(grant, s.membership.Nodes[request.NodeID], request)))) || !now.Before(grant.ExpiresAt) {
 		s.membershipMu.Unlock()
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "join grant is invalid, expired or already used"})
 		return
@@ -964,6 +971,14 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "join grant was issued for a different node name"})
 		return
 	}
+	if request.OrderedNodeID != "" || request.OrderedRoot != "" {
+		pin, err := s.orderedJoinRoot()
+		if err != nil || pin == "" || pin != request.OrderedRoot || !orderedJoinKey(request.OrderedNodeID) || staged || grant.FRPRelayIPv4 != "" {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"detail": "ordered join requires a matching domain pin and node key"})
+			return
+		}
+	}
 	for _, member := range s.membership.Nodes {
 		if member.NodeID == request.NodeID {
 			continue
@@ -989,6 +1004,18 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"detail": "node identity differs from the enrolled member"})
 		return
 	}
+	if grant.Used && grant.FRPRelayIPv4 == "" {
+		saved := *previous
+		writerID, writerURL, revision := s.membership.WriterID, s.membership.WriterURL, s.membership.Revision
+		if err := s.setInvitationRetryLocked(grant, ""); err != nil {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "cannot reserve invitation retry", "retryable": true})
+			return
+		}
+		s.membershipMu.Unlock()
+		s.finishOrderedJoin(w, r, request, &saved, writerID, writerURL, revision, bearer)
+		return
+	}
 	member := &nodeMember{NodeID: request.NodeID, KeyHash: keyHash, Name: request.Name,
 		Capabilities: normalizeNodeCapabilities(request.Capabilities), Endpoints: endpoints,
 		ConnectTo: connectTo, State: nodeStateJoining, LastSeen: now, LeaseExpires: now.Add(nodeLeaseTTL),
@@ -1007,25 +1034,26 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		member.Generation = 1
 	}
-	s.membership.Nodes[request.NodeID] = member
-	grant.Used = true
-	grant.UsedBy = request.NodeID
-	grant.UsedAt = now
-	s.membership.Revision++
-	if s.membership.WriterURL == "" {
-		s.membership.WriterURL = s.requestOrigin(r)
+	next := *s.membership
+	next.Nodes = maps.Clone(next.Nodes)
+	next.Nodes[request.NodeID] = member
+	next.Grants = maps.Clone(next.Grants)
+	used := *grant
+	used.Used, used.UsedBy, used.UsedAt = true, request.NodeID, now
+	next.Grants[nodeGrantIndex(bearer, staged)] = &used
+	next.Revision++
+	if next.WriterURL == "" {
+		next.WriterURL = s.requestOrigin(r)
 	}
-	writerID, writerURL := s.membership.WriterID, s.membership.WriterURL
-	revision := s.membership.Revision
-	var persist error
-	if err := s.persistMembershipStateLocked(s.membership); err != nil {
-		persist = err
-	}
-	s.membershipMu.Unlock()
-	if persist != nil {
+	writerID, writerURL, revision := next.WriterID, next.WriterURL, next.Revision
+	if err := s.persistMembershipStateLocked(&next); err != nil {
+		s.membershipMu.Unlock()
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "membership persistence failed"})
 		return
 	}
+	s.membership = &next
+	saved := *member
+	s.membershipMu.Unlock()
 	s.rebuildMembershipRoutes()
 	if staged {
 		writeJSON(w, http.StatusOK, map[string]any{"node_id": request.NodeID, "name": request.Name,
@@ -1033,10 +1061,10 @@ func (s *Server) nodeMembershipJoin(w http.ResponseWriter, r *http.Request) {
 			"writer_id": s.memberControlSourceID(writerID)})
 		return
 	}
-	s.writeNodeJoinResponse(w, member, writerID, writerURL, revision, request.OrderedNodeID)
+	s.finishOrderedJoin(w, r, request, &saved, writerID, writerURL, revision, bearer)
 }
 
-func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember, writerID, writerURL string, revision uint64, orderedNodeID string) {
+func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember, writerID, writerURL string, revision uint64, invitation string) {
 	s.membershipMu.Lock()
 	var pool *frpSpaceWebPool
 	if s.membership != nil && s.membership.FRPSpaceWebPool != nil {
@@ -1048,7 +1076,7 @@ func (s *Server) writeNodeJoinResponse(w http.ResponseWriter, member *nodeMember
 		"state": member.State, "generation": member.Generation, "membership_revision": revision,
 		"writer_id": s.memberControlSourceID(writerID), "writer_url": writerURL,
 		"auth_generation": s.writerAuthGeneration()}
-	if invitation, err := s.orderedInvitation(context.Background(), orderedNodeID, member.Name); err == nil && invitation != "" {
+	if invitation != "" {
 		response["ordered_invitation"] = invitation
 	}
 	if pool != nil {
@@ -1092,6 +1120,7 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		Revision              uint64          `json:"revision"`
 		State                 string          `json:"state"`
 		Build                 string          `json:"build"`
+		HubBuildVersion       int             `json:"hub_build_version"`
 		StorageOK             bool            `json:"storage_ok"`
 		SnapshotRev           uint64          `json:"snapshot_revision"`
 		ExecutorCatalog       json.RawMessage `json:"executor_catalog"`
@@ -1257,6 +1286,12 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		current.Build = strings.TrimSpace(request.Build)
 	}
 	current.SnapshotRev = request.SnapshotRev
+	// Like executor metadata, publish build transitions to readers. An older
+	// binary omitting this field no longer confirms the previous Hub build.
+	if build := machineBuild(request.HubBuildVersion); current.HubBuildVersion != build {
+		current.HubBuildVersion = build
+		changed = true
+	}
 	// Capability absence inside an explicitly present executor_meta must
 	// clear a previous announcement, mirroring the queue-poll contract for
 	// rollback. An OLD node binary omits the field entirely; that must never
@@ -1534,10 +1569,12 @@ func (s *Server) membershipWriterTick() {
 	}
 	s.mu.Lock()
 	var name, fingerprint string
+	var shellBuild int
 	if len(s.localExecutors) == 1 {
 		for target := range s.localExecutors {
 			if pin := s.localShellIdentityLocked(target); pin != nil && pin.ID == s.authLocalID {
 				name, fingerprint = target, pin.Fingerprint
+				shellBuild = localMachineShellBuild(s.agents[target], s.localExecutors[target])
 			}
 		}
 	}
@@ -1551,6 +1588,20 @@ func (s *Server) membershipWriterTick() {
 		return
 	}
 	if self := s.membership.Nodes[s.membership.WriterID]; self != nil {
+		// A promoted writer no longer reports its builds through a member pulse.
+		if self.NodeID == s.authLocalID && name != "" && self.Name == name && (self.LocalID == "" || self.LocalID == s.authLocalID) &&
+			(self.LocalFingerprint == "" || self.LocalFingerprint == fingerprint) &&
+			(self.HubBuildVersion != machineBuild(BuildVersion) || machineBuild(self.ExecutorMeta["build_version"]) != shellBuild) {
+			self.HubBuildVersion = machineBuild(BuildVersion)
+			self.ExecutorMeta = cloneMap(self.ExecutorMeta)
+			if shellBuild == 0 {
+				delete(self.ExecutorMeta, "build_version")
+			} else {
+				self.ExecutorMeta["build_version"] = shellBuild
+			}
+			s.membership.Revision++
+			dirty = true
+		}
 		// A former member can still be offline when it resumes its own writer lease.
 		if offlineWriterIsLocal(self, s.authLocalID, name, fingerprint) {
 			restored = self
@@ -1860,7 +1911,8 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 	}
 	payload := map[string]any{
 		"revision": viewRevision, "state": s.membershipReportedState(), "build": GitCommit,
-		"outbound_ws": true, "quorum_queue": true, "storage_ok": true, "snapshot_revision": generation,
+		"hub_build_version": machineBuild(BuildVersion),
+		"outbound_ws":       true, "quorum_queue": true, "storage_ok": true, "snapshot_revision": generation,
 		"endpoint": s.cfg.NodePublicURL, "local_name": localName, "local_id": localID, "local_fingerprint": localFingerprint,
 	}
 	if executorMeta != nil {

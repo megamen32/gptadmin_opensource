@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +19,27 @@ import (
 )
 
 func TestPrivateOriginalPollUsesSettledLocalSealedOfferOnly(t *testing.T) {
+	// A private system configuration can hide even the absence of a registration.
+	// Give the fixture empty trust roots rather than ignoring a failed proof.
+	if runtime.GOOS == "linux" {
+		for _, root := range []string{"/etc/gptadmin/sequence-v1", "/run/gptadmin/sequence-v1"} {
+			if _, err := os.Lstat(root + "/fixture.json"); !errors.Is(err, os.ErrPermission) {
+				continue
+			}
+			binary, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("unshare", "-Urm", "--propagation", "private", "sh", "-ec", `
+mount -t tmpfs tmpfs /etc
+mount -t tmpfs tmpfs /run
+exec "$1" -test.run "^$2$"`, "sh", binary, t.Name())
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("isolated poll: %v: %s", err, out)
+			}
+			return
+		}
+	}
 	s := New(Config{ConfigDir: t.TempDir()})
 	defer s.Close()
 	alphaToken, betaToken := strings.Repeat("a", 32), strings.Repeat("b", 32)

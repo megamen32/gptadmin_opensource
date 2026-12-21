@@ -86,29 +86,33 @@ func (s *Server) bootstrapOrdered(ctx context.Context) (orderedConfig, error) {
 	members := filepath.Join(dir, "members.json")
 	invitation := strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_INVITATION"))
 	if invitation != "" {
-		input, readErr := os.ReadFile(invitation)
+		pin, readErr := os.ReadFile(filepath.Join(dir, "domain.key.pub"))
 		if readErr != nil {
-			return cfg, readErr
+			return cfg, fmt.Errorf("ordered join requires an independently pinned domain.key.pub: %w", readErr)
 		}
-		cmd := exec.CommandContext(ctx, roster, "join", dir)
-		cmd.Stdin = strings.NewReader(string(input))
-		if err = cmd.Run(); err != nil {
+		files := rosterFiles{Pin: string(pin), Path: filepath.Join(dir, "roster.json"), Cache: filepath.Join(dir, "cache.json"), floor: filepath.Join(dir, "roster.confirmed.json")}
+		if err = files.installInvitation(ctx, invitation, id); err != nil {
 			return cfg, err
 		}
-	} else {
+	} else if _, err = os.Stat(filepath.Join(dir, "roster.json")); os.IsNotExist(err) {
+		// A lost roster is not permission to create a one-node replacement.
+		for _, name := range []string{"domain.key.pub", "domain.key", "cache.json", "roster.confirmed.json"} {
+			if _, statErr := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(statErr) {
+				return cfg, fmt.Errorf("ordered roster missing with existing %s; restore signed roster", name)
+			}
+		}
 		if err = saveMeshConfig(members, []map[string]string{{"name": s.orderedNodeID(), "node_id": id}}); err != nil {
 			return cfg, err
 		}
-		if _, err = os.Stat(filepath.Join(dir, "roster.json")); os.IsNotExist(err) {
-			if err = exec.CommandContext(ctx, roster, "publish", dir, func() string {
-				if v := strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_DOMAIN")); v != "" {
-					return v
-				}
-				return "gptadmin"
-			}(), members).Run(); err != nil {
-				return cfg, err
-			}
+		domain := strings.TrimSpace(os.Getenv("GPTADMIN_ORDERED_DOMAIN"))
+		if domain == "" {
+			domain = "gptadmin"
 		}
+		if err = exec.CommandContext(ctx, roster, "publish", dir, domain, members).Run(); err != nil {
+			return cfg, err
+		}
+	} else if err != nil {
+		return cfg, err
 	}
 	pin, err := os.ReadFile(filepath.Join(dir, "domain.key.pub"))
 	if err != nil {
@@ -156,41 +160,24 @@ func (s *Server) orderedInvitation(ctx context.Context, nodeID, name string) (st
 	if cfg.ObserverConfig == "" {
 		return "", nil
 	}
-	observerRoster := filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
-	var signed struct {
-		Roster struct {
-			DomainID string           `json:"domain_id"`
-			Nodes    []map[string]any `json:"nodes"`
-		} `json:"roster"`
+	o := s.ordered
+	if o == nil || o.signedRoster == nil || o.id != cfg.NodeID {
+		return "", quorum.ErrRosterLimited
 	}
-	if raw, err := os.ReadFile(observerRoster); err == nil {
-		if json.Unmarshal(raw, &signed) != nil {
-			return "", nil
-		}
-	}
-	if signed.Roster.DomainID == "" {
-		signed.Roster.DomainID = "gptadmin"
-	}
-	for _, node := range signed.Roster.Nodes {
-		if fmt.Sprint(node["node_id"]) == nodeID {
-			return "", nil
-		}
-	}
-	signed.Roster.Nodes = append(signed.Roster.Nodes, map[string]any{"name": name, "node_id": nodeID})
-	dir := filepath.Dir(observerRoster)
-	members := filepath.Join(dir, "members.json")
-	if err := saveMeshConfig(members, signed.Roster.Nodes); err != nil {
-		return "", err
-	}
-	roster, err := meshExecutable("mesh-roster")
+	current, err := o.signedRoster()
 	if err != nil {
 		return "", err
 	}
-	out, err := exec.CommandContext(ctx, roster, "publish", dir, signed.Roster.DomainID, members).Output()
-	if err != nil {
-		return "", err
+	if current.state(cfg.NodeID, time.Now().Unix()).Limited {
+		return "", quorum.ErrRosterLimited
 	}
-	return strings.TrimSpace(string(out)), nil
+	if !current.members[nodeID] {
+		current, err = o.publishRoster(ctx, current, nodeID, name)
+		if err != nil {
+			return "", err
+		}
+	}
+	return string(orderedJSON(map[string]any{"domain_pubkey": strings.TrimSpace(o.rosterFiles.Pin), "envelope": json.RawMessage(current.envelope)})), nil
 }
 
 // orderedProcesses names the observers to supervise. One iroh endpoint owns
@@ -272,33 +259,13 @@ func (s *Server) superviseOrdered(ctx context.Context, cfg orderedConfig) {
 				go func() { done <- cmd.Wait() }()
 			}
 			if len(running) > 0 {
-				roster := filepath.Join(filepath.Dir(cfg.ObserverConfig), "roster.json")
-				baseline, _ := os.Stat(roster)
-				poll := time.NewTicker(time.Second)
-				stopped := false
-				for !stopped {
-					select {
-					case <-ctx.Done():
-						stopped = true
-					case <-poll.C:
-						current, err := os.Stat(roster)
-						if err == nil && baseline != nil && !os.SameFile(baseline, current) {
-							stopped = true
-						}
-					default:
-						for _, process := range running {
-							select {
-							case <-process.done:
-								stopped = true
-							default:
-							}
-						}
-						if !stopped {
-							time.Sleep(100 * time.Millisecond)
-						}
-					}
+				// Both v2 observers watch the signed file live. Restarting on every
+				// renewal would drop the very connections needed to distribute it.
+				select {
+				case <-ctx.Done():
+				case <-running[0].done:
+					running = running[1:]
 				}
-				poll.Stop()
 			}
 			stop()
 			for _, process := range running {

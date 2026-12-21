@@ -577,6 +577,12 @@ func (s *Server) commitAuthSnapshotLocked(bundle authSnapshot, reader bool) erro
 	if err := s.validateAuthSnapshot(bundle); err != nil {
 		return err
 	}
+	// The initial local import precedes publication of the first admission view.
+	if !reader && s.ordered != nil && s.authState.Generation != 0 {
+		if err := s.ordered.confirmImage("auth", bundle); err != nil {
+			return err
+		}
+	}
 	if err := s.commitQuorumAuthorityState("auth", "bundle", bundle); err != nil {
 		return fmt.Errorf("commit quorum auth state: %w", err)
 	}

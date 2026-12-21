@@ -128,7 +128,7 @@ struct InstallerModel {
         return env
     }
 
-    func plan(role: InstallRole?, hub: String, existing: ExistingInstall) throws -> InstallerPlan {
+    func plan(role: InstallRole?, hub: String, existing: ExistingInstall, reinstall: Bool = false) throws -> InstallerPlan {
         var env = try environment(role: role, hub: hub, existing: existing)
         if existing.present {
             // An older DMG must never copy its bundled CLI over a newer installed
@@ -146,7 +146,7 @@ struct InstallerModel {
             }
             env["GPTADMIN_CLI_PATH"] = installed.path
             return InstallerPlan(executable: runtime.appendingPathComponent("bin/python3"),
-                                 arguments: [installed.path, "--user", "update"], environment: env,
+                                 arguments: [installed.path, "--user", "update"] + (reinstall ? ["--force"] : []), environment: env,
                                  createsLauncher: installed == cli)
         }
         return InstallerPlan(executable: URL(fileURLWithPath: "/bin/bash"),
@@ -219,6 +219,7 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let isUISmoke = CommandLine.arguments.contains("--ui-smoke")
     private var existing: ExistingInstall!
     private var selected: InstallRole?
+    private var reinstall = false
     private var running = false
     private var completed = false
     private var process: Process?
@@ -299,14 +300,20 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let prior = try? String(contentsOf: preference, encoding: .utf8)
         indicator.state = (prior.map { $0 == "1" } ?? !existing.present) ? .on : .off
         if existing.present, let role = existing.role {
-            selected = role; node.state = role == .node ? .on : .off; executor.state = role == .executor ? .on : .off
-            node.isEnabled = false; executor.isEnabled = false
+            selected = role
+            node.title = "Обновить"; executor.title = "Переустановить"
+            node.state = .on; executor.state = .off
+            node.action = #selector(chooseMaintenance(_:)); executor.action = node.action
+            firstNote.stringValue = "Установить новую версию, если она доступна."
+            secondNote.stringValue = "Заново установить файлы программы, даже если версия уже актуальна."
             hub.stringValue = existing.hubURL; hub.isEditable = false
             hub.isHidden = role != .executor; hubLabel.isHidden = role != .executor
-            heading.stringValue = "Обновить Bez Hands"; primary.title = "Обновить"; primary.isEnabled = true
+            heading.stringValue = "Bez Hands уже установлен"; primary.title = "Обновить"; primary.isEnabled = true
+            subtitle.stringValue = role.title
             status.stringValue = "Найдена существующая установка. Её назначение, адрес подключения и доступы будут сохранены."
         }
         if existing.managed || (existing.present && existing.role == nil) {
+            node.isEnabled = false; executor.isEnabled = false
             primary.isEnabled = false
             status.stringValue = "Найдена управляемая или более ранняя установка. Этот мастер не заменяет её службы. Используйте штатное обновление существующего Bez Hands."
         }
@@ -376,12 +383,19 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if logs.string.count > 40000 { logs.string = String(logs.string.suffix(30000)) }
         logs.scrollToEndOfDocument(nil)
     }
+    @objc private func chooseMaintenance(_ sender: NSButton) {
+        reinstall = sender === executor
+        primary.title = sender.title
+    }
     @objc private func startOrOpen() {
         guard !isUISmoke else { return }
         if completed { if let url = openURL { NSWorkspace.shared.open(url) }; NSApp.terminate(nil); return }
         do {
             let current = model.existingInstall()
-            let plan = try model.plan(role: selected, hub: hub.stringValue, existing: current)
+            guard current.present == existing.present, current.role == existing.role, current.hubURL == existing.hubURL else {
+                throw InstallerError.message("Установка изменилась. Откройте мастер заново.")
+            }
+            let plan = try model.plan(role: selected, hub: hub.stringValue, existing: current, reinstall: reinstall)
             guard let role = selected else { return }
             let showStatus = indicator.state == .on
             indicator.isEnabled = false
@@ -426,8 +440,9 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Hide the role explanatory text, keeping only the final summary and action.
         for view in window.contentView!.subviews where view !== heading && view !== subtitle && view !== status && view !== primary && view !== detailsButton && view !== scroll && view !== password && view !== passwordLabel && view !== copyPassword { view.isHidden = true }
         primary.isEnabled = true
+        let maintenanceTitle = reinstall ? "Bez Hands переустановлен" : "Bez Hands обновлён"
         if role == .executor {
-            heading.stringValue = updating ? "Bez Hands обновлён" : "Этот Mac готов к подключению"
+            heading.stringValue = updating ? maintenanceTitle : "Этот Mac готов к подключению"
             subtitle.stringValue = "Bez Hands будет запускаться при входе в macOS."
             status.stringValue = updating
                 ? "Настройки подключения сохранены. Статус компьютера можно посмотреть в центре управления."
@@ -437,12 +452,12 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let env = InstallerModel.readEnvironment(model.configuration)
             let port = Int(env["HUB_PORT"] ?? "9001") ?? 9001
             openURL = URL(string: "http://127.0.0.1:\(port)/admin")
-            heading.stringValue = "Bez Hands установлен"
+            heading.stringValue = updating ? maintenanceTitle : "Bez Hands установлен"
             subtitle.stringValue = "Откройте панель и подключите своего ИИ. Компьютер будет доступен, пока вы вошли в macOS."
-            if let value = env["ADMIN_PASSWORD"], !value.isEmpty {
+            if !updating, let value = env["ADMIN_PASSWORD"], !value.isEmpty {
                 password.stringValue = value; password.isHidden = false; passwordLabel.isHidden = false; copyPassword.isHidden = false
             }
-            status.stringValue = "Сохраните пароль для первого входа. Он также остаётся в локальных настройках Bez Hands."
+            status.stringValue = updating ? "Настройки и данные для входа сохранены." : "Сохраните пароль для первого входа. Он также остаётся в локальных настройках Bez Hands."
             primary.title = "Открыть Bez Hands"
         }
     }
@@ -451,7 +466,8 @@ final class InstallerApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         running = false; process = nil; progress.stopAnimation(nil); progress.isHidden = true
         status.stringValue = error.localizedDescription; status.textColor = .systemRed
         primary.title = "Повторить"; primary.isEnabled = selected != nil && !existing.managed
-        if !existing.present { node.isEnabled = true; executor.isEnabled = true; hub.isEnabled = true }
+        node.isEnabled = !existing.managed; executor.isEnabled = !existing.managed
+        if !existing.present { hub.isEnabled = true }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { !running }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

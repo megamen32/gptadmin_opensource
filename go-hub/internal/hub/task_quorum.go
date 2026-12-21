@@ -98,6 +98,16 @@ func (s *Server) commitTaskQuorumChanges(t *taskTransaction) error {
 // majority-committed external sequence as durable tasks. The local file is
 // still written by its existing owner after this returns successfully.
 func (s *Server) commitQuorumAuthorityState(domain, key string, value any) error {
+	// Ordered enrollment and membership already vote on their changed rows.
+	// Auth snapshots also arrive as reader projections, fenced at the writer.
+	if s.ordered != nil && s.quorumNode == nil && quorum.ControlAuthorityKey(domain) == key {
+		switch domain {
+		case "registry", "membership", "auth":
+			return nil
+		default:
+			return s.ordered.confirmImage(domain, value)
+		}
+	}
 	if s.quorumNode == nil || s.cfg.QuorumConfigFile == "" || (s.quorumControlOnly() && quorum.ControlAuthorityKey(domain) != key) {
 		return nil
 	}

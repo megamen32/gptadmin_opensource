@@ -23,6 +23,7 @@ const pendingShellRecoveryIndex = "INDEXED BY task_records_status"
 const pendingShellRecoveryWhere = "kind IN ('shell','relay') AND kind='shell' AND json_extract(payload,'$.server')=? AND json_extract(payload,'$.status')='queued' AND COALESCE(json_extract(payload,'$.started_at'),0)=0 AND json_type(payload,'$.sealed_pending')='object' AND COALESCE(json_extract(payload,'$.owner_id'),'')<>? ORDER BY json_extract(payload,'$.created_at'),key LIMIT 100"
 
 type quorumPendingShellInput struct {
+	OriginalPush    bool                 `json:"original_push,omitempty"`
 	OriginalCommand []byte               `json:"original_command,omitempty"`
 	Arguments       map[string]any       `json:"arguments,omitempty"`
 	Cmd             string               `json:"cmd,omitempty"`
@@ -50,6 +51,7 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 	}
 
 	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
+	payload.OriginalPush = job.originalPush
 	plain, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -161,6 +163,8 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		}
 		change := s.beginTaskMutationLocked(p.ID)
 		job.OwnerID = owner
+		job.sequenceAdmissionSelector = p.SequenceAdmissionSelector
+		job.originalPush = input.OriginalPush
 		job.originalCommand = bytes.Clone(input.OriginalCommand)
 		if len(job.originalCommand) != 0 {
 			job.originalCommandStored = sha256.Sum256(job.originalCommand)
@@ -186,6 +190,9 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		}
 		if !found {
 			s.shellQueues[name] = append(s.shellQueues[name], p.ID)
+		}
+		if job.originalPush {
+			s.startOriginalSenderLocked(name)
 		}
 		recovered = true
 	}

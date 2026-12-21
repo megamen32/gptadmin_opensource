@@ -12,11 +12,10 @@ type sequenceAdmissionRecord struct {
 	Subject, Client, Connection string
 }
 
-// This snapshot is immutable once published. There is deliberately no runtime
-// provider until the deployment authority can freeze selector-to-enrollment
-// mappings across replicas and restarts. A nil snapshot denies all selectors.
+// Immutable once published. A nil snapshot denies all selectors.
 type sequenceAdmissionSnapshot struct {
-	byTarget map[string]sequenceAdmissionRecord
+	byTarget    map[string]sequenceAdmissionRecord
+	provisioned *sequenceProvisionedBindings
 }
 
 func validSequenceAdmissionSelector(id string) bool {
@@ -34,7 +33,19 @@ func validSequenceAdmissionSelector(id string) bool {
 func (snapshot *sequenceAdmissionSnapshot) matches(selector, target, machine string, caller *taskCaller) bool {
 	var expected sequenceAdmissionRecord
 	var required bool
-	if snapshot != nil {
+	if snapshot != nil && snapshot.provisioned != nil {
+		p := snapshot.provisioned
+		if !p.current() {
+			return false
+		}
+		if _, bound := p.executors[target]; !bound {
+			return selector == ""
+		}
+		expected, required = p.records[selector]
+		if !required {
+			return false
+		}
+	} else if snapshot != nil {
 		expected, required = snapshot.byTarget[target]
 	}
 	if !required {

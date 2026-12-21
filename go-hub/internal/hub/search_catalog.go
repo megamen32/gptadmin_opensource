@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	_ "modernc.org/sqlite"
 )
 
@@ -279,18 +280,23 @@ func catalogIntent(query string) string {
 		}
 		return false
 	}
-	if has("аккаунт", "account") && has("спис", "показ", "list", "show") {
-		return "accounts.list"
-	}
-	if !has("отлож", "запланир", "на завтра", "schedul") {
+	if !has("отлож", "запланир", "перепланир", "на завтра", "по расписан", "schedul", "tomorrow") &&
+		!(has("пост", "публикац", "сообщен", "post", "message") && has("перен", "отмен", "постав", "cancel", "postpone")) {
+		if has("аккаунт", "account", "учётн", "учетн") && has("спис", "показ", "какие", "перечис", "list", "show", "available") {
+			return "accounts.list"
+		}
 		return ""
 	}
 	switch {
-	case has("отмен", "удал", "cancel", "delete"):
+	case has("отмен", "удал", "снять", "cancel", "delete", "unschedule"):
 		return "messages.scheduled_cancel"
-	case has("перен", "измен", "reschedul", "edit", "move"):
+	case has("перен", "перепланир", "сдвин", "reschedul", "move", "postpone"):
+		return "messages.reschedule"
+	case has("измен", "edit", "change"):
 		return "messages.scheduled_edit"
-	case has("постав", "запланировать", "отложить", "schedule "):
+	case has("спис", "показ", "какие", "очеред", "list", "show", "queue", "what's"):
+		return "messages.scheduled_list"
+	case has("постав", "запланиру", "запланироват", "отложи", "отправ", "опублик", "schedule ", "send ", "create ") || q == "schedule":
 		return "messages.schedule"
 	default:
 		return "messages.scheduled_list"
@@ -299,14 +305,6 @@ func catalogIntent(query string) string {
 
 func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]map[string]any, error) {
 	qualified := strings.Contains(query, ".") && len(strings.Fields(query)) == 1
-	if !qualified {
-		if intent := catalogIntent(query); intent != "" {
-			match := `name : "` + intent + `"`
-			if hits, err := i.queryMatchLocked(match, intent, targetFilter, limit); err != nil || len(hits) > 0 {
-				return hits, err
-			}
-		}
-	}
 	terms := strings.FieldsFunc(query, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	if len(terms) == 0 {
 		return nil, nil
@@ -324,6 +322,29 @@ func (i *toolSearchIndex) queryLocked(query, targetFilter string, limit int) ([]
 	}
 	if qualified {
 		return i.queryMatchLocked(`name : "`+strings.Join(terms, " ")+`"*`, query, targetFilter, limit)
+	}
+	if intent := catalogIntent(query); intent != "" {
+		// Match actual provider names, including an exact literal such as
+		// schedule_post, before interpreting the query as a natural phrase.
+		match := `name : "` + intent + `"`
+		switch intent {
+		case "messages.reschedule":
+			match += ` OR name : "messages.scheduled_reschedule" OR name : "messages.scheduled_edit" OR name : "reschedule"`
+		case "accounts.list":
+			match += ` OR name : "list accounts"`
+		case "messages.scheduled_list":
+			match += ` OR name : "list scheduled" OR name : "scheduled list"`
+		case "messages.scheduled_cancel":
+			match += ` OR name : "cancel scheduled" OR name : "scheduled cancel"`
+		case "messages.schedule":
+			match += ` OR name : "schedule message" OR name : "schedule post"`
+		}
+		if len(strings.Fields(query)) == 1 {
+			match += ` OR name : "` + strings.Join(terms, " ") + `"`
+		}
+		if hits, err := i.queryMatchLocked(match, query, targetFilter, limit, intent); err != nil || len(hits) > 0 {
+			return hits, err
+		}
 	}
 	hits, err := i.queryMatchLocked(strings.Join(quoted, " AND "), query, targetFilter, limit)
 	if err != nil || len(hits) > 0 || len(quoted) == 1 {
@@ -378,7 +399,11 @@ func settingsSearchText(schema map[string]any) string {
 	return strings.Join(parts, " ")
 }
 
-func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, limit int) ([]map[string]any, error) {
+func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, limit int, intents ...string) ([]map[string]any, error) {
+	intent := query
+	if len(intents) > 0 {
+		intent = intents[0]
+	}
 	// Keep exact-name matches first, including a namespace-qualified suffix
 	// (an intent such as "messages.schedule" names "userio.messages.schedule"),
 	// but give distinct capabilities a chance before repeating the same name
@@ -387,15 +412,16 @@ func (i *toolSearchIndex) queryMatchLocked(match, query, targetFilter string, li
 	rows, err := i.db.Query(`WITH hits AS MATERIALIZED (
 		SELECT target,name,title,description,settings,
 		bm25(tool_search,0.0,4.0,2.0,1.0,2.0,0.5) AS score,
-		CASE WHEN lower(name)=lower(?) OR substr(lower(name),-length(?)-1)='.'||lower(?) THEN 0
-			WHEN lower(title)=lower(?) THEN 1 ELSE 2 END AS exact_rank
+		CASE WHEN lower(name)=lower(?) THEN 0
+			WHEN lower(name)=lower(?) OR substr(lower(name),-length(?)-1)='.'||lower(?) THEN 1
+			WHEN lower(title)=lower(?) THEN 2 ELSE 3 END AS exact_rank
 		FROM tool_search WHERE tool_search MATCH ? AND (?='' OR target=?)
 	), diverse AS (
 		SELECT *, row_number() OVER (PARTITION BY lower(name) ORDER BY exact_rank,score,target,name) AS duplicate_rank
 		FROM hits
 	)
 	SELECT target,name,title,description,settings,score FROM diverse
-	ORDER BY exact_rank,duplicate_rank,score,target,name LIMIT ?`, query, query, query, query, match, targetFilter, targetFilter, limit)
+	ORDER BY exact_rank,duplicate_rank,score,target,name LIMIT ?`, query, intent, intent, intent, query, match, targetFilter, targetFilter, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -489,8 +515,14 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		return map[string]any{"status": "failed", "error": "search memory budget is busy", "retry_hint": true}
 	}
 	defer releaseOperation()
-	// Refresh at most the selected child/root target; unfiltered searches use
-	// warm schema caches and never fan out over network targets.
+	if r != nil && r.Header.Get("Authorization") != "" && connectionPrincipal(r) != "" {
+		current, valid := s.currentCatalogRequest(r)
+		if !valid {
+			return map[string]any{"status": "failed", "error": "catalog authorization changed; reconnect"}
+		}
+		r = current
+	}
+	// Global reads can join embedded discovery, never wait for remote owners.
 	childRows, childCoverage := s.childSearchCatalogForRequest(r, targetFilter)
 	rootRows, rootCoverage := s.rootSearchCatalogForRequest(r, targetFilter)
 	childCoverage["complete"] = truthy(childCoverage["complete"]) && truthy(rootCoverage["complete"])
@@ -712,8 +744,13 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 			callName = "settings_get"
 		}
 		hit["path"] = fmt.Sprintf("tools[%q][%q]", target, callName)
-		if detail == "full" {
+		truncated := truthy(mapValue(schema)["schema_truncated"]) || truthy(mapValue(compactSchema)["schema_truncated"])
+		if truncated {
+			hit["schema_included"] = false
+		}
+		if detail == "full" && !truncated {
 			hit["inputSchema"] = compactSchema
+			hit["_meta"] = effectschema.SearchMetadata(target, callName, definition)
 			hit["call"] = fmt.Sprintf("await call(%q, %q, %s)", s.shortTarget(target), callName, compactJSON(callArgsExample(compactSchema)))
 		} else {
 			if desc := firstString(hit, "description"); len(desc) > 180 {
@@ -731,6 +768,7 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		if usedBytes+len(encoded) > maxSearchBytes {
 			stub := cloneMap(hit)
 			delete(stub, "inputSchema")
+			delete(stub, "_meta")
 			stub["schema_ref"] = map[string]any{"target": target, "tool": callName}
 			stub["schema_hint"] = fmt.Sprintf("await mcp.schema(%q, %q)", s.shortTarget(target), callName)
 			stub["schema_included"] = false
@@ -745,6 +783,9 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 		} else {
 			out = append(out, hit)
 			usedBytes += len(encoded)
+			if truncated {
+				schemaRefs = append(schemaRefs, target+"/"+callName)
+			}
 		}
 		if len(out) == limit {
 			break
@@ -795,10 +836,13 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 	if targetFilter == "" && s.authorizePublicFacade(r, "discover", map[string]any{"query": query}) == nil {
 		matches := []map[string]any{}
 		for _, agent := range agents {
-			if !isChildMCPAgent(agent) || !agentOwnerConnectionAllowed(r, agent) || !profileAllowsTarget(r, agent.AgentID) {
+			if !isChildMCPAgent(agent) {
 				continue
 			}
 			if !strings.EqualFold(query, agent.Name) && !strings.EqualFold(query, firstString(agent.Meta, "child_ref")) && !strings.EqualFold(query, agent.AgentID) {
+				continue
+			}
+			if !catalogChildAllowed(s.personalChildRequest(r, agent), agent) {
 				continue
 			}
 			entry := map[string]any{"server_id": agent.AgentID, "name": agent.Name, "status": agent.Status}

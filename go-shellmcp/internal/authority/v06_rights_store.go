@@ -238,6 +238,22 @@ func cloneV06Rights(r originalenvelope.SignedRights) originalenvelope.SignedRigh
 func (s *V06RightsStore) WithVerifiedV06Claim(executor string, now func() time.Time,
 	exact originalenvelope.Expected, envelope originalenvelope.Envelope,
 	claim func(originalenvelope.Verified) error) error {
+	return s.withCurrentRights(executor, exact.Subject, now, func(at time.Time, installed originalenvelope.InstalledRights) (originalenvelope.Verified, error) {
+		return originalenvelope.Verify(at, s.anchor, installed, exact, envelope)
+	}, claim)
+}
+
+// WithNativeClaim shares Apply's lock through the journal write. The command
+// can only be constructed by the native signature verifier.
+func (s *V06RightsStore) WithNativeClaim(executor string, now func() time.Time, cmd originalenvelope.NativeCommand,
+	claim func(originalenvelope.Verified) error) error {
+	return s.withCurrentRights(executor, cmd.Operation().Subject, now, func(at time.Time, installed originalenvelope.InstalledRights) (originalenvelope.Verified, error) {
+		return cmd.Verify(at, s.anchor, installed)
+	}, claim)
+}
+
+func (s *V06RightsStore) withCurrentRights(executor string, subject originalenvelope.PublicKey, now func() time.Time,
+	verify func(time.Time, originalenvelope.InstalledRights) (originalenvelope.Verified, error), claim func(originalenvelope.Verified) error) error {
 	if s == nil || executor == "" || executor != s.anchor.Executor || now == nil || claim == nil {
 		return ErrDenied
 	}
@@ -246,11 +262,11 @@ func (s *V06RightsStore) WithVerifiedV06Claim(executor string, now func() time.T
 		if err != nil {
 			return err
 		}
-		installed, found := state.Rights[subjectIndex(exact.Subject)]
+		installed, found := state.Rights[subjectIndex(subject)]
 		if !found {
 			return ErrDenied
 		}
-		verified, err := originalenvelope.Verify(now(), s.anchor, installed, exact, envelope)
+		verified, err := verify(now(), installed)
 		if err != nil {
 			return ErrDenied
 		}

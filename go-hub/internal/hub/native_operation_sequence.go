@@ -17,6 +17,7 @@ type nativeOperationSequenceBinding struct {
 	machine           string
 	operation         string
 	admissionSelector string
+	signed            nativeSignedInput
 }
 
 // This receives authenticated claims and an enrolled machine binding from the
@@ -95,7 +96,13 @@ func parseSequenceExecutorPins(raw string) map[string]string {
 // Both locks must be held. Do not treat a public registry projection or a
 // credential supplied with the command as authoritative physical enrollment.
 func (s *Server) sequenceExecutorIdentityBothLocked(target, machine string) string {
-	if !s.cfg.OperationSequenceV1 || machine == "" || s.cfg.OperationSequenceExecutorPins[target] != machine {
+	pinMachine := s.cfg.OperationSequenceExecutorPins[target]
+	if snapshot := s.sequenceAdmissionBindings; snapshot != nil && snapshot.provisioned != nil {
+		if expected, bound := snapshot.provisioned.executors[target]; bound {
+			pinMachine = expected
+		}
+	}
+	if !s.cfg.OperationSequenceV1 || machine == "" || pinMachine != machine {
 		return ""
 	}
 	owner, err := s.executorEnrollmentBothLocked(target)

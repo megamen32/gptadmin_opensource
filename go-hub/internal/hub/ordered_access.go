@@ -20,6 +20,7 @@ type orderedAccess struct {
 	Authorization, Session             string
 	Kind, Actor                        string
 	Revision                           uint64
+	RosterSerial                       uint64 `json:"roster_serial,omitempty"`
 	Input                              clientAccessRequest
 }
 type orderedAccessReply struct {
@@ -28,9 +29,25 @@ type orderedAccessReply struct {
 }
 type orderedAccessContext struct{}
 
+// Recheck the forwarded serial under the final writer gate, after auth lock waits.
+func (o *orderedControl) rosterWriterAllowed(ctx context.Context, writer string) bool {
+	roster := o.RosterState()
+	serial, forwarded := ctx.Value(orderedAccessContext{}).(uint64)
+	return !roster.Limited && roster.Allows(writer) && (!forwarded || serial == roster.Serial)
+}
+
 func (s *Server) routeOrderedAccess(w http.ResponseWriter, r *http.Request, id string, input clientAccessRequest, owner bindingOwner) bool {
 	o := s.ordered
-	if o == nil || o.mesh == nil {
+	if o == nil {
+		return false
+	}
+	roster := o.RosterState()
+	serial, forwarded := r.Context().Value(orderedAccessContext{}).(uint64)
+	if (forwarded && serial != roster.Serial) || (roster.Limited && r.Method != http.MethodGet) {
+		writeClientAccessFailure(w, accessChangeError(503, "roster_limited", "a fresh signed roster is required for access changes"), "")
+		return true
+	}
+	if o.mesh == nil || roster.Limited {
 		return false
 	}
 	writer := o.liveWriter(r.Context())
@@ -42,11 +59,12 @@ func (s *Server) routeOrderedAccess(w http.ResponseWriter, r *http.Request, id s
 		writeClientAccessFailure(w, accessChangeError(503, "authority_unavailable", "writer unavailable; check operation status before retrying"), "")
 		return true
 	}
-	if writer == "" || r.Context().Value(orderedAccessContext{}) != nil || r.Header.Get("X-GPTAdmin-Airlock-Identity") != "" {
+	if !roster.Allows(writer) || r.Context().Value(orderedAccessContext{}) != nil || r.Header.Get("X-GPTAdmin-Airlock-Identity") != "" {
 		return unavailable()
 	}
 	q := r.URL.Query()
 	cmd := orderedAccess{Writer: writer, Method: r.Method, ID: id, Key: q.Get("request_key"), Operation: q.Get("operation_id"), Input: input, Kind: owner.kind, Actor: owner.id, Revision: owner.revision}
+	cmd.RosterSerial = roster.Serial
 	if s.authenticatedAdminCookie(r) {
 		cookie, err := r.Cookie(adminSessionCookieName)
 		if err != nil {
@@ -87,6 +105,13 @@ func (s *Server) answerOrderedAccess(out io.Writer, peer string, raw []byte) {
 	if _, ok := view.Candidates[peer]; !ok || peer == "" || len(raw) > 120<<10 || json.Unmarshal(raw, &cmd) != nil || cmd.Writer == "" || cmd.Writer != s.ordered.id || view.Roles["coordinator"].Owner != cmd.Writer {
 		return
 	}
+	admitted := func() bool {
+		roster := s.ordered.RosterState()
+		return !roster.Limited && roster.Allows(peer) && cmd.RosterSerial == roster.Serial
+	}
+	if !admitted() {
+		return
+	}
 	prefix := "/admin/api/client-access/"
 	switch cmd.Method {
 	case http.MethodGet, http.MethodPut:
@@ -100,7 +125,7 @@ func (s *Server) answerOrderedAccess(out io.Writer, peer string, raw []byte) {
 	if failure != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), orderedAccessContext{}, true), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), orderedAccessContext{}, cmd.RosterSerial), 3*time.Second)
 	defer cancel()
 	r, err := http.NewRequestWithContext(ctx, cmd.Method, prefix+url.PathEscape(id), nil)
 	if err != nil {
@@ -119,7 +144,7 @@ func (s *Server) answerOrderedAccess(out io.Writer, peer string, raw []byte) {
 		s.mu.Lock()
 		owner := s.bindingOwnerLocked(r, control)
 		s.mu.Unlock()
-		if owner.kind != cmd.Kind || owner.id != cmd.Actor || owner.revision != cmd.Revision || !s.ordered.coordinator() {
+		if owner.kind != cmd.Kind || owner.id != cmd.Actor || owner.revision != cmd.Revision || !s.ordered.coordinator() || !admitted() {
 			writeClientAccessFailure(w, accessChangeError(403, "owner_changed", "owner or authority changed"), "")
 			return
 		}

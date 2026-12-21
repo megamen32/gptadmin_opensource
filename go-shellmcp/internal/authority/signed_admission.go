@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"time"
 )
 
 const ownerPolicyDomain = "gptadmin:owner-policy:v1"
@@ -27,6 +28,8 @@ type SignedFence struct {
 type Admission struct {
 	local *localStore
 	key   ed25519.PublicKey
+	// Access only under the local authority lock. Never persist wall-clock deadlines.
+	contact coordinatorContact
 }
 
 // OpenSigned is an opt-in private local adapter. Its trust and IDs must come
@@ -46,7 +49,15 @@ func OpenSigned(dir string, trust ExplicitTrust, enabled bool) (*Admission, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Admission{local: local, key: key}, nil
+	a := &Admission{local: local, key: key}
+	err = local.withState(func(s state) error {
+		a.contact = coordinatorContact{s.Fence.Epoch, time.Now()}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 type policyEnvelope struct {

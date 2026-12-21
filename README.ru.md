@@ -30,7 +30,9 @@ Windows PowerShell:
 iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
-[Установщик Windows](https://github.com/megamen32/gptadmin_opensource/releases/download/v1246/gptadmin-setup.exe) · [Установка отдельного ShellMCP](docs/ru/SHELLMCP.md)
+[Установщик Windows](https://became.bezrabotnyi.com/download/windows/gptadmin-setup.exe) ([SHA-256](https://became.bezrabotnyi.com/download/windows/gptadmin-setup.exe.sha256)) · [Установка отдельного ShellMCP](docs/ru/SHELLMCP.md)
+
+Если сайт недоступен, скачайте скрипт с GitHub для [Linux/macOS](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh) или [Windows](https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install_win.ps1). Оба выбирают последний полный стабильный выпуск и проверяют SHA-256 пакета перед установкой.
 
 ## Начало работы
 

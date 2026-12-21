@@ -43,9 +43,74 @@ type machineObservation struct {
 	Agent                     Agent
 	Source, Lifecycle, NodeID string
 	PhysicalID                string
+	HubBuild                  int
 	CatalogObserved           bool
 	CatalogComplete           bool
 	CatalogFresh              bool
+}
+
+func machineBuild(value any) int {
+	n := intFromAny(value)
+	if f, ok := value.(float64); ok && f != float64(n) {
+		return 0
+	}
+	if n <= 0 || n > 1e9 {
+		return 0
+	}
+	return n
+}
+
+func machineBuildOrNull(value any) any {
+	build := machineBuild(value)
+	if build == 0 {
+		return nil
+	}
+	return build
+}
+
+func localMachinePinMatches(a *Agent, pin map[string]string) bool {
+	return a != nil && pin["server_id"] != "" && pin["server_id"] == firstString(a.Meta, "server_id") &&
+		pin["fingerprint"] != "" && pin["fingerprint"] == firstString(a.Meta, "fingerprint")
+}
+
+func localMachineShellBuild(a *Agent, pin map[string]string) int {
+	if !localMachinePinMatches(a, pin) {
+		return 0
+	}
+	return machineBuild(a.Meta["build_version"])
+}
+
+func machineStatusReason(o machineObservation, available bool) string {
+	switch o.Agent.Status {
+	case "awaiting_approval":
+		return "Подключение ждёт одобрения администратора."
+	case "disabled":
+		return "Узел отключён. Выполнение задач недоступно."
+	case "draining":
+		return "Узел завершает работу и не принимает новые задачи."
+	case "auth_required":
+		return "Для подключения требуется вход."
+	case "failed":
+		return "Ошибка подключения. Узел не сообщил подробностей."
+	case "online":
+		if !available {
+			return "Узел на связи, но маршрут к исполнителю недоступен."
+		}
+		if o.Agent.LastSeen > 0 {
+			return ""
+		}
+	case "offline", "stale":
+		if o.Agent.LastSeen > 0 {
+			if o.Lifecycle == nodeStateReady && o.Source == "authenticated_membership" {
+				return "Истёк срок подтверждения связи с узлом."
+			}
+			if o.Agent.Status == "stale" {
+				return "Давно не было ответа. Текущую версию подтвердить нельзя."
+			}
+			return "Узел не отвечает."
+		}
+	}
+	return "Связь с узлом не подтверждена."
 }
 
 func observedMachineID(o machineObservation) (string, bool) {
@@ -71,7 +136,7 @@ func machineCatalogKnown(meta map[string]any) bool {
 func machineAgentCopy(a Agent) Agent {
 	out := a
 	out.Meta = map[string]any{}
-	for _, key := range []string{"approved", "server_id", "fingerprint", "hostname", "parent_server_id", "child_ref", "enabled", "membership_catalog_status"} {
+	for _, key := range []string{"approved", "server_id", "fingerprint", "hostname", "parent_server_id", "child_ref", "enabled", "membership_catalog_status", "build_version"} {
 		if value, present := a.Meta[key]; present {
 			out.Meta[key] = value
 		}
@@ -172,14 +237,15 @@ func (s *Server) machineObservationsWithPhysicalID(physicalID string) ([]machine
 		// A remote registration can claim arbitrary metadata; only an exact
 		// match with an in-process executor pin is proof of locality.
 		localPhysicalID := ""
+		hubBuild := 0
 		pin := s.localExecutors[copy.AgentID]
-		if pin["server_id"] != "" && pin["server_id"] == firstString(copy.Meta, "server_id") &&
-			pin["fingerprint"] != "" && pin["fingerprint"] == firstString(copy.Meta, "fingerprint") {
+		if localMachinePinMatches(a, pin) {
 			localPhysicalID = physicalID
+			hubBuild = machineBuild(BuildVersion)
 		}
-		observations = append(observations, machineObservation{Agent: copy, Source: "registry", Lifecycle: copy.Status, PhysicalID: localPhysicalID, CatalogObserved: known || catalogStatus == "incomplete", CatalogComplete: complete, CatalogFresh: complete && copy.Status == "online"})
+		observations = append(observations, machineObservation{Agent: copy, Source: "registry", Lifecycle: copy.Status, PhysicalID: localPhysicalID, HubBuild: hubBuild, CatalogObserved: known || catalogStatus == "incomplete", CatalogComplete: complete, CatalogFresh: complete && copy.Status == "online"})
 	}
-	now := time.Now()
+	now := s.now()
 	for _, m := range members {
 		if !strings.HasPrefix(m.Name, "shell:") {
 			continue
@@ -187,6 +253,15 @@ func (s *Server) machineObservationsWithPhysicalID(physicalID string) ([]machine
 		meta := cloneMap(m.ExecutorMeta)
 		if meta == nil {
 			meta = map[string]any{}
+		}
+		// The local writer does not send itself a heartbeat. Match its pin,
+		// never just the target name, before using this process's observations.
+		pin := s.localExecutors[m.Name]
+		if pin["server_id"] != "" && pin["fingerprint"] != "" &&
+			firstNonEmpty(m.LocalID, m.NodeID) == pin["server_id"] &&
+			(m.LocalFingerprint == pin["fingerprint"] || m.LocalFingerprint == "" && m.NodeID == s.authLocalID) {
+			m.HubBuildVersion = machineBuild(BuildVersion)
+			meta["build_version"] = localMachineShellBuild(s.agents[m.Name], pin)
 		}
 		meta["server_id"], meta["fingerprint"] = m.LocalID, m.LocalFingerprint
 		meta["approved"] = m.KeyHash != "" && m.State != nodeStateJoining && m.LocalID != "" && m.LocalFingerprint != ""
@@ -199,7 +274,7 @@ func (s *Server) machineObservationsWithPhysicalID(physicalID string) ([]machine
 			seen = float64(m.LastSeen.UnixNano()) / 1e9
 		}
 		a := machineAgentCopy(Agent{AgentID: m.Name, Name: strings.TrimPrefix(m.Name, "shell:"), Kind: "virtual_shell", Transport: "node", Status: status, LastSeen: seen, Meta: meta})
-		observations = append(observations, machineObservation{Agent: a, Source: "authenticated_membership", Lifecycle: m.State, NodeID: m.NodeID, CatalogObserved: m.ExecutorCatalogSet, CatalogComplete: complete, CatalogFresh: fresh})
+		observations = append(observations, machineObservation{Agent: a, Source: "authenticated_membership", Lifecycle: m.State, NodeID: m.NodeID, HubBuild: m.HubBuildVersion, CatalogObserved: m.ExecutorCatalogSet, CatalogComplete: complete, CatalogFresh: fresh})
 	}
 	return observations, registered
 }
@@ -406,6 +481,9 @@ func projectAdminMachines(observations []machineObservation, registered map[stri
 			_, available = registered[host.AgentID]
 		}
 		row := map[string]any{"machine_id": id, "name": firstNonEmpty(host.Name, firstString(host.Meta, "hostname"), strings.TrimPrefix(host.AgentID, "shell:")), "hostname": firstString(host.Meta, "hostname"), "identity_verified": verified[id], "identity_source": "approved_physical_pin", "primary_target": host.AgentID, "primary_available": available, "aliases": aliases, "targets": targets, "node_ids": nodes, "status": host.Status, "status_source": current.Source, "lifecycle": current.Lifecycle, "last_seen": host.LastSeen, "observed_at": now, "children": sources, "counts": counts, "counts_complete": countsComplete, "catalog": map[string]any{"complete": validCatalog, "fresh": catalogFresh, "source": catalog.Source, "observed_at": catalog.Agent.LastSeen}}
+		row["hub_build_version"] = machineBuildOrNull(current.HubBuild)
+		row["shell_build_version"] = machineBuildOrNull(host.Meta["build_version"])
+		row["status_reason"] = machineStatusReason(current, available)
 		if !verified[id] {
 			row["identity_source"] = "unverified_registration"
 		}
@@ -439,8 +517,12 @@ func (s *Server) adminMachines(w http.ResponseWriter, r *http.Request) {
 	observations, registered := s.machineObservationsWithPhysicalID(localPhysicalMachineID())
 	now := nowFloat()
 	rows, targets := projectAdminMachines(observations, registered, now)
+	s.mu.Lock()
+	targetBuild := machineBuildOrNull(s.shellRuntimeSettingsLocked()["desired_build_version"])
+	s.mu.Unlock()
 	verified, completeCatalogs := 0, 0
 	for _, row := range rows {
+		row["target_build_version"] = targetBuild
 		if row["identity_verified"] == true {
 			verified++
 		}

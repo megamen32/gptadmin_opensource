@@ -525,7 +525,7 @@ func (s *Server) callMCPTool(ctx context.Context, name string, args map[string]a
 		info := system.Get()
 		payload := map[string]any{
 			"system":              info,
-			"capability_registry": s.mcpCapabilityRegistry(),
+			"capability_registry": s.mcpCapabilityRegistryWithTools(s.mcpTools()),
 		}
 		return mcpText(fmt.Sprintf("system info for %s", info.Host), payload), nil
 	case "system_resource_summary":
@@ -914,7 +914,7 @@ func (s *Server) mcpTasks(args map[string]any) (map[string]any, error) {
 	return mcpText(fmt.Sprintf("%d task(s)", len(jobs)), map[string]any{"count": len(jobs), "tasks": jobs}), nil
 }
 
-func (s *Server) mcpCapabilityRegistry() map[string]any {
+func (s *Server) mcpCapabilityRegistryWithTools(tools []map[string]any) map[string]any {
 	mode := s.cfg.Mode
 	if mode == "" {
 		mode = "webhook"
@@ -933,7 +933,7 @@ func (s *Server) mcpCapabilityRegistry() map[string]any {
 			"poll_mode":                  strings.Contains(strings.ToLower(mode), "poll") || s.cfg.QueueEnabled,
 			"streamable_http_compatible": true,
 		},
-		"tools": s.mcpTools(),
+		"tools": tools,
 	}
 }
 
@@ -956,7 +956,7 @@ func (s *Server) readMCPResource(uri string) ([]map[string]any, error) {
 	case "shellmcp://jobs":
 		payload = map[string]any{"count": len(s.jobs.List()), "jobs": s.jobs.List()}
 	case "shellmcp://capabilities":
-		payload = s.mcpCapabilityRegistry()
+		payload = s.mcpCapabilityRegistryWithTools(effectschema.WithEffects("shell", s.mcpTools()))
 	default:
 		return nil, fmt.Errorf("unknown resource URI %s", uri)
 	}
@@ -1104,7 +1104,7 @@ func (s *Server) mcpChildTools(ctx context.Context, args map[string]any) (map[st
 					err = errors.New("mcp child: invalid tools/list tool")
 					break
 				}
-				tools = append(tools, tool)
+				tools = append(tools, effectschema.StripNativeHint(tool))
 			}
 			if err != nil {
 				break

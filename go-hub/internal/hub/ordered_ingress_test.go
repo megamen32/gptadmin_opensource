@@ -45,12 +45,21 @@ type ingressMesh struct {
 	peers            []string
 	observations     map[string]orderedObservation
 	hang             map[string]bool
+	dead             map[string]bool
 	firstStatusDelay time.Duration
 	firstCoordinator string
 	failFirstSend    string
 
 	mu    sync.Mutex
 	asked []string
+}
+
+func (m *ingressMesh) signedView() json.RawMessage {
+	nodes := make([]map[string]string, len(m.roster))
+	for i, id := range m.roster {
+		nodes[i] = map[string]string{"node_id": id}
+	}
+	return orderedJSON(map[string]any{"domain_id": "qa", "nodes": nodes, "format": "mesh-roster/2", "serial": 1, "issued_at": 1, "expires_at": 4102444800, "max_staleness": 4102444799})
 }
 
 func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +77,9 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 		alive := make(map[string]any, len(m.roster))
 		for _, id := range m.roster {
 			alive[id] = map[string]any{"status": "alive"}
+			if m.dead[id] {
+				alive[id] = map[string]any{"status": "dead"}
+			}
 		}
 		owner := m.coordinator
 		if m.firstCoordinator != "" {
@@ -76,6 +88,7 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"owners":      map[string]any{"coordinator": map[string]any{"owner_node_id": owner}},
 			"alive_table": alive,
+			"roster":      m.signedView(),
 		})
 	case "/v1/peers":
 		_ = json.NewEncoder(w).Encode(map[string]any{"peers": m.peers})
@@ -99,6 +112,7 @@ func (m *ingressMesh) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	remote, known := m.observations[request.Peer]
+	remote.Roster = sha256Hex(m.signedView())
 	hang := m.hang[request.Peer]
 	m.mu.Unlock()
 	switch {
@@ -271,6 +285,21 @@ func TestOrderedIngressSnapshotDeadline(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("snapshot blocked ingress past the request deadline")
+	}
+}
+
+func TestOrderedIngressSkipsDeadPeerWithoutShrinkingRoster(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, dead: map[string]bool{"a": true}, observations: map[string]orderedObservation{"b": ingressWriter}}
+	s := ingressServer(t, mesh, "c", 7)
+	group, _, reason := s.ordered.liveElection(context.Background())
+	if reason != "" || len(group.ids) != 3 || !group.dead["a"] {
+		t.Fatalf("lost signed member or liveness: %+v %s", group, reason)
+	}
+	if code := admit(s, "/oauth/token").Code; code != http.StatusNoContent {
+		t.Fatalf("two witnesses should agree: %d", code)
+	}
+	if peers := mesh.askedPeers(); len(peers) != 1 || peers[0] != "b" {
+		t.Fatalf("unexpected witness requests: %v", peers)
 	}
 }
 

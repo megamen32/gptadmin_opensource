@@ -115,8 +115,19 @@ func (s *Server) serveClientAccess(w http.ResponseWriter, r *http.Request, id st
 	writeJSON(w, http.StatusOK, reply)
 }
 func (s *Server) clientAccessLocked(r *http.Request, id string, input clientAccessRequest, owner bindingOwner, canInspect bool) (map[string]any, *clientAccessError, string, bool) {
-	if s.ordered != nil && s.ordered.mesh != nil && (r.Context().Err() != nil || s.ordered.liveWriter(r.Context()) != s.ordered.id || s.authWriteErrorLocked() != nil) {
-		return nil, accessChangeError(503, "authority_unavailable", "ordered writer unavailable"), "", false
+	if o := s.ordered; o != nil {
+		_, forwarded := r.Context().Value(orderedAccessContext{}).(uint64)
+		localRead := !forwarded && r.Method == http.MethodGet && o.RosterState().Limited
+		if !localRead {
+			writer := o.id
+			if o.mesh != nil {
+				writer = o.liveWriter(r.Context())
+			}
+			if writer != o.id || o.mesh != nil && s.authWriteErrorLocked() != nil ||
+				r.Context().Err() != nil || !o.rosterWriterAllowed(r.Context(), writer) {
+				return nil, accessChangeError(503, "authority_unavailable", "ordered writer unavailable"), "", false
+			}
+		}
 	}
 	if !s.authInitialized || s.authState.Pending || s.authState.Generation == 0 {
 		return nil, accessChangeError(503, "authority_unavailable", "auth snapshot is not ready"), "", false
