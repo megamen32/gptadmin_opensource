@@ -314,10 +314,10 @@ def start_gate_run(
             pass_fds=(lock_descriptor,),
         )
     except Exception as exc:
+        os.close(lock_descriptor)
         if payload is not None and status_file is not None:
             _terminalize_failed(payload, f"worker startup failed: {type(exc).__name__}")
             write_status_atomic(status_file, payload)
-        os.close(lock_descriptor)
         raise
     os.close(lock_descriptor)
     return {
@@ -439,12 +439,13 @@ def _run_worker(status_file: Path, lock_descriptor: int) -> int:
             else:
                 payload["status"] = "passed"
                 payload["finished_at"] = _utc_text()
-            write_status_atomic(status_file, payload)
         finally:
             try:
                 os.close(lock_descriptor)
             except OSError:
                 pass
+        # Only this run's private file remains. A terminal result promises the lock is free.
+        write_status_atomic(status_file, payload)
     return 1 if failed else 0
 
 

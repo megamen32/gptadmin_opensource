@@ -85,6 +85,36 @@ def test_safe_gate_environment_keeps_only_the_python_dependency_base(
     assert environment["HOME"] == str(artifact / "home")
 
 
+def test_terminal_result_allows_immediate_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pause the real worker immediately after publishing its terminal file."""
+    runner = _load_runner()
+    repo, commit = _make_repo(tmp_path)
+    (tmp_path / 'sitecustomize.py').write_text('''
+import json, os, sys, time
+from pathlib import Path
+replace = os.replace
+def publish(src, dst, *args, **kwargs):
+    replace(src, dst, *args, **kwargs)
+    if Path(dst).name == 'result.json' and json.loads(Path(dst).read_text())['status'] == 'passed':
+        deadline = time.monotonic() + 10
+        while not Path(__file__).with_name('release').exists() and time.monotonic() < deadline:
+            time.sleep(.01)
+if '_worker' in sys.argv:
+    os.replace = publish
+''')
+    args = dict(repo=repo, revision=commit, results_root=tmp_path / 'results',
+                gates=(runner.Gate(name='ok', argv=(sys.executable, '-V'), cwd='.'),))
+    with monkeypatch.context() as env:
+        env.setenv('PYTHONPATH', str(tmp_path))
+        first = runner.start_gate_run(**args)
+    try:
+        assert _wait_for_terminal_status(Path(first['status_file']))['status'] == 'passed'
+        second = runner.start_gate_run(**args)
+        assert _wait_for_terminal_status(Path(second['status_file']))['status'] == 'passed'
+    finally:
+        (tmp_path / 'release').touch()
+
+
 def test_background_run_is_commit_scoped_unique_locked_and_never_pushes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
