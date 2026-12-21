@@ -85,6 +85,7 @@ func TestNativeOperationSequenceExecutorPinConfig(t *testing.T) {
 		`{"file:node":"` + full + `"}`, `{"shell:server01":"` + full + `"}`,
 		`{"shell:node":"` + strings.ToUpper(full) + `"}`,
 		`{"shell:node":"` + full + `","shell:other":2}`,
+		`{"shell:node":"hshort","shell:node":"` + full + `"}`,
 	} {
 		if got := parseSequenceExecutorPins(raw); len(got) != 0 {
 			t.Error("malformed configuration opened an executor route")

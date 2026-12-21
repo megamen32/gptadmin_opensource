@@ -77,7 +77,7 @@ const sequenceExecutorUnverified = "sequence_executor_unverified"
 
 func parseSequenceExecutorPins(raw string) map[string]string {
 	var pins map[string]string
-	if json.Unmarshal([]byte(raw), &pins) != nil {
+	if raw == "" || rejectDuplicateJSONKeys([]byte(raw)) != nil || json.Unmarshal([]byte(raw), &pins) != nil {
 		return nil
 	}
 	for target, pin := range pins {

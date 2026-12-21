@@ -207,7 +207,15 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		if _, err := os.Stat(filepath.Join(dir, "invocations")); !os.IsNotExist(err) {
 			t.Fatalf("no configured pin must not execute a command: %v", err)
 		}
-		installSequenceFixturePin(owner, "shell:mac")
+		owner.mu.Lock()
+		pin := owner.taskMachineIdentityLocked("shell:mac")
+		owner.mu.Unlock()
+		t.Setenv("GPTADMIN_OPERATION_SEQUENCE_V1", "1")
+		t.Setenv("GPTADMIN_OPERATION_SEQUENCE_EXECUTOR_PINS", `{"shell:mac":`+mustJSONString(pin)+`}`)
+		cfg := FromEnv()
+		owner.mu.Lock()
+		owner.cfg.OperationSequenceExecutorPins = cfg.OperationSequenceExecutorPins
+		owner.mu.Unlock()
 		status, raw = call(body)
 	}
 	if bound {

@@ -296,6 +296,7 @@ func FromEnv() Config {
 		SecretIngressTTL:           time.Duration(secretTTL) * time.Second,
 		ExistingMCPBearers:         configuredMCPBearerEnv(),
 	}
+	cfg.OperationSequenceExecutorPins = parseSequenceExecutorPins(os.Getenv("GPTADMIN_OPERATION_SEQUENCE_EXECUTOR_PINS"))
 	cfg.DebugLowSecurity = truthyString(env("DEBUG_VERIFY_WORK_LOW_SECURITY_MODE", "0"))
 	normalizeDebugVerifyWorkLowSecurityMode(&cfg)
 	return cfg
