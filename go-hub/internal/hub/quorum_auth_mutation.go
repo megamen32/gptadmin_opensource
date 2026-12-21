@@ -60,7 +60,7 @@ func (s *Server) quorumRollbackAuthMutationLocked(rollback func() error) {
 	// failing its fsync. Fence this node even when quorum rollback succeeded;
 	// materialization must reconcile the complete image before more admission.
 	s.quorumAuthorityActiveWriter.Store(false)
-	s.authState.Pending = true
+	s.markAuthPendingLocked()
 	if err := writeAccessStateJSON(s.authStatePath(), s.authState, 4096); err != nil {
 		log.Printf("quorum auth fence persistence failed: %v", err)
 	}

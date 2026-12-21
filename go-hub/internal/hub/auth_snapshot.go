@@ -98,6 +98,11 @@ func (s *Server) InitializeAuthContinuity() error {
 	}
 	s.mu.Lock()
 	err := s.initializeAuthContinuityLocked()
+	if err == nil {
+		s.publishAdmissionLocked()
+	} else {
+		s.admissionState.Store(nil)
+	}
 	s.mu.Unlock()
 	if err == nil && s.cfg.AuthMode == "writer" {
 		err = s.reconcileExistingMCPBearers()
@@ -588,7 +593,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 			return err
 		}
 	}
-	s.authState.Pending = true
+	s.markAuthPendingLocked()
 	if err := writeAccessStateJSON(s.authStatePath(), s.authState, 4096); err != nil {
 		return err
 	}
@@ -631,6 +636,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 	}
 	s.authState = next
 	s.installAuthMapsLocked(bundle)
+	s.publishAdmissionLocked()
 	return nil
 }
 

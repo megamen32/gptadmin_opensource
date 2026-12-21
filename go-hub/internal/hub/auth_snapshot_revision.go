@@ -47,6 +47,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 			return authSnapshot{}, err
 		}
 		s.authState = next
+		s.publishAdmissionLocked()
 	}
 	s.excludeSnapshotControlCredentials(&bundle)
 	return bundle, nil

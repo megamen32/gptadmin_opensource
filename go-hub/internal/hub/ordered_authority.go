@@ -24,7 +24,13 @@ func (s *Server) reconcileOrderedAuthority() error {
 	if s.authLocalID == "" {
 		return errors.New("ordered local auth identity is missing")
 	}
-	s.authState.WriterID = s.authLocalID
-	s.authState.ReadOnly = false
-	return writeAccessStateJSON(s.authStatePath(), s.authState, 4096)
+	next := s.authState
+	next.WriterID = s.authLocalID
+	next.ReadOnly = false
+	if err := writeAccessStateJSON(s.authStatePath(), next, 4096); err != nil {
+		return err
+	}
+	s.authState = next
+	s.publishAdmissionLocked()
+	return nil
 }

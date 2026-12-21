@@ -453,7 +453,7 @@ func (s *Server) updateAccessProfiles(mutator func(map[string]AccessProfile) err
 	if s.authContinuityEnabled() {
 		s.authState.ProfilesPresent = true
 		if err := writeAccessStateJSON(s.authStatePath(), s.authState, 4096); err != nil {
-			s.authState.Pending = true
+			s.markAuthPendingLocked()
 			s.quorumAuthorityActiveWriter.Store(false)
 			s.mu.Unlock()
 			_ = ReleaseUpdateLock(lock)

@@ -795,6 +795,7 @@ type Server struct {
 	membershipRouteMeta           map[string]map[string]any
 	authMu                        sync.RWMutex
 	authState                     authSnapshotState
+	admissionState                atomic.Pointer[orderedObservation]
 	authInitialized               bool
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock

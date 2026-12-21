@@ -39,11 +39,12 @@ func TestOrderedIngressAgreement(t *testing.T) {
 // ingressMesh doubles the mesh daemon: the verified roster view, the transport
 // peer list and the admission observation each member answers.
 type ingressMesh struct {
-	coordinator  string
-	roster       []string
-	peers        []string
-	observations map[string]orderedObservation
-	hang         map[string]bool
+	coordinator      string
+	roster           []string
+	peers            []string
+	observations     map[string]orderedObservation
+	hang             map[string]bool
+	firstStatusDelay time.Duration
 
 	mu    sync.Mutex
 	asked []string
@@ -59,6 +60,8 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
 	case "/v1/status":
+		time.Sleep(m.firstStatusDelay)
+		m.firstStatusDelay = 0
 		alive := make(map[string]any, len(m.roster))
 		for _, id := range m.roster {
 			alive[id] = map[string]any{"status": "alive"}
@@ -132,13 +135,15 @@ func ingressServer(t *testing.T, mesh *ingressMesh, local string, generation uin
 	cfg := FromEnv()
 	cfg.AuthMode = "reader"
 	cfg.ConfigDir = t.TempDir()
-	return &Server{
+	s := &Server{
 		cfg:             cfg,
 		ordered:         &orderedControl{id: local, statusFile: status, mesh: client},
 		authInitialized: true,
 		authLocalID:     local,
 		authState:       authSnapshotState{WriterID: mesh.coordinator, Generation: generation, Digest: "digest", ClientAccessDigest: "receipts"},
 	}
+	s.publishAdmissionLocked()
+	return s
 }
 
 // admit sends the nginx auth_request the way the loopback resolver does.
@@ -190,6 +195,56 @@ func TestOrderedIngressStopsAtTwoAgreeingMembers(t *testing.T) {
 		}
 		if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != mesh.coordinator || time.Since(started) > bound {
 			t.Fatalf("%s: want 204 %s within %s, got %d %q after %s", name, mesh.coordinator, bound, w.Code, w.Header().Get("X-GPTAdmin-Writer"), time.Since(started))
+		}
+	}
+}
+
+func TestOrderedIngressReservesFinalCheckAfterSlowLocalView(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, firstStatusDelay: 700 * time.Millisecond,
+		observations: map[string]orderedObservation{"b": ingressWriter}, hang: map[string]bool{"a": true}}
+	w := admit(ingressServer(t, mesh, "c", 7), "/admin/api/state")
+	if w.Code != http.StatusNoContent || w.Header().Get("X-GPTAdmin-Writer") != "b" {
+		t.Fatalf("agreed writer lost while waiting on offline peer: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOrderedIngressDuringTaskCommit(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}}
+	s := ingressServer(t, mesh, "c", 7)
+	// Task commits hold the server lock across SQLite fsync.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	done := make(chan int, 1)
+	go func() { done <- admit(s, "/admin/api/state").Code }()
+	select {
+	case code := <-done:
+		if code != http.StatusNoContent {
+			t.Fatalf("admission returned %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("unrelated task commit blocked the mesh witness")
+	}
+}
+
+func TestOrderedIngressWithdrawsWitnessOnFenceAndClose(t *testing.T) {
+	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{"b": ingressWriter}}
+	for _, closeRuntime := range []bool{false, true} {
+		s := ingressServer(t, mesh, "c", 7)
+		if admit(s, "/admin/api/state").Code != http.StatusNoContent {
+			t.Fatal("initial writer missing")
+		}
+		if closeRuntime {
+			s.nodeConns = newNodeConnRegistry()
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			s.mu.Lock()
+			s.markAuthPendingLocked()
+			s.mu.Unlock()
+		}
+		if w := admit(s, "/admin/api/state"); w.Code != http.StatusForbidden || w.Header().Get("X-GPTAdmin-Writer") != "" {
+			t.Fatalf("stale authority admitted after close=%v: %d", closeRuntime, w.Code)
 		}
 	}
 }

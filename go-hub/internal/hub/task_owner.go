@@ -87,6 +87,7 @@ func (s *Server) Close() error {
 	if s.taskRuntimeClosed {
 		return nil
 	}
+	s.admissionState.Store(nil)
 	s.taskRuntimeClosed = true
 	var closeErr error
 	if s.quorumNode != nil {

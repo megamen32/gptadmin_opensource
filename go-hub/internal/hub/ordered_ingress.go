@@ -118,6 +118,24 @@ func (s *Server) orderedAdmission() orderedObservation {
 	return observation
 }
 
+// Publish under s.mu at each authority transition. Mesh witnesses must not
+// queue behind unrelated task database commits on that lock.
+func (s *Server) publishAdmissionLocked() {
+	if s.taskRuntimeClosed || !s.authInitialized || s.authState.Pending || s.authState.Generation == 0 {
+		s.admissionState.Store(nil)
+		return
+	}
+	s.admissionState.Store(&orderedObservation{
+		Generation: s.authState.Generation, Digest: s.authState.Digest, Receipts: s.authState.ClientAccessDigest,
+		Writable: !s.authState.ReadOnly && s.authState.WriterID == s.authLocalID && s.authLocalID != "",
+	})
+}
+
+func (s *Server) markAuthPendingLocked() {
+	s.admissionState.Store(nil)
+	s.authState.Pending = true
+}
+
 // localAdmission is what this node can state about the coordinator and its own
 // authority, or why it cannot state anything yet.
 func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string) {
@@ -125,19 +143,14 @@ func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string
 	if writer == "" {
 		return orderedObservation{}, reason
 	}
-	if !s.authContinuityEnabled() {
+	state := s.admissionState.Load()
+	if !s.authContinuityEnabled() || state == nil {
 		return orderedObservation{}, "local_authority_unavailable"
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.taskRuntimeClosed || !s.authInitialized || s.authState.Pending || s.authState.Generation == 0 {
-		return orderedObservation{}, "local_authority_unavailable"
-	}
-	return orderedObservation{
-		Node: s.ordered.id, Writer: writer, Generation: s.authState.Generation,
-		Digest: s.authState.Digest, Receipts: s.authState.ClientAccessDigest,
-		Writable: writer == s.ordered.id && !s.authState.ReadOnly && s.authState.WriterID == s.authLocalID && s.authLocalID != "",
-	}, ""
+	view := *state
+	view.Node, view.Writer = s.ordered.id, writer
+	view.Writable = view.Writable && writer == view.Node
+	return view, ""
 }
 
 // Loopback nginx auth_request. The peer is configured by the operator, never
@@ -197,12 +210,15 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), orderedIngressBudget)
 	defer cancel()
+	// A silent peer cannot consume the final live coordinator check's budget.
+	witnesses, stop := context.WithTimeout(ctx, orderedWitnessTimeout)
+	defer stop()
 	local, reason := s.localAdmission(ctx)
 	if reason != "" {
 		return "", reason
 	}
 	roster := s.ordered.rosterContext(ctx)
-	remotes := s.rosterObservations(ctx, local, roster)
+	remotes := s.rosterObservations(witnesses, local, roster)
 	writer := agreeRosterWriter(local, remotes, roster)
 	if writer == "" {
 		return "", "peer_unanswered"
@@ -333,9 +349,7 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 		}
 		peers++
 		go func() {
-			ask, cancel := context.WithTimeout(ctx, orderedWitnessTimeout)
-			defer cancel()
-			raw, err := s.ordered.mesh.Send(ask, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
+			raw, err := s.ordered.mesh.Send(ctx, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: newRequestTraceID(), Body: "ordered-admission-v1"})
 			var remote orderedObservation
 			if err != nil || json.Unmarshal(raw, &remote) != nil || remote.Node != peer {
 				remote = orderedObservation{}

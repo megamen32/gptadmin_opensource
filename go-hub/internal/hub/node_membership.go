@@ -2064,7 +2064,7 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 	}
 	// Persist the fail-closed marker before changing either store. A crash or
 	// write failure leaves admission closed until the writer snapshot retries.
-	s.authState.Pending = true
+	s.markAuthPendingLocked()
 	err = writeAccessStateJSON(s.authStatePath(), s.authState, 4096)
 	if err == nil {
 		err = writeInstructionSetsStateAtomic(s.instructionSetsStatePath(), sets)
