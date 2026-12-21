@@ -376,7 +376,7 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			if firstString(args, "tool") != "" {
 				value = compactSchema(value, args)
 			}
-			if args["detail"] == "full" && mapValue(value["response"])["tools"] != nil {
+			if (args["detail"] == "full" || firstString(args, "tool") != "") && mapValue(value["response"])["tools"] != nil {
 				kind, _, _ := strings.Cut(firstString(value, "server_id"), ":")
 				value = cloneMap(value)
 				response := cloneMap(mapValue(value["response"]))

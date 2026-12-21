@@ -301,6 +301,18 @@ def bezhook_owner(bezhook_enabled: bool, hub_contract: HubProcess) -> HubProcess
     return hub_contract
 
 
+def test_exec_check_never_dispatches_code(hub_contract: HubProcess) -> None:
+    hub_contract.rpc('/mcp', 'resources/read', {'uri': 'gptadmin://startup-instructions'}, 80)
+    query = {'check': {'id': 'missing-receipt'}}
+    result = _structured_content(hub_contract.rpc('/mcp', 'tools/call', {'name': 'exec', 'arguments': query}, 81))
+    assert result['status'] == 'completed' and result['calls'] == 0
+    assert result['result'] == {'effect_outcome': 'unknown'}
+    for extra in ({'code': 'return 42'}, {'call': {'target': 'hub', 'tool': 'status'}}):
+        mixed = _structured_content(hub_contract.rpc('/mcp', 'tools/call', {
+            'name': 'exec', 'arguments': {**query, **extra}}, 82))
+        assert mixed['status'] == 'failed' and 'result' not in mixed
+
+
 def test_full_catalog_effects(hub_contract: HubProcess) -> None:
     for endpoint in ('/mcp', '/server/hub/mcp'):
         compact = hub_contract.rpc(endpoint, 'tools/list', {}, 70)['tools']
@@ -315,6 +327,10 @@ def test_full_catalog_effects(hub_contract: HubProcess) -> None:
             'name': 'schema', 'arguments': {'target': 'hub', 'tool': name, 'detail': 'full'},
         }, 72))
         assert selected['response']['tools'][0]['_meta']['io.gptadmin/effect']['requires_ordered_coordinator'] is ordered
+        exact = _structured_content(hub_contract.rpc('/mcp', 'tools/call', {
+            'name': 'schema', 'arguments': {'target': 'hub', 'tool': name},
+        }, 73))
+        assert exact['response']['tools'] == selected['response']['tools']
 
 
 def test_bezhook_root_catalog(bezhook_enabled: bool, bezhook_owner: HubProcess) -> None:

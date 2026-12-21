@@ -14,6 +14,11 @@ func codeModeInputSchema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"check": map[string]any{
+				"type": "object", "description": "Check a retained effect receipt without executing. Use alone.",
+				"properties": map[string]any{"id": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}},
+				"required":   []string{"id"}, "additionalProperties": false,
+			},
 			"draft":        map[string]any{"type": "object", "description": "Opt in to a private scoped draft; supply literal strings separately.", "properties": map[string]any{"literals": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "status": map[string]any{"type": "boolean"}}, "required": []string{"literals"}, "additionalProperties": false},
 			"reuse":        map[string]any{"type": "object", "description": "Bind selected strings from an exact retained draft; never replays it.", "properties": map[string]any{"revision": map[string]any{"type": "string"}, "literals": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1}}, "required": []string{"revision", "literals"}, "additionalProperties": false},
 			"draft_read":   map[string]any{"type": "object", "description": "Read a bounded excerpt from a private draft.", "properties": map[string]any{"revision": map[string]any{"type": "string"}, "offset": map[string]any{"type": "integer", "minimum": 0}, "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 4096}}, "required": []string{"revision"}, "additionalProperties": false},
@@ -26,7 +31,7 @@ func codeModeInputSchema() map[string]any {
 			},
 			"call": map[string]any{
 				"type":        "object",
-				"description": "Single tool call without writing code: {target, tool, args} with args as a plain JSON object (no quoting or escaping). Same as code \"return await mcp.call(target, tool, args)\". Use code to batch or filter several calls.",
+				"description": "Single tool call: {target, tool, args}. Pass args as a JSON object. Use code for batches.",
 				"properties": map[string]any{
 					"target": map[string]any{"type": "string"},
 					"tool":   map[string]any{"type": "string"},
@@ -55,7 +60,7 @@ func codeModeInputSchema() map[string]any {
 				"description": "Maximum combined serialized size of the returned value and console.log entries.",
 			},
 		},
-		"description":          "Pass code (JavaScript) or call ({target, tool, args}), not both.",
+		"description":          "Use code, call or check alone.",
 		"additionalProperties": false,
 	}
 }
@@ -123,6 +128,17 @@ func (s *Server) callCodeModeToolMode(r *http.Request, args map[string]any, read
 		if err := authorizeToolCall(r, "hub", entryTool); err != nil {
 			return codeModeFailed("forbidden", err.Error(), 0), http.StatusForbidden
 		}
+	}
+	if raw, exists := args["check"]; exists {
+		query, ok := raw.(map[string]any)
+		if !ok || r == nil || len(args) != 1 || validateMCPToolArguments(codeModeInputSchema(), args) != nil {
+			return codeModeFailed("invalid_arguments", "check requires only a receipt id", 0), http.StatusBadRequest
+		}
+		if err := authorizeToolCall(r, "hub", "job"); err != nil {
+			return codeModeFailed("forbidden", err.Error(), 0), http.StatusForbidden
+		}
+		outcome := s.verifyNativeEffectOutcome(r, query)
+		return map[string]any{"status": "completed", "calls": 0, "result": map[string]any{"effect_outcome": outcome["effect_outcome"]}}, http.StatusOK
 	}
 	if args["draft"] != nil || args["reuse"] != nil || args["draft_read"] != nil || args["draft_delete"] != nil {
 		if issue := validateMCPToolArguments(codeModeInputSchema(), args); issue != nil {
