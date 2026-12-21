@@ -283,6 +283,9 @@ func (s *Server) serveTaskSubscription(w http.ResponseWriter, r *http.Request, b
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.stopSubscriptions:
+			finish()
+			return
 		case <-deadline.C:
 			finish()
 			return

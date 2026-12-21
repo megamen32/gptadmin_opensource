@@ -15,6 +15,8 @@ Status: preparation only. No release, live enrollment, credential migration, or 
 
 ## Existing isolated evidence
 
+- [Bounded TLA+ model of U3–U5](qa/authority/README.md): two executors, two coordinator keys, policy changes, operation replay and watermark retirement.
+
 In the 1262 candidate, `tools/list` with `detail: "full"` and full Hub `schema` return `_meta["io.gptadmin/effect"]` with `class` and `requires_ordered_coordinator`. Native file transfers retain per-action declarations. Mixed or external operations default to `unknown`; metadata never authorizes replay. The compact catalog stays unchanged. Verified by both `test_full_catalog_effects` process contracts; coordinator enforcement is a separate gate.
 
 - **1. Identity:** Native operation ID survives OAuth renewal on the same connection and rejects changed content and unrelated grants. BezHarness stamps the stable logical ID in its separate repository. The integrated native opt-in sequence preserves the original receipt across restart and rejects a retired sequence after eviction. The separate BezHarness SQLite/HTTP prototype passed the reconnect and fail-closed tests, but a production-verified expected executor binding is still required. No sequenced operation falls back to legacy.

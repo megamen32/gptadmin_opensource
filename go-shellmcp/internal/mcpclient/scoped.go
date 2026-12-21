@@ -228,6 +228,16 @@ func (c *Client) releaseScope(p *scopedPartition) {
 	c.mu.Unlock()
 }
 
+type failedCatalogScope struct{ error }
+
+func (e failedCatalogScope) Unwrap() error { return e.error }
+
+// Only the request that invalidated this scope may initiate catalog recovery.
+func FailedCatalogScope(err error) bool {
+	var failed failedCatalogScope
+	return errors.As(err, &failed)
+}
+
 // RequestScoped preserves native methods and parameters within one partition.
 // An empty scope intentionally retains the legacy ref-only session behavior.
 func (c *Client) RequestScoped(ctx context.Context, agent supervisor.Agent, scope, method string, params any) (map[string]any, error) {
@@ -274,6 +284,9 @@ func (c *Client) RequestScoped(ctx context.Context, agent supervisor.Agent, scop
 			p.closeAttempt = &scopeCloseAttempt{done: make(chan struct{}), err: callErr}
 			close(p.closeAttempt.done)
 			callErr = errors.Join(callErr, c.rememberClosedScopeLocked(p.ref, p.scope, time.Now()))
+			if method == "tools/list" {
+				callErr = failedCatalogScope{callErr}
+			}
 		}
 		c.mu.Unlock()
 	}

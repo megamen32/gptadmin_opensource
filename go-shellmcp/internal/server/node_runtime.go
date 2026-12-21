@@ -139,7 +139,7 @@ func (s *Server) ActiveCallbacks() int {
 // enforces its tool allowlist.
 func (s *Server) DirectChildTools(ctx context.Context, args map[string]any) (map[string]any, error) {
 	result, err := s.mcpChildTools(ctx, args)
-	if err != nil && mcpclient.IsAuthorizationRequired(err) {
+	if err != nil && mcpclient.FailedCatalogScope(err) {
 		ref, _ := args["ref"].(string)
 		if scope, e := childConnectionScope(args); e == nil && scope != "" && s.childMCP.CanRetryScopeClose(ref, scope) {
 			if s.childMCP.CloseScope(ref, scope) == nil {

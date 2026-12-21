@@ -696,6 +696,7 @@ type Server struct {
 	sequenceAdmissionBindings *sequenceAdmissionSnapshot
 
 	stoppingPolls        bool // guarded by mu
+	stopSubscriptions    <-chan struct{} // set before serving; ordinary calls keep their shutdown grace
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
 	instructionReceipts  map[string]instructionReceipt
@@ -1988,6 +1989,7 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 	go s.registryCleanupLoop()
 	s.startMembershipLoops()
 	defer s.stopMembershipLoops()
+	s.stopSubscriptions = ctx.Done()
 	handler := s.Handler()
 	if reader != nil {
 		stop, err := reader(handler)

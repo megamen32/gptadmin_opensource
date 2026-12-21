@@ -24,6 +24,7 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 	token := strings.Repeat("q", 32)
 	var calls atomic.Int32
 	var denyList atomic.Bool
+	var unavailable atomic.Bool
 	child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&req) != nil {
@@ -40,6 +41,10 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 		case "initialize":
 			result = map[string]any{"protocolVersion": params["protocolVersion"], "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "qa", "version": "1"}}
 		case "tools/list":
+			if unavailable.Load() {
+				http.Error(w, "SECRET_CHILD_RESPONSE", http.StatusServiceUnavailable)
+				return
+			}
 			if denyList.Load() {
 				http.Error(w, "SECRET_CHILD_RESPONSE", http.StatusUnauthorized)
 				return
@@ -153,6 +158,17 @@ func verifyPersonalRootCall(t *testing.T, s *Server, bearers ...string) {
 			recovered := call("schema", map[string]any{"target": target, "detail": "full"})
 			if recovered["status"] != "completed" || len(searchChildToolMaps(mapValue(recovered["response"])["tools"])) != 122 || calls.Load() != expected {
 				t.Fatalf("next explicit catalog read did not recover: status=%v reason=%v", recovered["status"], mapValue(mapValue(recovered["error"])["diagnostic"])["reason_code"])
+			}
+			unavailable.Store(true)
+			failure = call("schema", map[string]any{"target": target, "detail": "full"})
+			body, _ = json.Marshal(failure)
+			if failure["status"] != "failed" || strings.Contains(string(body), "SECRET_CHILD_RESPONSE") {
+				t.Fatal("unavailable catalog did not fail privately")
+			}
+			unavailable.Store(false)
+			recovered = call("schema", map[string]any{"target": target, "detail": "full"})
+			if recovered["status"] != "completed" || len(searchChildToolMaps(mapValue(recovered["response"])["tools"])) != 122 || calls.Load() != expected {
+				t.Fatalf("catalog after 503: %v", mapValue(mapValue(recovered["error"])["diagnostic"])["reason_code"])
 			}
 		}
 	}

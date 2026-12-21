@@ -186,6 +186,9 @@ func (s *Server) serveManagedResourceSubscription(w http.ResponseWriter, r *http
 			select {
 			case <-ctx.Done():
 				return
+			case <-s.stopSubscriptions:
+				cancel()
+				return
 			case <-ticker.C:
 				if !authorized() {
 					markAuthClosed()
