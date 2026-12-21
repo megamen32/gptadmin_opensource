@@ -25,6 +25,47 @@ def _client_env() -> dict[str, str]:
     }
 
 
+def test_zed_jsonc_registration_preserves_other_settings(tmp_path):
+    cfg = tmp_path / '.config/zed/settings.json'
+    cfg.parent.mkdir(parents=True)
+    original = '''// preferences
+{
+  "profiles": [{"context_servers": {"gptadmin": {"enabled": false},},}],
+  "context_servers": {
+    "peer": {"url": "https://example.test/a,}",}, /* untouched */
+    "gptadmin": {"url":"https://old.test"},
+  },
+}
+'''
+    cfg.write_text(original)
+    settings = tmp_path / '.config/gptadmin/gptadmin.env'
+    settings.parent.mkdir(parents=True)
+    settings.write_text('HUB_PUBLIC_URL=https://hub.example.test\n')
+    for _ in range(2):
+        result = subprocess.run([sys.executable, cli.__file__, '--user', 'connect-mcp', '--client', 'zed'],
+                                env={'HOME': str(tmp_path), 'PATH': str(tmp_path)}, capture_output=True, text=True)
+        assert result.returncode == 0 and 'zed=ok' in result.stdout
+    prefix, suffix = original.split('{"url":"https://old.test"}')
+    updated = cfg.read_text()
+    assert updated.startswith(prefix) and updated.endswith(suffix)
+    assert json.loads(updated[len(prefix):-len(suffix)])['url'] == 'https://hub.example.test/mcp'
+    assert any(p.read_text() == original for p in cfg.parent.glob('settings.json.bak.*'))
+
+
+@pytest.mark.parametrize('original', ['{"context_servers": null}', '{/* incomplete', '{"context_servers": {}, "context_servers": {}}'])
+def test_zed_refuses_ambiguous_or_invalid_settings(tmp_path, original):
+    cfg = tmp_path / '.config/zed/settings.json'
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(original)
+    settings = tmp_path / '.config/gptadmin/gptadmin.env'
+    settings.parent.mkdir(parents=True)
+    settings.write_text('HUB_PUBLIC_URL=https://hub.example.test\n')
+    result = subprocess.run([sys.executable, cli.__file__, '--user', 'connect-mcp', '--client', 'zed'],
+                            env={'HOME': str(tmp_path), 'PATH': str(tmp_path)}, capture_output=True, text=True)
+    assert result.returncode != 0 and 'zed=error' in result.stdout
+    assert cfg.read_text() == original
+
+
 def test_mcp_clients_use_the_canonical_public_hub_url() -> None:
     """Desktop clients must not receive the Hub's loopback-only service URL."""
     assert cli._mcp_client_url(_client_env()) == "https://hub.example.test/mcp"

@@ -11,6 +11,38 @@ import pytest
 from tools.fetch_grepmesh import extract_runtime, verify_archive
 
 
+@pytest.mark.parametrize('arch,cpu', [('arm64', 'arm64'), ('x64', 'amd64')])
+def test_macos_client_archive_contains_pinned_companion(tmp_path, arch, cpu):
+    import json
+    import subprocess
+
+    source = (Path(__file__).resolve().parents[1] / 'tools/build.sh').read_text()
+    emitter = source[source.index('emit_release_bundle() {'):].split('\n}\n', 1)[0] + '\n}\n'
+    shell = tmp_path / f'build/go-shellmcp/darwin_{cpu}/shellmcp-go'
+    shell.parent.mkdir(parents=True)
+    shell.write_bytes(b'shell')
+    shell.chmod(0o755)
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    (tools / 'fetch_grepmesh.py').write_text('''import json, pathlib, sys
+dest = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])
+dest.mkdir(parents=True, exist_ok=True)
+for name in ('grepmesh-mcp', 'rg'):
+    (dest/name).write_bytes(b'companion')
+    (dest/name).chmod(0o755)
+(dest/'grepmesh-release.json').write_text(json.dumps({'platform': sys.argv[sys.argv.index('--platform') + 1]}))
+''')
+    script = '''set -eu
+ART_DIR=build CACHE_DIR=cache BUILD_VERSION=1262
+go() { touch "${@: -2:1}"; }
+''' + emitter + f'emit_release_bundle macos {arch} client\n'
+    subprocess.run(['bash', '-c', script], cwd=tmp_path, check=True)
+    with tarfile.open(tmp_path / f'build/gptadmin-macos-{arch}-client.tar.gz') as archive:
+        for name in ('grepmesh-mcp', 'rg'):
+            assert archive.getmember('./bin/' + name).mode & 0o111
+        assert json.load(archive.extractfile('./bin/grepmesh-release.json'))['platform'] == 'darwin_' + cpu
+
+
 def test_corrupt_cached_release_is_rejected(tmp_path):
     archive = tmp_path / "release.tar.gz"
     archive.write_bytes(b"changed release bytes")

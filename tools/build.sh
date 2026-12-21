@@ -752,10 +752,16 @@ emit_release_bundle() {
     fi
     CGO_ENABLED=1 CC="$status_cc" GOOS=android GOARCH="$goarch" go -C desktop-status build -mod=readonly -trimpath -ldflags='-s -w' -o "$tmp/bin/gptadmin-status" .
   fi
-  # Native Ubuntu x64 releases carry the GrepMesh companion next to ShellMCP.
-  # The installer enables it by default unless --no-grepmesh is requested.
+  local grepmesh=""
   if [[ "$platform" == ubuntu && "$arch" == x64 ]]; then
-    local grepmesh="$ART_DIR/grepmesh/linux_amd64/grepmesh-mcp"
+    grepmesh="$ART_DIR/grepmesh/linux_amd64/grepmesh-mcp"
+  elif [[ "$platform" == macos ]]; then
+    # Darwin release shards are cross-built; verify the pinned archive, not the host CPU.
+    python3 tools/fetch_grepmesh.py --platform "darwin_$goarch" \
+      --output "$ART_DIR/grepmesh/darwin_$goarch" --cache "$CACHE_DIR/grepmesh"
+    grepmesh="$ART_DIR/grepmesh/darwin_$goarch/grepmesh-mcp"
+  fi
+  if [[ -n "$grepmesh" ]]; then
     [[ -x "$grepmesh" ]] || { echo "ERROR: missing bundled GrepMesh for $platform/$arch" >&2; exit 1; }
     cp -f "$grepmesh" "$tmp/bin/grepmesh-mcp"
     # Independent GrepMesh releases include ripgrep and optional runtime libraries.

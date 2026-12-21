@@ -8434,6 +8434,8 @@ def cmd_mcp_connect(args):
     url = results.pop('_url')
     print('GPTAdmin MCP client install: ' + ', '.join(f'{k}={v}' for k, v in results.items()))
     print(f'URL: {url}')
+    if results.get('zed', '').startswith('error:'):
+        raise SystemExit(1)
 
 
 def _run_quiet(cmd: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
@@ -8577,6 +8579,50 @@ def _configure_openclaw_mcp(url: str, token: str) -> str:
     )
 
 
+def _zed_settings(text: str, entry: dict) -> str:
+    # Mask JSONC syntax without moving offsets into the original settings.
+    string = r'"(?:[^"\\]|\\.)*"'
+    def mask(match):
+        token = match.group()
+        return token if token.startswith('"') else ' ' * len(token)
+
+    clean = re.sub(string + r'|//[^\r\n]*|/\*.*?\*/', mask, text, flags=re.S)
+    clean = re.sub(string + r'|(?<=["}\]0-9el])\s*,(?=\s*[}\]])', mask, clean)
+    decoder = json.JSONDecoder()
+    decoder.decode(clean)
+
+    def skip(i):
+        return re.compile(r'\s*').match(clean, i).end()
+
+    def update(start, key, value):
+        if clean[start] != '{':
+            raise ValueError('expected object')
+        pos = skip(start + 1)
+        found = None
+        while clean[pos] != '}':
+            name, end = decoder.raw_decode(clean, pos)
+            begin = skip(skip(end) + 1)
+            _, end = decoder.raw_decode(clean, begin)
+            if name == key:
+                if found:
+                    raise ValueError('duplicate settings key')
+                found = begin, end
+            pos = skip(end)
+            if clean[pos] == ',':
+                pos = skip(pos + 1)
+        if found:
+            begin, end = found
+            if key == 'context_servers':
+                return update(begin, 'gptadmin', entry)
+            return text[:begin] + json.dumps(value) + text[end:]
+        addition = json.dumps({key: value})[1:-1]
+        if skip(start + 1) != pos:
+            addition += ','
+        return text[:start + 1] + addition + text[start + 1:]
+
+    return update(skip(0), 'context_servers', {'gptadmin': entry})
+
+
 def _configure_zed_mcp(url: str, token: str) -> str:
     """Register GPTAdmin as a remote MCP server in Zed (context_server).
 
@@ -8588,27 +8634,26 @@ def _configure_zed_mcp(url: str, token: str) -> str:
     cfg_dir = USER_HOME / '.config' / 'zed'
     cfg_dir.mkdir(parents=True, exist_ok=True)
     cfg = cfg_dir / 'settings.json'
-    data: dict = {}
-    if cfg.exists():
-        try:
-            data = json.loads(cfg.read_text() or '{}')
-        except Exception as e:
-            return f'error: cannot parse {cfg}: {e}'
-    data.setdefault('context_servers', {})
-    data['context_servers']['gptadmin'] = {
+    entry = {
         'name': 'gptadmin',
         'url': url,
         'headers': {'Authorization': f'Bearer {token}'},
         'enabled': True,
     }
-    if cfg.exists():
-        backup = cfg.with_suffix(cfg.suffix + '.bak.gptadmin-mcp.' + time.strftime('%Y%m%d_%H%M%S'))
-        shutil.copy2(cfg, backup)
-    cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
     try:
-        os.chmod(cfg, 0o600)
-    except Exception:
-        pass
+        original = cfg.read_bytes().decode() if cfg.exists() else ''
+        updated = _zed_settings(original or '{}\n', entry)
+        if updated != original:
+            if cfg.exists():
+                with tempfile.NamedTemporaryFile(dir=cfg_dir, prefix='settings.json.bak.gptadmin-mcp.', delete=False) as backup:
+                    backup.write(original.encode())
+            with tempfile.NamedTemporaryFile(dir=cfg_dir, delete=False) as out:
+                out.write(updated.encode())
+            os.replace(out.name, cfg.resolve())
+        else:
+            cfg.chmod(0o600)
+    except (ValueError, OSError) as exc:
+        return f'error: cannot update {cfg}: {exc}'
     return 'ok'
 
 
@@ -10481,7 +10526,7 @@ def main():
         command.set_defaults(func=cmd_mesh_pair)
 
     ap_mcp_connect_top = sub.add_parser('connect-mcp', aliases=['mcp-connect'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
-    ap_mcp_connect_top.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode'], help='Кого настроить; можно повторять. По умолчанию все найденные')
+    ap_mcp_connect_top.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode', 'zed'], help='Кого настроить; можно повторять. По умолчанию все найденные')
     ap_mcp_connect_top.add_argument('--fresh', action='store_true', help='Выпустить новые токены для AI MCP clients')
     ap_mcp_connect_top.set_defaults(func=cmd_mcp_connect)
 
@@ -10528,7 +10573,7 @@ def main():
     ap_mcp_token.set_defaults(func=cmd_mcp_token)
 
     ap_mcp_connect = mcp_sub.add_parser('connect', aliases=['self-install', 'install-self'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
-    ap_mcp_connect.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode'])
+    ap_mcp_connect.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode', 'zed'])
     ap_mcp_connect.add_argument('--fresh', action='store_true')
     ap_mcp_connect.set_defaults(func=cmd_mcp_connect)
 
