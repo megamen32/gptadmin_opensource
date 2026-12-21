@@ -12,7 +12,9 @@ import (
 
 func main() {
 	ctx := context.Background()
-	conn, words, err := mesh.Pair(ctx, os.Getenv("GPTADMIN_MESH_CORE_SOCKET"), os.Getenv("QA_INVITATION"))
+	node := mesh.NewNode(os.Getenv("GPTADMIN_MESH_CORE_SOCKET"), mesh.Config{Name: "embedded"})
+	defer node.Close()
+	conn, words, err := node.Pair(ctx, os.Getenv("QA_INVITATION"))
 	if err != nil {
 		log.Fatal(err)
 	}

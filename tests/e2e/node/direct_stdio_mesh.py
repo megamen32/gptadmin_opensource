@@ -128,9 +128,33 @@ def run(root, mesh, binary, stack):
     client = root / 'consumer'
     client.mkdir()
     shutil.copyfile(repo / 'go-shellmcp/examples/paired-stdio/main.go', client / 'main.go')
+    (client / 'local_test.go').write_text('''package main
+import (
+    "bytes"
+    "context"
+    "encoding/json"
+    "strings"
+    "testing"
+    mesh "github.com/megamen32/gptadmin/go-shellmcp/sdk/mesh/v1"
+)
+func TestLocalExecutor(t *testing.T) {
+    node := mesh.NewNode("", mesh.Config{Name:"embedded-qa", IdentityDir:t.TempDir()})
+    defer node.Close()
+    input := strings.NewReader(`{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"system_resource_summary","arguments":{}}}`)
+    var out bytes.Buffer
+    if err := node.ServeMCPStdio(context.Background(), input, &out); err != nil { t.Fatal(err) }
+    var reply struct { ID int; Result struct { Content []struct{ Text string }; StructuredContent map[string]any } }
+    if json.Unmarshal(out.Bytes(), &reply) != nil || reply.ID != 17 || len(reply.Result.Content) != 1 ||
+        reply.Result.Content[0].Text != "resource sample for embedded-qa" || len(reply.Result.StructuredContent) == 0 {
+        t.Fatal("missing local executor result")
+    }
+}
+''')
     module = 'github.com/megamen32/gptadmin/go-shellmcp'
     (client / 'go.mod').write_text(f'module example.org/consumer\n\ngo 1.26.4\n'
                                    f'require {module} v0.0.0\nreplace {module} => {repo / "go-shellmcp"}\n')
+    subprocess.run(['go', 'test', '-mod=mod', '-count=1', '.'], cwd=client,
+                   env=dict(os.environ, GOWORK='off', GOPROXY='off'), check=True)
     subprocess.run(['go', 'build', '-mod=mod', '-o', example, '.'], cwd=client,
                    env=dict(os.environ, GOWORK='off', GOPROXY='off'), check=True)
     invite, ticket = issue()

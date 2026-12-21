@@ -1,10 +1,16 @@
-# Embedded MeshD client (v1)
+# Embedded executor and MeshD client (v1)
 
 Build [paired-stdio](../../../examples/paired-stdio/main.go) from `go-shellmcp`
 with `go build ./examples/paired-stdio`. An external application can use
 `go mod edit -replace github.com/megamen32/gptadmin/go-shellmcp=/path/to/go-shellmcp`
 and `go get github.com/megamen32/gptadmin/go-shellmcp/sdk/mesh/v1`.
 No Hub checkout or workspace is required.
+
+`node := mesh.NewNode(socket, cfg)` creates the ShellMCP executor in the host
+process. Defer `node.Close()` and use `node.ServeMCPStdio(ctx, in, out)` only
+on trusted local streams: this is the daemon's local interface, not a network
+listener. `node.Pair(ctx, ticket)` opens an outbound client connection and
+does not grant peers access to that executor.
 
 Both machines must already belong to the same signed MeshD roster.
 On the host, configure `bezhands-pair` and the target service in MeshD.
