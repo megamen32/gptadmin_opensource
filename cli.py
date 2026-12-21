@@ -7513,10 +7513,23 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
     for origin in origins:
         req = urllib.request.Request(origin.rstrip('/') + '/actions/openapi.yaml', headers={'User-Agent': 'gptadmin-candidate-gate/1'})
         try:
-            with urllib.request.urlopen(req, timeout=12) as response:  # noqa: S310 - configured client URLs
-                if response.status != 200:
-                    raise RuntimeError(f'candidate gate: client OpenAPI returned HTTP {response.status}')
-                live_schema = response.read().decode('utf-8')
+            pin = env.get('GPTADMIN_NODE_WRITER_CONNECT_TO')
+            if pin and origin == canonical_public_url(env.get('HUB_PUBLIC_URL') or ''):
+                # Keep the public hostname for TLS and virtual hosting, just like Node's writer dialer.
+                address = ipaddress.ip_address(pin)
+                url = urllib.parse.urlsplit(origin)
+                port = url.port or (443 if url.scheme == 'https' else 80)
+                route = f'{url.hostname}:{port}:' + (f'[{address}]' if address.version == 6 else str(address))
+                probe = subprocess.run(['curl', '-qfsS', '--noproxy', '*', '--resolve', route, '--max-time', '12',
+                                        '--write-out', '%{http_code}', '--', req.full_url], capture_output=True)
+                if probe.returncode or not probe.stdout.endswith(b'200'):
+                    raise RuntimeError('candidate gate: client OpenAPI unavailable on configured writer route')
+                live_schema = probe.stdout[:-3].decode('utf-8')
+            else:
+                with urllib.request.urlopen(req, timeout=12) as response:  # noqa: S310 - configured client URLs
+                    if response.status != 200:
+                        raise RuntimeError(f'candidate gate: client OpenAPI returned HTTP {response.status}')
+                    live_schema = response.read().decode('utf-8')
             if 'operationId: discover' not in live_schema or 'operationId: execute' not in live_schema:
                 raise RuntimeError('candidate gate: client OpenAPI does not document discover/execute')
             break

@@ -333,7 +333,7 @@ def test_update_reports_unresolvable_client_origin_before_stopping_hub(tmp_path)
     assert 'Stopping installed GPTAdmin services' not in output
 
 
-@pytest.mark.parametrize('available_origin', ['hub', 'issuer', 'bad_issuer', 'http_error', 'bad_encoding'])
+@pytest.mark.parametrize('available_origin', ['hub', 'issuer', 'bad_issuer', 'http_error', 'bad_encoding', 'pinned'])
 def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, available_origin):
     class Schema(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -353,11 +353,14 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
         home.mkdir()
         config.mkdir()
         base = f'http://127.0.0.1:{server.server_port}'
+        hub = base.replace('127.0.0.1', 'writer.invalid') if available_origin == 'pinned' else base
+        pin = 'GPTADMIN_NODE_WRITER_CONNECT_TO=127.0.0.1\n' if available_origin == 'pinned' else ''
         (config / 'gptadmin.env').write_text(
             'GPTADMIN_INSTALL_ROLE=node\nINSTALL_HUB=true\nINSTALL_SHELLMCP=false\n'
             'TUNNEL_MODE=manual\nFRP_ENABLE=false\n'
+            f'{pin}'
             f'PUBLIC_ORIGIN={base.replace("127.0.0.1", "localhost") if available_origin in ("bad_issuer", "http_error", "bad_encoding") else base if available_origin == "issuer" else "http://127.0.0.1:1"}\n'
-            f'HUB_PUBLIC_URL={base if available_origin != "issuer" else "http://127.0.0.1:1"}\n'
+            f'HUB_PUBLIC_URL={hub if available_origin != "issuer" else "http://127.0.0.1:1"}\n'
             f'HUB_URL={base if available_origin != "issuer" else "http://127.0.0.1:1"}\n'
         )
         package = tmp_path / 'full.tar.gz'
@@ -379,9 +382,9 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
                                 text=True, timeout=30)
         output = result.stdout + result.stderr
         assert result.returncode != 0
-        expected = 'candidate gate: downloaded package contains no Hub binary' if available_origin in ('hub', 'issuer') else 'candidate gate:'
+        expected = 'candidate gate: downloaded package contains no Hub binary' if available_origin in ('hub', 'issuer', 'pinned') else 'candidate gate:'
         assert expected in output, output
-        if available_origin not in ('hub', 'issuer'):
+        if available_origin not in ('hub', 'issuer', 'pinned'):
             assert 'downloaded package contains no Hub binary' not in output
         assert 'Stopping installed GPTAdmin services' not in output
     finally:
