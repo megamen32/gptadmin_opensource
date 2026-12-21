@@ -51,15 +51,19 @@ def ready(proc, root):
     return addr
 
 
-def wait_version(url):
+def wait_version(url, *, process=None):
     stop = time.monotonic() + 8
+    last = 'no response'
     while time.monotonic() < stop:
+        if process is not None and process.poll() is not None:
+            raise AssertionError(f'Node exited before /version: exit={process.returncode}, last={last}')
         try:
             with urlopen(url + "/version", timeout=0.25) as response:
                 return json.load(response)
-        except OSError:
+        except OSError as error:
+            last = f'{type(error).__name__}: {getattr(error, "code", None) or getattr(error, "reason", error)}'
             time.sleep(0.05)
-    raise AssertionError("activated process never served on its prepared listener")
+    raise AssertionError(f'activated process never served on its prepared listener: {last}')
 
 
 def verify_public_mcp(addr):

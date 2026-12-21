@@ -243,6 +243,7 @@ jobs:
     - name: Install pinned Rust toolchain for MeshD
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       run: |
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get update
         sudo apt-get install -y musl-tools
         rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl
@@ -949,6 +950,7 @@ jobs:
     steps:
     - name: Install pinned Rust toolchain for the full Ubuntu MeshD bundle
       run: |
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get update
         sudo apt-get install -y musl-tools
         rustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl

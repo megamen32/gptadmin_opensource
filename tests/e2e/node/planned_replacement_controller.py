@@ -272,15 +272,29 @@ def exercise(previous, candidate, revision, previous_version, candidate_version,
 
         def restore_old():
             nonlocal old, old_url
+            log_start = old_log.tell()
             old, inode = old_writer(previous, root, topology)
             drain = Thread(target=drain_old_log, args=(old,), daemon=True)
             drain.start()
             stack.callback(drain.join, 3)
             stack.callback(stop, old)
-            observation = wait(lambda: listening_socket(old, inode, previous))
-            upstream = observation["address"]
-            old_url = "http://" + upstream
-            assert wait_version(old_url) == old_version
+            try:
+                observation = wait(lambda: listening_socket(old, inode, previous))
+                upstream = observation["address"]
+                old_url = "http://" + upstream
+                assert wait_version(old_url, process=old) == old_version
+            except Exception:
+                if old.poll() is not None:
+                    drain.join(1)
+                with (root / 'old.log').open('rb') as log:
+                    log.seek(log_start)
+                    data = log.read(65536)
+                markers = ('gptadmin-node listening', 'gptadmin go hub listening',
+                           'auth state already owned', 'permission denied', 'panic:',
+                           'address already in use', 'adopt systemd listener', 'fatal error:')
+                print('rollback startup', topology, 'exit=', old.poll(), 'log bytes=', len(data),
+                      'events=', [m for m in markers if m.encode() in data], flush=True)
+                raise
             verify_public_mcp(old_url)
             return control(path, "upstream " + upstream)["upstream"] == upstream
 

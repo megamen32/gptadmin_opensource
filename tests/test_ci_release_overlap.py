@@ -25,6 +25,11 @@ def _workflow(name):
 
 def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     ci = _workflow("public-ci.yml")
+    for name in ("node-artifact", "release-platform-critical"):
+        step = next(s for s in ci["jobs"][name]["steps"] if "musl-tools" in s.get("run", ""))
+        commands = step["run"]
+        prune = "sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true"
+        assert commands.index(prune) < commands.index("sudo apt-get update")
     names = ("release-platform-critical", "release-platform-android", "release-platform")
     groups = [ci["jobs"][name] for name in names]
     assert not groups[0].get("needs")
@@ -41,7 +46,7 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     assert profile["timeout-minutes"] == 15
     rust = {
         "name": "Install pinned Rust toolchain for the full Ubuntu MeshD bundle",
-        "run": "sudo apt-get update\nsudo apt-get install -y musl-tools\nrustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl\n",
+        "run": "sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true\nsudo apt-get update\nsudo apt-get install -y musl-tools\nrustup toolchain install 1.96.1 --profile minimal --target x86_64-unknown-linux-musl\n",
     }
     assert rust not in profile["steps"]
     critical = {**profile, "timeout-minutes": 40, "steps": [rust, *profile["steps"]]}
