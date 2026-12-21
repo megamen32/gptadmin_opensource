@@ -96,6 +96,53 @@ func TestV06OfflineRightsLifecycle(t *testing.T) {
 		t.Fatalf("update: %v: %s", err, out)
 	}
 	claim(true)
+	if mesh := os.Getenv("GPTADMIN_TEST_RIGHTS_MESH"); mesh != "" {
+		// Sign a second, different decision at the same revision for the live fence test.
+		other := sign("issue-v06-rights", "2", "--previous", first, "--allow", "file/write", "--effect-class", "idempotent")
+		check(os.Rename(other, filepath.Join(root, "conflict.json")))
+		check(os.WriteFile(update, raw, 0600))
+		remoteID, err := security.LoadIdentity(filepath.Join(root, "source"), "source")
+		check(err)
+		revoke := sign("revoke-v06-rights", "3", "--previous", update)
+		probe := exec.Command("python3", "-B", "../../../tests/e2e/node/rights_mesh.py", mesh, bin, dir, remoteID.ServerID, a.Executor, b64(owner), revoke)
+		probe.Stderr = os.Stderr
+		control, err := probe.StdinPipe()
+		check(err)
+		check(probe.Start())
+		defer func() {
+			control.Close()
+			if probe.ProcessState == nil {
+				_ = probe.Wait()
+			}
+		}()
+		for _, version := range []uint64{2, 3} {
+			deadline := time.Now().Add(35 * time.Second)
+			for {
+				view, err := store.Read(a.Executor, subject)
+				check(err)
+				if view.CurrentVersion == version && view.Conflict == (version == 2) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("MeshD failed to deliver version %d", version)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			claim(false)
+			_, err = control.Write([]byte("next\n"))
+			check(err)
+		}
+		check(probe.Wait())
+		store, err = authority.OpenV06Rights(dir, a, true)
+		check(err)
+		view, err := store.Read(a.Executor, subject)
+		check(err)
+		if view.CurrentVersion != 3 || view.Conflict || len(view.Record.Allow) != 0 {
+			t.Fatal("MeshD revocation did not survive reopen")
+		}
+		claim(false)
+		return
+	}
 	// The owner can revoke without another command from the author.
 	revoke := sign("revoke-v06-rights", "3", "--previous", update)
 	raw, err = os.ReadFile(revoke)

@@ -141,6 +141,8 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         name=node["name"]
         d=root/name
         env=dict(common, HOME=str(d))
+        if client_access and i == 1:
+            env['GPTADMIN_ACTION_SYNC_WAIT_MS'] = '1'
         cfg=dict(key_path=str(d/"node.key"),domain_pubkey=domain,roster_file=str(root/"signed"),roster_cache=str(d/"cache"),status_file=str(d/"status"),use_n0_public_relays=False,bind_addr=node["addrs_hint"][0])
         (d/"mesh.json").write_text(json.dumps(cfg))
         if member_recovery:
@@ -458,6 +460,15 @@ http {{
             assert routed('/mcp', 'invalid', {'jsonrpc':'2.0','method':'tools/list','id':2})[0] == 401
             probe = dict(target='shell:b', tool='system_resource_summary', arguments={})
             status, result = routed('/mcp-relay/call', admins[0], probe)
+            if status == 200 and result['status'] in ('running', 'queued'):
+                receipt = '/mcp-relay/job/' + result['job_id']
+                assert routed(receipt + '?ack=1', admins[0])[0] == 503
+                def finished():
+                    nonlocal status, result
+                    status, result = routed(receipt + '?detail=full', admins[0])
+                    assert status == 200, (phase, 'read local receipt', status)
+                    return result['status'] not in ('running', 'queued')
+                wait(phase + ' local resource result', finished)
             assert status == 200 and result['status'] == 'completed' and 'resource sample for b' in json.dumps(result), (phase, status, (result or {}).get('status'), list((result or {}).get('response') or {}))
             assert routed('/mcp-relay/call', admins[0], dict(probe, target='shell:a'))[0] == 503
             assert routed('/mcp-relay/call', admins[0], dict(probe, tool='shell_exec'))[0] == 503

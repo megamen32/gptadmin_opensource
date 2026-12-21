@@ -460,6 +460,39 @@ func TestOrderedIngressKeepsIndependentAndLoopbackContracts(t *testing.T) {
 	}
 }
 
+func TestOrderedIngressIndependentResourceReceipt(t *testing.T) {
+	s := ingressServer(t, &ingressMesh{coordinator: "b", roster: ingressRoster}, "c", 7)
+	s.localExecutors = map[string]map[string]string{"shell:c": {"server_id": "id", "public_key": "key", "fingerprint": "pin"}}
+	s.localExecutorTokens = map[string]string{"shell:c": "local"}
+	s.shellJobs = map[string]*shellJob{
+		"sample": {ID: "sample", Server: "c", ToolName: systemResourceSummaryTool, ReceiptTarget: "shell:c"},
+		"remote": {ID: "remote", Server: "a", ToolName: systemResourceSummaryTool, ReceiptTarget: "shell:a"},
+		"other":  {ID: "other", Server: "c", ToolName: "shell_exec", ReceiptTarget: "shell:c"},
+	}
+	local, _ := encodeOwnerHandle("task", "c", "local")
+	foreign, _ := encodeOwnerHandle("task", "a", "foreign")
+	for _, id := range []string{local, foreign} {
+		s.shellJobs[id] = &shellJob{ID: id, Server: "c", ToolName: systemResourceSummaryTool, ReceiptTarget: "shell:c"}
+	}
+	for _, suffix := range []string{local, foreign, "sample?detail=full", "sample?ack=1", "remote", "other", "unknown"} {
+		path := "/mcp-relay/job/" + suffix
+		if admit(s, path).Header().Get("X-GPTAdmin-Writer") != "independent" {
+			t.Fatal("no independent receipt route")
+		}
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("X-GPTAdmin-Expected-Writer", "independent")
+		w := httptest.NewRecorder()
+		s.withLocalIngressReadiness(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })).ServeHTTP(w, r)
+		want := http.StatusServiceUnavailable
+		if suffix == local || suffix == "sample?detail=full" {
+			want = http.StatusNoContent
+		}
+		if w.Code != want {
+			t.Fatalf("%s: status %d", suffix, w.Code)
+		}
+	}
+}
+
 func TestAgreeRosterWriter(t *testing.T) {
 	local := orderedObservation{Node: "c", Writer: "b", Generation: 7, Digest: "digest", Receipts: "receipts"}
 	outside := []orderedObservation{{Node: "x", Writer: "x", Generation: 7, Writable: true}, {Node: "a", Writer: "x", Generation: 7}}

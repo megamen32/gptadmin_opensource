@@ -226,7 +226,7 @@ func (s *Server) orderedIngress(w http.ResponseWriter, r *http.Request) {
 		case "/mcp", "/mcp-relay/call", "/servers":
 			writer, reason = "independent", ""
 		default:
-			if limitedAccessPath(path) && s.ordered.RosterState().Limited {
+			if strings.HasPrefix(path, "/mcp-relay/job/") || limitedAccessPath(path) && s.ordered.RosterState().Limited {
 				writer, reason = "independent", ""
 			}
 		}
@@ -482,6 +482,20 @@ func (s *Server) independentRequest(r *http.Request) bool {
 		return false
 	}
 	if r.Method == http.MethodGet {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/mcp-relay/job/"); ok {
+			handle, scoped, err := decodeOwnerHandle(id)
+			if err != nil || !scoped && !validHandlePart(id) || (r.URL.RawQuery != "" && r.URL.RawQuery != "detail=full") {
+				return false
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if scoped && (handle.Kind != "task" || handle.OwnerID != s.localReadbackOwnerIDLocked()) {
+				return false
+			}
+			job := s.shellJobs[id]
+			return job != nil && job.ToolName == systemResourceSummaryTool && job.ReceiptTarget == "shell:"+job.Server &&
+				s.localShellIdentityLocked(job.ReceiptTarget) != nil && s.relayJobs[id] == nil
+		}
 		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
 	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/mcp" && r.URL.Path != "/mcp-relay/call") {
