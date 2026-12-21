@@ -262,6 +262,8 @@ func loadNodeMembershipView(path string) *nodeMembershipView {
 }
 
 func (s *Server) persistMembershipStateLocked(state *nodeMembershipState) error {
+	// An unsuccessful transition must be retried even on an identical heartbeat.
+	state.UpdatedAt = time.Time{}
 	if s.ordered != nil {
 		if err := s.recordOrderedMembers(state); err != nil {
 			return err
@@ -274,11 +276,16 @@ func (s *Server) persistMembershipStateLocked(state *nodeMembershipState) error 
 }
 
 func (s *Server) writeMembershipStateLocked(state *nodeMembershipState) error {
-	state.UpdatedAt = s.now()
 	if err := os.MkdirAll(s.membershipDir(), 0o750); err != nil {
 		return err
 	}
-	return writeAccessStateJSON(s.membershipStatePath(), state, nodeMembershipStateLimit)
+	image := *state
+	image.UpdatedAt = s.now()
+	if err := writeAccessStateJSON(s.membershipStatePath(), &image, nodeMembershipStateLimit); err != nil {
+		return err
+	}
+	state.UpdatedAt = image.UpdatedAt
+	return nil
 }
 
 func membershipQuorumAuthorityState(state *nodeMembershipState) *nodeMembershipState {
@@ -1184,6 +1191,12 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 		current.State = next
 		changed = true
 	}
+	// A heartbeat refreshes the live lease immediately. Checkpoint the whole
+	// fleet once per heartbeat interval; never defer transitions or recovery.
+	age := now.Sub(s.membership.UpdatedAt)
+	checkpoint := next != nodeStateReady || !current.LeaseExpires.After(now) ||
+		age < 0 || age >= nodeHeartbeatInterval || current.SnapshotRev != request.SnapshotRev ||
+		(request.Build != "" && current.Build != strings.TrimSpace(request.Build))
 	current.LastSeen = now
 	current.LeaseExpires = now.Add(nodeLeaseTTL)
 	if request.Build != "" {
@@ -1205,10 +1218,12 @@ func (s *Server) nodeMembershipHeartbeat(w http.ResponseWriter, r *http.Request)
 	if changed {
 		s.membership.Revision++
 	}
-	if err := s.persistMembershipStateLocked(s.membership); err != nil {
-		s.membershipMu.Unlock()
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "membership persistence failed"})
-		return
+	if changed || checkpoint {
+		if err := s.persistMembershipStateLocked(s.membership); err != nil {
+			s.membershipMu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"detail": "membership persistence failed"})
+			return
+		}
 	}
 	revision := s.membership.Revision
 	writerID, writerURL := s.membership.WriterID, s.membership.WriterURL

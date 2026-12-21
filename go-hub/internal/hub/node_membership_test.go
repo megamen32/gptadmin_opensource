@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,6 +19,10 @@ import (
 // (identity file, grant, join, heartbeat, control bootstrap, routing).
 
 func membershipWriterNode(t *testing.T, name string) *Server {
+	return membershipWriterWithClock(t, name, nil)
+}
+
+func membershipWriterWithClock(t *testing.T, name string, clock func() time.Time) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("GPTADMIN_AUTH_MODE", "writer")
@@ -38,6 +43,7 @@ func membershipWriterNode(t *testing.T, name string) *Server {
 	t.Setenv("GPTADMIN_RELAX_AUTH_CHECKS", "")
 	t.Setenv("GPTADMIN_SECURITY_MODE", "")
 	cfg := FromEnv()
+	cfg.Now = clock
 	cfg.CtlToken = "fixture-owner"
 	cfg.OAuthClientSecret = "fixture-signing"
 	cfg.PublicOrigin = "https://writer.example"
@@ -261,6 +267,42 @@ func TestMembershipIdentityKeyIsBound(t *testing.T) {
 	if response := membershipJoin(t, writer, grant, nodeID, strings.Repeat("ee", 32), "shell:member-a", "http://127.0.0.1:1"); response["__status"] != http.StatusForbidden {
 		t.Fatalf("identity hijack accepted: %v", response)
 	}
+}
+
+func TestMembershipHeartbeatCheckpointsLivenessWithoutDeferringDrain(t *testing.T) {
+	start := time.Now().UTC()
+	var elapsed atomic.Int64
+	writer := membershipWriterWithClock(t, "writer-node", func() time.Time { return start.Add(time.Duration(elapsed.Load())) })
+	grant := membershipIssueGrant(t, writer, "shell:member-a")
+	id, key := strings.Repeat("ab", 16), strings.Repeat("cd", 32)
+	if membershipJoin(t, writer, grant, id, key, "shell:member-a", "http://127.0.0.1:19001")["__status"] != http.StatusOK {
+		t.Fatal("join failed")
+	}
+	beat := func(state string) nodeMember {
+		body := fmt.Sprintf(`{"state":%q,"snapshot_revision":%d}`, state, writer.writerAuthGeneration())
+		if res := membershipHTTP(writer, http.MethodPost, "/admin/api/nodes/heartbeat", key, []byte(body)); res.Code != http.StatusOK {
+			t.Fatalf("heartbeat %s: %d", state, res.Code)
+		}
+		disk, err := loadNodeMembershipState(writer.membershipStatePath())
+		if err != nil || disk.Nodes[id] == nil || disk.Nodes[id].State != state {
+			t.Fatalf("missing durable transition to %s: %v", state, err)
+		}
+		return *disk.Nodes[id]
+	}
+	first := beat(nodeStateReady)
+	elapsed.Store(int64(time.Second))
+	if !beat(nodeStateReady).LastSeen.Equal(first.LastSeen) {
+		t.Fatal("duplicate heartbeat rewrote the durable membership image")
+	}
+	res := membershipHTTP(writer, http.MethodGet, "/admin/api/nodes/membership", key, nil)
+	if res.Code != http.StatusOK || !bytes.Contains(res.Body.Bytes(), []byte(first.LeaseExpires.Add(time.Second).Format(time.RFC3339Nano))) {
+		t.Fatal("live membership did not renew the lease")
+	}
+	elapsed.Store(int64(nodeHeartbeatInterval))
+	if !beat(nodeStateReady).LastSeen.Equal(start.Add(nodeHeartbeatInterval)) {
+		t.Fatal("lease was not checkpointed on the next heartbeat interval")
+	}
+	beat(nodeStateDraining)
 }
 
 func TestMembershipHeartbeatAuthAndDisable(t *testing.T) {
