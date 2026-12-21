@@ -294,6 +294,11 @@ def exercise(previous, candidate, revision, previous_version, candidate_version,
                            'address already in use', 'adopt systemd listener', 'fatal error:')
                 print('rollback startup', topology, 'exit=', old.poll(), 'log bytes=', len(data),
                       'events=', [m for m in markers if m.encode() in data], flush=True)
+                if old.returncode == 1 and data:
+                    import re
+                    line = data.decode(errors='replace').splitlines()[-1][:400]
+                    if not any(k in line.lower() for k in ('authorization', 'token', 'secret', 'bearer', 'password', 'auth_audit')):
+                        print('fixture exit:', re.sub(r'[a-zA-Z0-9_+/=-]{20,}', '[redacted]', line), flush=True)
                 raise
             verify_public_mcp(old_url)
             return control(path, "upstream " + upstream)["upstream"] == upstream
