@@ -281,6 +281,13 @@ func orderedCoordinatorQueueRetry(t *testing.T, operationField string, sequenced
 		t.Fatalf("same request identity and different command must conflict: %.600s", conflict)
 	}
 	if sequenced {
+		meta[nativeOperationSequenceField] = "9007199254740994"
+		_, renumbered := call(makeBody(task.Context, originalCommand))
+		meta[nativeOperationSequenceField] = "9007199254740993"
+		if !bytes.Contains(renumbered, []byte("idempotency_conflict")) {
+			data, _ := os.ReadFile(filepath.Join(dir, "invocations"))
+			t.Fatalf("renumbered operation was not rejected; physical effects: %q", data)
+		}
 		claims := map[string]any{"sub": "admin", "client_id": clientID, "connection_id": "admission-fence-fixture"}
 		owner.mu.Lock()
 		before := owner.taskMachineIdentityLocked("shell:mac")

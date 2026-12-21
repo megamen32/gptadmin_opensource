@@ -507,7 +507,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 			if location.sequenced && r.Key != "" {
 				prev, _ := operationwire.Parse(r.Key)
 				sameSequence := prev.Stream == envelope.Stream && prev.Sequence == envelope.Sequence
-				if len(gates) != 0 && prev.Stream == envelope.Stream && prev.Request == envelope.Request && !sameSequence {
+				if prev.Stream == envelope.Stream && prev.Request == envelope.Request && !sameSequence {
 					replay = operationFailure(to, "idempotency_conflict")
 					return dirty, nil
 				}
