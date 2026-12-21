@@ -15,6 +15,22 @@ func compactCancelHTTP(s *Server, id string, revision int64, confirm bool) *http
 	s.Handler().ServeHTTP(w, r)
 	return w
 }
+func TestAdminCancelBeforeExecutorAcceptsRoute(t *testing.T) {
+	s := New(Config{CtlToken: "compact-admin", ConfigDir: t.TempDir()})
+	defer s.Close()
+	id := "t1_1234567890_0123456789abcdef" + historySuffix("fixture")
+	seedCompactTasks(t, s, &shellJob{ID: id, Server: "fixture", ToolName: "shell_exec", Status: "queued", CreatedAt: nowFloat()})
+	row := mapValue(compactJobItems(t, compactJobsHTTP(t, s, "task_id="+id))[0])
+	w := compactCancelHTTP(s, id, int64(row["revision"].(float64)), true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("cancel before dispatch: HTTP %d %s", w.Code, w.Body.String())
+	}
+	rows := compactJobItems(t, compactJobsHTTP(t, s, "task_id="+id))
+	if len(rows) != 1 || mapValue(rows[0])["status"] != "cancelled" {
+		t.Fatalf("cancelled route disappeared: %v", rows)
+	}
+}
+
 func TestAdminConditionalTaskCancellation(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{CtlToken: "compact-admin", ConfigDir: dir})

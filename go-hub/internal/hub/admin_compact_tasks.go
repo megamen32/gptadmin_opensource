@@ -157,7 +157,7 @@ func compactTaskSQLFilter(q compactTaskQuery) (string, []any) {
 func compactTaskMetadataSQL() string {
 	return "json_object('id',key,'kind',kind,'target',(" + compactTaskTargetSQL + "),'machine_id',coalesce(json_extract(payload,'$.machine_id'),''),'tool',CASE WHEN kind='shell' THEN json_extract(payload,'$.tool_name') ELSE coalesce(json_extract(payload,'$.params.name'),json_extract(payload,'$.method')) END,'status',(" + compactTaskStatusSQL + "),'created_at',json_extract(payload,'$.created_at'),'started_at',coalesce(json_extract(payload,'$.started_at'),0),'completed_at',done,'caller',json_extract(payload,'$.caller'),'parent_task_id',coalesce(json_extract(payload,'$.parent_task_id'),''),'trace_id',coalesce(json_extract(payload,'$.trace_id'),''))"
 }
-func (s *Server) compactRoutes() map[string]compactTaskMetadata {
+func (s *Server) compactRoutes(requestedID string) map[string]compactTaskMetadata {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rows := map[string]compactTaskMetadata{}
@@ -167,7 +167,12 @@ func (s *Server) compactRoutes() map[string]compactTaskMetadata {
 		}
 	}
 	for id, j := range s.shellJobs {
-		if j != nil && (s.cfg.ConfigDir == "" || strings.HasSuffix(id, historySuffix(j.Server)) && (!taskTerminal(j.Status) || j.CancelPending)) {
+		if j == nil {
+			continue
+		}
+		// A queued route cancelled before dispatch has no executor history to query.
+		cancelledHere := id == requestedID && j.Status == "cancelled" && j.StartedAt == 0 && !j.ClientHistory
+		if s.cfg.ConfigDir == "" || strings.HasSuffix(id, historySuffix(j.Server)) && (!taskTerminal(j.Status) || j.CancelPending || cancelledHere) {
 			target := j.ReceiptTarget
 			if target == "" {
 				target = rows[id].Target
@@ -202,7 +207,7 @@ func (s *Server) compactTaskPage(r *http.Request, q compactTaskQuery) ([]compact
 			return nil, nil, 0, false, err
 		}
 	}
-	rows := s.compactRoutes()
+	rows := s.compactRoutes(q.ID)
 	if s.cfg.ConfigDir != "" && (q.ID == "" || clientHistoryID(q.ID) && rows[q.ID].ID == "" && len(result) == 0) {
 		for _, name := range s.historySources(r, q.ID) {
 			jobs, ok := s.requestHistory(r, name, q.ID, q.Cursor, 200)
