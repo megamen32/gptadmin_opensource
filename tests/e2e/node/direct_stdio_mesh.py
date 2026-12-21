@@ -45,7 +45,7 @@ def echo(listener, caller, seen, interrupt=None):
             conn.sendall(json.dumps(dict(jsonrpc='2.0', id=req['id'], result=result)).encode())
 
 
-def run(root, mesh, binary, stack, guest=False, nat=False, relay=None):
+def run(root, mesh, binary, stack, guest=False, nat=False, relay=None, offline=False):
     prefixes = [[], []]
     relays = [{'url': 'http://192.0.2.1:3340/', 'class': 'own'}] if relay else []
     if nat:
@@ -211,6 +211,24 @@ func TestLocalExecutor(t *testing.T) {
     if guest and relay:
         probe = [sys.executable, Path(__file__).with_name('bezhands_stdio_contract.py'),
                  '--binary', cli, '--target', 'qa/echo']
+        if offline:
+            from bezhands_stdio_contract import StdioMCP
+            session = stack.enter_context(subprocess.Popen([cli, 'connect', 'qa/echo'], env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0))
+            stack.callback(stdio_nat.stop, session)
+            rpc = StdioMCP(session, 12)
+            rpc.send('initialize', 1, dict(protocolVersion='2025-11-25', capabilities={}, clientInfo=dict(name='qa', version='1')))
+            rpc.response(1)
+            rpc.send('notifications/initialized')
+            rpc.send('tools/list', 2)
+            assert rpc.response(2)['tools'][0]['name'] == 'echo'
+            stdio_nat.stop(proc)
+            rpc.send('tools/call', 4, dict(name='echo', arguments=dict(value='offline')))
+            _, err = session.communicate(timeout=20)
+            if not session.returncode or b'task_outcome_unknown' not in err or len(seen) != 11:
+                raise RuntimeError('offline call did not return unknown without delivery')
+            print('GREEN: offline call reported unknown, zero deliveries')
+            return
         denied = subprocess.run(probe, env=env, capture_output=True, timeout=20)
         if not interrupted.is_set() or not denied.returncode or len(seen) != 12:
             raise RuntimeError('in-flight relay loss was not reported or call was repeated')
@@ -242,10 +260,13 @@ if __name__ == '__main__':
     parser.add_argument('--mesh', type=Path, required=True)
     parser.add_argument('--node', type=Path, required=True)
     parser.add_argument('--guest', action='store_true')
+    parser.add_argument('--offline', action='store_true', help='stop the guest service host before tools/call')
     parser.add_argument('--nat', action='store_true')
     parser.add_argument('--relay', type=Path, help='local iroh-relay binary; block UDP between NATs')
     args = parser.parse_args()
+    if args.offline and not (args.guest and args.relay):
+        parser.error('--offline requires --guest --nat --relay PATH')
     if args.relay and not args.nat or args.nat and args.guest and not args.relay:
         parser.error('use --nat for direct roster peers or --nat --relay PATH for relay transport')
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
-        run(Path(tmp), args.mesh.resolve(), args.node, stack, args.guest, args.nat, args.relay)
+        run(Path(tmp), args.mesh.resolve(), args.node, stack, args.guest, args.nat, args.relay, args.offline)

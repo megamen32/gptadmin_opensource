@@ -308,6 +308,7 @@ jobs:
           python3 -B tests/e2e/node/direct_stdio_mesh.py --node "$fixture/bin/gptadmin-node" --mesh "$fixture/bin" --nat)
         "${nat[@]}"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay"
+        "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay" --offline
     - name: Verify ordered task transport isolation
       if: matrix.platform == 'linux' && matrix.arch == 'amd64'
       timeout-minutes: 4
