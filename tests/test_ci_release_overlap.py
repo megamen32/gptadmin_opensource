@@ -86,9 +86,12 @@ def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
     assert set(cases) == ({("macos-26-intel", shard) for shard in range(4)}
                           | {("ubuntu-latest", shard) for shard in range(8)})
     job = groups[0]
-    profile = {key: value for key, value in job.items() if key not in {"needs", "strategy", "if"}}
+    # Intel runners need a larger bounded deadline; Linux retains its 15m deadline.
+    assert [group["timeout-minutes"] for group in groups] == [30, 15]
+    platform_fields = {"needs", "strategy", "if", "timeout-minutes"}
+    profile = {key: value for key, value in job.items() if key not in platform_fields}
     for group in groups:
-        assert {key: value for key, value in group.items() if key not in {"needs", "strategy", "if"}} == profile
+        assert {key: value for key, value in group.items() if key not in platform_fields} == profile
         assert group["strategy"]["fail-fast"] is False
         assert group["name"] == "Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})"
     assert groups[0]["strategy"]["matrix"]["shard"] == [0, 1, 2, 3]
