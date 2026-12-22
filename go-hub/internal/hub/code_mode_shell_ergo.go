@@ -7,7 +7,9 @@ import (
 	"strings"
 )
 
-const shellHelperDescription = "Use mcp.sh(host,script,opts) or mcp.sh(host)`script ${value}` for bash -s via stdin, placing substitutions in unquoted shell word positions; opts: cwd, timeout (seconds; or timeout_s / timeout_ms), run_as_user. Use mcp.raw(x) to insert trusted Bash syntax verbatim."
+const shellScriptArgsJS = `["bash","-c","IFS= read -r -d \"\" __gptadmin_source || :; eval -- \"unset __gptadmin_source\n$__gptadmin_source\" </dev/null"]`
+
+const shellHelperDescription = "Use mcp.sh(host,script,opts) or mcp.sh(host)`script ${value}` for Bash scripts with source transported separately and command stdin initially at EOF, placing substitutions in unquoted shell word positions; opts: cwd, timeout (seconds; or timeout_s / timeout_ms), run_as_user. Use mcp.raw(x) to insert trusted Bash syntax verbatim."
 
 func shellWaitReceipt(response map[string]any) map[string]any {
 	return codeModeRunningReceipt(response, "shell:host", "shell_exec")

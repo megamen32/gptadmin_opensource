@@ -118,8 +118,8 @@ const sh = (host, script, options={}) => {
   };
   if (typeof script !== 'string') throw new TypeError('Invalid shell script. Pass Bash source as text.');
   if (!options || typeof options !== 'object' || Array.isArray(options) || 'stdin' in options)
-    throw new TypeError('Invalid sh options. Pass options as an object and supply stdin through the script.');
-  return shell(target,['bash','-s'],{...options,stdin:script});
+    throw new TypeError('Invalid sh options. Use mcp.shell with argv and stdin for explicit process input.');
+  return shell(target,` + shellScriptArgsJS + `,{...options,stdin:script});
 };
 const search = (query, opts={}) => {
   const objectQuery = query !== null && typeof query==='object' && !Array.isArray(query);
