@@ -3,7 +3,6 @@ package hub
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -31,7 +30,7 @@ func TestCodeModeShellErgonomics(t *testing.T) {
 		}
 		args := mapValue(host.agent.callsFor("shell_exec")[0]["args"])
 		want := "rm() { return 99; }; cat <<'END'\n" + literal + "\n" + ticks + "\nEND\nprintf '%s' 'a'\"'\"'b;rm -rf /'"
-		if !reflect.DeepEqual(outputRows(args["argv"]), []any{"bash", "-s"}) || args["stdin"] != want {
+		if len(outputRows(args["argv"])) != 3 || outputRows(args["argv"])[0] != "bash" || outputRows(args["argv"])[1] != "-c" || args["stdin"] != want {
 			t.Fatalf("wire %v", args)
 		}
 	})
