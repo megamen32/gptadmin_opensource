@@ -393,8 +393,7 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
         server.server_close()
 
 
-def test_real_node_candidate_with_unreachable_issuer(tmp_path):
-    import socket
+def _node_candidate(tmp_path):
     root = ROOT
     package = tmp_path / 'full.tar.gz'
     official = os.environ.get('GPTADMIN_TEST_FULL_PACKAGE')
@@ -420,6 +419,93 @@ def test_real_node_candidate_with_unreachable_issuer(tmp_path):
         schema_member = next(member for member in archive.getmembers()
                              if member.name.lstrip('./') == 'public/openapi.yaml')
         schema_bytes = archive.extractfile(schema_member).read()
+    return package, schema_bytes
+
+
+@pytest.mark.parametrize('mode, cancel_status', [('auto', 200), ('auto', 503), ('manual', 503)])
+def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel_status):
+    package, schema = _node_candidate(tmp_path)
+    identity = dict(name='fixture', server_id='local', public_key='test', fingerprint='pin')
+    events = []
+
+    class Reader(http.server.BaseHTTPRequestHandler):
+        def reply(self, data, status=200):
+            self.send_response(status)
+            self.send_header('Content-Type', 'text/yaml' if isinstance(data, bytes) else 'application/json')
+            self.end_headers()
+            self.wfile.write(data if isinstance(data, bytes) else json.dumps(data).encode())
+
+        def do_GET(self):
+            if self.path == '/version':
+                return self.reply(dict(ok=True, name='gptadmin-go-hub', build_version='1246'))
+            if self.path == '/healthz':
+                return self.reply(dict(ok=True, role='reader', local_executor_gate_supported=True))
+            if self.path.startswith('/mcp-relay/servers'):
+                return self.reply(dict(context='qa', instructions='qa', servers=[dict(status='online', meta=identity)]))
+            if self.path == '/admin/api/tasks/check':
+                events.append('receipt')
+                result = dict(returncode=0, stdout='wrong marker')
+                return self.reply(dict(taskId='check', status='completed', result={
+                    'structuredContent': {'response': {'structuredContent': {'result': result}}}}))
+            self.reply(schema)
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            if self.path == '/admin/api/node/drain':
+                events.append(body['action'])
+                if body['action'] == 'cancel':
+                    return self.reply({}, cancel_status)
+                return self.reply(dict(local_executor_gate=True, draining='begin' in events, ready_to_stop=True))
+            if self.path == '/mcp-relay/call':
+                events.append('call')
+                return self.reply(dict(task_id='check'))
+            self.reply({}, 404)
+
+        def log_message(self, *_args):
+            pass
+
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Reader) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            config = tmp_path / 'config'
+            config.mkdir()
+            (config / 'shellmcp_identity.json').write_text(json.dumps(identity))
+            (config / 'gptadmin.env').write_text(
+                'GPTADMIN_INSTALL_ROLE=node\nINSTALL_HUB=true\nINSTALL_SHELLMCP=false\n'
+                'GPTADMIN_AUTH_MODE=reader\nCTL_TOKEN=fixture-local-control\nTUNNEL_MODE=manual\nFRP_ENABLE=false\n'
+                'OAUTH_CLIENT_SECRET=isolated-test-signing-secret-not-real\n'
+                f'HUB_PORT={server.server_port}\nHUB_PUBLIC_URL={base}\nHUB_URL={base}\nPUBLIC_ORIGIN={base}\n')
+            node = tmp_path / 'install/bin/gptadmin-node'
+            node.parent.mkdir(parents=True)
+            node.write_bytes(b'previous')
+            for name in ('systemctl', 'launchctl'):
+                tool = tmp_path / name
+                tool.write_text('#!/bin/sh\nexit 0\n')
+                tool.chmod(0o700)
+            env = dict(PATH=str(tmp_path) + ':' + os.environ['PATH'], HOME=str(tmp_path),
+                       GPTADMIN_HOME=str(node.parent.parent), GPTADMIN_CONFIG_DIR=str(config),
+                       GPTADMIN_INSTALL_MODE='user', NO_PROXY='*')
+            cmd = [sys.executable, str(CLI), '--user', 'update', '--force', '--pkg-hub', str(package)]
+            if mode == 'auto':
+                cmd.append('--auto')
+            result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+        finally:
+            server.shutdown()
+            thread.join()
+    output = result.stdout + result.stderr
+    assert result.returncode != 0 and 'updated in-place' not in output
+    assert events[-3:] == ['call', 'receipt', 'cancel'] and events.count('call') == 1, output
+    assert node.read_bytes() == b'previous'
+    assert 'fixture-local-control' not in output
+    assert ('writer fence release unverified' in output) == (cancel_status == 503)
+    assert 'reader executor did not return its verification marker' in output, output
+
+
+def test_real_node_candidate_with_unreachable_issuer(tmp_path):
+    import socket
+    package, schema_bytes = _node_candidate(tmp_path)
 
     class Schema(http.server.BaseHTTPRequestHandler):
         valid = True
