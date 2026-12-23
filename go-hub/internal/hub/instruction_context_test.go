@@ -1,7 +1,9 @@
 package hub
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +33,29 @@ func instructionDiscovery(t *testing.T, s *Server, r *http.Request) map[string]a
 	}
 	return out
 }
+func TestUpgradePreservesDefaultInstructionContext(t *testing.T) {
+	s, r, _ := instructionFixture(t)
+	s.cfg.StartupInstructionsFile = ""
+	previous := defaultStartupInstructions
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(previous))) != "1c7831c1bfa2f473d8fc2032bd0ad9d38ec2d0d0d827cc43ba79bfe1a1306615" {
+		t.Fatal("unmarked installation no longer uses the v1274 default")
+	}
+	s.cfg.StartupInstructions = previous
+	s.instructionSet = newInstructionSet(s.cfg)
+	initial := instructionDiscovery(t, s, r)
+	next, request, _ := instructionFixture(t)
+	next.cfg.StartupInstructionsFile = ""
+	code := map[string]any{"code": "return 42;", "context": initial["context"]}
+	result := mapValue(next.appsSDKCallForRequest(request, "exec", code))
+	if result["result"] == nil {
+		t.Fatal("previous default context refused after upgrade")
+	}
+	next.cfg.BrandedInstructions = true
+	if !strings.HasPrefix(next.instructionSetSnapshot().Content, "You are Bez Hands,") || next.validInstructionToken(requestWithInstructionContext(request, code)) {
+		t.Fatal("new installation must require its own branded instructions")
+	}
+}
+
 func TestInstructionContextDeliveryAndReuse(t *testing.T) {
 	s, r, _ := instructionFixture(t)
 	initial := instructionDiscovery(t, s, r)

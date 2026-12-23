@@ -167,6 +167,7 @@ type Config struct {
 	BootstrapLHCPath           string
 	DisableLHC                 bool
 	StartupInstructions        string
+	BrandedInstructions        bool
 	InstructionSetsStateFile   string
 	VirtualMCPStateFile        string
 	NetworkProxyStateFile      string
@@ -279,6 +280,7 @@ func FromEnv() Config {
 		BootstrapLHCPath:           env("GPTADMIN_BOOTSTRAP_LHC_PATH", ""),
 		DisableLHC:                 truthyString(env("GPTADMIN_DISABLE_LHC", "0")),
 		StartupInstructions:        env("GPTADMIN_STARTUP_INSTRUCTIONS", ""),
+		BrandedInstructions:        os.Getenv("GPTADMIN_INSTRUCTION_EDITION") == "bezhands",
 		InstructionSetsStateFile:   env("GPTADMIN_INSTRUCTION_SETS_STATE_FILE", filepath.Join(cfgDir, "instruction_sets_state.json")),
 		VirtualMCPStateFile:        env("GPTADMIN_VIRTUAL_MCP_STATE_FILE", filepath.Join(cfgDir, virtualMCPStateFilename)),
 		NetworkProxyStateFile:      env("GPTADMIN_NETWORK_PROXY_STATE_FILE", filepath.Join(cfgDir, "network_proxy_state.json")),
