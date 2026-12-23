@@ -170,6 +170,11 @@ def select_release(releases, arch):
     return release, asset, short
 
 
+def full_package_name(version, platform, arch):
+    prefix = 'bezhands-full' if version >= 1276 else 'gptadmin-node'
+    return f'{prefix}-{platform}-{arch}.tar.gz'
+
+
 def select_full_release(releases, arch):
     """'fleet' rule: the newest published stable full release — tag v<N> titled
     'Bez Hands v<N>' or 'GPTAdmin v<N>', neither draft nor prerelease, exactly
@@ -188,7 +193,7 @@ def select_full_release(releases, arch):
     if not candidates:
         raise RuntimeError('no accepted public full release exists')
     _, _, release, version = max(candidates, key=lambda row: row[:2])
-    name = 'gptadmin-node-linux-' + arch + '.tar.gz'
+    name = full_package_name(int(version), 'linux', arch)
     matching = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(matching) != 1:
         raise ValueError('accepted Node release lacks exact architecture asset')
@@ -502,7 +507,8 @@ def full_release_identity(tag, version, arch, deadline, *, platform='linux'):
     its node_artifacts list and carry no size field."""
     if (not re.fullmatch(r'v[1-9][0-9]*', tag) or type(version) is not int or version < 1):
         raise ValueError('invalid accepted full release')
-    url = 'https://github.com/' + REPOSITORY + '/releases/download/' + tag + '/gptadmin-release-matrix.json'
+    prefix = 'bezhands' if version >= 1276 else 'gptadmin'
+    url = f'https://github.com/{REPOSITORY}/releases/download/{tag}/{prefix}-release-matrix.json'
     matrix = json.loads(get(url, 4 * 1024**2, deadline))
     artifacts = matrix.get('node_artifacts') if isinstance(matrix, dict) else None
     if (not isinstance(matrix, dict) or matrix.get('schema') != 'gptadmin.release-matrix/v2'
@@ -510,7 +516,7 @@ def full_release_identity(tag, version, arch, deadline, *, platform='linux'):
             or not re.fullmatch(r'[0-9a-f]{40}', str(matrix.get('git_commit', '')))
             or not isinstance(artifacts, list) or not 0 < len(artifacts) <= 16):
         raise ValueError('full release matrix does not bind its release')
-    package = f'gptadmin-node-{platform}-{arch}.tar.gz'
+    package = full_package_name(version, platform, arch)
     matching = [a for a in artifacts if isinstance(a, dict) and a.get('file') == package]
     size = matching[0].get('size') if len(matching) == 1 else None
     if (len(matching) != 1 or not re.fullmatch(r'[0-9a-f]{64}', str(matching[0].get('sha256', '')))
@@ -980,7 +986,7 @@ def adjacent_fleet_release(arch, deadline, installed_version, installed_source, 
         raise ValueError('installed fleet build differs from published source')
     source, sha, size = anchor if version == installed_version else full_release_identity(
         tag, version, arch, deadline, platform=platform)
-    name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+    name = full_package_name(version, platform, arch)
     asset = {'name': name, 'digest': 'sha256:' + sha, 'size': size,
              'browser_download_url': f'https://github.com/{REPOSITORY}/releases/download/{tag}/{name}'}
     return {'tag_name':tag, 'build_version':version, 'assets':[asset]}, asset, source, False
@@ -1040,7 +1046,7 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
     if fleet:
         tag, version = latest_public_full_release_from_atom(deadline)
         source, sha, size = full_release_identity(tag, version, arch, deadline)
-        name = 'gptadmin-node-linux-' + arch + '.tar.gz'
+        name = full_package_name(version, 'linux', arch)
         return ({'tag_name': tag, 'build_version': version},
                 {'name': name, 'size': size, 'digest': 'sha256:' + sha,
                  'browser_download_url': 'https://github.com/' + REPOSITORY
