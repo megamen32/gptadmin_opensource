@@ -584,6 +584,11 @@ func (s *legacySSESession) rpc(ctx context.Context, payload rpcRequest) (map[str
 		}
 		data, err := readSSEDataWithLimit(s.scanner, limit)
 		if err != nil {
+			// The independent stream is canceled when the caller finishes.
+			// Preserve its actual deadline/cancellation classification.
+			if contextErr := ctx.Err(); contextErr != nil {
+				return nil, contextErr
+			}
 			return nil, err
 		}
 		var decoded rpcResponse
