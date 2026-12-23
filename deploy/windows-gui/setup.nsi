@@ -418,6 +418,21 @@ FunctionEnd
 !macroend
 
 Section "Bez Hands"
+  ClearErrors
+  ${GetOptions} $Parameters "/OFFLINE" $0
+  ${IfNot} ${Errors}
+    ClearErrors
+    FileOpen $0 "$PLUGINSDIR\offline" w
+    IfErrors offline_failed
+    FileClose $0
+    CopyFiles /SILENT "$EXEDIR\bezhands-windows-x64-full.zip" "$PLUGINSDIR"
+    CopyFiles /SILENT "$EXEDIR\bezhands-windows-x64-client.zip" "$PLUGINSDIR"
+    IfErrors offline_failed offline_ready
+    offline_failed:
+      SetErrorLevel 2
+      Abort
+    offline_ready:
+  ${EndIf}
   !insertmacro MakeRequest
   DetailPrint "Загружаем и устанавливаем Bez Hands. Это может занять несколько минут."
   nsExec::ExecToLog '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action install -RequestFile "$RequestFile" -ResultFile "$ResultFile"'

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 
@@ -196,11 +197,19 @@ def main():
             "Bez Hands\n\nПеретащите приложение в «Программы» и откройте его.\n"
             "Выберите, хотите ли вы начать пользоваться своим Bez Hands или подключить этот Mac к существующему.\n"
             "Установка выполняется для вашего пользователя; программа запускается при входе в macOS.\n"
-            + ("\nЭто кандидат для проверки. Публичная установка требует подписи Developer ID и нотариального подтверждения Apple.\n" if not args.release else ""), encoding="utf-8")
+            + ("\nApple не проверяла эту сборку. После проверки SHA-256 откройте приложение и подтвердите запуск в разделе «Конфиденциальность и безопасность» системных настроек macOS.\n" if not args.release else ""), encoding="utf-8")
         dmg = output / ("bezhands-macos-notarized.dmg" if args.release else "bezhands-macos.dmg")
         if dmg.exists():
             raise RuntimeError(f"Refusing to overwrite an existing artifact: {dmg}")
-        run(["hdiutil", "create", "-volname", "Bez Hands", "-srcfolder", image_root, "-format", "UDZO", "-ov", dmg])
+        for attempt in range(3):
+            try:
+                run(["hdiutil", "create", "-volname", "Bez Hands", "-srcfolder", image_root, "-format", "UDZO", "-ov", dmg], stderr=subprocess.PIPE, text=True)
+                break
+            except subprocess.CalledProcessError as error:
+                print(error.stderr, file=sys.stderr)
+                if 'Resource busy' not in error.stderr or attempt == 2:
+                    raise
+                time.sleep(2 ** attempt)
         if identity != "-":
             run(["/usr/bin/codesign", *flags, dmg])
         if args.release:

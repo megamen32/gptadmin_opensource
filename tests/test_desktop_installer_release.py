@@ -14,6 +14,19 @@ VERSION = 1276
 ATTEMPT = 2
 
 
+def test_windows_wizard_uses_exact_candidate_before_publication():
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    workflows = root / '.gitpublic/public/.github/workflows'
+    if not workflows.exists():
+        workflows = root / '.github/workflows'
+    native = yaml.safe_load((workflows / 'native-installers.yml').read_text())
+    for job in ('windows-package', 'windows'):
+        steps = native['jobs'][job]['steps']
+        assert any(step.get('with', {}).get('name') == 'gptadmin-full-windows_amd64-${{ github.sha }}-${{ github.run_attempt }}' for step in steps)
+    assert '/OFFLINE' in (root / 'tests/e2e/install/windows_gui.ps1').read_text()
+
+
 def test_wait_requires_both_native_artifacts_from_the_exact_attempt():
     identity = wait.Identity(wait.PUBLIC_REPOSITORY, 123, SOURCE, 456, ATTEMPT)
     names = identity.artifact_names()

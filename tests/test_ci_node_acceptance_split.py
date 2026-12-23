@@ -41,7 +41,7 @@ class NodeAcceptanceSplit(unittest.TestCase):
         self.assertEqual(shard['needs'], ['node-artifact'])
         self.assertEqual(shard['strategy']['matrix']['suite'], list(SUITES))
         self.assertEqual(shard['strategy']['max-parallel'], 3)
-        self.assertEqual(self.jobs['desktop-installers']['needs'], ['node-artifact'])
+        self.assertEqual(self.jobs['desktop-installers']['needs'], ['node-artifact', 'release-platform'])
         self.assertIn('node-runtime-acceptance', self.jobs['ci-gate']['needs'])
         self.assertEqual(set(self.jobs['ci-gate']['needs']), set(self.jobs)-{'ci-gate'})
         self.assertFalse(any(step.get('name') in GATES for step in self.jobs['node-artifact']['steps']))
@@ -123,9 +123,11 @@ class NodeAcceptanceSplit(unittest.TestCase):
                                  'PLAYWRIGHT_BROWSERS_PATH="$venv/browser"', 'install --with-deps chromium --only-shell'):
                         self.assertIn(part, producer)
                 if 'gptadmin-oauth-venv' in script:
+                    producer = next(step for step in prefix if 'gptadmin-oauth-venv' in step.get('run', ''))
+                    self.assertTrue(active(producer, suite))
                     for part in ('python3 -m venv "$venv"', "playwright==1.61.0",
                                  'install --with-deps chromium --only-shell'):
-                        self.assertIn(part, script)
+                        self.assertIn(part, producer['run'])
                 if 'rustup run 1.96.1 cargo install' in script:
                     self.assertTrue(any('rustup toolchain install 1.96.1 --profile minimal' in
                                         step.get('run','') for step in prefix))

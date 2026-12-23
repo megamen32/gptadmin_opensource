@@ -1,5 +1,5 @@
 ﻿#Requires -Version 5.1
-param([Parameter(Mandatory = $true)][string]$InstallerPath)
+param([Parameter(Mandatory = $true)][string]$InstallerPath, [switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $admin = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -45,6 +45,7 @@ function Stop-OwnedProcess([Diagnostics.Process]$Process) {
 }
 function Run-Setup([string[]]$Options, [string]$Directory, [int]$Expected = 0) {
     # /D must be the last NSIS option. Its unquoted tail is the complete path.
+    if ($Offline) { $Options += '/OFFLINE' }
     $diagnostic = Join-Path $root ('result-' + [Guid]::NewGuid().ToString('N') + '.ini')
     $arguments = @('/S', ('/RESULTFILE="' + $diagnostic + '"')) + $Options + @('/D=' + $Directory)
     $process = Start-Process -FilePath $InstallerPath -ArgumentList $arguments -PassThru

@@ -55,7 +55,8 @@ function Invoke-Maintenance([hashtable]$Installation, [string]$Mode) {
     try {
         New-Item -ItemType Directory -Path $temp | Out-Null
         $expected = Resolve-WindowsReleasePackage $edition (Get-WindowsPackageArch)
-        Invoke-WebRequest -UseBasicParsing -Uri $expected.Url -OutFile $archive
+        if ($expected.Offline) { Copy-Item -LiteralPath $expected.Url -Destination $archive }
+        else { Invoke-WebRequest -UseBasicParsing -Uri $expected.Url -OutFile $archive }
         Assert-WindowsPackage $archive $expected
         Expand-Archive -LiteralPath $archive -DestinationPath $package
         $names = if ($LocalHub) { @('gptadmin-node.exe') } else { @('shellmcp.exe','shellmcp_win.exe') }

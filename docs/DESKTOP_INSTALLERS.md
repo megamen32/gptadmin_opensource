@@ -50,6 +50,11 @@ existing resolver selects the latest stable numeric runtime release and verifies
 its release matrix, size and SHA256. Opening an archived installer therefore
 installs the current stable runtime. The GUI does not expose a PackageUrl bypass.
 
+Before publication, Windows x64 CI runs the same executable with `/OFFLINE` and
+the Full and Client ZIPs from the same build. The installer checks each ZIP
+against the size and SHA-256 embedded at packaging time. Normal launches keep
+using the public release resolver.
+
 The macOS application carries pinned Python runtimes for Intel and Apple Silicon.
 It retains the interpreter and CLI in the user's installation so updates and the
 permanent launcher continue working after the DMG is unmounted. Reopening an older

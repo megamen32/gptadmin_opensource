@@ -33,16 +33,8 @@ for _ in $(seq 1 30); do
 done
 docker exec "$CID" systemctl is-system-running
 
-# The bootstrap script, its CLI and its packages must refer to one published
-# release. While this push is in CI, the next full release does not exist yet.
-release_env=()
-if [[ $# -eq 0 ]]; then
-  repo_root="$(cd "$HERE/../../.." && pwd)"
-  version="$(cd "$repo_root" && python3 -c 'import cli; print(cli._published_full_release()[0])')"
-  release_env=(-e "CLI_URL=https://raw.githubusercontent.com/megamen32/gptadmin_opensource/v$version/cli.py"
-               -e "RELEASES_URL=https://github.com/megamen32/gptadmin_opensource/releases/download/v$version")
-fi
-docker exec "${release_env[@]}" \
+# The served bootstrap pins its own published CLI, installer and packages.
+docker exec \
   -e GPTADMIN_INSTALL_SILENT=1 \
   -e GPTADMIN_SETUP_TUNNEL=none \
   -e GPTADMIN_SETUP_GREPMESH=0 \
