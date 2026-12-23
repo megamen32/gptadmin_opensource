@@ -17,6 +17,20 @@ MANAGE = ROOT / 'scripts' / 'gptadmin_node_manage.py'
 
 
 class AdjacentFleetTests(unittest.TestCase):
+    def test_bezhands_release_boundary(self):
+        for system in ('linux', 'darwin'):
+            def read(url, *args):
+                version = int(url.split('/')[-2][1:])
+                prefix, role = {1275: ('gptadmin', 'node'), 1276: ('bezhands', 'full')}[version]
+                self.assertTrue(url.endswith(f'/{prefix}-release-matrix.json'), url)
+                return json.dumps({'schema':'gptadmin.release-matrix/v2', 'build_version':version,
+                    'git_commit':('a' if version == 1275 else 'b') * 40,
+                    'node_artifacts':[{'file':f'{prefix}-{role}-{system}-arm64.tar.gz','sha256':'c'*64}]}).encode()
+            with patch.object(update, 'get', side_effect=read), patch.object(update, 'latest_public_full_release_from_atom', return_value=('v1276', 1276)):
+                _, asset, source, _ = update.adjacent_fleet_release('arm64', time.monotonic()+5, 1275, 'a'*40, system)
+                self.assertEqual(source, 'b'*40)
+                self.assertTrue(asset['browser_download_url'].endswith(f'/v1276/bezhands-full-{system}-arm64.tar.gz'))
+
     def test_current_and_numeric_successor_need_no_history_but_gap_does(self):
         for head in (1260, 1261, 1262):
             feed = f'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v{head}</id><title>Bez Hands v{head}</title><updated>2026-12-20T00:00:00Z</updated></entry></feed>'
