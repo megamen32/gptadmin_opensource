@@ -1650,16 +1650,47 @@ type nodeHeartbeatResponse struct {
 	AuthGeneration uint64   `json:"auth_generation"`
 }
 
-func (s *Server) memberWriterURL() string {
+// effectiveMemberWriterOriginLocked selects an explicitly configured physical
+// writer route only for this reader's enrolled control source. The persisted
+// logical enrollment is not rewritten. A bootstrap alias without a physical
+// writer pin (including identity-derived HAOS handoffs) stays subordinate to
+// the enrolled origin. Callers hold s.mu.
+func (s *Server) effectiveMemberWriterOriginLocked() string {
+	if s.nodeIdentity == nil {
+		return ""
+	}
+	mode := s.cfg.AuthMode
+	if s.quorumNode != nil || s.cfg.QuorumConfigFile != "" {
+		mode = "" // Quorum voter route selection is not an installer seed override.
+	}
+	return effectiveMemberWriterOrigin(mode, s.cfg.AuthSourceID,
+		s.cfg.NodeSeedURL, s.cfg.NodeWriterConnectTo, s.nodeIdentity.WriterID, s.nodeIdentity.WriterURL)
+}
+
+func (s *Server) memberPinnedWriterOrigin() string {
+	if s.quorumNode != nil || s.cfg.QuorumConfigFile != "" {
+		return ""
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.nodeIdentity == nil {
 		return ""
 	}
-	if s.nodeIdentity.WriterURL != "" {
-		return s.nodeIdentity.WriterURL
+	return pinnedMemberWriterOrigin(s.cfg.AuthMode, s.cfg.AuthSourceID,
+		s.cfg.NodeSeedURL, s.cfg.NodeWriterConnectTo, s.nodeIdentity.WriterID)
+}
+
+func (s *Server) memberWriterURL() string {
+	advertised := s.memberQuorumHubs.Current()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	origin := s.effectiveMemberWriterOriginLocked()
+	if s.nodeIdentity != nil && advertised != "" && !memberPinnedRouteApplies(origin, advertised) {
+		// Preserve the existing canonical fallback when a distinct authenticated
+		// quorum route is active. Its transport remains the roster's authority.
+		return firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL)
 	}
-	return s.cfg.NodeSeedURL
+	return origin
 }
 
 // nodeMemberHeartbeatIntervalFromEnv bounds seconds before converting to a
@@ -1691,12 +1722,7 @@ func (s *Server) memberPollOriginFallback() string {
 	if s.cfg.AuthMode != "reader" || (s.ordered != nil && s.ordered.coordinator()) {
 		return ""
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.nodeIdentity == nil {
-		return ""
-	}
-	return firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL)
+	return s.memberWriterURL()
 }
 
 func (s *Server) membershipMemberLoop() {

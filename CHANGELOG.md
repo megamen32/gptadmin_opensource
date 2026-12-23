@@ -5,7 +5,13 @@ All notable changes to GPT‑Админ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.7.3] — не выпущен
+## [1.2.7.4] — не выпущен
+
+### Исправлено
+
+- Reader с явно настроенным и привязанным к IP writer seed использует этот маршрут при совпадающем идентификаторе доверенного writer, даже если локальная enrollment identity содержит старый адрес. Heartbeat, проверка durable queue и poll используют один маршрут; обычный bootstrap и quorum сохраняют прежние границы авторизации.
+
+## [1.2.7.3] — 2026-12-23
 
 ### План
 
