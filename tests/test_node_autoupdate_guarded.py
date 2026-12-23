@@ -21,7 +21,7 @@ FULL_TAG='v1248'
 NAMES=['writer-a','reader-b']
 READERS=['reader-b']
 WRITERS=['writer-a']
-ASSET='gptadmin-node-linux-amd64.tar.gz'
+ASSET='bezhands-full-linux-amd64.tar.gz'
 DIGEST='c'*64
 PACKAGE_URL='https://github.com/'+update.REPOSITORY+'/releases/download/'+TAG_NEW+'/'+ASSET
 

@@ -24,7 +24,7 @@ def main():
         previous = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(previous)
     for arch in ('amd64', 'arm64'):
-        archive = args.directory / f'gptadmin-node-darwin-{arch}.tar.gz'
+        archive = args.directory / f'bezhands-full-darwin-{arch}.tar.gz'
         manifest = publisher.verify_package(archive, arch, args.source, 'darwin')
         print(f'{archive.name} verified by publisher')
         if previous:

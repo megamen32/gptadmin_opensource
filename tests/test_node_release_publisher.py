@@ -18,7 +18,7 @@ SOURCE_TRAILER = '3' * 40
 
 
 def package(root, arch='amd64', platform='linux', **changes):
-    path = Path(root) / f'gptadmin-node-{platform}-{arch}.tar.gz'
+    path = Path(root) / f'bezhands-full-{platform}-{arch}.tar.gz'
     required = release.LINUX_FILES if platform == 'linux' else release.DARWIN_FILES
     blobs = {name: b'local-logic-fixture' for name in required}
     blobs['bin/gptadmin-node'] = b'\x7fELF-node-fixture'
@@ -274,7 +274,7 @@ class NodeReleaseTests(unittest.TestCase):
     def test_bad_existing_asset_is_not_overwritten_or_published(self):
         with tempfile.TemporaryDirectory() as d:
             package(d);package(d,'arm64');package(d,'amd64',platform='darwin');package(d,'arm64',platform='darwin');tag='node-v123-'+SOURCE[:12]
-            existing={'id':1,'tag_name':tag,'draft':True,'assets':[{'name':'gptadmin-node-linux-amd64.tar.gz','size':1,'digest':'sha256:'+'0'*64}]}
+            existing={'id':1,'tag_name':tag,'draft':True,'assets':[{'name':'bezhands-full-linux-amd64.tar.gz','size':1,'digest':'sha256:'+'0'*64}]}
             replies=[json.dumps([{'ref':'refs/tags/'+tag,'object':{'type':'commit','sha':MIRROR}}]).encode(),
                      json.dumps({'sha':MIRROR,'message':'ci: publish sanitized source\n\nSource-Commit: '+SOURCE_TRAILER}).encode(),
                      json.dumps([existing]).encode(),

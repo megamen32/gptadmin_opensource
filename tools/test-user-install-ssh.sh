@@ -28,7 +28,7 @@ cleanup_remote_user_install='set -euo pipefail
 TS=$(date +%Y%m%d_%H%M%S)
 BACKUP="$HOME/gptadmin-install-test-backups/automated-$TS"
 mkdir -p "$BACKUP"
-for p in "$HOME/.config/gptadmin" "$HOME/.local/share/gptadmin" "$HOME/.local/bin/gptadmin" "$HOME/Library/LaunchAgents/com.gptadmin.shellmcp.plist" "$HOME/Library/LaunchAgents/com.gptadmin.auto-update.plist" "$HOME/Library/LaunchAgents/com.gptadmin.hub.plist" "$HOME/Library/LaunchAgents/com.gptadmin.tunnel-frpc.plist" "$HOME/Library/Logs/gptadmin"; do
+for p in "$HOME/.config/gptadmin" "$HOME/.local/share/gptadmin" "$HOME/.local/bin/bezhands" "$HOME/Library/LaunchAgents/com.gptadmin.shellmcp.plist" "$HOME/Library/LaunchAgents/com.gptadmin.auto-update.plist" "$HOME/Library/LaunchAgents/com.gptadmin.hub.plist" "$HOME/Library/LaunchAgents/com.gptadmin.tunnel-frpc.plist" "$HOME/Library/Logs/gptadmin"; do
   if [ -e "$p" ]; then
     base=$(basename "$p"); parent=$(basename "$(dirname "$p")")
     tar -czf "$BACKUP/${parent}_${base}.tgz" -C "$(dirname "$p")" "$base"
@@ -46,13 +46,13 @@ pkill -f "$HOME/.local/share/gptadmin/bin/shellmcp" >/dev/null 2>&1 || true
 pkill -f "$HOME/.local/share/gptadmin/bin/gptadmin_hub" >/dev/null 2>&1 || true
 pkill -f "$HOME/.local/share/gptadmin/bin/frpc" >/dev/null 2>&1 || true
 sleep 1
-rm -rf "$HOME/.config/gptadmin" "$HOME/.local/share/gptadmin" "$HOME/.local/bin/gptadmin" "$HOME/Library/Logs/gptadmin"
+rm -rf "$HOME/.config/gptadmin" "$HOME/.local/share/gptadmin" "$HOME/.local/bin/bezhands" "$HOME/Library/Logs/gptadmin"
 rm -f "$HOME"/Library/LaunchAgents/com.gptadmin*.plist
 echo "BACKUP_DIR=$BACKUP"'
 
 validate_remote_install='set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
-[ -x "$HOME/.local/bin/gptadmin" ]
+[ -x "$HOME/.local/bin/bezhands" ]
 [ -x "$HOME/.local/share/gptadmin/bin/gptadmin_hub" ]
 [ -x "$HOME/.local/share/gptadmin/bin/shellmcp" ]
 [ -x "$HOME/.local/share/gptadmin/bin/frpc" ]

@@ -10,7 +10,7 @@ from tools import wait_ci_release as wait
 from tools import verify_desktop_installers as desktop
 
 SOURCE = "a" * 40
-VERSION = 1275
+VERSION = 1276
 ATTEMPT = 2
 
 
@@ -168,8 +168,8 @@ def test_publisher_uploads_exact_native_set_with_signing_status(monkeypatch, tmp
     runtime = tmp_path / "build"
     runtime.mkdir()
     node_paths = stage_node_assets(tmp_path, source=SOURCE)
-    (runtime / "gptadmin-release-matrix.json").write_bytes(
-        (tmp_path / "gptadmin-release-matrix.json").read_bytes())
+    (runtime / "bezhands-release-matrix.json").write_bytes(
+        (tmp_path / "bezhands-release-matrix.json").read_bytes())
     archive = runtime / "runtime-fixture.tar.gz"
     archive.write_bytes(b"runtime archive independently checked by existing guards")
     monkeypatch.setattr(release, "checked_assets", lambda *args: [archive])
@@ -206,7 +206,7 @@ def test_publisher_uploads_exact_native_set_with_signing_status(monkeypatch, tmp
     release.publish(runtime, SOURCE, "b" * 40, VERSION, 456, tmp_path,
                     ci_artifact_attempt=ATTEMPT, desktop_directory=native)
     _, expected_native = desktop.verify_desktop_installers(native, SOURCE, VERSION)
-    assert set(uploaded) == ({archive.name, "desktop-installers.json"}
+    assert set(uploaded) == ({archive.name, "bezhands-desktop-installers.json"}
                              | {p.name for p in expected_native}
                              | {p.name for p in node_paths})
     assert ('bezhands-macos.dmg' in uploaded) == (not mac_ready)
@@ -216,26 +216,26 @@ def test_publisher_uploads_exact_native_set_with_signing_status(monkeypatch, tmp
 def release_api(version, manifest=None):
     identity = wait.Identity(wait.PUBLIC_REPOSITORY, 123, SOURCE, 456, ATTEMPT)
     node_tag, full_tag = f"node-v{version}-{SOURCE[:12]}", f"v{version}"
-    node_names = {f"gptadmin-node-{platform}-{arch}.tar.gz{suffix}"
+    node_names = {f"bezhands-full-{platform}-{arch}.tar.gz{suffix}"
                   for platform in ("linux", "darwin") for arch in ("amd64", "arm64")
                   for suffix in ("", ".sha256")}
-    full_names = {f"gptadmin-{platform}-{arch}-{edition}.{ext}"
+    full_names = {f"bezhands-{platform}-{arch}-{edition}.{ext}"
                   for platform, ext in (("windows", "zip"), ("macos", "tar.gz"),
                                         ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                   for arch in ("x64", "arm64") for edition in ("full", "client")}
-    full_names |= {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
+    full_names |= {"bezhands-checksums.txt", "bezhands-release-matrix.json"}
     full_names |= node_names
     payload = json.dumps(manifest).encode() if manifest is not None else b""
     native = {item["file"]: item for item in desktop.validate_manifest(manifest, SOURCE, version)} if manifest else {}
     if manifest:
-        full_names |= set(native) | {"desktop-installers.json"}
+        full_names |= set(native) | {"bezhands-desktop-installers.json"}
     responses, next_id = {}, 1
     for tag, names in ((node_tag, node_names), (full_tag, full_names)):
         assets = []
         for name in sorted(names):
             record = {"file": name, "sha256": "0" * 64, "bytes": 1}
             if name in native: record = native[name]
-            if name == "desktop-installers.json":
+            if name == "bezhands-desktop-installers.json":
                 record = {"sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
             assets.append({"id": next_id, "name": name, "size": record["bytes"],
                            "state": "uploaded", "digest": "sha256:" + record["sha256"]})
@@ -249,26 +249,13 @@ def release_api(version, manifest=None):
     return identity, responses, payload
 
 
-@pytest.mark.parametrize('version', [1273, 1274])
-def test_reconcile_backfilled_mac_download_only_with_matching_digest(tmp_path, version, monkeypatch):
-    monkeypatch.setitem(globals(), 'VERSION', version)
-    monkeypatch.setattr(desktop, 'MACOS_CANDIDATE', 'GPTAdmin-macOS-candidate.dmg')
+def test_reject_obsolete_mac_artifact(tmp_path, monkeypatch):
     root = tmp_path / 'native'
-    native_payloads(root)
-    manifest, _ = desktop.verify_desktop_installers(root, SOURCE, version)
-    identity, responses, payload = release_api(version, manifest)
-    full = responses[f'repos/{wait.PUBLIC_REPOSITORY}/releases/tags/v{version}']
-    build = manifest['installers']['macos']['build']
-    checksum = (build['sha256'] + '  bezhands-macos.dmg\n').encode()
-    for file, size, digest in [('bezhands-macos.dmg', build['bytes'], build['sha256']),
-                               ('bezhands-macos.dmg.sha256', len(checksum), hashlib.sha256(checksum).hexdigest())]:
-        full['assets'].append(dict(name=file, size=size, digest='sha256:'+digest, state='uploaded', id=len(full['assets'])+100))
-    def verify():
-        wait.verify_completed_release(identity, version, fetch=lambda path, timeout: responses[path], fetch_asset=lambda *_: payload)
-    verify()
-    full['assets'][-2]['digest'] = 'sha256:' + 'f'*64
+    with monkeypatch.context() as old:
+        old.setattr(desktop, 'MACOS_CANDIDATE', 'GPTAdmin-macOS-candidate.dmg')
+        native_payloads(root)
     with pytest.raises(ValueError):
-        verify()
+        desktop.verify_desktop_installers(root, SOURCE, VERSION)
 
 
 def test_legacy_v1180_still_reconciles_its_original_exact_asset_set():
@@ -296,7 +283,7 @@ def test_completed_native_release_rejects_missing_or_modified_assets(tmp_path, f
     identity, responses, payload = release_api(VERSION, manifest)
     full = responses[f"repos/{wait.PUBLIC_REPOSITORY}/releases/tags/v{VERSION}"]
     if fault in {"missing_manifest", "missing_exe"}:
-        name = "desktop-installers.json" if fault == "missing_manifest" else desktop.WINDOWS_EXE
+        name = "bezhands-desktop-installers.json" if fault == "missing_manifest" else desktop.WINDOWS_EXE
         full["assets"] = [asset for asset in full["assets"] if asset["name"] != name]
     elif fault == "bad_exe_hash":
         next(asset for asset in full["assets"] if asset["name"] == desktop.WINDOWS_EXE)["digest"] = "sha256:" + "f" * 64
@@ -307,7 +294,7 @@ def test_completed_native_release_rejects_missing_or_modified_assets(tmp_path, f
     elif fault in {"manifest_source", "manifest_version"}:
         manifest["source_commit" if fault == "manifest_source" else "build_version"] = "c" * 40 if fault == "manifest_source" else VERSION + 1
         payload = json.dumps(manifest).encode()
-        asset = next(asset for asset in full["assets"] if asset["name"] == "desktop-installers.json")
+        asset = next(asset for asset in full["assets"] if asset["name"] == "bezhands-desktop-installers.json")
         asset.update(size=len(payload), digest="sha256:" + hashlib.sha256(payload).hexdigest())
     with pytest.raises(ValueError):
         wait.verify_completed_release(identity, VERSION, fetch=lambda path, timeout: responses[path],

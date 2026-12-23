@@ -392,7 +392,7 @@ def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
     assert step["if"] == "matrix.suite == 'restart-upgrade'"
     script = step["run"]
     assert 'tools/select_node_upgrade_base.py "$(cat VERSION)"' in script
-    assert 'releases/download/$tag/gptadmin-node-linux-amd64.tar.gz' in script
+    assert 'read -r tag sha archive' in script and 'releases/download/$tag/$archive' in script
     verification = r"""printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check"""
     extraction = 'tar -xzf "$old/previous.tar.gz" -C "$old" bin/'
     assert extraction in script.splitlines()

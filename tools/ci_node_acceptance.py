@@ -29,7 +29,7 @@ def expected_receipt(source: str, run_id: int, attempt: int, version: int,
 
 
 def archive_digest(path: Path, source: str, version: int) -> str:
-    if path.name != 'gptadmin-node-linux-amd64.tar.gz':
+    if path.name != 'bezhands-full-linux-amd64.tar.gz':
         raise ValueError('wrong Node acceptance archive name')
     manifest = verify_package(path, 'amd64', source, 'linux')
     if manifest['build_version'] != version:

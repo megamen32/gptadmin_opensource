@@ -5,6 +5,20 @@ All notable changes to Bez Hands are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.7.6] — не выпущен
+
+### Изменено
+
+- Справка и команда просмотра журналов используют названия Server и Client.
+
+- Сайт проверяет новые имена установщиков и архивов перед выдачей ссылок на скачивание.
+
+- Установщик Linux ставит `bezhands` напрямую, без старого имени команды.
+
+- Установщик macOS создаёт команду `bezhands` в `~/.local/bin`.
+
+- Архивы, установщики и контрольные суммы публикуются под именами `bezhands-*`. Обновление и откат проверяются между соседними выпусками.
+
 ## [1.2.7.5] — не выпущен
 
 ### Исправлено

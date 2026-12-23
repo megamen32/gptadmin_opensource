@@ -34,7 +34,7 @@ import pwd
 from functools import lru_cache, wraps
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath
-# Bootstrap and `gptadmin node` stay on stock Python. Optional feature
+# Bootstrap and `bezhands full` stay on stock Python. Optional feature
 # dependencies are imported only when that feature is explicitly invoked.
 try:
     import tomllib
@@ -118,11 +118,11 @@ USER_HOME = _install_user_home()
 if IS_USER_INSTALL:
     INSTALL_DIR = Path(os.environ.get('GPTADMIN_HOME', str(USER_HOME / '.local' / 'share' / 'gptadmin'))).expanduser()
     ETC_DIR = Path(os.environ.get('GPTADMIN_CONFIG_DIR', str(USER_HOME / '.config' / 'gptadmin'))).expanduser()
-    CLI_PATH = Path(os.environ.get('GPTADMIN_CLI_PATH', str(USER_HOME / '.local' / 'bin' / 'gptadmin'))).expanduser()
+    CLI_PATH = Path(os.environ.get('GPTADMIN_CLI_PATH', str(USER_HOME / '.local' / 'bin' / 'bezhands'))).expanduser()
 else:
     INSTALL_DIR = Path(os.environ.get('GPTADMIN_HOME', '/opt/gptadmin'))
     ETC_DIR = Path(os.environ.get('GPTADMIN_CONFIG_DIR', '/etc/gptadmin'))
-    CLI_PATH = Path(os.environ.get('GPTADMIN_CLI_PATH', '/usr/local/bin/gptadmin'))
+    CLI_PATH = Path(os.environ.get('GPTADMIN_CLI_PATH', '/usr/local/bin/bezhands'))
 
 # ===== Paths & constants =====
 BIN_DIR = INSTALL_DIR / 'bin'
@@ -574,7 +574,7 @@ def env_bool(env: dict, key: str, default: bool = False) -> bool:
 
 def auto_update_enabled(env: dict) -> bool:
     # Автообновление GPTAdmin включено по умолчанию. Отключается явно:
-    # GPTADMIN_AUTO_UPDATE=false или `gptadmin auto-update disable`.
+    # GPTADMIN_AUTO_UPDATE=false или `bezhands auto-update disable`.
     return env_bool(env, 'GPTADMIN_AUTO_UPDATE', True)
 
 
@@ -701,11 +701,6 @@ def _install_cli_executable_from_file(src: Path):
     shutil.copy2(src, tmp)
     os.chmod(tmp, 0o755)
     os.replace(tmp, CLI_PATH)
-    if CLI_PATH.name == 'gptadmin':
-        try:
-            CLI_PATH.with_name('bezhands').symlink_to(CLI_PATH.name)
-        except FileExistsError:
-            pass  # Never replace an existing command.
 
 
 def _copy_pkg_runtime_payloads(tdp: Path):
@@ -814,13 +809,12 @@ def _published_full_release():
     for entry in root.findall(ns + 'entry'):
         match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)',
                              entry.findtext(ns + 'id', ''))
-        if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]):
+        if match and entry.findtext(ns + 'title') == 'Bez Hands v' + match[1]:
             versions.append(int(match[1]))
     if not versions:
         raise ValueError('No published full release was found')
     version = max(versions)
-    prefix = 'bezhands' if version >= 1276 else 'gptadmin'
-    matrix = json.loads(_read_release_metadata(f'{repo}/releases/download/v{version}/{prefix}-release-matrix.json',
+    matrix = json.loads(_read_release_metadata(f'{repo}/releases/download/v{version}/bezhands-release-matrix.json',
                                                4 * 1024 * 1024))
     if matrix.get('schema') != 'gptadmin.release-matrix/v2' or matrix.get('build_version') != version:
         raise ValueError('The release manifest does not match its version')
@@ -834,8 +828,6 @@ def _role_package_url(url):
         return url
     filename = url[len(prefix):]
     version, assets = _published_full_release()
-    if version >= 1276 and filename.startswith('gptadmin-'):
-        filename = 'bezhands-' + filename[len('gptadmin-'):]
     if filename not in assets:
         raise ValueError(f'Public release v{version} has no {filename}')
     return f'{base}download/v{version}/{filename}'
@@ -853,7 +845,7 @@ def platform_pkg_url_default(edition: str = 'full') -> str:
         raise ValueError(f'unsupported release edition: {edition}')
     return os.environ.get(
         'PKG_PLATFORM_URL',
-        f'{PKG_BASE_URL_DEFAULT}/gptadmin-{_release_platform_tag()}-{_release_arch_tag()}-{edition}.tar.gz',
+        f'{PKG_BASE_URL_DEFAULT}/bezhands-{_release_platform_tag()}-{_release_arch_tag()}-{edition}.tar.gz',
     )
 
 
@@ -2301,7 +2293,7 @@ def _require_reader_origin(env: dict):
                 continue
             if isinstance(data, dict) and data.get('issuer') == expected:
                 return
-    die('Bez Hands установлен локально, но адрес FRP не прошёл проверку. Диагностика: gptadmin tunnel logs')
+    die('Bez Hands установлен локально, но адрес FRP не прошёл проверку. Диагностика: bezhands tunnel logs')
 
 
 def write_frpc_conf(env: dict):
@@ -3213,7 +3205,7 @@ def setup_interactive(args):
             else:
                 print('  1) Авто-туннель через наш FRP (без вашего домена). Быстрый старт.')
                 print('  2) У меня есть свой домен + HTTPS. Я настрою reverse-proxy (nginx/caddy/traefik)')
-                print('     на 127.0.0.1:%s (его можно позже сменить: gptadmin port <port>)' % env['HUB_PORT'])
+                print('     на 127.0.0.1:%s (его можно позже сменить: bezhands port <port>)' % env['HUB_PORT'])
                 mode = ask('Ваш выбор', '1')
         if mode in {'1', 'frp', 'auto'}:
             _select_reader_relay(env)
@@ -3311,7 +3303,7 @@ def setup_interactive(args):
         ch = ask('Включить автообновление (проверка каждые 6ч, systemd timer / launchd)?', default_choice)
         if ch.lower() in ('n', 'no', 'нет'):
             env['GPTADMIN_AUTO_UPDATE'] = 'false'
-            print(f'  {c_dim("Автообновление выключено. Включить потом:")} {c_green("gptadmin auto-update enable")}')
+            print(f'  {c_dim("Автообновление выключено. Включить потом:")} {c_green("bezhands auto-update enable")}')
         else:
             env['GPTADMIN_AUTO_UPDATE'] = 'true'
     else:
@@ -3491,7 +3483,7 @@ def setup_interactive(args):
         url = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}" if role == 'node' else env.get('HUB_URL', '')
         receipt = {'install_id': 'desktop', 'role': role, 'hub_url': url}
         (indicator.parent / 'install-result.json').write_text(json.dumps(receipt), encoding='utf-8')
-        print('Bez Hands: gptadmin --user indicator show | hide | status')
+        print('Bez Hands: bezhands --user indicator show | hide | status')
         desktop = os.environ.get('DBUS_SESSION_BUS_ADDRESS') and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
         if fresh_desktop and not silent and desktop and sys.stdin.isatty():
             choice = input('Show Bez Hands in the notification area? [Y/n] ').strip().lower()
@@ -3507,7 +3499,7 @@ def setup_interactive(args):
             print('ChatGPT Custom GPT → импорт действия: ' + _join_url(public, '/actions/openapi.yaml'))
             print('Завершите OAuth-подключение через страницу Hub.')
         else:
-            print('Для подключения облачного клиента настройте публичный HTTPS-адрес. Проверка: gptadmin urls')
+            print('Для подключения облачного клиента настройте публичный HTTPS-адрес. Проверка: bezhands urls')
     if getattr(args, 'json', False):
         return {'status': 'installed', 'services': installed, 'hub': install_hub, 'shellmcp': install_shellmcp,
                 'hub_url': _machine_url(env.get('HUB_PUBLIC_URL') or env.get('HUB_URL')),
@@ -4273,7 +4265,7 @@ def cmd_mcp_list(args):
     if args.json:
         return _machine_mcp_servers(servers)
     if not servers:
-        print(f'No MCP servers configured. Add one: gptadmin mcp add gptadminmcp --url https://.../mcp')
+        print(f'No MCP servers configured. Add one: bezhands mcp add gptadminmcp --url https://.../mcp')
         return
     for name, spec in sorted(servers.items()):
         enabled = spec.get('enabled', True)
@@ -4444,7 +4436,7 @@ def _parse_simple_mcp_add(argv):
     class SafeArgumentParser(argparse.ArgumentParser):
         def error(self, message):
             super().error('invalid arguments; see --help')
-    parser = SafeArgumentParser(prog='gptadmin mcp add', description='Add an MCP server', epilog='Examples: gptadmin mcp add https://example.com/mcp; gptadmin mcp add https://example.com/mcp --bearer; gptadmin mcp add https://example.com/mcp --token TOKEN; gptadmin mcp add https://example.com/mcp --oauth; gptadmin mcp add -- npx -y package-name. Token values on the command line may be saved in shell history.')
+    parser = SafeArgumentParser(prog='bezhands mcp add', description='Add an MCP server', epilog='Examples: bezhands mcp add https://example.com/mcp; bezhands mcp add https://example.com/mcp --bearer; bezhands mcp add https://example.com/mcp --token TOKEN; bezhands mcp add https://example.com/mcp --oauth; bezhands mcp add -- npx -y package-name. Token values on the command line may be saved in shell history.')
     parser.add_argument('--host')
     parser.add_argument('--name')
     parser.add_argument('--token', dest='bearer')
@@ -4659,7 +4651,7 @@ def _simple_mcp_add(args):
 
 def _mcp_extract_tail_options(args):
     # argparse.REMAINDER is used so command tails like "npx -y ..." survive.
-    # That also means "gptadmin mcp add name --url ..." lands in args.command/args.args.
+    # That also means "bezhands mcp add name --url ..." lands in args.command/args.args.
     tail = []
     if getattr(args, 'command', None):
         tail.append(args.command)
@@ -4750,7 +4742,7 @@ def cmd_mcp_add(args):
         if args.command.startswith('-'):
             die(
                 f'invalid MCP command {args.command!r}: the first token after NAME must be an executable. '
-                f'For Chrome DevTools use: gptadmin mcp add chrome-devtools npx -y '
+                f'For Chrome DevTools use: bezhands mcp add chrome-devtools npx -y '
                 f'chrome-devtools-mcp@latest --browser-url=http://127.0.0.1:9223'
             )
     client = _mcp_unified_client()
@@ -4759,7 +4751,7 @@ def cmd_mcp_add(args):
     if any(getattr(args, key, None) for key in ('header_file', 'header_secret', 'bearer_secret', 'owner_profile', 'oauth', 'transport')):
         die('Native HTTP/transport options require an installed Full')
     if getattr(args, 'install', False) and not getattr(args, 'disabled', False) and not _mcp_go_supervisor_enabled():
-        die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
+        die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo bezhands --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
     cfg = _mcp_config()
     servers = cfg.setdefault('mcpServers', {})
@@ -4919,7 +4911,7 @@ def cmd_mcp_install(args):
         svc_restart(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
         print('ShellMCP Go supervisor owns MCP servers; legacy relay services removed')
         return
-    die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
+    die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo bezhands --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
 
 def cmd_mcp_status(args):
@@ -5077,7 +5069,7 @@ def _toml_quote(v) -> str:
 
 
 def _mcp_codex_write(path: Path, cfg: dict):
-    lines = ['# Generated by gptadmin mcp export codex', '']
+    lines = ['# Generated by bezhands mcp export codex', '']
     for name, spec in sorted((cfg.get('mcpServers') or {}).items()):
         lines.append(f'[mcp_servers.{_toml_quote(name)}]')
         lines.append(f'command = {_toml_quote(spec.get("command", ""))}')
@@ -5450,7 +5442,7 @@ def _doctor_shellmcp_unit_contract(path: Path) -> tuple[str, str] | None:
         return 'warning', 'ShellMCP unit could not be inspected'
     exec_lines = [line.strip() for line in lines if line.strip().startswith('ExecStart=')]
     if any(re.search(r'/rootd-go(?:-canary)?(?:\s|$)', line) for line in exec_lines):
-        return 'error', 'legacy ShellMCP binary is configured; run gptadmin update'
+        return 'error', 'legacy ShellMCP binary is configured; run bezhands update'
     return None
 
 
@@ -5899,7 +5891,7 @@ def cmd_status(args):
         return result
     if not units:
         print_warn('Нет установленных сервисов.')
-        print_info('Запусти: ' + c_bold('gptadmin setup'))
+        print_info('Запусти: ' + c_bold('bezhands setup'))
         return
     print_header('Bez Hands Status')
     svc_status_multi(units)
@@ -5995,7 +5987,7 @@ def cmd_instructions(args):
         if getattr(args, 'json', False):
             return {'path': str(written), 'restart_required': True}
         print(f'Startup instructions installed: {written}')
-        print('Restart the hub to apply them: gptadmin hub restart')
+        print('Restart Server to apply them: bezhands server restart')
         return
     die('choose one of: show, path, set-file')
 
@@ -6076,7 +6068,7 @@ def _machine_logs(units):
 
 
 def cmd_logs(args):
-    svc = args.service
+    svc = {'server': 'hub', 'client': 'shell'}.get(args.service, args.service)
     if svc in ('shellmcp', 'shell', 'shell-mcp'):
         svc = 'shell'
     if svc in ('cloudflare', 'cloudflared', 'cf'):
@@ -6084,7 +6076,7 @@ def cmd_logs(args):
     if svc not in ('hub', 'shell', 'frpc', 'cloudflared', 'all'):
         if getattr(args, 'json', False):
             return {'error': 'invalid_arguments'}
-        die('unknown service. Use: hub, shellmcp, shell, frpc, cloudflared, all')
+        die('unknown service. Use: server, client, frpc, cloudflared, all')
     if getattr(args, 'json', False):
         names = {'hub': svc_hub_name(), 'shell': svc_shellmcp_name(),
                  'frpc': svc_frpc_name(), 'cloudflared': svc_cloudflared_name()}
@@ -6142,8 +6134,8 @@ def cmd_tokens(args):
     print()
     if env.get('CTL_TOKEN'):
         print_warn('Legacy Hub bearer is configured and remains valid until explicitly rotated or removed.')
-    print(c_dim('  Issue new MCP token:  gptadmin token issue <name>'))
-    print(c_dim('  Rotate tokens:        gptadmin token rotate [shellmcp]'))
+    print(c_dim('  Issue new MCP token:  bezhands token issue <name>'))
+    print(c_dim('  Rotate tokens:        bezhands token rotate [shellmcp]'))
 
 def cmd_rotate(args):
     need_root()
@@ -6206,7 +6198,7 @@ def cmd_tunnel_status(args):
     if units:
         svc_status_multi(units)
     else:
-        print('Tunnel не сконфигурирован. Запусти: gptadmin setup')
+        print('Tunnel не сконфигурирован. Запусти: bezhands setup')
 
 
 def _read_env_file(path: Path) -> dict:
@@ -6232,7 +6224,7 @@ def _urls_env() -> tuple[dict, list[str]]:
         env = env_read()
     except PermissionError:
         env = {}
-        warnings.append(f'cannot read {ENV_FILE}; try sudo gptadmin --system urls')
+        warnings.append(f'cannot read {ENV_FILE}; try sudo bezhands --system urls')
     system_env = Path('/etc/gptadmin/gptadmin.env')
     if not env and ENV_FILE != system_env and system_env.exists():
         fallback = _read_env_file(system_env)
@@ -6240,7 +6232,7 @@ def _urls_env() -> tuple[dict, list[str]]:
             env = fallback
             warnings.append('using /etc/gptadmin/gptadmin.env fallback')
         else:
-            warnings.append('system config exists but is not readable; try sudo gptadmin --system urls')
+            warnings.append('system config exists but is not readable; try sudo bezhands --system urls')
     return env, warnings
 
 
@@ -6793,7 +6785,7 @@ def _remote_artifact_build_info(pkg_url: str) -> dict:
         return {}
     local_pkg = _local_source_path(pkg_url)
     explicit_matrix = os.environ.get('GPTADMIN_RELEASE_MATRIX_URL')
-    matrix_name = 'bezhands-release-matrix.json' if _artifact_name_from_url(pkg_url).startswith('bezhands-') else 'gptadmin-release-matrix.json'
+    matrix_name = 'bezhands-release-matrix.json'
     if explicit_matrix:
         matrix_url = explicit_matrix
     elif local_pkg is not None:
@@ -8188,7 +8180,7 @@ def cmd_update(args):
     saved_auth_material = _capture_persistent_auth_material(env)
     saved_slots = _slot_choices(env, {}, False)
     if not env and not any(p.exists() for p in (UNIT_PATH_HUB, UNIT_PATH_SHELLMCP, CLI_PATH, BIN_DIR / 'gptadmin_hub', BIN_DIR / 'shellmcp')):
-        die('Bez Hands installation was not found. Run: gptadmin setup')
+        die('Bez Hands installation was not found. Run: bezhands setup')
 
     install_hub = (env.get('INSTALL_HUB') == 'true') if 'INSTALL_HUB' in env else bool(UNIT_PATH_HUB.exists() or (BIN_DIR / 'gptadmin_hub').exists())
     install_shellmcp = (env.get('INSTALL_SHELLMCP') == 'true') if 'INSTALL_SHELLMCP' in env else bool(UNIT_PATH_SHELLMCP.exists() or (BIN_DIR / 'shellmcp').exists())
@@ -8201,7 +8193,7 @@ def cmd_update(args):
     if args.no_shellmcp:
         install_shellmcp = False
     if not install_hub and not install_shellmcp:
-        die('No installed components detected. Use --hub and/or --shellmcp, or run: gptadmin setup')
+        die('No installed components detected. Use --hub and/or --shellmcp, or run: bezhands setup')
     if getattr(args, 'auto', False) and not auto_update_enabled(env):
         print('Bez Hands auto-update is disabled; skipping automatic update.')
         return {'status': 'skipped', 'reason': 'disabled'}
@@ -8245,7 +8237,7 @@ def cmd_update(args):
                 f"latest build_version={remote_info.get('build_version')} "
                 f"git_commit={remote_info.get('git_commit') or 'unknown'}."
             )
-            print('Use `gptadmin update --force` to reinstall anyway.')
+            print('Use `bezhands update --force` to reinstall anyway.')
             return {'status': 'up_to_date', 'build_version': _machine_version(installed_info.get('build_version'))}
 
     fence_required = update_fence_required(install_hub, _local_unified_node_enabled(), bool(getattr(args, 'auto', False)))
@@ -10194,9 +10186,6 @@ def cmd_uninstall(args):
     hook = CLI_PATH.with_name('bezhook')
     if hook.is_symlink() and hook.readlink() == BIN_DIR / 'bezhook':
         hook.unlink()
-    alias = CLI_PATH.with_name('bezhands')
-    if CLI_PATH.name == 'gptadmin' and alias.is_symlink() and alias.readlink() == Path(CLI_PATH.name):
-        alias.unlink()
     safe_rm(INSTALL_DIR)
 
     removed_cli = False
@@ -10316,8 +10305,8 @@ def maybe_update_hint(args):
     # Print hint to stderr.
     print(
         f'\nℹ {c_yellow("Доступно обновление")}: build {installed_v} → {remote_v}.',
-        f'  {c_dim("Обновить:")}          {c_green("gptadmin update")}',
-        f'  {c_dim("Включить авто:")}     {c_green("gptadmin auto-update enable")}',
+        f'  {c_dim("Обновить:")}          {c_green("bezhands update")}',
+        f'  {c_dim("Включить авто:")}     {c_green("bezhands auto-update enable")}',
         sep='\n', file=sys.stderr,
     )
 
@@ -11195,7 +11184,7 @@ def _main(argv, receipt=None):
     oauth_status = sub.add_parser('oauth-registration-status', help='Проверить регистрацию OAuth через разрешённый owner API; восстановление недоступно')
     oauth_status.add_argument('client_id', help='Публичный идентификатор приложения OAuth')
     oauth_status.set_defaults(func=cmd_oauth_registration_status)
-    ap_doctor = sub.add_parser('doctor', help='Проверка здоровья: Hub, MCP clients, Tunnel и конфиг')
+    ap_doctor = sub.add_parser('doctor', help='Проверка здоровья: Server, MCP clients, Tunnel и конфиг')
     ap_doctor.add_argument('--json', action='store_true', help='Вывести машиночитаемый JSON без секретов')
     ap_doctor.set_defaults(func=cmd_doctor)
 
@@ -11203,7 +11192,7 @@ def _main(argv, receipt=None):
     backup_sub = ap_backup.add_subparsers(dest='backup_cmd')
     ap_backup_create = backup_sub.add_parser('create', help='Создать backup с manifest и SHA-256')
     ap_backup_create.add_argument('archive')
-    ap_backup_create.add_argument('--source', default=str(ETC_DIR), help='Каталог конфигурации; по умолчанию текущий Hub config')
+    ap_backup_create.add_argument('--source', default=str(ETC_DIR), help='Каталог конфигурации; по умолчанию конфигурация Server')
     ap_backup_create.set_defaults(func=cmd_backup)
     ap_backup_verify = backup_sub.add_parser('verify', help='Проверить backup без распаковки')
     ap_backup_verify.add_argument('archive')
@@ -11224,7 +11213,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--pkg-all')
     ap_setup.add_argument('--pkg-hub')
     ap_setup.add_argument('--pkg-shellmcp')
-    ap_setup.add_argument('--silent', '--yes', dest='silent', action='store_true', help='Non-interactive install; defaults to hub+shellmcp+FRP')
+    ap_setup.add_argument('--silent', '--yes', dest='silent', action='store_true', help='Non-interactive install; defaults to Full with FRP')
     ap_setup.add_argument('--role', choices=('full', 'client', 'node', 'executor'), metavar='{full,client}', help='Install Full (Server + Client) or a managed Client')
     ap_setup.add_argument('--hub', action='store_true', help='Install hub component in non-interactive mode')
     ap_setup.add_argument('--shellmcp', '--shell', dest='shellmcp', action='store_true', help='Install ShellMCP/rootd component in non-interactive mode')
@@ -11236,7 +11225,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--hub-url', help='Existing public hub URL for manual tunnel or shell-only install')
     ap_setup.add_argument('--admin-password', help='Deprecated for new executors. Approve the device fingerprint or use --mcp-relay-token.')
     ap_setup.add_argument('--mcp-relay-token', help='One-time scoped device grant for executor enrollment')
-    ap_setup.add_argument('--legacy-split', action='store_true', help='Explicit migration layout with separate Hub and ShellMCP')
+    ap_setup.add_argument('--legacy-split', action='store_true', help='Explicit migration layout with separate Server and Client')
     ap_setup.add_argument('--hub-port', help='Local hub port; default 9001')
     ap_setup.add_argument('--shell-transport', choices=['polling', 'webhook', 'websocket'], default='polling', help='Internal hub↔ShellMCP transport; default polling')
     ap_setup.add_argument('--shell-heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')
@@ -11297,7 +11286,7 @@ def _main(argv, receipt=None):
     ap_autoupdate.add_argument('--system', action='store_true', help='Use system install paths/services')
     ap_autoupdate.set_defaults(func=cmd_autoupdate)
 
-    ap_config = sub.add_parser('config', help='Настроить компоненты (shellmcp transport)')
+    ap_config = sub.add_parser('config', help='Настроить транспорт Client')
     config_sub = ap_config.add_subparsers(dest='config_target')
     ap_conf = config_sub.add_parser('shellmcp', help='Настроить транспорт shellmcp: polling/webhook/websocket')
     ap_conf.add_argument('--transport', choices=['polling', 'webhook', 'websocket'])
@@ -11306,7 +11295,7 @@ def _main(argv, receipt=None):
     ap_conf.add_argument('--heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')
     ap_conf.set_defaults(func=cmd_config_shellmcp)
 
-    ap_urls = sub.add_parser('urls', help='Показать текущие публичные URL хаба, MCP и Actions')
+    ap_urls = sub.add_parser('urls', help='Показать текущие публичные URL Server, MCP и Actions')
     ap_urls.add_argument('--json', action='store_true')
     ap_urls.add_argument('--all', action='store_true', help='Показать не только shellmcp, но и все MCP-серверы')
     ap_urls.set_defaults(func=cmd_urls)
@@ -11316,7 +11305,7 @@ def _main(argv, receipt=None):
     sub.add_parser('stop', help='Остановить сервисы').set_defaults(func=cmd_stop)
     sub.add_parser('restart', help='Перезапустить сервисы').set_defaults(func=cmd_restart)
 
-    ap_instructions = sub.add_parser('instructions', help='Управление startup instructions хаба')
+    ap_instructions = sub.add_parser('instructions', help='Стартовые инструкции Server')
     instructions_sub = ap_instructions.add_subparsers(dest='instructions_cmd')
     instructions_sub.add_parser('show', help='Явно показать содержимое инструкций').set_defaults(func=cmd_instructions)
     instructions_sub.add_parser('path', help='Показать путь без содержимого').set_defaults(func=cmd_instructions)
@@ -11326,10 +11315,10 @@ def _main(argv, receipt=None):
 
     hub = sub.add_parser('server', help='Управление Server')
     hub_sub = hub.add_subparsers(dest='hub_cmd')
-    hub_sub.add_parser('status', help='Статус хаба').set_defaults(func=cmd_status)
-    hub_sub.add_parser('start', help='Запустить хаб').set_defaults(func=cmd_start)
-    hub_sub.add_parser('stop', help='Остановить хаб').set_defaults(func=cmd_stop)
-    hub_sub.add_parser('restart', help='Перезапустить хаб').set_defaults(func=cmd_restart)
+    hub_sub.add_parser('status', help='Статус Server').set_defaults(func=cmd_status)
+    hub_sub.add_parser('start', help='Запустить Server').set_defaults(func=cmd_start)
+    hub_sub.add_parser('stop', help='Остановить Server').set_defaults(func=cmd_stop)
+    hub_sub.add_parser('restart', help='Перезапустить Server').set_defaults(func=cmd_restart)
 
     rp = sub.add_parser('client', help='Состояние Client')
     rs = rp.add_subparsers(dest='svc_cmd')
@@ -11338,8 +11327,8 @@ def _main(argv, receipt=None):
     sub.add_parser('enable', help='Включить автозапуск сервисов').set_defaults(func=cmd_enable)
     sub.add_parser('disable', help='Выключить автозапуск сервисов').set_defaults(func=cmd_disable)
 
-    ap_logs = sub.add_parser('logs', help='Логи сервисов (по умолчанию все; shell = shellmcp)')
-    ap_logs.add_argument('service', nargs='?', default='all', metavar='service', help='hub | shell | frpc | all')
+    ap_logs = sub.add_parser('logs', help='Логи сервисов (по умолчанию все)')
+    ap_logs.add_argument('service', nargs='?', default='all', metavar='service', help='server | client | frpc | cloudflared | all')
     ap_logs.set_defaults(func=cmd_logs)
 
     ap_tok = sub.add_parser('tokens', help='Показать состояние подключений Bez Hands')
@@ -11356,7 +11345,7 @@ def _main(argv, receipt=None):
     ap_mcp_token_top.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token_top.set_defaults(func=cmd_mcp_token)
 
-    ap_auth_diag = sub.add_parser('auth-diagnose', help='Безопасно проверить контракт JWT/Hub без раскрытия секретов')
+    ap_auth_diag = sub.add_parser('auth-diagnose', help='Безопасно проверить контракт JWT/Server без раскрытия секретов')
     ap_auth_diag.add_argument('--token', help='JWT для локальной диагностики; значение не выводится')
     ap_auth_diag.add_argument('--offline', action='store_true', help='Не запрашивать public OAuth metadata')
     ap_auth_diag.set_defaults(func=cmd_auth_diagnose)
@@ -11419,15 +11408,15 @@ def _main(argv, receipt=None):
     ap_notice_place_install.add_argument('--json', action='store_true')
     ap_notice_place_install.set_defaults(func=cmd_notice_place)
 
-    ap_rot = sub.add_parser('rotate', help='Переиздать токен (hub/shellmcp/mcp)')
+    ap_rot = sub.add_parser('rotate', help='Переиздать токен')
     ap_rot.add_argument('which', metavar='which', help='hub | shell')
     ap_rot.set_defaults(func=cmd_rotate)
 
-    ap_port = sub.add_parser('port', help='Сменить порт хаба')
+    ap_port = sub.add_parser('port', help='Сменить порт Server')
     ap_port.add_argument('port', type=int)
     ap_port.set_defaults(func=cmd_port)
 
-    ap_url = sub.add_parser('set-url', help='Задать публичный URL хаба (отключает FRP)')
+    ap_url = sub.add_parser('set-url', help='Задать публичный URL Server (отключает FRP)')
     ap_url.add_argument('url')
     ap_url.set_defaults(func=cmd_seturl)
 

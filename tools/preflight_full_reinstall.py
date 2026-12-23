@@ -168,8 +168,8 @@ def preflight(args):
             or args.build < 1):
         raise Refused("pin_invalid")
     matrix = read_matrix(args.matrix, args.matrix_sha256, args.revision, args.build)
-    full_name = "gptadmin-ubuntu-%s-full.tar.gz" % ARCH_ROLES[args.arch]
-    native_name = "gptadmin-node-linux-%s.tar.gz" % args.arch
+    full_name = "bezhands-ubuntu-%s-full.tar.gz" % ARCH_ROLES[args.arch]
+    native_name = "bezhands-full-linux-%s.tar.gz" % args.arch
     if args.full.name != full_name or args.native.name != native_name:
         raise Refused("artifact_name_mismatch")
     full_pin = expected_asset(matrix, "artifacts", full_name)

@@ -51,10 +51,10 @@ docker exec "${release_env[@]}" \
 
 docker exec "$CID" bash -ceu '
   set -euo pipefail
-  test -x /usr/local/bin/gptadmin
+  test -x /usr/local/bin/bezhands
   test -d /opt/gptadmin/bin
   test -f /etc/gptadmin/gptadmin.env
-  /usr/local/bin/gptadmin --help >/dev/null
+  /usr/local/bin/bezhands --help >/dev/null
   grep -q "^SHELLMCP_TOKEN=" /etc/gptadmin/gptadmin.env
   echo INSTALLER_OUTPUT_OK
 '

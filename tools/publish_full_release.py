@@ -40,14 +40,14 @@ CI_NODE_ATTESTATION_STEP = 'Verify all Linux Node gates exercised the exact immu
 
 
 def checked_assets(directory: Path, source: str, version: int) -> list[Path]:
-    matrix_path = directory / 'gptadmin-release-matrix.json'
-    checksums_path = directory / 'gptadmin-checksums.txt'
+    matrix_path = directory / 'bezhands-release-matrix.json'
+    checksums_path = directory / 'bezhands-checksums.txt'
     matrix = json.loads(matrix_path.read_text())
     if (matrix.get('schema') != 'gptadmin.release-matrix/v2'
             or matrix.get('git_commit') != source or matrix.get('build_version') != version):
         raise ValueError('release matrix is not bound to the approved public source and VERSION')
     expected = {
-        f'gptadmin-{platform}-{arch}-{edition}.{extension}'
+        f'bezhands-{platform}-{arch}-{edition}.{extension}'
         for platform, extension in (('windows', 'zip'), ('macos', 'tar.gz'),
                                     ('ubuntu', 'tar.gz'), ('android', 'tar.gz'))
         for arch in ('x64', 'arm64') for edition in ('full', 'client')
@@ -73,7 +73,7 @@ def checked_assets(directory: Path, source: str, version: int) -> list[Path]:
     assets = []
     for entry in entries:
         name = entry['file']
-        match = re.fullmatch(r'gptadmin-(windows|macos|ubuntu|android)-(x64|arm64)-(full|client)\.(zip|tar\.gz)', name)
+        match = re.fullmatch(r'bezhands-(windows|macos|ubuntu|android)-(x64|arm64)-(full|client)\.(zip|tar\.gz)', name)
         if not match or (entry.get('platform'), entry.get('arch'), entry.get('edition')) != match.group(1, 2, 3):
             raise ValueError('release matrix target disagrees with filename')
         path = directory / name
@@ -90,18 +90,18 @@ def checked_assets(directory: Path, source: str, version: int) -> list[Path]:
 
 def checked_node_assets(directory: Path, node_dir: Path) -> list[Path]:
     """Bind the four CI-tested Node packages into the full release through the matrix."""
-    matrix = json.loads((directory / 'gptadmin-release-matrix.json').read_text())
+    matrix = json.loads((directory / 'bezhands-release-matrix.json').read_text())
     entries = matrix.get('node_artifacts')
     if (not isinstance(entries, list) or len(entries) != 4
             or not all(isinstance(entry, dict) for entry in entries)
             or {entry.get('file') for entry in entries}
-            != {f'gptadmin-node-{platform}-{arch}.tar.gz'
+            != {f'bezhands-full-{platform}-{arch}.tar.gz'
                 for platform in ('linux', 'darwin') for arch in ('amd64', 'arm64')}):
         raise ValueError('release matrix does not carry exactly the four Node packages')
     by_file = {entry['file']: entry for entry in entries}
     assets = []
     for platform, arch in NODE_TARGETS:
-        name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+        name = f'bezhands-full-{platform}-{arch}.tar.gz'
         path = node_dir / name
         entry = by_file[name]
         if (entry.get('platform'), entry.get('arch')) != (platform, arch):
@@ -157,7 +157,7 @@ def verify_ci_and_node(repository: str, source: str, private_source: str,
         if not any(job.get('name') == name and job.get('conclusion') == 'success' for job in jobs):
             raise ValueError('public CI did not pass required job: ' + name)
     targets = NODE_TARGETS
-    packages = [(node_dir / f'gptadmin-node-{platform}-{arch}.tar.gz', platform, arch)
+    packages = [(node_dir / f'bezhands-full-{platform}-{arch}.tar.gz', platform, arch)
                 for platform, arch in targets]
     if node_release == 'published':
         if observed['tag_commit'] != source:
@@ -322,7 +322,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
     if native_required:
         manifest, native_assets = desktop.verify_desktop_installers(
             desktop_directory, source, version, attempt=ci_artifact_attempt)
-        manifest_path = directory / 'desktop-installers.json'
+        manifest_path = directory / 'bezhands-desktop-installers.json'
         desktop.write_manifest(manifest_path, manifest)
         assets = [*assets, *native_assets, manifest_path]
         mac_ready = manifest['installers']['macos']['status'] == 'ready'

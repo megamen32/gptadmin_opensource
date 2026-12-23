@@ -30,7 +30,7 @@ PLATFORMS = {
     for goarch, arch in (("amd64", "x64"), ("arm64", "arm64"))
 }
 METADATA = {
-    "gptadmin-release-matrix.json", "gptadmin-checksums.txt",
+    "bezhands-release-matrix.json", "bezhands-checksums.txt",
     "manifest.json", "gptadmin-sbom.spdx.json",
 }
 
@@ -81,7 +81,7 @@ def validate_shard(directory: Path, source: str, version: int) -> tuple[str, lis
     files = list(directory.iterdir())
     if any(path.is_symlink() or not path.is_file() for path in files):
         raise ValueError(f"{directory.name}: shard must contain only regular files")
-    matrix = read_object(directory / "gptadmin-release-matrix.json")
+    matrix = read_object(directory / "bezhands-release-matrix.json")
     if matrix.get("schema") != MATRIX_SCHEMA:
         raise ValueError(f"{directory.name}: unsupported matrix schema")
     require_identity(matrix, source, version, directory.name)
@@ -90,7 +90,7 @@ def validate_shard(directory: Path, source: str, version: int) -> tuple[str, lis
         raise ValueError(f"{directory.name}: unknown build_platform")
     platform, arch = PLATFORMS[pair]
     extension = "zip" if platform == "windows" else "tar.gz"
-    expected = {f"gptadmin-{platform}-{arch}-{edition}.{extension}" for edition in ("full", "client")}
+    expected = {f"bezhands-{platform}-{arch}-{edition}.{extension}" for edition in ("full", "client")}
     if {path.name for path in files} != expected | METADATA:
         raise ValueError(f"{directory.name}: missing or extra shard files")
     artifacts = matrix.get("artifacts")
@@ -120,7 +120,7 @@ def validate_shard(directory: Path, source: str, version: int) -> tuple[str, lis
 
     entries.sort(key=lambda item: item["file"])
     checksums = [f'{item["sha256"]}  build/{item["file"]}' for item in entries]
-    if (directory / "gptadmin-checksums.txt").read_text(encoding="utf-8").splitlines() != checksums:
+    if (directory / "bezhands-checksums.txt").read_text(encoding="utf-8").splitlines() != checksums:
         raise ValueError(f"{directory.name}: checksums do not match partial matrix")
     manifest = read_object(directory / "manifest.json")
     if manifest.get("schema") != MANIFEST_SCHEMA:
@@ -148,7 +148,7 @@ def validate_node_packages(node_dir: Path) -> list[dict[str, Any]]:
         raise ValueError("node-directory must be a regular directory")
     entries = []
     for platform, arch in NODE_TARGETS:
-        name = f"gptadmin-node-{platform}-{arch}.tar.gz"
+        name = f"bezhands-full-{platform}-{arch}.tar.gz"
         path = node_dir / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"{name}: Node package is missing from --node-directory")
@@ -197,8 +197,8 @@ def merge_release_shards(root: Path, shards_dir: Path, output: Path, source: str
     matrix = {"schema": MATRIX_SCHEMA, "build_version": version, "git_commit": source,
               "artifacts": [item for _, item in assets],
               "node_artifacts": node_artifacts}
-    write_manifest(output / "gptadmin-release-matrix.json", matrix)
-    (output / "gptadmin-checksums.txt").write_text(
+    write_manifest(output / "bezhands-release-matrix.json", matrix)
+    (output / "bezhands-checksums.txt").write_text(
         "".join(f'{item["sha256"]}  build/{item["file"]}\n' for _, item in assets),
         encoding="utf-8",
     )

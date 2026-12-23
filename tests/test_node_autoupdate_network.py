@@ -21,7 +21,7 @@ def page_args(url):
 
 def node_release(version):
     tag = f"node-v{version}-{version:012x}"
-    name = "gptadmin-node-linux-amd64.tar.gz"
+    name = "bezhands-full-linux-amd64.tar.gz"
     return {
         "tag_name": tag, "published_at": "2026-12-08T00:00:00Z",
         "draft": False, "prerelease": False,
@@ -124,7 +124,7 @@ def test_rate_limit_on_later_page_uses_verified_fallback_not_partial_index():
     )
     tag = node_release(1205)["tag_name"]
     source = f"{1205:012x}" + "b" * 28
-    checksum = b"a" * 64 + b"  gptadmin-node-linux-amd64.tar.gz\n"
+    checksum = b"a" * 64 + b"  bezhands-full-linux-amd64.tar.gz\n"
     with patch.object(updater, "get", side_effect=[first, error, checksum]), \
             patch.object(updater, "latest_public_tag", return_value=(tag, source, 1205)), \
             patch.object(updater, "resolve_tag") as resolve:
@@ -281,7 +281,7 @@ def test_channel_discovery_and_selection_are_separate(signal, expected, selected
     head = mock.Mock(return_value=signal)
     releases = [node_release(version) for version in (1253, 1251, 1252)]
     for release, version in zip(releases, (1253, 1251, 1252)):
-        release.update(tag_name=f'v{version}', name=f'GPTAdmin v{version}')
+        release.update(tag_name=f'v{version}', name=f'Bez Hands v{version}')
     select = mock.Mock(side_effect=lambda: updater.one_published_release(releases, 1251, True))
     assert updater.plan_channel_update('fleet', 1251, 100, head, select) == (
         expected, [releases[2]] if selected else None)
@@ -350,10 +350,10 @@ def test_ordered_history_rejects_unproven_or_broken_boundary(bad_pages, verified
 def shadow_inputs():
     def release(version):
         value = node_release(version)
-        value.update(tag_name=f'v{version}', name=f'GPTAdmin v{version}')
+        value.update(tag_name=f'v{version}', name=f'Bez Hands v{version}')
         value['assets'][0]['browser_download_url'] = (
             f'https://github.com/{updater.REPOSITORY}/releases/download/v{version}/'
-            'gptadmin-node-linux-amd64.tar.gz')
+            'bezhands-full-linux-amd64.tar.gz')
         return value
     def row(version):
         return ordered_row(version, release=release(version))

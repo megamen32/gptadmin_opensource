@@ -16,7 +16,7 @@ def check_rollback():
     if socket.gethostname() != 'reader-ubuntu' or not Path('/run/reader-qa').is_file():
         raise RuntimeError('disposable reader guest only')
     config = Path.home() / '.config/gptadmin/gptadmin.env'
-    cli = Path.home() / '.local/bin/gptadmin'
+    cli = Path.home() / '.local/bin/bezhands'
     installed = cli.read_bytes()
     assert 'FRP_READER=1' in config.read_text().splitlines()
     assert 'QA_ACCEPTED=' not in config.read_text()
@@ -161,7 +161,7 @@ http {{
 def systemd_candidate(package):
     if not Path('/run/reader-qa').is_file() or Path('/etc/gptadmin').exists() or os.geteuid() != 0:
         raise RuntimeError('requires a clean disposable systemd fixture')
-    cli = Path('/usr/local/bin/gptadmin')
+    cli = Path('/usr/local/bin/bezhands')
     subprocess.run([sys.executable, '/work/cli.py', '--system', 'setup', '--silent', '--hub',
                     '--tunnel', 'none', '--pkg-hub', package], stdout=subprocess.DEVNULL, check=True, timeout=180)
     update = [cli, '--system', 'update', '--force', '--pkg-hub', package]

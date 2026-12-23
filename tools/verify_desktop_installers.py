@@ -10,7 +10,7 @@ import re
 
 MIN_DESKTOP_VERSION = 1181
 SCHEMA = "gptadmin.desktop-installers/v1"
-WINDOWS_EXE = "gptadmin-setup.exe"
+WINDOWS_EXE = "bezhands-setup.exe"
 MACOS_DMG = "bezhands-macos-notarized.dmg"
 MACOS_CANDIDATE = "bezhands-macos.dmg"
 DESKTOP_JOB_NAMES = (
@@ -80,9 +80,7 @@ def _metadata(value: dict, platform: str, source: str, version: int) -> tuple[st
         raise ValueError("macOS installer format, architecture or product version is invalid")
     ready = value["release_ready"]
     name = MACOS_DMG if ready else MACOS_CANDIDATE
-    if version < 1275:
-        name = 'GPTAdmin-macOS.dmg' if ready else 'GPTAdmin-macOS-candidate.dmg'
-    elif not ready and (value['signing'] != 'ad-hoc-candidate' or value.get('stapled') is not False
+    if not ready and (value['signing'] != 'ad-hoc-candidate' or value.get('stapled') is not False
                         or value.get('notarization') != {'status': 'not-submitted'}):
         raise ValueError('unnotarized DMG requires an explicit ad hoc build')
     if value.get("artifact") != name:
@@ -102,7 +100,7 @@ def _filenames(platform: str, artifact: str) -> set[str]:
 
 def validate_manifest(manifest: dict, source: str, version: int,
                       *, attempt: int | None = None) -> list[dict]:
-    """Preserve historical pending manifests and distinguish ad hoc from notarized builds."""
+    """Distinguish ad hoc from notarized builds."""
     _identity(source, version)
     if (set(manifest) != {"schema", "source_commit", "build_version", "ci_attempt", "installers"}
             or manifest.get("schema") != SCHEMA
@@ -120,17 +118,14 @@ def validate_manifest(manifest: dict, source: str, version: int,
         if not isinstance(record, dict):
             raise ValueError("desktop platform record must be an object")
         artifact, ready = _metadata(record.get("build"), platform, source, version)
-        status = 'ready' if ready else 'ad-hoc' if version >= 1275 else 'pending'
-        keys = {"status", "version", "ci_artifact", "files", "build"} | ({"artifact"} if status != 'pending' else {"reason"})
+        status = 'ready' if ready else 'ad-hoc'
+        keys = {"status", "version", "ci_artifact", "files", "build"} | {"artifact"}
         if (set(record) != keys or record.get("status") != status
                 or record.get("version") != record["build"]["version"]
                 or record.get("ci_artifact") != f"native-{platform}-{source}-attempt-{observed_attempt}"):
             raise ValueError("desktop platform state or CI artifact identity is invalid")
-        if status != 'pending':
-            if record.get("artifact") != artifact:
-                raise ValueError("public installer filename is invalid")
-        elif record.get("reason") != "apple-signing-pending":
-            raise ValueError("pending macOS installer must have an explicit signing gate")
+        if record.get("artifact") != artifact:
+            raise ValueError("public installer filename is invalid")
         files = record.get("files")
         expected = _filenames(platform, artifact)
         if (not isinstance(files, list) or len(files) != len(expected)
@@ -197,13 +192,10 @@ def verify_desktop_installers(directory: Path, source: str, version: int,
         binary = next(item for item in files if item["file"] == artifact)
         if any(binary[key] != metadata[key] for key in ("sha256", "bytes")):
             raise ValueError("native installer bytes differ from its build metadata")
-        record = {"status": "ready" if ready else "ad-hoc" if version >= 1275 else "pending", "version": metadata["version"],
+        record = {"status": "ready" if ready else "ad-hoc", "version": metadata["version"],
                   "ci_artifact": folder.name, "files": files, "build": metadata}
-        if record['status'] != 'pending':
-            record["artifact"] = artifact
-            paths.update({path.name: path for path in actual})
-        else:
-            record["reason"] = "apple-signing-pending"
+        record["artifact"] = artifact
+        paths.update({path.name: path for path in actual})
         records[platform] = record
     manifest = {"schema": SCHEMA, "source_commit": source, "build_version": version,
                 "ci_attempt": observed_attempt, "installers": records}

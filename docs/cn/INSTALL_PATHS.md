@@ -21,7 +21,7 @@ Bez Hands 存在于每个操作系统的用户模式和系统模式中。
 |二进制 | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 |配置 | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 |服务 | `systemctl --user` | `systemctl`（系统单元）|
-|命令行| `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+|命令行| `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### macOS
 
@@ -30,7 +30,7 @@ Bez Hands 存在于每个操作系统的用户模式和系统模式中。
 |二进制 | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 |配置 | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 |服务 |启动代理 (`~/Library/LaunchAgents/`) | LaunchDaemons (`/Library/LaunchDaemons/`) |
-|命令行| `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+|命令行| `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### 窗口
 

@@ -97,7 +97,7 @@ def _verified_release(identity: Identity, tag: str, expected: set, release: dict
             raise ValueError("existing release asset metadata is incomplete")
     remote = {asset["name"]: asset for asset in assets}
     if desktop_version is not None and desktop_version >= desktop.MIN_DESKTOP_VERSION:
-        manifest_asset = remote.get("desktop-installers.json")
+        manifest_asset = remote.get("bezhands-desktop-installers.json")
         if manifest_asset is None or manifest_asset["size"] > desktop.MAX_MANIFEST_BYTES:
             raise ValueError("existing release is missing its bounded desktop manifest")
         prefix = f"repos/{identity.repository}/"
@@ -109,14 +109,7 @@ def _verified_release(identity: Identity, tag: str, expected: set, release: dict
         # source. Reconciliation never substitutes its artifacts into a new publish.
         manifest = desktop.parse_json(data)
         files = desktop.validate_manifest(manifest, identity.source, desktop_version)
-        # These two immutable manifests predate publication of their CI-tested DMGs.
-        if desktop_version in (1273, 1274) and manifest['installers']['macos']['status'] == 'pending':
-            build = manifest['installers']['macos']['build']
-            name = 'bezhands-macos.dmg'
-            checksum = (build['sha256'] + '  ' + name + '\n').encode()
-            files.extend([dict(file=name, bytes=build['bytes'], sha256=build['sha256']),
-                          dict(file=name+'.sha256', bytes=len(checksum), sha256=hashlib.sha256(checksum).hexdigest())])
-        expected |= {"desktop-installers.json"} | {item["file"] for item in files}
+        expected |= {"bezhands-desktop-installers.json"} | {item["file"] for item in files}
         for item in files:
             asset = remote.get(item["file"])
             if asset is None or asset["size"] != item["bytes"] or asset["digest"] != "sha256:" + item["sha256"]:
@@ -129,7 +122,7 @@ def _release_matrix_carries_node_artifacts(identity: Identity, release: dict,
                                            fetch_asset: Callable) -> bool:
     """The full release is self-contained when its matrix carries node_artifacts."""
     asset = next((asset for asset in release.get("assets", [])
-                  if asset.get("name") == "gptadmin-release-matrix.json"), None)
+                  if asset.get("name") == "bezhands-release-matrix.json"), None)
     if asset is None:
         raise ValueError("existing release is missing its release matrix")
     prefix = f"repos/{identity.repository}/"
@@ -154,15 +147,15 @@ def verify_completed_release(identity: Identity, version: int, *, fetch: Callabl
         raise ValueError("version must be a positive integer")
     node_tag = f"node-v{version}-{identity.source[:12]}"
     full_tag = f"v{version}"
-    node_assets = {f"gptadmin-node-{pair}.tar.gz{suffix}"
+    node_assets = {f"bezhands-full-{pair}.tar.gz{suffix}"
                    for pair in NODE_PAIRS for suffix in ("", ".sha256")}
     # The full release always carries the four Node packages and their
     # checksums, whatever the Node release lever decides.
-    full_assets = {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+    full_assets = {f"bezhands-{platform}-{arch}-{edition}.{extension}"
                    for platform, extension in (("windows", "zip"), ("macos", "tar.gz"),
                                                ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                    for arch in ("x64", "arm64") for edition in ("full", "client")} \
-        | {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"} | node_assets
+        | {"bezhands-checksums.txt", "bezhands-release-matrix.json"} | node_assets
     names = {full_tag: (full_assets, version)}
     if node is True:
         names[node_tag] = (node_assets, None)

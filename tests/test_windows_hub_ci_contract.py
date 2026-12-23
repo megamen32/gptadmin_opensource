@@ -41,7 +41,7 @@ def test_release_windows_package_builds_and_archives_the_go_hub():
     assert 'zip -q -9 -r "../gptadmin-win.zip" gptadmin-node.exe gptadmin-hub.exe shellmcp.exe admin openapi.yaml custom-gpt-instructions.md' in script
     assert 'emit_release_bundle windows x64 client' in windows_builder
     public_payload = windows_builder.split('if [[ -d "$ART_DIR/public" ]]', 1)[1]
-    for asset in ("gptadmin-win.zip", "gptadmin-windows-x64-client.zip", "install_win.ps1"):
+    for asset in ("gptadmin-win.zip", "bezhands-windows-x64-client.zip", "install_win.ps1"):
         assert f"public/{asset}" in public_payload
     assert '"$ART_DIR/public/"' in public_payload
 

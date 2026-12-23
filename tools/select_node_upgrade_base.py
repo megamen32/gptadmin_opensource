@@ -6,7 +6,8 @@ import re
 import sys
 
 
-NODE_ASSET = "gptadmin-node-linux-amd64.tar.gz"
+def archive_name(version):
+    return ("gptadmin-node" if version <= 1275 else "bezhands-full") + "-linux-amd64.tar.gz"
 TAG = re.compile(r"(?:v([1-9][0-9]*)|node-v([1-9][0-9]*)-[0-9a-f]{7,40})")
 
 
@@ -19,10 +20,10 @@ def previous_release(releases, candidate):
         if not match or row.get("draft") or row.get("prerelease") or not row.get("published_at"):
             continue
         version = int(match[1] or match[2])
-        if version >= candidate:
+        if version != candidate - 1:
             continue
         for asset in row.get("assets", ()):
-            if asset["name"] == NODE_ASSET:
+            if asset["name"] == archive_name(version):
                 choices.append(((version, bool(match[1])), tag, asset.get("digest")))
     if not choices:
         raise ValueError(f"no previous published Node package for build {candidate}")
@@ -42,7 +43,7 @@ def main():
     args = parser.parse_args()
     pages = json.load(sys.stdin)
     releases = [row for page in pages for row in page]
-    print(*previous_release(releases, args.candidate))
+    print(*previous_release(releases, args.candidate), archive_name(args.candidate - 1))
 
 
 if __name__ == "__main__":

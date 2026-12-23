@@ -28,7 +28,7 @@ Run from the clean candidate checkout as root, replacing placeholders only with 
 
 ```bash
 python3 scripts/gptadmin_socket_bootstrap.py migrate \
-  --package /absolute/path/gptadmin-node-linux-amd64.tar.gz \
+  --package /absolute/path/bezhands-full-linux-amd64.tar.gz \
   --package-sha256 <64-hex> \
   --expected-revision <verified-old-manifest-sha> \
   --expected-live-version <current-/version-git_commit> \

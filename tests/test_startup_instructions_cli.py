@@ -84,7 +84,7 @@ class StartupInstructionsCLITest(unittest.TestCase):
                 cli.STARTUP_INSTRUCTIONS_FILE = old_path
 
             self.assertIn(str(destination), output.getvalue())
-            self.assertIn('gptadmin hub restart', output.getvalue())
+            self.assertIn('bezhands server restart', output.getvalue())
             self.assertNotIn('private owner content', output.getvalue())
             self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
 

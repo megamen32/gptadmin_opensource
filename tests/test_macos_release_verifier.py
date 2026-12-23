@@ -11,7 +11,7 @@ from tools.verify_macos_release import CPU_TYPES, verify
 
 
 def _bundle(path: Path, arch: str, version: int = 1074, binary_arch: str | None = None) -> str:
-    filename = f"gptadmin-macos-{arch}-client.tar.gz"
+    filename = f"bezhands-macos-{arch}-client.tar.gz"
     binary = b"\xcf\xfa\xed\xfe" + struct.pack("<I", CPU_TYPES[binary_arch or arch])
     with tarfile.open(path / filename, "w:gz") as archive:
         for name, data, mode in (
@@ -37,8 +37,8 @@ def _release_tree(path: Path, *, wrong_arm_arch: bool = False, version: int = 10
             "sha256": digest, "size": package.stat().st_size,
         })
         checksums.append(f"{digest}  build/{filename}")
-    (path / "gptadmin-checksums.txt").write_text("\n".join(checksums) + "\n")
-    (path / "gptadmin-release-matrix.json").write_text(json.dumps({
+    (path / "bezhands-checksums.txt").write_text("\n".join(checksums) + "\n")
+    (path / "bezhands-release-matrix.json").write_text(json.dumps({
         "schema": "gptadmin.release-matrix/v2", "build_version": version,
         "git_commit": "a" * 40, "artifacts": entries,
     }))
@@ -50,7 +50,7 @@ def test_verifies_both_macos_shellmcp_packages_and_release_provenance(tmp_path: 
     result = verify(tmp_path, minimum_build=1074)
 
     assert {item["file"] for item in result["verified"]} == {
-        "gptadmin-macos-arm64-client.tar.gz", "gptadmin-macos-x64-client.tar.gz",
+        "bezhands-macos-arm64-client.tar.gz", "bezhands-macos-x64-client.tar.gz",
     }
     assert all(item["build_version"] == 1074 for item in result["verified"])
 

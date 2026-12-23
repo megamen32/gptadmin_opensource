@@ -44,7 +44,7 @@ def test_two_fetched_publishers_race_with_ordinary_fast_forward_ref_push(tmp_pat
 
     initial = producer(bootstrap)
     initial_pending = initial.begin(REPOSITORY, 'fleet', 1251, 'v1251', '1' * 40)
-    pub = tmp_path / 'gptadmin-node-linux-amd64.tar.gz'
+    pub = tmp_path / 'bezhands-full-linux-amd64.tar.gz'
     initial.confirm(initial_pending, checked_fixture(initial_pending, pub), [pub], asset_matches)
     assert push(bootstrap).returncode == 0
     base = git(remote, 'rev-parse', REF).stdout.strip()

@@ -32,7 +32,7 @@ def macho_arch(data: bytes) -> int:
 
 
 def verify(build_dir: Path, minimum_build: int) -> dict:
-    matrix = json.loads((build_dir / "gptadmin-release-matrix.json").read_text())
+    matrix = json.loads((build_dir / "bezhands-release-matrix.json").read_text())
     if matrix.get("schema") != "gptadmin.release-matrix/v2":
         raise ValueError("unsupported release matrix schema")
     version = matrix.get("build_version")
@@ -44,7 +44,7 @@ def verify(build_dir: Path, minimum_build: int) -> dict:
 
     entries = {item.get("file"): item for item in matrix.get("artifacts", [])}
     checksums = {}
-    for line in (build_dir / "gptadmin-checksums.txt").read_text().splitlines():
+    for line in (build_dir / "bezhands-checksums.txt").read_text().splitlines():
         parts = line.split()
         if len(parts) == 2:
             name = parts[1].lstrip("*")
@@ -56,7 +56,7 @@ def verify(build_dir: Path, minimum_build: int) -> dict:
 
     verified = []
     for arch, cpu_type in CPU_TYPES.items():
-        filename = f"gptadmin-macos-{arch}-client.tar.gz"
+        filename = f"bezhands-macos-{arch}-client.tar.gz"
         path = build_dir / filename
         entry = entries.get(filename)
         if not path.is_file() or not entry:

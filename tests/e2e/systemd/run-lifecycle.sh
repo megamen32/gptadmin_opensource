@@ -6,7 +6,7 @@ package="${1:-$repo/build/gptadmin-ci-full.tar.gz}"
 package="$(realpath "$package")"
 package_dir="$(dirname "$package")"
 package_name="$(basename "$package")"
-matrix="$package_dir/gptadmin-release-matrix.json"
+matrix="$package_dir/bezhands-release-matrix.json"
 
 # Candidate CI archives are intentionally not public release assets yet, but
 # update verification must still exercise digest/size enforcement.  Give that
@@ -134,9 +134,9 @@ identity_before=$(docker exec "$name" sha256sum /etc/gptadmin/shellmcp_identity.
 # Exercise the installed updater against the same candidate artifact. This is
 # deliberately after real execution: update must preserve a functioning install.
 # The updater must accept ordinary local filesystem paths. It discovers the
-# sibling gptadmin-release-matrix.json itself and still enforces digest/size;
+# sibling bezhands-release-matrix.json itself and still enforces digest/size;
 # no file:// spelling or manifest bypass is allowed in this gate.
-docker exec "$name" /usr/local/bin/gptadmin --system update --force \
+docker exec "$name" /usr/local/bin/bezhands --system update --force \
     --pkg-all "/work/${package#$repo/}" \
     --pkg-hub "/work/${package#$repo/}" \
     --pkg-shellmcp "/work/${package#$repo/}"

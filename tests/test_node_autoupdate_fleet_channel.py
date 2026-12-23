@@ -21,15 +21,15 @@ class AdjacentFleetTests(unittest.TestCase):
         for system in ('linux', 'darwin'):
             def read(url, *args):
                 version = int(url.split('/')[-2][1:])
-                prefix, role = {1275: ('gptadmin', 'node'), 1276: ('bezhands', 'full')}[version]
+                prefix, role = ('bezhands', 'full')
                 self.assertTrue(url.endswith(f'/{prefix}-release-matrix.json'), url)
                 return json.dumps({'schema':'gptadmin.release-matrix/v2', 'build_version':version,
-                    'git_commit':('a' if version == 1275 else 'b') * 40,
+                    'git_commit':('a' if version == 1276 else 'b') * 40,
                     'node_artifacts':[{'file':f'{prefix}-{role}-{system}-arm64.tar.gz','sha256':'c'*64}]}).encode()
-            with patch.object(update, 'get', side_effect=read), patch.object(update, 'latest_public_full_release_from_atom', return_value=('v1276', 1276)):
-                _, asset, source, _ = update.adjacent_fleet_release('arm64', time.monotonic()+5, 1275, 'a'*40, system)
+            with patch.object(update, 'get', side_effect=read), patch.object(update, 'latest_public_full_release_from_atom', return_value=('v1277', 1277)):
+                _, asset, source, _ = update.adjacent_fleet_release('arm64', time.monotonic()+5, 1276, 'a'*40, system)
                 self.assertEqual(source, 'b'*40)
-                self.assertTrue(asset['browser_download_url'].endswith(f'/v1276/bezhands-full-{system}-arm64.tar.gz'))
+                self.assertTrue(asset['browser_download_url'].endswith(f'/v1277/bezhands-full-{system}-arm64.tar.gz'))
 
     def test_current_and_numeric_successor_need_no_history_but_gap_does(self):
         for head in (1260, 1261, 1262):
@@ -37,9 +37,9 @@ class AdjacentFleetTests(unittest.TestCase):
             def read(url, *args):
                 if url == update.ATOM:
                     return feed.encode()
-                if url.endswith('/gptadmin-release-matrix.json'):
+                if url.endswith('/bezhands-release-matrix.json'):
                     return json.dumps({'schema':'gptadmin.release-matrix/v2', 'build_version':int(url.split('/')[-2][1:]),
-                        'git_commit':'a'*40, 'node_artifacts':[{'file':'gptadmin-node-linux-amd64.tar.gz','sha256':'b'*64}]}).encode()
+                        'git_commit':'a'*40, 'node_artifacts':[{'file':'bezhands-full-linux-amd64.tar.gz','sha256':'b'*64}]}).encode()
                 raise RuntimeError('history required')
             with self.subTest(head=head), patch.object(update, 'get', side_effect=read):
                 def select():
@@ -53,7 +53,7 @@ class AdjacentFleetTests(unittest.TestCase):
 
 
 def node_release(tag, **changes):
-    name = 'gptadmin-node-linux-amd64.tar.gz'
+    name = 'bezhands-full-linux-amd64.tar.gz'
     value = {'tag_name': tag, 'published_at': '2026-10-12T00:00:00Z', 'draft': False,
              'prerelease': False,
              'assets': [{'name': name, 'size': 100, 'digest': 'sha256:' + '2' * 64,
@@ -65,7 +65,7 @@ def node_release(tag, **changes):
 
 def full_release(version, title=None, **changes):
     tag = 'v' + str(version)
-    name = 'gptadmin-node-linux-amd64.tar.gz'
+    name = 'bezhands-full-linux-amd64.tar.gz'
     value = {'tag_name': tag, 'name': title or ('Bez Hands ' + tag),
              'published_at': '2026-12-15T00:00:00Z', 'draft': False, 'prerelease': False,
              'assets': [{'name': name, 'size': 100, 'digest': 'sha256:' + '1' * 64,
@@ -78,13 +78,13 @@ def full_release(version, title=None, **changes):
 def matrix(version, commit='f' * 40, sha='a' * 64, size=None):
     """The real release-matrix shape: node packages live under node_artifacts
     and carry no size field."""
-    entry = {'file': 'gptadmin-node-linux-amd64.tar.gz', 'platform': 'linux',
+    entry = {'file': 'bezhands-full-linux-amd64.tar.gz', 'platform': 'linux',
              'arch': 'amd64', 'sha256': sha}
     if size is not None:
         entry['size'] = size
     return {'schema': 'gptadmin.release-matrix/v2', 'build_version': version,
             'git_commit': commit,
-            'artifacts': [{'file': 'gptadmin-ubuntu-x64-full.tar.gz', 'sha256': 'c' * 64,
+            'artifacts': [{'file': 'bezhands-ubuntu-x64-full.tar.gz', 'sha256': 'c' * 64,
                            'size': 78930709}],
             'node_artifacts': [entry]}
 
@@ -121,7 +121,7 @@ class FleetSelectionRuleTests(unittest.TestCase):
         self.assertEqual(version, 1248)
         self.assertEqual(asset['browser_download_url'],
                          'https://github.com/' + update.REPOSITORY
-                         + '/releases/download/v1248/gptadmin-node-linux-amd64.tar.gz')
+                         + '/releases/download/v1248/bezhands-full-linux-amd64.tar.gz')
 
     def test_fleet_channel_ignores_drafts_prereleases_and_unrelated_titles(self):
         rows = [full_release(1249, draft=True),
@@ -135,7 +135,7 @@ class FleetSelectionRuleTests(unittest.TestCase):
 
     def test_fleet_channel_enforces_the_same_asset_checks_as_stable(self):
         good = full_release(1248)
-        for field, value in [('name', 'gptadmin-node-linux-arm64.tar.gz'),
+        for field, value in [('name', 'bezhands-full-linux-arm64.tar.gz'),
                              ('size', 129 * 1024 ** 2),
                              ('browser_download_url', 'https://github.com/other/repo/x'),
                              ('digest', 'sha256:no')]:
@@ -157,7 +157,7 @@ class FleetSelectionRuleTests(unittest.TestCase):
                                                              time.monotonic() + 30)
         self.assertEqual((commit, sha, size), ('f' * 40, 'a' * 64, None))
         self.assertTrue(get.call_args.args[0].endswith(
-            '/releases/download/v1248/gptadmin-release-matrix.json'))
+            '/releases/download/v1248/bezhands-release-matrix.json'))
         for broken in [matrix(1247), dict(matrix(1248), schema='other/v1'),
                        dict(matrix(1248), git_commit='short'),
                        dict(matrix(1248), node_artifacts=[]),
@@ -225,7 +225,7 @@ class FleetFallbackWiringTests(unittest.TestCase):
         self.assertEqual(asset['digest'], 'sha256:' + 'a' * 64)
         self.assertIsNone(asset['size'])
         self.assertTrue(asset['browser_download_url'].endswith(
-            '/releases/download/v1248/gptadmin-node-linux-amd64.tar.gz'))
+            '/releases/download/v1248/bezhands-full-linux-amd64.tar.gz'))
         self.assertFalse(any('api.github.com' in call.args[0]
                              for call in get.call_args_list[1:]))
 

@@ -57,7 +57,7 @@ PY_SIZE
 if [ "$(id -u)" -eq 0 ] && [ "${GPTADMIN_INSTALL_MODE:-system}" != "user" ]; then
   INSTALL_MODE="system"
   INSTALL_DIR="${GPTADMIN_HOME:-/opt/gptadmin}"
-  CLI_PATH="${GPTADMIN_CLI_PATH:-/usr/local/bin/gptadmin}"
+  CLI_PATH="${GPTADMIN_CLI_PATH:-/usr/local/bin/bezhands}"
 else
   INSTALL_MODE="user"
   export GPTADMIN_INSTALL_MODE=user
@@ -71,7 +71,7 @@ else
     USER_HOME="$HOME"
   fi
   INSTALL_DIR="${GPTADMIN_HOME:-$USER_HOME/.local/share/gptadmin}"
-  CLI_PATH="${GPTADMIN_CLI_PATH:-$USER_HOME/.local/bin/gptadmin}"
+  CLI_PATH="${GPTADMIN_CLI_PATH:-$USER_HOME/.local/bin/bezhands}"
 fi
 
 CONFIG_DIR="${GPTADMIN_CONFIG_DIR:-}"
@@ -100,13 +100,13 @@ resolve_default_full_release() {
 import itertools, json, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
 repo, tmp = sys.argv[1:]
 base = repo + '/releases'
-bundles = {f'gptadmin-{os}-{arch}-{edition}.{ext}'
+bundles = {f'bezhands-{os}-{arch}-{edition}.{ext}'
            for os, ext in [('windows','zip'), ('macos','tar.gz'), ('ubuntu','tar.gz'), ('android','tar.gz')]
            for arch in ('x64','arm64') for edition in ('client','full')}
-nodes = {f'gptadmin-node-{os}-{arch}.tar.gz' for os in ('linux','darwin') for arch in ('amd64','arm64')}
+nodes = {f'bezhands-full-{os}-{arch}.tar.gz' for os in ('linux','darwin') for arch in ('amd64','arm64')}
 required = bundles | nodes | {n + '.sha256' for n in nodes} | {
-    'gptadmin-checksums.txt', 'gptadmin-release-matrix.json', 'desktop-installers.json',
-    'gptadmin-setup.exe', 'gptadmin-setup.exe.sha256', 'gptadmin-setup.exe.build.json'}
+    'bezhands-checksums.txt', 'bezhands-release-matrix.json', 'bezhands-desktop-installers.json',
+    'bezhands-setup.exe', 'bezhands-setup.exe.sha256', 'bezhands-setup.exe.build.json'}
 
 def read(url, limit=8*1024*1024):
     path = pathlib.Path(tmp, 'metadata')
@@ -115,7 +115,7 @@ def read(url, limit=8*1024*1024):
     return path.read_bytes()
 
 def stable(tag, title):
-    return re.fullmatch(r'v[1-9][0-9]*', tag) and title in ('GPTAdmin ' + tag, 'Bez Hands ' + tag)
+    return re.fullmatch(r'v[1-9][0-9]*', tag) and title == 'Bez Hands ' + tag
 
 def api_versions():
     for page in itertools.count(1):
@@ -152,7 +152,7 @@ try:
 except subprocess.CalledProcessError:
     version = next(feed_versions(), None)
 if version is None: sys.exit('No published full release was found')
-data = read(f'{base}/download/v{version}/gptadmin-release-matrix.json', 4*1024*1024)
+data = read(f'{base}/download/v{version}/bezhands-release-matrix.json', 4*1024*1024)
 matrix = json.loads(data)
 if (matrix.get('schema') != 'gptadmin.release-matrix/v2' or type(matrix.get('build_version')) is not int
         or matrix['build_version'] != version or not re.fullmatch('[0-9a-f]{40}', matrix.get('git_commit', ''))):
@@ -190,7 +190,7 @@ if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current
   if [ "$RELEASES_URL" = "$_default_releases_url" ]; then
     resolve_default_full_release
   else
-    download_file "$RELEASES_URL/gptadmin-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/gptadmin-release-matrix.json"
+    download_file "$RELEASES_URL/bezhands-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/bezhands-release-matrix.json"
   fi
   _node_pkg_select="$(python3 - "$TMP_DIR/matrix.json" "$_node_arch" "$_resolved_full_version" <<'PY'
 import json, pathlib, sys
@@ -282,7 +282,7 @@ if [ "$RELEASES_URL" = "$_default_releases_url" ] && { [ -z "${PKG_ALL_URL:-}" ]
     [ -n "$_custom_cli" ] || CLI_URL=''
     export PKG_BASE_URL="$RELEASES_URL"
   fi
-  python3 - "$TMP_DIR/matrix.json" "$_resolved_full_version" "${PKG_ALL_URL:+custom}" "${PKG_SHELLMCP_URL:+custom}" "gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}" <<'PY'
+  python3 - "$TMP_DIR/matrix.json" "$_resolved_full_version" "${PKG_ALL_URL:+custom}" "${PKG_SHELLMCP_URL:+custom}" "bezhands-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}" <<'PY'
 import json, pathlib, sys
 data = pathlib.Path(sys.argv[1]).read_bytes()
 if len(data) > 4 * 1024 * 1024: sys.exit('Release matrix exceeds installer limit')
@@ -293,9 +293,9 @@ if matrix.get('schema') != 'gptadmin.release-matrix/v2' or matrix.get('build_ver
     sys.exit('Release matrix does not contain the requested packages')
 PY
 fi
-PKG_ALL_URL=${PKG_ALL_URL:-$RELEASES_URL/gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-full.tar.gz}
+PKG_ALL_URL=${PKG_ALL_URL:-$RELEASES_URL/bezhands-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-full.tar.gz}
 PKG_HUB_URL=${PKG_HUB_URL:-$PKG_ALL_URL}
-PKG_SHELLMCP_URL=${PKG_SHELLMCP_URL:-$RELEASES_URL/gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-client.tar.gz}
+PKG_SHELLMCP_URL=${PKG_SHELLMCP_URL:-$RELEASES_URL/bezhands-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-client.tar.gz}
 }
 
 if ! { { [ "${GPTADMIN_INSTALL_ROLE:-}" = executor ] && [ -n "${PKG_SHELLMCP_URL:-}" ]; } || { [ "${GPTADMIN_INSTALL_ROLE:-}" = node ] && [ -n "${PKG_HUB_URL:-}" ]; }; } || { [ -n "${PKG_ALL_URL:-}" ] && ! { [ "${GPTADMIN_INSTALL_ROLE:-}" = node ] && [ -n "${PKG_HUB_URL:-}" ]; }; } || [ "$RELEASES_URL" != "$_default_releases_url" ]; then
@@ -309,7 +309,7 @@ else
   echo "[1/2] Loading CLI from verified package"
   [ -n "${PKG_ALL_URL:-}" ] || resolve_packages
   download_file "$PKG_ALL_URL" "$TMP_DIR/pkg.tar.gz"
-  _bootstrap_matrix="${PKG_ALL_URL%/*}/gptadmin-release-matrix.json"
+  _bootstrap_matrix="${PKG_ALL_URL%/*}/bezhands-release-matrix.json"
   if [ -n "${_resolved_full_version:-}" ] && [ "${PKG_ALL_URL%/*}" = "$RELEASES_URL" ]; then
     cp "$TMP_DIR/matrix.json" "$TMP_DIR/bootstrap-matrix.json"
   elif [ -n "${GPTADMIN_RELEASE_MATRIX_URL:-}" ]; then
@@ -361,14 +361,14 @@ PY
     _verified_package_url="$PKG_ALL_URL"
     _cached="$TMP_DIR/${PKG_ALL_URL##*/}"
     mv "$TMP_DIR/pkg.tar.gz" "$_cached"
-    mv "$TMP_DIR/matrix.json" "$TMP_DIR/gptadmin-release-matrix.json"
+    mv "$TMP_DIR/matrix.json" "$TMP_DIR/bezhands-release-matrix.json"
     if [ "$PKG_HUB_URL" = "$PKG_ALL_URL" ]; then PKG_HUB_URL="$_cached"; fi
     export PKG_ALL_URL="$_cached"
   fi
 fi
-[ -n "${PKG_ALL_URL:-}" ] || PKG_ALL_URL="$RELEASES_URL/gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-full.tar.gz"
+[ -n "${PKG_ALL_URL:-}" ] || PKG_ALL_URL="$RELEASES_URL/bezhands-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-full.tar.gz"
 PKG_HUB_URL=${PKG_HUB_URL:-$PKG_ALL_URL}
-PKG_SHELLMCP_URL=${PKG_SHELLMCP_URL:-$RELEASES_URL/gptadmin-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-client.tar.gz}
+PKG_SHELLMCP_URL=${PKG_SHELLMCP_URL:-$RELEASES_URL/bezhands-${GPTADMIN_PLATFORM}-${GPTADMIN_ARCH}-client.tar.gz}
 # Rename over an existing symlink, never overwrite its version-slot target.
 _cli_tmp="$(mktemp "${CLI_PATH}.new.XXXXXX")"
 install -m 0755 "$TMP_DIR/gptadmin.py" "$_cli_tmp"
@@ -430,16 +430,15 @@ fi
 cat <<EOF
 \n✅ Bez Hands CLI установлен: $CLI_PATH
 Режим установки: $INSTALL_MODE
-Настройка ролей: gptadmin setup --help
+Настройка ролей: bezhands setup --help
 Пакет: ${_verified_package_url:-$PKG_ALL_URL}
 Использование (примеры):
-  gptadmin update           # обновить существующую установку
-  gptadmin status
-  gptadmin tokens           # покажет статус AdminPassword/OAuth без секретов
-  gptadmin logs hub         # логи хаба
-  gptadmin port 4555        # смена порта хаба
-  gptadmin config shellmcp    # настроить ShellMCP transport
-  gptadmin logs shellmcp      # логи ShellMCP
-  gptadmin uninstall        # Полное удаление всего с компьютера
+  bezhands update           # обновить установку
+  bezhands status
+  bezhands tokens           # проверить статус AdminPassword/OAuth без секретов
+  bezhands server status    # проверить Server
+  bezhands client status    # проверить Client
+  bezhands port 4555        # сменить порт Server
+  bezhands uninstall        # удалить программу
 
 EOF

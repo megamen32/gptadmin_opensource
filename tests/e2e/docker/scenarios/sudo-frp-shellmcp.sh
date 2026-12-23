@@ -30,7 +30,7 @@ trap 'kill "$health_pid" 2>/dev/null || true' EXIT
   sleep 1
 } | su - app -c "env PATH=/e2e/fakebin:\$PATH CLI_URL=file:///work/cli.py GPTADMIN_DOWNLOAD_QUIET=1 script -qefc 'sudo -E env PATH=/e2e/fakebin:$PATH CLI_URL=file:///work/cli.py bash $install_script' /tmp/sudo-frp-shellmcp.typescript"
 
-test -x /usr/local/bin/gptadmin
+test -x /usr/local/bin/bezhands
 test -f /etc/gptadmin/gptadmin.env
 grep -q 'FRP_ENABLE=true' /etc/gptadmin/gptadmin.env
 grep -q 'INSTALL_HUB=true' /etc/gptadmin/gptadmin.env

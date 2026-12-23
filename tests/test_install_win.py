@@ -70,7 +70,7 @@ def test_windows_installer_remote_agent_self_enrolls() -> None:
     """An explicit remote Hub keeps the no-secret agent enrollment path."""
 
     source = (ROOT / "deploy" / "install_win.ps1").read_text(encoding="utf-8")
-    assert 'gptadmin-windows-$Arch-$Edition.zip' in source
+    assert 'bezhands-windows-$Arch-$Edition.zip' in source
     assert "unregistered random credential" not in source
     assert "NextStep: the Hub lists this machine as pending server 'shell:$ShellmcpName'" in source
 

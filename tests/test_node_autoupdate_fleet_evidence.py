@@ -26,9 +26,9 @@ NODE_1247 = "node-v1247-" + SOURCE_PREFIX
 
 
 def full_release_v1248():
-    assets = [{"name": f"gptadmin-node-{platform}-{arch}.tar.gz", "size": 4096,
+    assets = [{"name": f"bezhands-full-{platform}-{arch}.tar.gz", "size": 4096,
                "browser_download_url": f"https://github.com/{update.REPOSITORY}/releases/download/v1248/"
-                                       + f"gptadmin-node-{platform}-{arch}.tar.gz",
+                                       + f"bezhands-full-{platform}-{arch}.tar.gz",
                "digest": "sha256:" + "d" * 64}
               for platform in ("linux", "darwin") for arch in ("amd64", "arm64")]
     return {"tag_name": "v1248", "name": "Bez Hands v1248", "draft": False, "prerelease": False,
@@ -40,7 +40,7 @@ def node_release_v1247():
 
 
 def node_release(tag, published_at="2026-12-01T00:00:00Z"):
-    name = "gptadmin-node-linux-amd64.tar.gz"
+    name = "bezhands-full-linux-amd64.tar.gz"
     return {"tag_name": tag, "draft": False, "prerelease": False,
             "published_at": published_at,
             "assets": [{"name": name, "size": 4096,
@@ -88,7 +88,7 @@ def test_staged_world_contains_the_bez_hands_v1248_full_release_and_no_node_v124
     assert [entry["tag_name"] for entry in index] == ["v1248", NODE_1247]
     assert index[0]["name"] == "Bez Hands v1248"
     assert {asset["name"] for asset in index[0]["assets"]} == {
-        f"gptadmin-node-{platform}-{arch}.tar.gz"
+        f"bezhands-full-{platform}-{arch}.tar.gz"
         for platform in ("linux", "darwin") for arch in ("amd64", "arm64")}
     assert not any(entry["tag_name"].startswith("node-v1248") for entry in index)
     assert 'Repository/350593334/v1248' in atom_feed().decode()
@@ -107,7 +107,7 @@ def test_real_selection_stays_on_node_v1247_when_only_the_full_release_is_newer(
     ):
         release, asset, source, fallback = update.select_release_with_fallback("amd64", deadline)
     assert release["tag_name"] == NODE_1247
-    assert asset["name"] == "gptadmin-node-linux-amd64.tar.gz"
+    assert asset["name"] == "bezhands-full-linux-amd64.tar.gz"
     assert source.startswith(SOURCE_PREFIX) and fallback is False
     assert calls and all("1248" not in call.split("/releases/download/")[-1]
                          for call in calls if call.startswith("resolve:") or "download" in call)

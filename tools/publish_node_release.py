@@ -153,11 +153,7 @@ def verify_package(path, arch, source, platform='linux'):
 
 
 def asset_query(name):
-    # Existing updaters verify exact filenames; GitHub displays the label.
-    label = name.replace('gptadmin-node-', 'bezhands-full-').replace('gptadmin-', 'bezhands-')
-    if name == 'desktop-installers.json':
-        label = 'bezhands-' + name
-    return '?name=' + name + '&label=' + label
+    return '?name=' + name
 
 
 def gh(*args):
@@ -262,7 +258,7 @@ def publish(directory, source, repository, *, channel_head=None):
         raise ValueError('only the approved public source/repository may publish')
     directory = Path(directory).resolve()
     targets = [(platform, arch) for platform in ('linux', 'darwin') for arch in ('amd64', 'arm64')]
-    packages = [directory / f'gptadmin-node-{platform}-{arch}.tar.gz' for platform, arch in targets]
+    packages = [directory / f'bezhands-full-{platform}-{arch}.tar.gz' for platform, arch in targets]
     manifests = [verify_package(path, arch, source, platform) for path, (platform, arch) in zip(packages, targets)]
     if len({m['build_version'] for m in manifests}) != 1:
         raise ValueError('Node platform/architecture versions disagree')

@@ -39,8 +39,8 @@ def asset(path):
     ("wrong_matrix_pin", "matrix_digest_mismatch"),
 ])
 def test_preflight_validates_archive_pair_without_mutation(tmp_path, variant, error):
-    full = tmp_path / "gptadmin-ubuntu-x64-full.tar.gz"
-    node = tmp_path / "gptadmin-node-linux-amd64.tar.gz"
+    full = tmp_path / "bezhands-ubuntu-x64-full.tar.gz"
+    node = tmp_path / "bezhands-full-linux-amd64.tar.gz"
     identity = {"build_version": 1261, "git_commit": "5" * 40 if variant == "wrong_native_revision" else COMMIT,
                 "platform": "linux", "arch": "amd64"}
     members = [("./bin/gptadmin-node", NODE), ("./bin/shellmcp", b"standalone full"),

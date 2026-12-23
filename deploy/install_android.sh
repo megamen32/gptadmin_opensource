@@ -14,7 +14,7 @@ set -euo pipefail
 #   SHELLMCP_ANDROID_PRIVILEGE=auto|none|shizuku|shizuku-all, SHELLMCP_SHIZUKU_RISH=/path/to/rish,
 #   SHELLMCP_UPDATE_INTERVAL_S
 
-PACKAGE_URL=${PACKAGE_URL:-https://github.com/megamen32/gptadmin_opensource/releases/latest/download/gptadmin-android-arm64-client.tar.gz}
+PACKAGE_URL=${PACKAGE_URL:-https://github.com/megamen32/gptadmin_opensource/releases/latest/download/bezhands-android-arm64-client.tar.gz}
 GPTADMIN_DIR=${GPTADMIN_DIR:-$HOME/.local/share/gptadmin}
 CONFIG_DIR=${GPTADMIN_CONFIG_DIR:-$HOME/.config/gptadmin}
 BIN_DIR=${BIN_DIR:-$PREFIX/bin}
@@ -116,8 +116,8 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Downloading $PACKAGE_URL"
-curl -fsSL "$PACKAGE_URL" -o "$TMP_DIR/gptadmin-android-arm64-client.tar.gz"
-tar -xzf "$TMP_DIR/gptadmin-android-arm64-client.tar.gz" -C "$TMP_DIR"
+curl -fsSL "$PACKAGE_URL" -o "$TMP_DIR/bezhands-android-arm64-client.tar.gz"
+tar -xzf "$TMP_DIR/bezhands-android-arm64-client.tar.gz" -C "$TMP_DIR"
 if [[ ! -x "$TMP_DIR/bin/shellmcp" ]]; then
   echo "ERROR: package does not contain bin/shellmcp" >&2
   exit 1

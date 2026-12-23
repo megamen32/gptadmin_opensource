@@ -37,7 +37,7 @@ ART_DIR=build CACHE_DIR=cache BUILD_VERSION=1262
 go() { touch "${@: -2:1}"; }
 ''' + emitter + f'emit_release_bundle macos {arch} client\n'
     subprocess.run(['bash', '-c', script], cwd=tmp_path, check=True)
-    with tarfile.open(tmp_path / f'build/gptadmin-macos-{arch}-client.tar.gz') as archive:
+    with tarfile.open(tmp_path / f'build/bezhands-macos-{arch}-client.tar.gz') as archive:
         for name in ('grepmesh-mcp', 'rg'):
             assert archive.getmember('./bin/' + name).mode & 0o111
         assert json.load(archive.extractfile('./bin/grepmesh-release.json'))['platform'] == 'darwin_' + cpu

@@ -74,16 +74,16 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           [[ "$version" =~ ^[1-9][0-9]*$ ]]
-          python3 tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version "1.0.$version.0"
+          python3 tools/build-windows-installer.py --output build/native/bezhands-setup.exe --version "1.0.$version.0"
       - name: Transfer the exact executable to Windows acceptance
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-windows-build-${{ github.sha }}-attempt-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
-            build/native/gptadmin-setup.exe
-            build/native/gptadmin-setup.exe.sha256
-            build/native/gptadmin-setup.exe.build.json
+            build/native/bezhands-setup.exe
+            build/native/bezhands-setup.exe.sha256
+            build/native/bezhands-setup.exe.build.json
           retention-days: 1
           compression-level: 0
 
@@ -104,19 +104,19 @@ jobs:
       - name: Verify the transferred source, version and executable bytes
         shell: pwsh
         run: |
-          $metadata = Get-Content -Raw build/native/gptadmin-setup.exe.build.json | ConvertFrom-Json
+          $metadata = Get-Content -Raw build/native/bezhands-setup.exe.build.json | ConvertFrom-Json
           $version = [int](Get-Content -Raw VERSION).Trim()
-          $file = Get-Item build/native/gptadmin-setup.exe
+          $file = Get-Item build/native/bezhands-setup.exe
           $digest = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLowerInvariant()
           if ($metadata.source_commit -ne $env:GITHUB_SHA -or $metadata.build_version -ne $version) { throw 'Transferred installer differs from the tested source or VERSION' }
           if ($metadata.version -ne "1.0.$version.0" -or $metadata.sha256 -ne $digest -or $metadata.bytes -ne $file.Length) { throw 'Transferred installer digest, size or product version is invalid' }
-          $sidecar = (Get-Content -Raw build/native/gptadmin-setup.exe.sha256).Trim()
-          if ($sidecar -ne "$digest  gptadmin-setup.exe") { throw 'Transferred checksum sidecar is invalid' }
+          $sidecar = (Get-Content -Raw build/native/bezhands-setup.exe.sha256).Trim()
+          if ($sidecar -ne "$digest  bezhands-setup.exe") { throw 'Transferred checksum sidecar is invalid' }
       - name: Exercise the real wizard, both roles, update and uninstall
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/gptadmin-setup.exe')
+          & ./tests/e2e/install/windows_gui.ps1 -InstallerPath (Join-Path $PWD 'build/native/bezhands-setup.exe')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain the exact tested Windows release payload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -124,9 +124,9 @@ jobs:
           name: native-windows-${{ github.sha }}-attempt-${{ github.run_attempt }}
           if-no-files-found: error
           path: |
-            build/native/gptadmin-setup.exe
-            build/native/gptadmin-setup.exe.sha256
-            build/native/gptadmin-setup.exe.build.json
+            build/native/bezhands-setup.exe
+            build/native/bezhands-setup.exe.sha256
+            build/native/bezhands-setup.exe.build.json
           retention-days: 14
           compression-level: 0
       - name: Retain the real wizard screenshot

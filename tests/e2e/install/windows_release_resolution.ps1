@@ -24,17 +24,17 @@ try {
         $ext = if ($os -eq 'windows') { 'zip' } else { 'tar.gz' }
         foreach ($cpu in 'x64','arm64') {
             foreach ($kind in 'client','full') {
-                $matrix.artifacts += @{platform=$os; arch=$cpu; edition=$kind; file="gptadmin-$os-$cpu-$kind.$ext"; size=3; sha256=$sha}
+                $matrix.artifacts += @{platform=$os; arch=$cpu; edition=$kind; file="bezhands-$os-$cpu-$kind.$ext"; size=3; sha256=$sha}
             }
         }
     }
     foreach ($os in 'linux','darwin') {
         foreach ($cpu in 'amd64','arm64') {
-            $matrix.node_artifacts += @{platform=$os; arch=$cpu; file="gptadmin-node-$os-$cpu.tar.gz"; sha256=$sha}
+            $matrix.node_artifacts += @{platform=$os; arch=$cpu; file="bezhands-full-$os-$cpu.tar.gz"; sha256=$sha}
         }
     }
     $json = $matrix | ConvertTo-Json -Depth 5
-    $files = @('gptadmin-release-matrix.json','gptadmin-checksums.txt','desktop-installers.json','gptadmin-setup.exe','gptadmin-setup.exe.sha256','gptadmin-setup.exe.build.json')
+    $files = @('bezhands-release-matrix.json','bezhands-checksums.txt','bezhands-desktop-installers.json','bezhands-setup.exe','bezhands-setup.exe.sha256','bezhands-setup.exe.build.json')
     $files += $matrix.artifacts.file + $matrix.node_artifacts.file
     $files += @($matrix.node_artifacts | ForEach-Object { $_.file + '.sha256' })
     $uploaded = @($files | ForEach-Object { @{name=$_; state='uploaded'; size=3} })
@@ -54,13 +54,13 @@ try {
                 )
                 return (ConvertTo-Json -InputObject $second -Depth 5)
             }
-            if ($Uri -eq "$fixtureReleaseOrigin/download/v102/gptadmin-release-matrix.json") { return $json }
+            if ($Uri -eq "$fixtureReleaseOrigin/download/v102/bezhands-release-matrix.json") { return $json }
             throw "Unexpected fixture URL $Uri."
         }
         foreach ($platform in @('x64','arm64')) {
             foreach ($edition in @('client','full')) {
                 $got = Resolve-WindowsReleasePackage $edition $platform
-                if ($got.Url -cne "$fixtureReleaseOrigin/download/v102/gptadmin-windows-$platform-$edition.zip") { throw "Incorrect role or architecture: $($got.Url)" }
+                if ($got.Url -cne "$fixtureReleaseOrigin/download/v102/bezhands-windows-$platform-$edition.zip") { throw "Incorrect role or architecture: $($got.Url)" }
                 Assert-WindowsPackage $fixture $got
             }
         }
@@ -84,12 +84,12 @@ try {
         function Get-WindowsReleaseText([string]$Uri) {
             if ($Uri -like 'https://api.github.com/*') { throw 'Anonymous GitHub API rate limited.' }
             if ($Uri -eq 'https://github.com/megamen32/gptadmin_opensource/releases.atom') {
-                return "<feed xmlns='http://www.w3.org/2005/Atom'><entry><id>tag:github.com,2008:Repository/1/v102</id><title>GPTAdmin v102</title></entry><entry><id>tag:github.com,2008:Repository/1/v104</id><title>Bez Hands v104</title></entry><entry><link rel='alternate' href='https://example.invalid/tag/v1000'/></entry></feed>"
+                return "<feed xmlns='http://www.w3.org/2005/Atom'><entry><id>tag:github.com,2008:Repository/1/v102</id><title>Bez Hands v102</title></entry><entry><id>tag:github.com,2008:Repository/1/v104</id><title>Bez Hands v104</title></entry><entry><link rel='alternate' href='https://example.invalid/tag/v1000'/></entry></feed>"
             }
             if ($Uri -eq "$fixtureReleaseOrigin/tag/v104") { return '<a>Pre-release</a><include-fragment src="/releases/expanded_assets/v104">' }
             if ($Uri -eq "$fixtureReleaseOrigin/tag/v102") { return '<include-fragment src="/releases/expanded_assets/v102">' }
             if ($Uri -eq "$fixtureReleaseOrigin/expanded_assets/v102") { return ($files | ForEach-Object { '/releases/download/v102/' + $_ + '"' }) -join '' }
-            if ($Uri -eq "$fixtureReleaseOrigin/download/v102/gptadmin-release-matrix.json") { return $json }
+            if ($Uri -eq "$fixtureReleaseOrigin/download/v102/bezhands-release-matrix.json") { return $json }
             throw "Unexpected fallback URL $Uri."
         }
         $result = Resolve-WindowsReleasePackage 'full' 'x64'

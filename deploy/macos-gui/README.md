@@ -26,7 +26,7 @@ license files.
 The native runtime is copied to
 `~/Library/Application Support/GPTAdmin/InstallerRuntime/<release>/<arch>/python`.
 The CLI is stored at `~/.local/share/gptadmin/cli/gptadmin.py`; a permanent
-`~/.local/bin/gptadmin` launcher uses that interpreter and retains the exact
+`~/.local/bin/bezhands` launcher uses that interpreter and retains the exact
 configuration and CLI paths. macOS automatic-update wrappers use the same
 interpreter and quote all paths. Ejecting the DMG does not remove the installed
 runtime.
