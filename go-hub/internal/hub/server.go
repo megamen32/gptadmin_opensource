@@ -12633,7 +12633,7 @@ func (s *Server) shellApprovalReadyLocked(job *shellJob) error {
 
 func (s *Server) detailedTaskGroup(group *relayJob) map[string]any {
 	s.refreshTaskGroupLocked(group)
-	out := detailedRelayTaskBase(group)
+	out := s.detailedRelayTaskBase(group)
 	ids := taskGroupChildIDs(group)
 	children := make([]map[string]any, 0, len(ids))
 	for _, id := range ids {
@@ -12665,7 +12665,15 @@ func (s *Server) detailedTaskGroup(group *relayJob) map[string]any {
 	return out
 }
 
-func detailedRelayTaskBase(j *relayJob) map[string]any {
+// Task receipts are reconstructed on read and must survive a writer handoff unchanged.
+func taskReceiptBrand(branded bool) string {
+	if branded {
+		return "Bez Hands"
+	}
+	return "GPTAdmin"
+}
+
+func (s *Server) detailedRelayTaskBase(j *relayJob) map[string]any {
 	updated := j.DoneAt
 	if updated <= 0 {
 		updated = j.StartedAt
@@ -12678,7 +12686,7 @@ func detailedRelayTaskBase(j *relayJob) map[string]any {
 	if j.ParentTaskID != "" {
 		out["parentTaskId"] = j.ParentTaskID
 	}
-	out["statusMessage"] = "Bez Hands relay operation " + mcpTaskStatus(j.Status)
+	out["statusMessage"] = taskReceiptBrand(s.cfg.BrandedInstructions) + " relay operation " + mcpTaskStatus(j.Status)
 	out["launcher"] = launcherSummary(j.Caller)
 	if j.ParentTaskID != "" {
 		out["parentTaskId"] = j.ParentTaskID
@@ -12783,7 +12791,7 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	}
 	out := mcpCreateTaskResult(j.ID, j.CreatedAt, updated, j.Status)
 	out["resultType"] = "complete"
-	out["statusMessage"] = "Bez Hands shell operation " + mcpTaskStatus(j.Status)
+	out["statusMessage"] = taskReceiptBrand(s.cfg.BrandedInstructions) + " shell operation " + mcpTaskStatus(j.Status)
 	out["launcher"] = launcherSummary(j.Caller)
 	out["executor_node"] = j.Server
 	if j.Status == "input_required" {
@@ -12837,7 +12845,7 @@ func (s *Server) detailedRelayTask(j *relayJob) map[string]any {
 	if j.Method == "task/group" {
 		return s.detailedTaskGroup(j)
 	}
-	out := detailedRelayTaskBase(j)
+	out := s.detailedRelayTaskBase(j)
 	if j.Status == "completed" {
 		if v, ok := relayJobResponse(j)["response"]; ok {
 			out["result"] = v
