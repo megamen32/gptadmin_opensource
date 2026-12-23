@@ -404,12 +404,12 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
 def _release_stage(*, matrix_node_assets=True, node_release="absent"):
     """Stage the v1074 decision world: full release, matrix asset, optional node release."""
     source = IDENTITY.source
-    bundles = {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+    bundles = {f"bezhands-{platform}-{arch}-{edition}.{extension}"
                for platform, extension in (("windows", "zip"), ("macos", "tar.gz"),
                                            ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                for arch in ("x64", "arm64") for edition in ("full", "client")}
-    base = bundles | {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
-    node_assets = {f"gptadmin-node-{pair}.tar.gz{suffix}"
+    base = bundles | {"bezhands-checksums.txt", "bezhands-release-matrix.json"}
+    node_assets = {f"bezhands-full-{pair}.tar.gz{suffix}"
                    for pair in wait.NODE_PAIRS for suffix in ("", ".sha256")}
     node_tag = f"node-v1074-{source[:12]}"
     prefix = f"repos/{wait.PUBLIC_REPOSITORY}/"
@@ -417,11 +417,11 @@ def _release_stage(*, matrix_node_assets=True, node_release="absent"):
     entries = [{"id": index + 1, "name": name, "size": 11, "state": "uploaded",
                 "digest": "sha256:" + "c" * 64}
                for index, name in enumerate(full_assets)]
-    matrix_entry = next(entry for entry in entries if entry["name"] == "gptadmin-release-matrix.json")
+    matrix_entry = next(entry for entry in entries if entry["name"] == "bezhands-release-matrix.json")
     matrix = json.dumps({"schema": "gptadmin.release-matrix/v2", "build_version": 1074,
                          "git_commit": source, "artifacts": [],
                          "node_artifacts": (
-                             [{"file": "gptadmin-node-linux-amd64.tar.gz", "platform": "linux",
+                             [{"file": "bezhands-full-linux-amd64.tar.gz", "platform": "linux",
                                "arch": "amd64", "sha256": "d" * 64}] if matrix_node_assets else [])}).encode()
     index = {f"releases/tags/v1074": {"tag_name": "v1074", "target_commitish": source,
                                       "draft": False, "prerelease": False,

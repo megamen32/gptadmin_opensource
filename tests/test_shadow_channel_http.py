@@ -12,14 +12,14 @@ PROJECT = updater.REPOSITORY
 S1 = '1' * 40
 S2 = '2' * 40
 PREFIX = '/gptadmin/channel/v1/'
-NAME = 'gptadmin-node-linux-amd64.tar.gz'
+NAME = 'bezhands-full-linux-amd64.tar.gz'
 
 
 def row(channel, version):
     source = f'{version:040x}'
     tag = f'v{version}' if channel == 'fleet' else f'node-v{version}-{source[:12]}'
     return {'version': version, 'source': source, 'tag': tag, 'release': {
-        'tag_name': tag, 'name': 'GPTAdmin ' + tag, 'draft': False, 'prerelease': False,
+        'tag_name': tag, 'name': 'Bez Hands ' + tag, 'draft': False, 'prerelease': False,
         'assets': [{'name': NAME, 'size': 25, 'digest': f'sha256:{version:064x}',
                     'browser_download_url': f'https://github.com/{PROJECT}/releases/download/{tag}/{NAME}'}]}}
 

@@ -320,17 +320,17 @@ function Get-WindowsReleaseText([string]$Uri) {
 }
 
 function Get-FullReleaseFiles {
-    'gptadmin-release-matrix.json', 'gptadmin-checksums.txt', 'desktop-installers.json', 'gptadmin-setup.exe', 'gptadmin-setup.exe.sha256', 'gptadmin-setup.exe.build.json'
+    'bezhands-release-matrix.json', 'bezhands-checksums.txt', 'bezhands-desktop-installers.json', 'bezhands-setup.exe', 'bezhands-setup.exe.sha256', 'bezhands-setup.exe.build.json'
     foreach ($platform in 'windows','ubuntu','macos','android') {
         $ext = if ($platform -eq 'windows') { 'zip' } else { 'tar.gz' }
         foreach ($cpu in 'x64','arm64') {
-            foreach ($kind in 'full','client') { "gptadmin-$platform-$cpu-$kind.$ext" }
+            foreach ($kind in 'full','client') { "bezhands-$platform-$cpu-$kind.$ext" }
         }
     }
     foreach ($platform in 'linux','darwin') {
         foreach ($cpu in 'amd64','arm64') {
-            "gptadmin-node-$platform-$cpu.tar.gz"
-            "gptadmin-node-$platform-$cpu.tar.gz.sha256"
+            "bezhands-full-$platform-$cpu.tar.gz"
+            "bezhands-full-$platform-$cpu.tar.gz.sha256"
         }
     }
 }
@@ -346,7 +346,7 @@ function Get-WindowsReleaseCandidates {
             if ($items.Count -eq 1 -and $items[0] -is [array]) { $items = $items[0] }
             foreach ($release in $items) {
                 if ($release.draft -eq $false -and $release.prerelease -eq $false -and
-                    $release.name -cin @("Bez Hands $($release.tag_name)", "GPTAdmin $($release.tag_name)") -and
+                    $release.name -ceq "Bez Hands $($release.tag_name)" -and
                     $release.tag_name -cmatch '^v([1-9][0-9]*)$') {
                     $number = [long]$Matches[1]
                     $names = @($release.assets | Where-Object { $_.state -ceq 'uploaded' -and $_.size -gt 0 } | ForEach-Object { $_.name })
@@ -370,7 +370,7 @@ function Get-WindowsReleaseCandidates {
         $pattern = '^tag:github\.com,[0-9]+:Repository/[0-9]+/(v([1-9][0-9]*))$'
         foreach ($entry in $feed.SelectNodes('/a:feed/a:entry', $namespaces)) {
             if ($entry.SelectSingleNode('a:id', $namespaces).InnerText -cmatch $pattern -and
-                $entry.SelectSingleNode('a:title', $namespaces).InnerText -cin @("Bez Hands $($Matches[1])", "GPTAdmin $($Matches[1])")) {
+                $entry.SelectSingleNode('a:title', $namespaces).InnerText -ceq "Bez Hands $($Matches[1])") {
                 $candidates += [pscustomobject]@{ Tag=$Matches[1]; Version=[long]$Matches[2]; FromFeed=$true }
             }
         }
@@ -380,7 +380,7 @@ function Get-WindowsReleaseCandidates {
 
 function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
     $origin = 'https://github.com/megamen32/gptadmin_opensource/releases'
-    $name = "gptadmin-windows-$Arch-$Edition.zip"
+    $name = "bezhands-windows-$Arch-$Edition.zip"
     foreach ($release in @(Get-WindowsReleaseCandidates)) {
         $download = "$origin/download/$($release.Tag)"
         if ($release.FromFeed) {
@@ -391,7 +391,7 @@ function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
             if (@(Get-FullReleaseFiles | Where-Object { !$assets.Contains('/releases/download/' + $release.Tag + '/' + $_ + '"') }).Count) { continue }
         }
         try {
-            $matrix = ConvertFrom-Json -InputObject (Get-WindowsReleaseText "$download/gptadmin-release-matrix.json")
+            $matrix = ConvertFrom-Json -InputObject (Get-WindowsReleaseText "$download/bezhands-release-matrix.json")
         } catch {
             if ($release.FromFeed -and [int]$_.Exception.Response.StatusCode -eq 404) { continue }
             throw
@@ -400,8 +400,8 @@ function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
         $expected = @(Get-FullReleaseFiles | Where-Object { $_ -cmatch '\.(zip|tar\.gz)$' })
         if ($matrix.schema -cne 'gptadmin.release-matrix/v2' -or [string]$matrix.build_version -cne [string]$release.Version -or
             $matrix.git_commit -cnotmatch '^[0-9a-f]{40}$' -or $matrix.artifacts.Count -ne 16 -or $matrix.node_artifacts.Count -ne 4 -or
-            @($expected | Where-Object { $_ -clike 'gptadmin-node-*' -and $_ -cnotin $matrix.node_artifacts.file }).Count -or
-            @($expected | Where-Object { $_ -cnotlike 'gptadmin-node-*' -and $_ -cnotin $matrix.artifacts.file }).Count -or
+            @($expected | Where-Object { $_ -clike 'bezhands-full-*' -and $_ -cnotin $matrix.node_artifacts.file }).Count -or
+            @($expected | Where-Object { $_ -cnotlike 'bezhands-full-*' -and $_ -cnotin $matrix.artifacts.file }).Count -or
             @($packages | Where-Object { $_.sha256 -cnotmatch '^[0-9a-f]{64}$' }).Count) {
             throw "Release matrix does not match $($release.Tag)."
         }

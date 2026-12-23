@@ -159,7 +159,7 @@ def test_persisted_role_cannot_be_changed_by_install_environment(monkeypatch):
 
 
 def test_unified_install_uses_versioned_full_release_and_preserves_local_override(monkeypatch):
-    name = 'gptadmin-ubuntu-x64-full.tar.gz'
+    name = 'bezhands-ubuntu-x64-full.tar.gz'
     monkeypatch.setattr(cli, '_published_full_release', lambda: (1234, {name}))
     root = 'https://github.com/megamen32/gptadmin_opensource/releases/'
     assert cli._role_package_url(root + 'latest/download/' + name) == root + 'download/v1234/' + name

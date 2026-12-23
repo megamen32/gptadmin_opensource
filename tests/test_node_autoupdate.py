@@ -64,7 +64,7 @@ def package(root):
 
 
 def index(**changes):
-    name='gptadmin-node-linux-amd64.tar.gz'
+    name='bezhands-full-linux-amd64.tar.gz'
     value={'tag_name':TAG,'published_at':'2026-10-12T00:00:00Z','draft':False,'prerelease':False,
            'assets':[{'name':name,'size':100,'digest':'sha256:'+'1'*64,
                       'browser_download_url':'https://github.com/'+update.REPOSITORY+'/releases/download/'+TAG+'/'+name}]}
@@ -797,8 +797,8 @@ class NodeAutoupdateTests(unittest.TestCase):
         stale['tag_name']=stale_tag
         stale['assets'][0]['browser_download_url']=(
             'https://github.com/'+update.REPOSITORY+'/releases/download/'+stale_tag+'/'
-            +'gptadmin-node-linux-amd64.tar.gz')
-        checksum=('c'*64+'  gptadmin-node-linux-amd64.tar.gz').encode()
+            +'bezhands-full-linux-amd64.tar.gz')
+        checksum=('c'*64+'  bezhands-full-linux-amd64.tar.gz').encode()
         with (
             patch.object(update,'get_release_index',return_value=json.dumps([stale]).encode()),
             patch.object(update,'latest_public_tag_from_refs',
@@ -820,7 +820,7 @@ class NodeAutoupdateTests(unittest.TestCase):
         stale['tag_name']=stale_tag
         stale['assets'][0]['browser_download_url']=(
             'https://github.com/'+update.REPOSITORY+'/releases/download/'+stale_tag+'/'
-            +'gptadmin-node-linux-amd64.tar.gz')
+            +'bezhands-full-linux-amd64.tar.gz')
         with (
             patch.object(update,'get_release_index',return_value=json.dumps([stale]).encode()),
             patch.object(update,'latest_public_tag_from_refs',
@@ -876,7 +876,7 @@ class NodeAutoupdateTests(unittest.TestCase):
             update.validate_release_freshness(1028,'9'*40,minimum,sources)
 
     def test_missing_architecture_wrong_url_digest_or_asset_size_refuses(self):
-        for field,value in [('name','gptadmin-node-linux-arm64.tar.gz'),('size',129*1024**2),
+        for field,value in [('name','bezhands-full-linux-arm64.tar.gz'),('size',129*1024**2),
                             ('browser_download_url','https://github.com/other/repo/release'),('digest','sha256:no')]:
             with self.subTest(field=field):
                 row=index();row['assets'][0][field]=value
@@ -921,7 +921,7 @@ class NodeAutoupdateTests(unittest.TestCase):
         latest='node-v124-'+'2'*12
         source='2'*12+'3'*28
         api_error=urllib.error.HTTPError(update.API,403,'rate limit exceeded',{},BytesIO(b'API rate limit exceeded'))
-        checksum=b'a'*64+b'  gptadmin-node-linux-amd64.tar.gz\n'
+        checksum=b'a'*64+b'  bezhands-full-linux-amd64.tar.gz\n'
         with patch.object(update,'get',side_effect=[api_error,checksum]) as get, \
              patch.object(update,'latest_public_tag',return_value=(latest,source,124)):
             release,asset,got_source,fallback=update.select_release_with_fallback('amd64',time.monotonic()+30)
@@ -929,7 +929,7 @@ class NodeAutoupdateTests(unittest.TestCase):
         self.assertEqual(release['tag_name'],latest)
         self.assertEqual(asset['digest'],'sha256:'+'a'*64)
         self.assertIsNone(asset['size'])
-        self.assertTrue(get.call_args_list[1].args[0].endswith('/gptadmin-node-linux-amd64.tar.gz.sha256'))
+        self.assertTrue(get.call_args_list[1].args[0].endswith('/bezhands-full-linux-amd64.tar.gz.sha256'))
 
     def test_atom_without_node_entries_falls_back_to_bounded_tag_refs(self):
         latest = 'node-v125-' + '3' * 12

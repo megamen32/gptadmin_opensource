@@ -44,7 +44,7 @@ def test_hub_update_selects_explicit_hub_archive_before_stopping(tmp_path):
         with tarfile.open(chosen, 'w:gz'):
             pass
         other.write_bytes(b'wrong archive')
-        (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+        (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
             'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
             'artifacts': [{'file': p.name, 'sha256': hashlib.sha256(p.read_bytes()).hexdigest(),
                            'size': p.stat().st_size} for p in (chosen, other)],
@@ -98,7 +98,7 @@ def test_update_excludes_concurrent_install_changes(tmp_path, other):
                GPTADMIN_INSTALL_MODE='user', NO_PROXY='*')
     package = tmp_path / 'full.tar.gz'
     package.write_bytes(b'candidate')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
                                              'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
     cli = [sys.executable, str(CLI), '--user']
@@ -175,11 +175,11 @@ esac
     env = dict(HOME=str(tmp_path), PATH=f'{tmp_path}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
                GPTADMIN_CONFIG_DIR=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'install'))
     cli = [sys.executable, str(CLI), '--user']
-    package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
+    package = tmp_path / 'bezhands-ubuntu-x64-client.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
         archive.add('/bin/true', 'bin/shellmcp')
     artifact = dict(file=package.name, size=package.stat().st_size, sha256=hashlib.sha256(package.read_bytes()).hexdigest())
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps(dict(build_version=1247, artifacts=[artifact])))
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps(dict(build_version=1247, artifacts=[artifact])))
     install = tmp_path / 'install'
     install.mkdir()
     (install / 'gptadmin_installed_build.json').write_text(json.dumps(dict(build_version=1247, **artifact)))
@@ -253,7 +253,7 @@ esac
     assert b'already up to date' in manual.stdout and b'latest build_version=1247' in manual.stdout
     state.write_text(json.dumps(running))
     package.unlink()
-    (tmp_path / 'gptadmin-release-matrix.json').unlink()
+    (tmp_path / 'bezhands-release-matrix.json').unlink()
     failed = subprocess.run(manual_update, env=env, capture_output=True, timeout=8)
     assert failed.returncode != 0
     finished = json.loads(state.read_text())
@@ -311,7 +311,7 @@ def test_update_reports_unresolvable_client_origin_before_stopping_hub(tmp_path)
     )
     package = tmp_path / 'full.tar.gz'
     package.write_bytes(b'isolated candidate fixture')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
         'artifacts': [{'file': package.name, 'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
                        'size': package.stat().st_size}],
@@ -366,7 +366,7 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
         package = tmp_path / 'full.tar.gz'
         with tarfile.open(package, 'w:gz'):
             pass
-        (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+        (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
             'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
             'artifacts': [{'file': package.name, 'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
                            'size': package.stat().st_size}],
@@ -409,7 +409,7 @@ def _node_candidate(tmp_path):
         with tarfile.open(package, 'w:gz') as archive:
             archive.add(payload / 'bin', arcname='bin')
             archive.add(payload / 'public', arcname='public')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
         'artifacts': [{'file': package.name, 'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
                        'size': package.stat().st_size}],

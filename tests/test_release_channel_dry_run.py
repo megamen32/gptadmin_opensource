@@ -70,7 +70,7 @@ def test_gated_dry_run_and_live_freshness_over_disposable_tls(tmp_path):
     git(remote, 'config', 'receive.denyNonFastForwards', 'true')
     store = ChannelGitRepository(remote, page_size=2)
     writer = Producer(store, now=lambda: 100, validity_seconds=10)
-    path = tmp_path / 'gptadmin-node-linux-amd64.tar.gz'
+    path = tmp_path / 'bezhands-full-linux-amd64.tar.gz'
     native = {}
     def pending(version):
         return writer.begin(REPOSITORY, 'fleet', version, f'v{version}', f'{version:040x}')

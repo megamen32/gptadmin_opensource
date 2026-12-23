@@ -103,9 +103,8 @@ command and retrieve its result through the existing client target.
 ### Safely update Client on macOS (Apple silicon or Intel)
 
 The tagged release pipeline publishes a separate client archive for each Mac
-architecture: `gptadmin-macos-arm64-client.tar.gz` for M1/M-series and
-`gptadmin-macos-x64-client.tar.gz` for Intel. Releases below build 1074 do not
-contain the current stdin/script support. The public release workflow verifies both
+architecture: `bezhands-macos-arm64-client.tar.gz` for M1/M-series and
+`bezhands-macos-x64-client.tar.gz` for Intel. These filenames apply from build 1276. The public release workflow verifies both
 archives are valid Mach-O executables for their named architecture and checks
 the package version, release matrix, and SHA-256 before publication.
 
@@ -116,27 +115,27 @@ independent proof of publisher identity. macOS security policy may block an
 unnotarized executable; follow the device owner's policy before installation.
 
 For an existing installation, first select the matching architecture and a
-published `vN` release whose build is at least 1074. Download and check the
+published `vN` release exactly one build newer than the installed version. Download and check the
 asset before starting the update:
 
 ```bash
-read -r -p 'Published v-build (1074 or newer): ' BUILD
-[[ "$BUILD" =~ ^[0-9]+$ && "$BUILD" -ge 1074 ]] || { echo 'Build must be numeric and at least 1074' >&2; exit 1; }
+read -r -p 'Published v-build (1276 or newer): ' BUILD
+[[ "$BUILD" =~ ^[0-9]+$ && "$BUILD" -ge 1276 ]] || { echo 'Build must be numeric and at least 1276' >&2; exit 1; }
 ARCH=arm64                         # M1/M-series; use x64 for Intel
 BASE="https://github.com/megamen32/gptadmin_opensource/releases/download/v${BUILD}"
-ASSET="gptadmin-macos-${ARCH}-client.tar.gz"
+ASSET="bezhands-macos-${ARCH}-client.tar.gz"
 curl -fSLo "$ASSET" "$BASE/$ASSET"
-curl -fSLo gptadmin-checksums.txt "$BASE/gptadmin-checksums.txt"
-curl -fSLo gptadmin-release-matrix.json "$BASE/gptadmin-release-matrix.json"
+curl -fSLo bezhands-checksums.txt "$BASE/bezhands-checksums.txt"
+curl -fSLo bezhands-release-matrix.json "$BASE/bezhands-release-matrix.json"
 python3 - "$BUILD" "$ARCH" "$ASSET" <<'PY'
 import hashlib, json, pathlib, sys
 build, arch, name = int(sys.argv[1]), sys.argv[2], sys.argv[3]
-matrix = json.loads(pathlib.Path('gptadmin-release-matrix.json').read_text())
+matrix = json.loads(pathlib.Path('bezhands-release-matrix.json').read_text())
 artifact = next((item for item in matrix['artifacts'] if item['file'] == name), None)
 package = pathlib.Path(name)
-checksum_lines = [line.split() for line in pathlib.Path('gptadmin-checksums.txt').read_text().splitlines()]
+checksum_lines = [line.split() for line in pathlib.Path('bezhands-checksums.txt').read_text().splitlines()]
 checksums = [parts[0] for parts in checksum_lines if len(parts) == 2 and parts[1].lstrip('*') in (name, 'build/' + name)]
-assert matrix['build_version'] == build and build >= 1074
+assert matrix['build_version'] == build and build >= 1276
 assert artifact and artifact['platform'] == 'macos' and artifact['arch'] == arch and artifact['edition'] == 'client'
 assert checksums == [artifact['sha256']]
 assert artifact['sha256'] == hashlib.sha256(package.read_bytes()).hexdigest()

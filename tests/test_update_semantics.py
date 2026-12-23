@@ -32,9 +32,9 @@ def test_newer_installed_version_skip_preserves_existing_config_bytes(tmp_path):
     install = tmp_path / 'install'
     install.mkdir()
     (install / 'gptadmin_installed_build.json').write_text('{"build_version": 9999}')
-    package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
+    package = tmp_path / 'bezhands-ubuntu-x64-client.tar.gz'
     package.write_bytes(b'candidate')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1246, 'artifacts': [{'file': package.name, 'size': 9, 'sha256': hashlib.sha256(b'candidate').hexdigest()}]}))
     env = dict(os.environ, GPTADMIN_INSTALL_MODE='user', GPTADMIN_USER_HOME=str(tmp_path / 'home'),
                GPTADMIN_CONFIG_DIR=str(config), GPTADMIN_HOME=str(install),
@@ -48,9 +48,9 @@ def test_newer_installed_version_skip_preserves_existing_config_bytes(tmp_path):
 
 
 @pytest.mark.parametrize(('flags', 'artifact'), [
-    ((True, True), 'gptadmin-ubuntu-x64-full.tar.gz'),
-    ((True, False), 'gptadmin-ubuntu-x64-full.tar.gz'),
-    ((False, True), 'gptadmin-ubuntu-x64-client.tar.gz'),
+    ((True, True), 'bezhands-ubuntu-x64-full.tar.gz'),
+    ((True, False), 'bezhands-ubuntu-x64-full.tar.gz'),
+    ((False, True), 'bezhands-ubuntu-x64-client.tar.gz'),
 ])
 def test_legacy_update_resolves_numeric_full_release_before_manifest(monkeypatch, tmp_path, flags, artifact):
     base = 'https://github.com/megamen32/gptadmin_opensource/releases/'
@@ -74,21 +74,21 @@ def test_legacy_update_resolves_numeric_full_release_before_manifest(monkeypatch
     monkeypatch.setattr(cli, '_remote_artifact_build_info', metadata)
     monkeypatch.setattr(cli, '_installed_build_info', lambda *_: {'build_version': 1247})
     args = SimpleNamespace(hub=False, shellmcp=False, no_hub=False, no_shellmcp=False,
-        pkg_all=base+'latest/download/gptadmin-ubuntu-x64-full.tar.gz',
-        pkg_hub=base+'latest/download/gptadmin-ubuntu-x64-full.tar.gz',
-        pkg_shellmcp=base+'latest/download/gptadmin-ubuntu-x64-client.tar.gz', force=False, auto=False)
+        pkg_all=base+'latest/download/bezhands-ubuntu-x64-full.tar.gz',
+        pkg_hub=base+'latest/download/bezhands-ubuntu-x64-full.tar.gz',
+        pkg_shellmcp=base+'latest/download/bezhands-ubuntu-x64-client.tar.gz', force=False, auto=False)
     cli.cmd_update(args)
     assert seen == [base+'download/v1246/'+artifact]
 
 
 @pytest.mark.parametrize(('entries', 'expected_version'), [
     (((1248, 'Bez Hands v1248'), (1247, 'GPTAdmin v1247')), 1248),
-    (((1249, 'GPTAdmin v1249'), (1248, 'Bez Hands v1248')), 1249),
-    (((1247, 'GPTAdmin v1247'),), 1247),
-    (((1248, 'Bez Hands 1248'), (1247, 'GPTAdmin v1247')), 1247),
+    (((1249, 'GPTAdmin v1249'), (1248, 'Bez Hands v1248')), 1248),
+    (((1276, 'Bez Hands v1276'),), 1276),
+    (((1248, 'Bez Hands 1248'), (1247, 'Bez Hands v1247')), 1247),
 ])
 def test_published_full_release_accepts_bez_hands_title(monkeypatch, entries, expected_version):
-    """_published_full_release must accept "Bez Hands v<N>" titles next to "GPTAdmin v<N>", taking the highest."""
+    """Select the highest exact Bez Hands title."""
     cli._published_full_release.cache_clear()
     feed = '<feed xmlns="http://www.w3.org/2005/Atom">' + ''.join(
         f'<entry><id>tag:github.com,2008:Repository/1/v{version}</id><title>{title}</title></entry>'
@@ -97,16 +97,16 @@ def test_published_full_release_accepts_bez_hands_title(monkeypatch, entries, ex
     def metadata(url, limit):
         if url.endswith('/releases.atom'):
             return feed.encode()
-        if url.endswith('/gptadmin-release-matrix.json'):
+        if url.endswith('/bezhands-release-matrix.json'):
             version = int(re.search(r'/v(\d+)/', url).group(1))
             return json.dumps({'schema': 'gptadmin.release-matrix/v2', 'build_version': version,
-                               'artifacts': [{'file': 'gptadmin-ubuntu-x64-full.tar.gz'}]}).encode()
+                               'artifacts': [{'file': 'bezhands-ubuntu-x64-full.tar.gz'}]}).encode()
         raise AssertionError(url)
 
     monkeypatch.setattr(cli, '_read_release_metadata', metadata)
     version, assets = cli._published_full_release()
     assert version == expected_version
-    assert assets == {'gptadmin-ubuntu-x64-full.tar.gz'}
+    assert assets == {'bezhands-ubuntu-x64-full.tar.gz'}
 
 
 def test_local_hub_health_accepts_current_go_hub_version_contract(monkeypatch):
@@ -138,7 +138,7 @@ def test_update_reads_canonical_release_manifest_artifact_list(monkeypatch):
                     "git_commit": "b" * 40,
                     "artifacts": [
                         {
-                            "file": "gptadmin-ubuntu-x64-full.tar.gz",
+                            "file": "bezhands-ubuntu-x64-full.tar.gz",
                             "sha256": "a" * 64,
                             "size": 42,
                         }
@@ -148,7 +148,7 @@ def test_update_reads_canonical_release_manifest_artifact_list(monkeypatch):
 
     monkeypatch.setattr(cli.urllib.request, "urlopen", lambda *_args, **_kwargs: Response())
 
-    info = cli._remote_artifact_build_info("https://mirror.example/gptadmin-ubuntu-x64-full.tar.gz")
+    info = cli._remote_artifact_build_info("https://mirror.example/bezhands-ubuntu-x64-full.tar.gz")
 
     assert info["sha256"] == "a" * 64
     assert info["size"] == 42
@@ -186,7 +186,7 @@ def test_update_reads_sibling_matrix_for_plain_local_package(monkeypatch, tmp_pa
             }
         ],
     }
-    (tmp_path / "gptadmin-release-matrix.json").write_text(json.dumps(matrix))
+    (tmp_path / "bezhands-release-matrix.json").write_text(json.dumps(matrix))
     monkeypatch.delenv("GPTADMIN_RELEASE_MATRIX_URL", raising=False)
     monkeypatch.delenv("GPTADMIN_UPDATE_SKIP_MANIFEST", raising=False)
 
@@ -202,7 +202,7 @@ def test_update_reads_sibling_matrix_for_file_url(monkeypatch, tmp_path: Path):
     package = tmp_path / "gptadmin-linux-amd64.tar.gz"
     payload = b"file url artifact"
     package.write_bytes(payload)
-    (tmp_path / "gptadmin-release-matrix.json").write_text(json.dumps({
+    (tmp_path / "bezhands-release-matrix.json").write_text(json.dumps({
         "schema": "gptadmin.release-matrix/v2",
         "build_version": 1003,
         "artifacts": [{

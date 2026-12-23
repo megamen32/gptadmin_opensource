@@ -28,7 +28,7 @@ systemd-сервисе. Для установленного Node использ�
 ```bash
 sudo systemd-run --unit=gptadmin-maintenance-<уникальный-id> --collect \
   /usr/bin/python3 /usr/local/lib/gptadmin/gptadmin_node_manage.py update \
-  --name primary --package /absolute/path/gptadmin-node-linux-amd64.tar.gz \
+  --name primary --package /absolute/path/bezhands-full-linux-amd64.tar.gz \
   --expected-revision <полная-текущая-ревизия>
 ```
 

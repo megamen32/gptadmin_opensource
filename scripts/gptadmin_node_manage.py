@@ -5296,7 +5296,7 @@ def full_user_join_build(install: Path, home: Path, env: dict) -> dict:
             or pkg.scheme != 'https' or pkg.netloc != 'github.com' or pkg.query or pkg.fragment
             or not re.fullmatch(
                 r'/megamen32/gptadmin_opensource/releases/download/v' + version
-                + r'/gptadmin-[a-z0-9]+-[a-z0-9]+-full[.]tar[.]gz', pkg.path)
+                + r'/bezhands-[a-z0-9]+-[a-z0-9]+-full[.]tar[.]gz', pkg.path)
             or not 1 <= port <= 65535):
         raise PreflightError('user join requires an official installed Full release marker')
     try:

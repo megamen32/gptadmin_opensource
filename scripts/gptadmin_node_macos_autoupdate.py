@@ -200,7 +200,7 @@ def update():
     source = release_source(prefix) if fallback else ''
     identity_path = ROOT / 'config/node-identity.json'
     identity_before = hashlib.sha256(identity_path.read_bytes()).digest() if identity_path.is_file() else None
-    name=selected[1]['name'] if config.get('channel') == 'fleet' else f'gptadmin-node-darwin-{arch()}.tar.gz'
+    name=selected[1]['name'] if config.get('channel') == 'fleet' else f'bezhands-full-darwin-{arch()}.tar.gz'
     expected=f"https://github.com/{REPO}/releases/download/{release['tag_name']}/{name}"
     if fallback:
         asset={'name':name, 'browser_download_url':expected, 'digest':'sha256:'+release_checksum(expected,name)}

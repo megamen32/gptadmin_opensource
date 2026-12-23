@@ -216,11 +216,11 @@ prepare_tagged_release_archive_scope() {
   # Only the top-level build directory belongs to this release pipeline.
   # Nested build trees can be owned by separate add-ons and must not be
   # removed (or make this release fail) during tagged-release preflight.
-  done < <(find "$ART_DIR" -maxdepth 1 -type f \( -name 'gptadmin*.tar.gz' -o -name 'gptadmin*.zip' \) -print0)
+  done < <(find "$ART_DIR" -maxdepth 1 -type f \( -name 'gptadmin*.tar.gz' -o -name 'gptadmin*.zip' -o -name 'bezhands-*.tar.gz' -o -name 'bezhands-*.zip' \) -print0)
   if [[ -d "$REPO_DIR/public" ]]; then
     while IFS= read -r -d '' archive; do
       generated_public_archives+=("$archive")
-    done < <(find "$REPO_DIR/public" -type f \( -name 'gptadmin*.tar.gz' -o -name 'gptadmin*.zip' \) -print0)
+    done < <(find "$REPO_DIR/public" -type f \( -name 'gptadmin*.tar.gz' -o -name 'gptadmin*.zip' -o -name 'bezhands-*.tar.gz' -o -name 'bezhands-*.zip' \) -print0)
   fi
   if ((${#generated_public_archives[@]} > 0)); then
     rm -f -- "${generated_public_archives[@]}" "$ART_DIR/manifest.json" "$ART_DIR/gptadmin-sbom.spdx.json"
@@ -666,11 +666,11 @@ build_windows_shellmcp() {
   unzip -l public/gptadmin-win.zip
   sha256sum public/gptadmin-win.zip > public/gptadmin-win.zip.sha256
   emit_release_bundle windows x64 client
-  cp -f "$ART_DIR/gptadmin-windows-x64-client.zip" public/
-  sha256sum public/gptadmin-windows-x64-client.zip > public/gptadmin-windows-x64-client.zip.sha256
+  cp -f "$ART_DIR/bezhands-windows-x64-client.zip" public/
+  sha256sum public/bezhands-windows-x64-client.zip > public/bezhands-windows-x64-client.zip.sha256
   if [[ -d "$ART_DIR/public" ]]; then
     cp -f public/gptadmin-win.zip public/gptadmin-win.zip.sha256 \
-      public/gptadmin-windows-x64-client.zip public/gptadmin-windows-x64-client.zip.sha256 \
+      public/bezhands-windows-x64-client.zip public/bezhands-windows-x64-client.zip.sha256 \
       public/install_win.ps1 "$ART_DIR/public/"
   fi
   echo "built: public/gptadmin-win.zip"
@@ -734,7 +734,7 @@ emit_release_bundle() {
   [[ -x "$shell" ]] || { echo "ERROR: missing ShellMCP for $platform/$arch" >&2; exit 1; }
   [[ "$edition" == client || "$edition" == full ]] || { echo "ERROR: unsupported release edition: $edition" >&2; exit 1; }
   if [[ "$edition" == full ]]; then [[ -x "$hub" ]] || { echo "ERROR: missing hub for $platform/$arch" >&2; exit 1; }; fi
-  out="$ART_DIR/gptadmin-${platform}-${arch}-${edition}.${extension}"
+  out="$ART_DIR/bezhands-${platform}-${arch}-${edition}.${extension}"
   tmp="$(mktemp -d)"
   mkdir -p "$tmp/bin"
   cp -f "$shell" "$tmp/bin/shellmcp$suffix"
@@ -835,9 +835,9 @@ build_user_release_matrix() {
 
 write_user_release_matrix() {
   (
-    for file in "$ART_DIR"/gptadmin-{windows,macos,ubuntu,android}-{x64,arm64}-{full,client}.{zip,tar.gz}; do
+    for file in "$ART_DIR"/bezhands-{windows,macos,ubuntu,android}-{x64,arm64}-{full,client}.{zip,tar.gz}; do
       if [[ -f "$file" ]]; then sha256sum "$file"; fi
-    done | sort -k2 > "$ART_DIR/gptadmin-checksums.txt"
+    done | sort -k2 > "$ART_DIR/bezhands-checksums.txt"
   )
   python3 - "$ART_DIR" "$BUILD_VERSION" "$GIT_COMMIT" "$RELEASE_BUILD_PAIR" <<'PY'
 import hashlib, json, pathlib, re, sys
@@ -845,14 +845,14 @@ root = pathlib.Path(sys.argv[1])
 build_version = int(sys.argv[2])
 git_commit = sys.argv[3]
 entries = []
-for path in sorted(root.glob("gptadmin-*-*-*.*")):
-    match = re.fullmatch(r"gptadmin-(windows|macos|ubuntu|android)-(x64|arm64)-(full|client)\.(zip|tar\.gz)", path.name)
+for path in sorted(root.glob("bezhands-*-*-*.*")):
+    match = re.fullmatch(r"bezhands-(windows|macos|ubuntu|android)-(x64|arm64)-(full|client)\.(zip|tar\.gz)", path.name)
     if match:
         entries.append({"platform": match.group(1), "arch": match.group(2), "edition": match.group(3), "file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "size": path.stat().st_size})
 matrix = {"schema": "gptadmin.release-matrix/v2", "build_version": build_version, "git_commit": git_commit, "artifacts": entries}
 if sys.argv[4]:
     matrix["build_platform"] = sys.argv[4]
-(root / "gptadmin-release-matrix.json").write_text(json.dumps(matrix, indent=2) + "\n")
+(root / "bezhands-release-matrix.json").write_text(json.dumps(matrix, indent=2) + "\n")
 PY
 }
 

@@ -23,7 +23,7 @@ def test_real_bootstrap_updates_and_rolls_back_without_network(tmp_path):
     fixture.mkdir(mode=0o755)
     (fixture / 'cli.py').write_bytes((ROOT / 'cli.py').read_bytes())
     (fixture / 'install.sh').write_bytes((ROOT / 'deploy/install.sh').read_bytes())
-    package = fixture / 'gptadmin-ubuntu-x64-full.tar.gz'
+    package = fixture / 'bezhands-ubuntu-x64-full.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
         binary = b'#!/bin/sh\nprintf "candidate\\n"\n'
         entry = tarfile.TarInfo('bin/shellmcp')
@@ -31,7 +31,7 @@ def test_real_bootstrap_updates_and_rolls_back_without_network(tmp_path):
         entry.size = len(binary)
         archive.addfile(entry, io.BytesIO(binary))
     blob = package.read_bytes()
-    (fixture / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (fixture / 'bezhands-release-matrix.json').write_text(json.dumps({
         'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
         'artifacts': [{'file': package.name, 'sha256': hashlib.sha256(blob).hexdigest(), 'size': len(blob)}],
     }))
@@ -50,7 +50,7 @@ chmod +x /fixture-state/tools/systemctl
 export PATH=/fixture-state/tools:$PATH HOME=/fixture-state/user GPTADMIN_USER_HOME=/fixture-state/user
 export GPTADMIN_HOME=/fixture-state GPTADMIN_CONFIG_DIR=/fixture-state/config GPTADMIN_CLI_PATH=/fixture-state/user/gptadmin
 export GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ACTION=update GPTADMIN_DOWNLOAD_QUIET=1
-export CLI_URL=file:///fixture/cli.py PKG_ALL_URL=/fixture/gptadmin-ubuntu-x64-full.tar.gz PKG_HUB_URL=/fixture/gptadmin-ubuntu-x64-full.tar.gz PKG_SHELLMCP_URL=/fixture/gptadmin-ubuntu-x64-full.tar.gz
+export CLI_URL=file:///fixture/cli.py PKG_ALL_URL=/fixture/bezhands-ubuntu-x64-full.tar.gz PKG_HUB_URL=/fixture/bezhands-ubuntu-x64-full.tar.gz PKG_SHELLMCP_URL=/fixture/bezhands-ubuntu-x64-full.tar.gz
 bash /fixture/install.sh
 test "$(/fixture-state/bin/shellmcp)" = candidate
 printf '#!/bin/sh\necho rollback-previous\n' > /fixture-state/bin/shellmcp

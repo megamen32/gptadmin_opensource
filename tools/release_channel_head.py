@@ -62,13 +62,13 @@ def node_selection_receipt(pending, receipt, verified_assets):
     assets = []
     for asset in verified_assets:
         name, digest, size = asset['name'], asset.get('digest'), asset.get('size')
-        if (re.fullmatch(r'gptadmin-node-linux-(amd64|arm64)\.tar\.gz', name)
+        if (re.fullmatch(r'bezhands-full-linux-(amd64|arm64)\.tar\.gz', name)
                 and isinstance(digest, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
                 and type(size) is int and 0 < size <= 128 * 1024**2):
             assets.append({'name': name, 'digest': digest, 'size': size,
                            'browser_download_url': 'https://github.com/' + pending['repository']
                            + '/releases/download/' + pending['tag'] + '/' + name})
-    return {'tag_name': pending['tag'], 'name': 'GPTAdmin ' + pending['tag'],
+    return {'tag_name': pending['tag'], 'name': 'Bez Hands ' + pending['tag'],
             'draft': False, 'prerelease': False, 'published_at': receipt['published_at'],
             'assets': sorted(assets, key=lambda a: a['name'])}
 

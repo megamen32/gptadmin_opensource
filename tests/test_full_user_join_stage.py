@@ -71,7 +71,7 @@ class FullUserJoinStage(unittest.TestCase):
             "sha256": "b" * 64,
             "package_url": (
                 "https://github.com/megamen32/gptadmin_opensource/releases/download/"
-                "v1260/gptadmin-ubuntu-x64-full.tar.gz"
+                "v1260/bezhands-ubuntu-x64-full.tar.gz"
             ),
         }
         metadata = install / "gptadmin_installed_build.json"

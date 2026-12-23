@@ -42,7 +42,7 @@ def test_publisher_repository_config_is_exact_and_local(tmp_path):
 def test_publisher_state_over_verified_read_only_tls(tmp_path):
     store, config = authority(tmp_path)
     writer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=10)
-    path = tmp_path / 'gptadmin-node-linux-amd64.tar.gz'
+    path = tmp_path / 'bezhands-full-linux-amd64.tar.gz'
     certificate, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                     '-keyout', str(key), '-out', str(certificate), '-days', '1',

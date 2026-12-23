@@ -814,13 +814,12 @@ def _published_full_release():
     for entry in root.findall(ns + 'entry'):
         match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/v([1-9][0-9]*)',
                              entry.findtext(ns + 'id', ''))
-        if match and entry.findtext(ns + 'title') in ('GPTAdmin v' + match[1], 'Bez Hands v' + match[1]):
+        if match and entry.findtext(ns + 'title') == 'Bez Hands v' + match[1]:
             versions.append(int(match[1]))
     if not versions:
         raise ValueError('No published full release was found')
     version = max(versions)
-    prefix = 'bezhands' if version >= 1276 else 'gptadmin'
-    matrix = json.loads(_read_release_metadata(f'{repo}/releases/download/v{version}/{prefix}-release-matrix.json',
+    matrix = json.loads(_read_release_metadata(f'{repo}/releases/download/v{version}/bezhands-release-matrix.json',
                                                4 * 1024 * 1024))
     if matrix.get('schema') != 'gptadmin.release-matrix/v2' or matrix.get('build_version') != version:
         raise ValueError('The release manifest does not match its version')
@@ -834,8 +833,6 @@ def _role_package_url(url):
         return url
     filename = url[len(prefix):]
     version, assets = _published_full_release()
-    if version >= 1276 and filename.startswith('gptadmin-'):
-        filename = 'bezhands-' + filename[len('gptadmin-'):]
     if filename not in assets:
         raise ValueError(f'Public release v{version} has no {filename}')
     return f'{base}download/v{version}/{filename}'
@@ -853,7 +850,7 @@ def platform_pkg_url_default(edition: str = 'full') -> str:
         raise ValueError(f'unsupported release edition: {edition}')
     return os.environ.get(
         'PKG_PLATFORM_URL',
-        f'{PKG_BASE_URL_DEFAULT}/gptadmin-{_release_platform_tag()}-{_release_arch_tag()}-{edition}.tar.gz',
+        f'{PKG_BASE_URL_DEFAULT}/bezhands-{_release_platform_tag()}-{_release_arch_tag()}-{edition}.tar.gz',
     )
 
 
@@ -6793,7 +6790,7 @@ def _remote_artifact_build_info(pkg_url: str) -> dict:
         return {}
     local_pkg = _local_source_path(pkg_url)
     explicit_matrix = os.environ.get('GPTADMIN_RELEASE_MATRIX_URL')
-    matrix_name = 'bezhands-release-matrix.json' if _artifact_name_from_url(pkg_url).startswith('bezhands-') else 'gptadmin-release-matrix.json'
+    matrix_name = 'bezhands-release-matrix.json'
     if explicit_matrix:
         matrix_url = explicit_matrix
     elif local_pkg is not None:

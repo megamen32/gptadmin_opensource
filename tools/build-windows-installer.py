@@ -49,7 +49,7 @@ def find_makensis(explicit: str | None) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path("build/native/gptadmin-setup.exe"))
+    parser.add_argument("--output", type=Path, default=Path("build/native/bezhands-setup.exe"))
     parser.add_argument("--version", default="1.0.0.0")
     parser.add_argument("--makensis")
     args = parser.parse_args()

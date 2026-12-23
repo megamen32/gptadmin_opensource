@@ -66,7 +66,7 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     assert 'release-platform --platform "$PAIR"' in build["run"]
     lifecycle = next(step for step in steps if step.get("name") == release.CI_RELEASE_LIFECYCLE)
     assert lifecycle["if"] == "matrix.pair == 'linux_amd64'"
-    assert lifecycle["run"] == "tests/e2e/systemd/run-lifecycle.sh build/gptadmin-ubuntu-x64-full.tar.gz"
+    assert lifecycle["run"] == "tests/e2e/systemd/run-lifecycle.sh build/bezhands-ubuntu-x64-full.tar.gz"
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert steps.index(build) < steps.index(lifecycle) < steps.index(upload)
     assert upload["with"]["name"] == "gptadmin-full-${{ matrix.pair }}-${{ github.sha }}-${{ github.run_attempt }}"
@@ -308,14 +308,14 @@ def test_publisher_event_gate_skips_repeated_stage_events_and_accepts_successful
 def _published_pair_api(version=1161):
     node_tag = f"node-v{version}-{SOURCE[:12]}"
     full_tag = f"v{version}"
-    node_names = {f"gptadmin-node-{platform}-{arch}.tar.gz{suffix}"
+    node_names = {f"bezhands-full-{platform}-{arch}.tar.gz{suffix}"
                   for platform in ("linux", "darwin") for arch in ("amd64", "arm64")
                   for suffix in ("", ".sha256")}
-    full_names = {f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+    full_names = {f"bezhands-{platform}-{arch}-{edition}.{extension}"
                   for platform, extension in (("windows", "zip"), ("macos", "tar.gz"),
                                               ("ubuntu", "tar.gz"), ("android", "tar.gz"))
                   for arch in ("x64", "arm64") for edition in ("full", "client")}
-    full_names |= {"gptadmin-checksums.txt", "gptadmin-release-matrix.json"}
+    full_names |= {"bezhands-checksums.txt", "bezhands-release-matrix.json"}
     full_names |= node_names
     responses = {}
     for tag, names in ((node_tag, node_names), (full_tag, full_names)):
@@ -388,7 +388,7 @@ def test_actual_scope_script_skips_only_the_exact_complete_duplicate(tmp_path, f
         responses[full_key]["target_commitish"] = "b" * 40
     elif fault == "missing_asset":
         names = [asset["name"] for asset in responses[full_key]["assets"]]
-        responses[full_key]["assets"].pop(names.index("gptadmin-node-darwin-arm64.tar.gz"))
+        responses[full_key]["assets"].pop(names.index("bezhands-full-darwin-arm64.tar.gz"))
     elif fault == "draft":
         responses[full_key]["draft"] = True
     elif fault == "missing_full":

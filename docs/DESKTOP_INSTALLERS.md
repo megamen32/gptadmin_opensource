@@ -40,7 +40,7 @@ per user. A second launch reuses the active indicator.
 
 | Platform | Installer | Runtime setup |
 | --- | --- | --- |
-| Windows | `gptadmin-setup.exe`, native NSIS wizard | Reviewed PowerShell bootstrap |
+| Windows | `bezhands-setup.exe`, native NSIS wizard | Reviewed PowerShell bootstrap |
 | macOS | `bezhands-macos.dmg`, universal native application | Reviewed CLI and bundled Python |
 | Linux | Existing terminal bootstrap | Existing installation lifecycle |
 
@@ -80,7 +80,7 @@ Required artifact names:
 - `native-windows-{40-character source SHA}-attempt-{attempt}`
 - `native-macos-{40-character source SHA}-attempt-{attempt}`
 
-Windows payload: `gptadmin-setup.exe`, its `.sha256`, and its `.build.json`.
+Windows payload: `bezhands-setup.exe`, its `.sha256`, and its `.build.json`.
 The file version is `1.0.VERSION.0`.
 
 macOS payload: one DMG, its `.sha256`, and `build-result.json`.
@@ -127,13 +127,13 @@ staple and publish the DMG automatically. No manual build or asset upload is nee
 Windows, with NSIS installed:
 
 ```sh
-python tools/build-windows-installer.py --output build/native/gptadmin-setup.exe --version 1.0.1181.0
+python tools/build-windows-installer.py --output build/native/bezhands-setup.exe --version 1.0.1181.0
 ```
 
 On an elevated disposable Windows runner:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/install/windows_gui.ps1 -InstallerPath C:\\path\\gptadmin-setup.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/install/windows_gui.ps1 -InstallerPath C:\\path\\bezhands-setup.exe
 ```
 
 The acceptance drives the real choice screen, installs Full and Client into

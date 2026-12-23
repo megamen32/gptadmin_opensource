@@ -16,7 +16,7 @@ import zipfile
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-NODE_PACKAGES = tuple(f"gptadmin-node-{platform}-{arch}.tar.gz"
+NODE_PACKAGES = tuple(f"bezhands-full-{platform}-{arch}.tar.gz"
                       for platform in ("linux", "darwin") for arch in ("amd64", "arm64"))
 PAIRS = {
     "linux_amd64": ("ubuntu", "x64"), "linux_arm64": ("ubuntu", "arm64"),
@@ -64,7 +64,7 @@ def release_tree(tmp_path):
         entries = []
         for edition in ("client", "full"):
             extension = "zip" if platform == "windows" else "tar.gz"
-            name = f"gptadmin-{platform}-{arch}-{edition}.{extension}"
+            name = f"bezhands-{platform}-{arch}-{edition}.{extension}"
             path = directory / name
             data = f"archive-integrity fixture {pair} {edition}\n".encode()
             if extension == "zip":
@@ -78,11 +78,11 @@ def release_tree(tmp_path):
             entries.append({"platform": platform, "arch": arch, "edition": edition,
                             "file": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                             "size": path.stat().st_size})
-        _write_json(directory / "gptadmin-release-matrix.json", {
+        _write_json(directory / "bezhands-release-matrix.json", {
             "schema": "gptadmin.release-matrix/v2", "build_version": 129,
             "git_commit": source, "build_platform": pair, "artifacts": entries,
         })
-        (directory / "gptadmin-checksums.txt").write_text(
+        (directory / "bezhands-checksums.txt").write_text(
             "".join(f'{entry["sha256"]}  build/{entry["file"]}\n' for entry in entries))
         sbom = directory / "gptadmin-sbom.spdx.json"
         _write_json(sbom, {"spdxVersion": "SPDX-2.3", "gptadminBuild": identity})
@@ -120,7 +120,7 @@ def test_merge_binds_node_packages_into_the_matrix_without_changing_bundles(rele
     repo, _, source = release_tree
     result = _merge(release_tree)
     assert result.returncode == 0, result.stdout + result.stderr
-    matrix = _read_json(repo / "build/gptadmin-release-matrix.json")
+    matrix = _read_json(repo / "build/bezhands-release-matrix.json")
     assert matrix["schema"] == "gptadmin.release-matrix/v2"
     assert matrix["build_version"] == 129 and matrix["git_commit"] == source
     assert len(matrix["artifacts"]) == 16
@@ -136,7 +136,7 @@ def test_merge_binds_node_packages_into_the_matrix_without_changing_bundles(rele
 def test_merge_rejects_unverified_node_packages(release_tree, fault):
     repo, _, _ = release_tree
     node_packages = repo / ".tmp/node-packages"
-    victim = node_packages / "gptadmin-node-linux-amd64.tar.gz"
+    victim = node_packages / "bezhands-full-linux-amd64.tar.gz"
     if fault == "missing_package":
         victim.unlink()
     elif fault == "wrong_sidecar":
@@ -150,7 +150,7 @@ def test_merge_rejects_unverified_node_packages(release_tree, fault):
 
 def test_merge_accepts_bare_hex_node_sidecars(release_tree):
     repo, _, _ = release_tree
-    package = repo / ".tmp/node-packages/gptadmin-node-darwin-arm64.tar.gz"
+    package = repo / ".tmp/node-packages/bezhands-full-darwin-arm64.tar.gz"
     (repo / ".tmp/node-packages" / (package.name + ".sha256")).write_text(
         hashlib.sha256(package.read_bytes()).hexdigest() + "\n")
     result = _merge(release_tree)
@@ -161,7 +161,7 @@ def test_merge_requires_all_eight_and_generates_standard_verified_metadata(relea
     repo, _, source = release_tree
     result = _merge(release_tree)
     assert result.returncode == 0, result.stdout + result.stderr
-    matrix = _read_json(repo / "build/gptadmin-release-matrix.json")
+    matrix = _read_json(repo / "build/bezhands-release-matrix.json")
     assert matrix["build_version"] == 129 and matrix["git_commit"] == source
     assert "build_platform" not in matrix
     assert len(matrix["artifacts"]) == 16
@@ -203,7 +203,7 @@ def test_merge_rejects_incomplete_or_duplicate_platforms(release_tree, fault):
 def test_merge_rejects_corrupt_or_unbound_shards_before_copying(release_tree, fault):
     repo, shards, _ = release_tree
     directory = shards / "linux_amd64"
-    matrix_path = directory / "gptadmin-release-matrix.json"
+    matrix_path = directory / "bezhands-release-matrix.json"
     matrix = _read_json(matrix_path)
     entry = matrix["artifacts"][0]
     artifact = directory / entry["file"]
@@ -241,7 +241,7 @@ def test_merge_rejects_corrupt_or_unbound_shards_before_copying(release_tree, fa
         shutil.move(artifact, target)
         artifact.symlink_to(target)
     elif fault == "checksums":
-        (directory / "gptadmin-checksums.txt").write_text("unrelated checksums\n")
+        (directory / "bezhands-checksums.txt").write_text("unrelated checksums\n")
     elif fault == "manifest":
         manifest = _read_json(directory / "manifest.json")
         manifest["git_commit"] = "0" * 40

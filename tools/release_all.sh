@@ -110,7 +110,7 @@ git -C "$EXPORT_DIR" tag -f "$BUILD_TAG" "$release_commit" >/dev/null
   export ANDROID_X86_64_CC="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang" && \
   TAGGED_RELEASE=1 RELEASE_TAG="$BUILD_TAG" RELEASE_COMMIT="$release_commit" ./tools/build.sh )
 ASSET_DIR="$EXPORT_DIR/build"
-[[ -f "$ASSET_DIR/gptadmin-checksums.txt" ]] || { echo "ERROR: build produced no checksums" >&2; exit 1; }
+[[ -f "$ASSET_DIR/bezhands-checksums.txt" ]] || { echo "ERROR: build produced no checksums" >&2; exit 1; }
 
 # --- 4. Public source snapshot (git-private2public) -------------------------
 echo "=== Publishing sanitized source snapshot ==="
@@ -178,8 +178,8 @@ release_assets=()
 while IFS= read -r asset_name; do
 	asset="$ASSET_DIR/$asset_name"
 	[[ -f "$asset" ]] && release_assets+=("$asset")
-done < <(python3 -c 'import json, sys; print(*[a["file"] for a in json.load(open(sys.argv[1]))["artifacts"]], sep="\n")' "$ASSET_DIR/gptadmin-release-matrix.json")
-release_assets+=("$ASSET_DIR/gptadmin-checksums.txt" "$ASSET_DIR/gptadmin-release-matrix.json")
+done < <(python3 -c 'import json, sys; print(*[a["file"] for a in json.load(open(sys.argv[1]))["artifacts"]], sep="\n")' "$ASSET_DIR/bezhands-release-matrix.json")
+release_assets+=("$ASSET_DIR/bezhands-checksums.txt" "$ASSET_DIR/bezhands-release-matrix.json")
 gh release create "$TAG_NAME" --repo "$PUBLIC_REPO" --latest \
 	--title "$TAG_NAME" \
 	--notes "Sanitized local release of build ${BASE_VERSION} from commit ${release_commit}." \

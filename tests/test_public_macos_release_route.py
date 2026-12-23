@@ -25,7 +25,7 @@ def _full_matrix(root: Path) -> None:
                                 ('ubuntu', 'tar.gz'), ('android', 'tar.gz')):
         for arch in ('x64', 'arm64'):
             for edition in ('full', 'client'):
-                name = f'gptadmin-{platform}-{arch}-{edition}.{extension}'
+                name = f'bezhands-{platform}-{arch}-{edition}.{extension}'
                 path = root / name
                 if platform == 'macos' and edition == 'client':
                     cpu = 0x01000007 if arch == 'x64' else 0x0100000C
@@ -42,8 +42,8 @@ def _full_matrix(root: Path) -> None:
                 entries.append({'platform': platform, 'arch': arch, 'edition': edition,
                                 'file': name, 'size': path.stat().st_size, 'sha256': digest})
                 sums.append(f'{digest}  build/{name}')
-    (root / 'gptadmin-checksums.txt').write_text('\n'.join(sums) + '\n')
-    (root / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (root / 'bezhands-checksums.txt').write_text('\n'.join(sums) + '\n')
+    (root / 'bezhands-release-matrix.json').write_text(json.dumps({
         'schema': 'gptadmin.release-matrix/v2', 'build_version': 1078,
         'git_commit': SOURCE, 'artifacts': entries,
     }))
@@ -55,7 +55,7 @@ def _node_release_packages(root: Path, source: str = SOURCE,
     manifest_arch_override = manifest_arch_override or {}
     for platform in ('linux', 'darwin'):
         for arch in ('amd64', 'arm64'):
-            name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+            name = f'bezhands-full-{platform}-{arch}.tar.gz'
             path = root / name
             required = release.node.LINUX_FILES if platform == 'linux' else release.node.DARWIN_FILES
             files = {member: b'node-release-fixture' for member in required}
@@ -103,7 +103,7 @@ def test_full_release_rejects_wrong_source_or_tampered_macos_asset(tmp_path: Pat
     assert len(release.checked_assets(tmp_path, SOURCE, 1078)) == 18
     with pytest.raises(ValueError, match='not bound'):
         release.checked_assets(tmp_path, 'c' * 40, 1078)
-    (tmp_path / 'gptadmin-macos-arm64-client.tar.gz').write_bytes(b'tampered')
+    (tmp_path / 'bezhands-macos-arm64-client.tar.gz').write_bytes(b'tampered')
     with pytest.raises(ValueError, match='digest or size'):
         release.checked_assets(tmp_path, SOURCE, 1078)
 
@@ -120,7 +120,7 @@ def test_full_release_requires_a_published_matching_node_release(monkeypatch, tm
 
 def test_source_commit_and_ci_must_bind_exact_public_snapshot(monkeypatch, tmp_path: Path) -> None:
     _node_release_packages(tmp_path)
-    node_assets = [path for archive in sorted(tmp_path.glob('gptadmin-node-*.tar.gz'))
+    node_assets = [path for archive in sorted(tmp_path.glob('bezhands-full-*.tar.gz'))
                    for path in (archive, archive.with_name(archive.name + '.sha256'))]
     state = {
         'private': PRIVATE,
@@ -161,7 +161,7 @@ def test_source_commit_and_ci_must_bind_exact_public_snapshot(monkeypatch, tmp_p
     bad_arch_dir = tmp_path / 'bad-arch'
     bad_arch_dir.mkdir()
     _node_release_packages(bad_arch_dir, manifest_arch_override={('darwin', 'arm64'): 'amd64'})
-    bad_arch_assets = [path for archive in sorted(bad_arch_dir.glob('gptadmin-node-*.tar.gz'))
+    bad_arch_assets = [path for archive in sorted(bad_arch_dir.glob('bezhands-full-*.tar.gz'))
                        for path in (archive, archive.with_name(archive.name + '.sha256'))]
     state['node_assets'] = [{'name': path.name, 'size': path.stat().st_size,
                              'digest': 'sha256:' + release.node.digest(path)} for path in bad_arch_assets]
@@ -170,7 +170,7 @@ def test_source_commit_and_ci_must_bind_exact_public_snapshot(monkeypatch, tmp_p
     bad_source_dir = tmp_path / 'bad-source'
     bad_source_dir.mkdir()
     _node_release_packages(bad_source_dir, source='c' * 40)
-    bad_source_assets = [path for archive in sorted(bad_source_dir.glob('gptadmin-node-*.tar.gz'))
+    bad_source_assets = [path for archive in sorted(bad_source_dir.glob('bezhands-full-*.tar.gz'))
                          for path in (archive, archive.with_name(archive.name + '.sha256'))]
     state['node_assets'] = [{'name': path.name, 'size': path.stat().st_size,
                              'digest': 'sha256:' + release.node.digest(path)} for path in bad_source_assets]

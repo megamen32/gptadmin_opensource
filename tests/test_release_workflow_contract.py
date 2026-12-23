@@ -107,9 +107,9 @@ def test_public_release_includes_only_the_named_user_matrix() -> None:
     publish_step = next(step for step in steps if step.get("name") == "Tag + GitHub Release on public repo")
 
     script = publish_step["run"]
-    assert 'gptadmin-{windows,macos,ubuntu,android}-{x64,arm64}-{full,client}.{zip,tar.gz}' in script
-    assert 'gptadmin-checksums.txt' in script
-    assert 'gptadmin-release-matrix.json' in script
+    assert 'bezhands-{windows,macos,ubuntu,android}-{x64,arm64}-{full,client}.{zip,tar.gz}' in script
+    assert 'bezhands-checksums.txt' in script
+    assert 'bezhands-release-matrix.json' in script
     assert '"$SRC"/build/*.tar.gz' not in script
 
 

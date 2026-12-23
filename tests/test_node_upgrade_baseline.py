@@ -28,9 +28,21 @@ def test_deduplicates_channels_ignores_drafts_and_requires_digest_for_selected_v
     SPEC.loader.exec_module(selector)
     releases = [release("v1249", asset=False), release("node-v1249-b9d187da6f5a"),
                 release("v1248"), release("v1250", draft=True)]
-    assert selector.previous_release(releases, 1251)[0] == "node-v1249-b9d187da6f5a"
+    with pytest.raises(ValueError, match="previous"):
+        selector.previous_release(releases, 1251)
+    assert selector.previous_release(releases, 1250)[0] == "node-v1249-b9d187da6f5a"
     releases.append(release("v1249", digest=None))
     with pytest.raises(ValueError, match="digest"):
-        selector.previous_release(releases, 1251)
+        selector.previous_release(releases, 1250)
     with pytest.raises(ValueError, match="previous"):
         selector.previous_release(releases, 1248)
+
+
+def test_only_adjacent_release_can_supply_the_archive():
+    SPEC.loader.exec_module(selector)
+    old, new = release('v1275'), release('v1276')
+    new['assets'][0]['name'] = 'bezhands-full-linux-amd64.tar.gz'
+    assert selector.previous_release([old, new], 1276)[0] == 'v1275'
+    assert selector.previous_release([old, new], 1277)[0] == 'v1276'
+    with pytest.raises(ValueError):
+        selector.previous_release([old], 1277)

@@ -17,7 +17,7 @@ def test_publisher_pointer_and_shadow_use_exact_ordered_assets(tmp_path, channel
     store = LocalHeadStore(repo)
     authority = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
     project = release_channel_head.REPOSITORY
-    asset = tmp_path / 'gptadmin-node-linux-amd64.tar.gz'
+    asset = tmp_path / 'bezhands-full-linux-amd64.tar.gz'
     native = {}
     for version in (1250, 1251, 1252, 1253):
         source = f'{version:040x}'

@@ -22,13 +22,13 @@ API_FIRST = 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases
 FULL_RELEASE = '''#!/usr/bin/env python3
 import os, sys, hashlib, json
 from pathlib import Path
-bundles = [f'gptadmin-{platform}-{arch}-{edition}.{ext}'
+bundles = [f'bezhands-{platform}-{arch}-{edition}.{ext}'
            for platform, ext in [('windows','zip'), ('ubuntu','tar.gz'), ('macos','tar.gz'), ('android','tar.gz')]
            for arch in ('arm64','x64') for edition in ('full','client')]
-nodes = [f'gptadmin-node-{platform}-{arch}.tar.gz' for platform in ('linux','darwin') for arch in ('arm64','amd64')]
+nodes = [f'bezhands-full-{platform}-{arch}.tar.gz' for platform in ('linux','darwin') for arch in ('arm64','amd64')]
 files = bundles + nodes + [n + '.sha256' for n in nodes] + [
-    'gptadmin-checksums.txt', 'desktop-installers.json', 'gptadmin-setup.exe',
-    'gptadmin-setup.exe.build.json', 'gptadmin-setup.exe.sha256', 'gptadmin-release-matrix.json']
+    'bezhands-checksums.txt', 'bezhands-desktop-installers.json', 'bezhands-setup.exe',
+    'bezhands-setup.exe.build.json', 'bezhands-setup.exe.sha256', 'bezhands-release-matrix.json']
 def release(version, brand='Bez Hands'):
     return dict(tag_name=f'v{version}', name=f'{brand} v{version}', draft=False, prerelease=False,
                 assets=[dict(name=name, state='uploaded', size=10) for name in files])
@@ -130,17 +130,17 @@ out = Path(sys.argv[sys.argv.index('-o') + 1])
 with open(os.environ['REQUESTS'], 'a') as f: f.write(url + '\\n')
 if 'raw.githubusercontent.com' in url: sys.exit(22)
 if url.endswith('/releases.atom'):
-    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1247</id><title>GPTAdmin v1247</title></entry></feed>')
+    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1247</id><title>Bez Hands v1247</title></entry></feed>')
 elif feed_page(url, 'v1247'):
     out.write_text(feed_page(url, 'v1247'))
-elif url.endswith('/gptadmin-release-matrix.json') or url.endswith('/override-matrix'):
+elif url.endswith('/bezhands-release-matrix.json') or url.endswith('/override-matrix'):
     data = Path(os.environ['ARCHIVE']).read_bytes()
     matrix = full_matrix(1247, data)
     if os.environ.get('CORRUPT'):
         for item in matrix['artifacts']: item['sha256'] = '0'*64
     if os.environ.get('SEPARATE') and url.endswith('/override-matrix'): matrix['artifacts'] = [{'file':'other-hub.tar.gz'}]
     out.write_text(json.dumps(matrix))
-elif url.endswith('/gptadmin-ubuntu-x64-full.tar.gz'):
+elif url.endswith('/bezhands-ubuntu-x64-full.tar.gz'):
     out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
 else: sys.exit(22)
 ''')
@@ -169,11 +169,11 @@ else: sys.exit(22)
     if separate_matrix:
         env['SEPARATE'] = '1'
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
-    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/gptadmin-ubuntu-x64-full.tar.gz'
+    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/bezhands-ubuntu-x64-full.tar.gz'
     assert expected in (tmp_path / 'requests').read_text().splitlines()
     requests = (tmp_path / 'requests').read_text().splitlines()
     assert ('https://mirror.example/override-matrix' in requests) == pinned
-    assert requests.count(expected.rsplit('/', 1)[0] + '/gptadmin-release-matrix.json') == int(not pinned or separate_matrix)
+    assert requests.count(expected.rsplit('/', 1)[0] + '/bezhands-release-matrix.json') == int(not pinned or separate_matrix)
     if corrupt:
         assert result.returncode != 0
         assert not (tmp_path / 'bin/gptadmin').exists()
@@ -189,7 +189,7 @@ set -eu
 printf '%s\\n' "$@" > "$CAPTURE"
 while [ "$1" != --pkg-all ]; do shift; done
 cmp "$ARCHIVE" "$2"
-test -s "${2%/*}/gptadmin-release-matrix.json"
+test -s "${2%/*}/bezhands-release-matrix.json"
 '''
 
 
@@ -210,7 +210,7 @@ out = Path(sys.argv[sys.argv.index('-o') + 1])
 with open(os.environ['REQUESTS'], 'a') as f: f.write(url + '\\n')
 if 'raw.githubusercontent.com' in url: sys.exit(22)
 if url.endswith('/releases.atom'):
-    full = '<entry><id>tag:github.com,2008:Repository/1/v1247</id><title>GPTAdmin v1247</title></entry>'
+    full = '<entry><id>tag:github.com,2008:Repository/1/v1247</id><title>Bez Hands v1247</title></entry>'
     out.write_text('<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v1188</id><title>Node v1188</title></entry>' + full + '</feed>')
 elif feed_page(url, 'v1247'):
     out.write_text(feed_page(url, 'v1247'))
@@ -220,11 +220,11 @@ elif url == 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases
     incomplete['assets'][0]['state'] = 'starter'
     out.write_text(json.dumps([incomplete] + [{'tag_name':'v%s' % (2000 + i), 'name':'GPTAdmin Node', 'draft':False, 'prerelease':False, 'assets':[]} for i in range(99)]))
 elif url == 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases?per_page=100&page=2':
-    out.write_text(json.dumps([release(1247, 'GPTAdmin')]))
-elif url.endswith('/v1247/gptadmin-release-matrix.json'):
+    out.write_text(json.dumps([release(1247)]))
+elif url.endswith('/v1247/bezhands-release-matrix.json'):
     data = Path(os.environ['ARCHIVE']).read_bytes()
     out.write_text(json.dumps(full_matrix(int(os.environ.get('MATRIX_VERSION', '1247')), data)))
-elif url.endswith('/v1247/gptadmin-ubuntu-x64-full.tar.gz'):
+elif url.endswith('/v1247/bezhands-ubuntu-x64-full.tar.gz'):
     out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
 else: sys.exit(22)
 '''
@@ -250,7 +250,7 @@ else: sys.exit(22)
         env.pop(name, None)
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/gptadmin-ubuntu-x64-full.tar.gz'
+    expected = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1247/bezhands-ubuntu-x64-full.tar.gz'
     assert expected in (tmp_path / 'requests').read_text().splitlines()
     assert_cached_package((tmp_path / 'args').read_text().splitlines(), expected)
     assert expected in result.stdout
@@ -288,7 +288,7 @@ else: sys.exit(22)
 
 @pytest.mark.parametrize('mode', ['atom', 'api'])
 def test_install_sh_accepts_bez_hands_release_title(tmp_path, mode):
-    """A release titled "Bez Hands v<N>" must resolve like "GPTAdmin v<N>", taking the highest version."""
+    """A release titled "Bez Hands v<N>" must win over an obsolete title."""
     tools = tmp_path / 'tools'
     tools.mkdir()
     curl = tools / 'curl'
@@ -308,15 +308,15 @@ elif url == 'https://api.github.com/repos/megamen32/gptadmin_opensource/releases
     out.write_text(json.dumps(releases))
 elif feed_page(url, 'v1248'):
     out.write_text(feed_page(url, 'v1248'))
-elif url.endswith('/v1248/gptadmin-release-matrix.json'):
+elif url.endswith('/v1248/bezhands-release-matrix.json'):
     data = Path(os.environ['ARCHIVE']).read_bytes()
     out.write_text(json.dumps(full_matrix(1248, data)))
-elif url.endswith('/v1248/gptadmin-ubuntu-x64-full.tar.gz'):
+elif url.endswith('/v1248/bezhands-ubuntu-x64-full.tar.gz'):
     out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
-elif url.endswith('/v1247/gptadmin-release-matrix.json'):
+elif url.endswith('/v1247/bezhands-release-matrix.json'):
     data = b'v1247 package'
     out.write_text(json.dumps(full_matrix(1247, data)))
-elif url.endswith('/v1247/gptadmin-ubuntu-x64-full.tar.gz'):
+elif url.endswith('/v1247/bezhands-ubuntu-x64-full.tar.gz'):
     out.write_bytes(b'v1247 package')
 else: sys.exit(22)
 ''')
@@ -346,8 +346,8 @@ else: sys.exit(22)
     out = result.stdout + result.stderr
     assert result.returncode == 0, out
     requests = (tmp_path / f'requests-{mode}').read_text().splitlines()
-    v1248_package = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-ubuntu-x64-full.tar.gz'
-    v1248_matrix = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/gptadmin-release-matrix.json'
+    v1248_package = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/bezhands-ubuntu-x64-full.tar.gz'
+    v1248_matrix = 'https://github.com/megamen32/gptadmin_opensource/releases/download/v1248/bezhands-release-matrix.json'
     assert v1248_package in requests, out
     assert v1248_matrix in requests, out
     assert_cached_package((tmp_path / f'args-{mode}').read_text().splitlines(), v1248_package)
@@ -445,7 +445,7 @@ def test_bootstrap_replaces_file_and_symlink_and_cleans_temp(tmp_path):
         entry.symlink_to(slot) if symlink else entry.write_text('old executable')
         result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, check=True, capture_output=True, text=True)
         assert 'https://fixture.example/releases/' in result.stdout
-        assert f'gptadmin-{package}-full.tar.gz' in result.stdout
+        assert f'bezhands-{package}-full.tar.gz' in result.stdout
         assert not entry.is_symlink() and entry.read_text().startswith('#!/bin/sh')
         assert slot.read_text() == 'rollback'
         assert not list(entry.parent.glob('gptadmin.new.*'))
@@ -481,16 +481,16 @@ repository = 'https://github.com/megamen32/gptadmin_opensource'
 releases = os.environ.get('RELEASES_URL', repository + '/releases/download/v1260')
 matrix = {{'schema': 'gptadmin.release-matrix/v2', 'git_commit': os.environ['MATRIX_COMMIT'],
            'build_version': int(os.environ.get('MANAGED_MATRIX_VERSION', '1260'))}}
-package_url = os.environ.get('GPTADMIN_NODE_PACKAGE_URL', releases + '/gptadmin-node-linux-amd64.tar.gz')
-_entry = {{'file': 'gptadmin-node-linux-amd64.tar.gz', 'platform': 'linux', 'arch': 'amd64'}}
+package_url = os.environ.get('GPTADMIN_NODE_PACKAGE_URL', releases + '/bezhands-full-linux-amd64.tar.gz')
+_entry = {{'file': 'bezhands-full-linux-amd64.tar.gz', 'platform': 'linux', 'arch': 'amd64'}}
 if os.environ.get('MATRIX_SUM') != 'absent':
     _entry['sha256'] = 'f' * 64 if os.environ.get('MATRIX_SUM') == 'wrong' else hashlib.sha256(Path(os.environ['ARCHIVE']).read_bytes()).hexdigest()
 if os.environ.get('NODE_ARTIFACTS') == '1':
     matrix['node_artifacts'] = [_entry]
 elif os.environ.get('NODE_ARTIFACTS') == 'malformed':
-    matrix['node_artifacts'] = 'gptadmin-node-linux-amd64.tar.gz'
+    matrix['node_artifacts'] = 'bezhands-full-linux-amd64.tar.gz'
 elif os.environ.get('NODE_ARTIFACTS') == 'arm64-only':
-    matrix['node_artifacts'] = [{{'file': 'gptadmin-node-linux-arm64.tar.gz', 'platform': 'linux', 'arch': 'arm64'}}]
+    matrix['node_artifacts'] = [{{'file': 'bezhands-full-linux-arm64.tar.gz', 'platform': 'linux', 'arch': 'arm64'}}]
 if url == repository + '/releases.atom':
     out.write_text('<feed xmlns="http://www.w3.org/2005/Atom">'
                    '<entry><id>tag:github.com,2008:Repository/123/node-v1188-bf482efe9972</id><title>GPTAdmin Node 1188</title></entry>'
@@ -498,7 +498,7 @@ if url == repository + '/releases.atom':
                    '</feed>')
 elif feed_page(url, 'v1260'):
     out.write_text(feed_page(url, 'v1260'))
-elif url == releases + '/gptadmin-release-matrix.json':
+elif url == releases + '/bezhands-release-matrix.json':
     if not os.environ.get('RELEASES_URL'):
         complete = full_matrix(matrix['build_version'], Path(os.environ['ARCHIVE']).read_bytes())
         matrix['artifacts'] = complete['artifacts']
@@ -508,7 +508,7 @@ elif url == package_url:
     out.write_bytes(Path(os.environ['ARCHIVE']).read_bytes())
 elif url == package_url + '.sha256':
     digest = '0' * 64 if os.environ.get('WRONG_SUM') else hashlib.sha256(Path(os.environ['ARCHIVE']).read_bytes()).hexdigest()
-    out.write_text(digest + '  gptadmin-node-linux-amd64.tar.gz\\n')
+    out.write_text(digest + '  bezhands-full-linux-amd64.tar.gz\\n')
 else:
     sys.exit(22)
 ''')
@@ -565,13 +565,13 @@ def test_managed_node_routes_to_guarded_site_upgrade(tmp_path):
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / 'requests').read_text().splitlines() == [
-        MANAGED_RELEASES + '/gptadmin-release-matrix.json',
-        MANAGED_RELEASES + '/gptadmin-node-linux-amd64.tar.gz',
-        MANAGED_RELEASES + '/gptadmin-node-linux-amd64.tar.gz.sha256',
+        MANAGED_RELEASES + '/bezhands-release-matrix.json',
+        MANAGED_RELEASES + '/bezhands-full-linux-amd64.tar.gz',
+        MANAGED_RELEASES + '/bezhands-full-linux-amd64.tar.gz.sha256',
     ]
     args = (tmp_path / 'capture').read_text().splitlines()
     assert len(args) == 6 and args[0] == 'site-upgrade' and args[1] == '--package' and args[3] == '--target-revision'
-    assert args[2].endswith('/gptadmin-node-linux-amd64.tar.gz') and args[4] == 'a' * 40
+    assert args[2].endswith('/bezhands-full-linux-amd64.tar.gz') and args[4] == 'a' * 40
     assert args[5] == 'unbuffered=True'  # the guard's step lines must stream live to systemd
     assert not (tmp_path / 'bin/gptadmin').exists() and not (tmp_path / 'home').exists()
 
@@ -584,9 +584,9 @@ def test_managed_node_default_resolves_full_tag_before_matrix(tmp_path):
     pinned = public + '/download/v1260'
     assert (tmp_path / 'requests').read_text().splitlines() == [
         API_FIRST, public + '.atom', public + '/tag/v1260', public + '/expanded_assets/v1260',
-        pinned + '/gptadmin-release-matrix.json',
-        pinned + '/gptadmin-node-linux-amd64.tar.gz',
-        pinned + '/gptadmin-node-linux-amd64.tar.gz.sha256',
+        pinned + '/bezhands-release-matrix.json',
+        pinned + '/bezhands-full-linux-amd64.tar.gz',
+        pinned + '/bezhands-full-linux-amd64.tar.gz.sha256',
     ]
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
@@ -603,7 +603,7 @@ def test_managed_node_default_refuses_wrong_full_matrix_before_package(tmp_path)
     assert 'matrix does not match the selected Full release version' in result.stderr
     assert (tmp_path / 'requests').read_text().splitlines() == [
         API_FIRST, public + '.atom', public + '/tag/v1260', public + '/expanded_assets/v1260',
-        public + '/download/v1260/gptadmin-release-matrix.json']
+        public + '/download/v1260/bezhands-release-matrix.json']
     assert not (tmp_path / 'capture').exists()
 
 
@@ -614,7 +614,7 @@ def test_managed_node_preserves_explicit_package_and_release_urls(tmp_path):
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / 'requests').read_text().splitlines() == [
-        MANAGED_RELEASES + '/gptadmin-release-matrix.json', override, override + '.sha256']
+        MANAGED_RELEASES + '/bezhands-release-matrix.json', override, override + '.sha256']
     assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
 
 
@@ -633,7 +633,7 @@ def test_managed_node_refuses_release_without_node_artifacts_list(tmp_path, node
     env = _managed_node_fixture(tmp_path, node_artifacts=node_artifacts)
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 1 and 'node_artifacts' in result.stderr, result.stdout + result.stderr
-    assert (tmp_path / 'requests').read_text().splitlines() == [MANAGED_RELEASES + '/gptadmin-release-matrix.json']
+    assert (tmp_path / 'requests').read_text().splitlines() == [MANAGED_RELEASES + '/bezhands-release-matrix.json']
     assert not (tmp_path / 'capture').exists()
 
 
@@ -644,9 +644,9 @@ def test_managed_node_checksum_mismatch_stops_before_helper(tmp_path):
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 1 and 'sha256 mismatch' in result.stderr
     assert (tmp_path / 'requests').read_text().splitlines() == [
-        MANAGED_RELEASES + '/gptadmin-release-matrix.json',
-        MANAGED_RELEASES + '/gptadmin-node-linux-amd64.tar.gz',
-        MANAGED_RELEASES + '/gptadmin-node-linux-amd64.tar.gz.sha256',
+        MANAGED_RELEASES + '/bezhands-release-matrix.json',
+        MANAGED_RELEASES + '/bezhands-full-linux-amd64.tar.gz',
+        MANAGED_RELEASES + '/bezhands-full-linux-amd64.tar.gz.sha256',
     ]
     assert not (tmp_path / 'capture').exists()
 
@@ -681,13 +681,13 @@ def test_managed_node_matrix_without_host_node_artifact_exits_before_package_dow
     env = _managed_node_fixture(tmp_path, node_artifacts='arm64-only')
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 1 and 'release lists no node package for linux/amd64' in result.stderr
-    assert (tmp_path / 'requests').read_text().splitlines() == [MANAGED_RELEASES + '/gptadmin-release-matrix.json']
+    assert (tmp_path / 'requests').read_text().splitlines() == [MANAGED_RELEASES + '/bezhands-release-matrix.json']
 
 
 def test_android_installer_configures_github_self_repair():
     """Android must use the public GitHub client bundle and the unified self-repair path."""
     content = (DEPLOY / "install_android.sh").read_text()
-    assert "gptadmin-android-arm64-client.tar.gz" in content
+    assert "bezhands-android-arm64-client.tar.gz" in content
     assert "SHELLMCP_AUTO_UPDATE=0" in content
     assert "SHELLMCP_SELF_REPAIR_DISABLE=0" in content
     assert "SHELLMCP_LEGACY_MANIFEST_UPDATE=0" in content

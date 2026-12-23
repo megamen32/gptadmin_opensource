@@ -130,7 +130,7 @@ def _publication_fixture(tmp_path, monkeypatch, fault=None, fault_phase=0):
         parts = path.name.split('-')
         entries.append({'file': path.name, 'platform': parts[2],
                         'arch': parts[3].removesuffix('.tar.gz'), 'sha256': node.digest(path)})
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'schema': 'gptadmin.release-matrix/v2', 'build_version': VERSION,
         'git_commit': SOURCE, 'artifacts': [],
         'node_artifacts': sorted(entries, key=lambda entry: entry['file'])}))

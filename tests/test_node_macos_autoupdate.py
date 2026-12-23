@@ -29,7 +29,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
             (Path(temp)/'autoupdate.json').write_text('{"enabled":true,"channel":"fleet"}')
             (Path(temp)/'state.json').write_text(json.dumps({'build_version':1260,'git_commit':'a'*40}))
             matrix = {'schema':'gptadmin.release-matrix/v2','build_version':1260,'git_commit':'b'*40,
-                      'node_artifacts':[{'file':'gptadmin-node-darwin-amd64.tar.gz','sha256':'c'*64}]}
+                      'node_artifacts':[{'file':'bezhands-full-darwin-amd64.tar.gz','sha256':'c'*64}]}
             with patch.object(shared, 'latest_public_full_release_from_atom', return_value=('v1260',1260)), \
                     patch.object(shared, 'get', return_value=json.dumps(matrix).encode()):
                 with self.assertRaisesRegex(ValueError, 'published source'):
@@ -41,7 +41,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
 
         def release(version, package=True):
             tag = f"node-v{version}-" + 'a' * 12
-            name = 'gptadmin-node-darwin-amd64.tar.gz'
+            name = 'bezhands-full-darwin-amd64.tar.gz'
             return {'tag_name': tag, 'draft': False, 'prerelease': False, 'published_at': '2026-12-18T21:15:00Z',
                     'assets': [{'name': name, 'digest': 'sha256:' + 'f' * 64,
                                 'browser_download_url': f'https://github.com/{updater.REPO}/releases/download/{tag}/{name}'}] if package else []}
@@ -240,7 +240,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
         self.assertEqual((version, release['tag_name'], prefix, fallback), (1084, 'node-v1084-bbbbbbbbbbbb', 'bbbbbbbbbbbb', True))
 
     def test_rate_limit_fallback_requires_exact_published_asset_checksum(self):
-        name = 'gptadmin-node-darwin-amd64.tar.gz'
+        name = 'bezhands-full-darwin-amd64.tar.gz'
         with patch.object(updater, 'fetch', return_value=(b'a'*64+b'  '+name.encode()+b'\n')):
             self.assertEqual(updater.release_checksum('https://github.com/megamen32/gptadmin_opensource/releases/download/node-v1084-bbbbbbbbbbbb/'+name, name), 'a'*64)
         with patch.object(updater, 'fetch', return_value=b'a'*64+b'  other.tar.gz\n'):

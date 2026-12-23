@@ -102,10 +102,10 @@ jobs:
               names="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${version}" --jq \
                 'select(.draft == false and .prerelease == false) | .assets | map(.name) | .[]' || true)"
               complete=true
-              for name in gptadmin-node-linux-amd64.tar.gz gptadmin-node-linux-amd64.tar.gz.sha256 \
-                          gptadmin-node-linux-arm64.tar.gz gptadmin-node-linux-arm64.tar.gz.sha256 \
-                          gptadmin-node-darwin-amd64.tar.gz gptadmin-node-darwin-amd64.tar.gz.sha256 \
-                          gptadmin-node-darwin-arm64.tar.gz gptadmin-node-darwin-arm64.tar.gz.sha256; do
+              for name in bezhands-full-linux-amd64.tar.gz bezhands-full-linux-amd64.tar.gz.sha256 \
+                          bezhands-full-linux-arm64.tar.gz bezhands-full-linux-arm64.tar.gz.sha256 \
+                          bezhands-full-darwin-amd64.tar.gz bezhands-full-darwin-amd64.tar.gz.sha256 \
+                          bezhands-full-darwin-arm64.tar.gz bezhands-full-darwin-arm64.tar.gz.sha256; do
                 grep -Fxq "$name" <<< "$names" || complete=false
               done
               if [[ "$complete" == 'true' ]]; then
@@ -187,7 +187,7 @@ jobs:
         expected = set()
         for platform in ('linux', 'darwin'):
             for arch in ('amd64', 'arm64'):
-                name = f'gptadmin-node-{platform}-{arch}.tar.gz'
+                name = f'bezhands-full-{platform}-{arch}.tar.gz'
                 expected.update((name, name + '.sha256'))
                 manifest = verify_package(directory / name, arch, os.environ['SOURCE_SHA'], platform)
                 if manifest['build_version'] != int(Path('VERSION').read_text().strip()):

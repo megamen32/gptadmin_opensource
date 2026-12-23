@@ -13,10 +13,10 @@ from typing import Any
 
 
 SCHEMA = "gptadmin.release-manifest/v1"
-ARCHIVE_RE = re.compile(r"^(?:gptadmin\.tar\.gz|gptadmin-[^/]+(?:\.tar\.gz|\.zip))$")
+ARCHIVE_RE = re.compile(r"^(?:gptadmin\.tar\.gz|(?:bezhands|gptadmin)-[^/]+(?:\.tar\.gz|\.zip))$")
 PLATFORM_RE = re.compile(r"^gptadmin-(?P<platform>linux|darwin|android)-(?P<arch>[^.]+)\.tar\.gz$")
 USER_BUNDLE_RE = re.compile(
-    r"^gptadmin-(?P<platform>windows|macos|ubuntu|android)-(?P<arch>x64|arm64)-(?P<edition>full|client)\.(?:zip|tar\.gz)$"
+    r"^bezhands-(?P<platform>windows|macos|ubuntu|android)-(?P<arch>x64|arm64)-(?P<edition>full|client)\.(?:zip|tar\.gz)$"
 )
 
 

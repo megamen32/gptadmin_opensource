@@ -309,7 +309,7 @@ def build(arch: str, output: Path, commit: str, version: int, dirty: bool, platf
         manifest_path = stage / 'manifest.json'
         manifest_path.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n')
         output.mkdir(parents=True, exist_ok=True)
-        archive = output / f'gptadmin-node-{platform}-{arch}.tar.gz'
+        archive = output / f'bezhands-full-{platform}-{arch}.tar.gz'
         pending = stage / archive.name
         with tarfile.open(pending, 'w:gz') as tar:
             for name, path in {'manifest.json': manifest_path, **files}.items():

@@ -307,7 +307,7 @@ def test_next_update_does_not_republish_withdrawn_reader(tmp_path, command):
     (tmp_path / 'events').write_text('')
     package = tmp_path / 'server.tar.gz'
     package.write_bytes(b'candidate')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1247, 'artifacts': [{'file': package.name, 'size': 9,
                                              'sha256': hashlib.sha256(b'candidate').hexdigest()}]}))
     (tmp_path / 'gptadmin_installed_build.json').write_text('{"build_version":9999}')
@@ -338,7 +338,7 @@ def test_next_process_keeps_withdrawal_after_interrupted_rollback(tmp_path, comm
     (tmp_path / 'events').write_text('')
     package = tmp_path / 'server.tar.gz'
     package.write_bytes(b'candidate')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1247, 'artifacts': [{'file': package.name, 'size': 9,
                                              'sha256': hashlib.sha256(b'candidate').hexdigest()}]}))
     (tmp_path / 'gptadmin_installed_build.json').write_text('{"build_version":9999}')
@@ -539,7 +539,7 @@ echo '{"ok":true,"name":"gptadmin_hub"}'
     package = tmp_path / 'client.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
         archive.add(package_stub(tmp_path, 'shellmcp'), 'bin/shellmcp')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
                                               'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
     env = dict(HOME=str(tmp_path), PATH=f'{tmp_path}/bin:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),
@@ -607,7 +607,7 @@ esac
 ''')
     package = tmp_path / 'server.tar.gz'
     package.write_bytes(b'candidate')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1247, 'artifacts': [{'file': package.name, 'size': 9,
                                              'sha256': hashlib.sha256(b'candidate').hexdigest()}]}))
     (tmp_path / 'gptadmin_installed_build.json').write_text('{"build_version":9999}')
@@ -813,10 +813,10 @@ def test_failed_update_removes_only_new_hook_link(tmp_path, preinstalled):
     config = tmp_path / 'config'
     config.mkdir()
     (config / 'gptadmin.env').write_text('INSTALL_HUB=false\nINSTALL_SHELLMCP=true\nHUB_URL=http://127.0.0.1:1\n')
-    package = tmp_path / 'gptadmin-ubuntu-x64-client.tar.gz'
+    package = tmp_path / 'bezhands-ubuntu-x64-client.tar.gz'
     with tarfile.open(package, 'w:gz') as archive:
         archive.add(package_stub(tmp_path, 'bezhook'), 'bin/bezhook')
-    (tmp_path / 'gptadmin-release-matrix.json').write_text(json.dumps({
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
         'build_version': 1248, 'artifacts': [{'file': package.name, 'size': package.stat().st_size,
                                              'sha256': hashlib.sha256(package.read_bytes()).hexdigest()}]}))
     env = dict(HOME=str(tmp_path), PATH=f'{commands}:/usr/bin:/bin', GPTADMIN_USER_HOME=str(tmp_path),

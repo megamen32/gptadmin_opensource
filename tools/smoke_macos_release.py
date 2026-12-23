@@ -35,7 +35,7 @@ def main() -> None:
     verified = verify_macos_release.verify(args.build_dir, 1074)['verified']
     if any(row['build_version'] != args.version or row['git_commit'] != args.commit for row in verified):
         raise SystemExit('package metadata does not match the checked-out source')
-    package = args.build_dir / f'gptadmin-macos-{arch}-client.tar.gz'
+    package = args.build_dir / f'bezhands-macos-{arch}-client.tar.gz'
     with tempfile.TemporaryDirectory(prefix='gptadmin-macos-smoke-') as directory:
         root = Path(directory)
         binary = root / 'shellmcp'

@@ -159,7 +159,7 @@ jobs:
           mkdir -p .tmp/full-release-node-evidence
           if [[ "$NODE_RELEASE" == 'published' ]]; then
             gh release download "node-v${version}-${public_sha:0:12}" --repo "$GITHUB_REPOSITORY" --dir .tmp/full-release-node-evidence
-          find .tmp/full-release-node-evidence -mindepth 2 -name 'gptadmin-node-*.tar.gz*' -exec mv -t .tmp/full-release-node-evidence {} +
+          find .tmp/full-release-node-evidence -mindepth 2 -name 'bezhands-full-*.tar.gz*' -exec mv -t .tmp/full-release-node-evidence {} +
           fi
           python3 tools/wait_ci_release.py success \
             --repository "$GITHUB_REPOSITORY" --repository-id "$GITHUB_REPOSITORY_ID" \

@@ -74,13 +74,13 @@ class Target:
         """Return the public full release asset expected by install.sh."""
         platform_name = "macos" if self.platform == "darwin" else "ubuntu"
         arch_name = "arm64" if self.arch == "arm64" else "x64"
-        return f"gptadmin-{platform_name}-{arch_name}-full.tar.gz"
+        return f"bezhands-{platform_name}-{arch_name}-full.tar.gz"
 
     @property
     def client_package_name(self) -> str:
         platform_name = "macos" if self.platform == "darwin" else "ubuntu"
         arch_name = "arm64" if self.arch == "arm64" else "x64"
-        return f"gptadmin-{platform_name}-{arch_name}-client.tar.gz"
+        return f"bezhands-{platform_name}-{arch_name}-client.tar.gz"
 
     @property
     def uname_system(self) -> str:
@@ -142,8 +142,8 @@ class Mirror:
                 if self.path == "/gptadmin.py":
                     self._send(200, "text/x-python", PROBE_CLI.encode("utf-8"))
                     return
-                if self.path.startswith("/releases/gptadmin-") and self.path.endswith(".tar.gz"):
-                    package = mirror.android_package if self.path == "/releases/gptadmin-android-arm64-client.tar.gz" else b"installer-link-verifier-artifact\n"
+                if self.path.startswith("/releases/bezhands-") and self.path.endswith(".tar.gz"):
+                    package = mirror.android_package if self.path == "/releases/bezhands-android-arm64-client.tar.gz" else b"installer-link-verifier-artifact\n"
                     self._send(200, "application/gzip", package)
                     return
                 self._send(404, "text/plain", b"not found\n")
@@ -320,7 +320,7 @@ def verify_android(installer_url: str, mirror: Mirror) -> RunReport:
         prefix = temp / "termux-prefix"
         (prefix / "bin").mkdir(parents=True)
         (prefix / "var" / "service").mkdir(parents=True)
-        package_url = f"{mirror.base_url}/releases/gptadmin-android-arm64-client.tar.gz"
+        package_url = f"{mirror.base_url}/releases/bezhands-android-arm64-client.tar.gz"
         env.update(
             {
                 "PREFIX": str(prefix),
