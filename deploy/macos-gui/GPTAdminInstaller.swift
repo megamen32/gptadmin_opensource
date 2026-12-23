@@ -33,7 +33,7 @@ struct InstallerModel {
     let resources: URL
     var installDirectory: URL { home.appendingPathComponent(".local/share/gptadmin") }
     var configuration: URL { home.appendingPathComponent(".config/gptadmin/gptadmin.env") }
-    var command: URL { home.appendingPathComponent(".local/bin/gptadmin") }
+    var command: URL { home.appendingPathComponent(".local/bin/bezhands") }
     var cli: URL { installDirectory.appendingPathComponent("cli/gptadmin.py") }
     var runtime: URL {
         home.appendingPathComponent("Library/Application Support/GPTAdmin/InstallerRuntime/20261124/\(Self.architecture)/python")
@@ -206,7 +206,7 @@ struct InstallerModel {
             "if [ -f /etc/ssl/cert.pem ] && [ -z \"${SSL_CERT_FILE:-}\" ]; then export SSL_CERT_FILE=/etc/ssl/cert.pem; fi\n" +
             "exec " + quote(runtime.appendingPathComponent("bin/python3").path) + " " + quote(cli.path) + " \"$@\"\n"
         try FileManager.default.createDirectory(at: command.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let staging = command.deletingLastPathComponent().appendingPathComponent("gptadmin.new-" + UUID().uuidString)
+        let staging = command.deletingLastPathComponent().appendingPathComponent("bezhands.new-" + UUID().uuidString)
         try source.write(to: staging, atomically: false, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staging.path)
         if rename(staging.path, command.path) != 0 { throw InstallerError.message("Не удалось сохранить команду Bez Hands.") }

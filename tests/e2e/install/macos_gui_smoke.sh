@@ -30,7 +30,10 @@ mkdir -p "$output"
   echo 'PASS: macOS indicator, single instance, hide, disabled login'
 )
 "$app/Contents/MacOS/GPTAdminInstaller" --self-test
-"$app/Contents/MacOS/GPTAdminInstaller" --command-smoke "$output/launcher home with ' and \$ characters"
+launcher_home="$output/launcher home with ' and \$ characters"
+"$app/Contents/MacOS/GPTAdminInstaller" --command-smoke "$launcher_home"
+"$launcher_home/.local/bin/bezhands" --user --help > "$output/command-help.txt"
+grep -F 'usage: bezhands' "$output/command-help.txt"
 native_arch="$(/usr/bin/uname -m)"
 runtime_release="$(/usr/bin/plutil -extract release raw -o - "$app/Contents/Resources/python-runtime.json")"
 relocated_python="$output/launcher home with ' and \$ characters/Library/Application Support/GPTAdmin/InstallerRuntime/$runtime_release/$native_arch/python/bin/python3"
