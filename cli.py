@@ -6068,7 +6068,7 @@ def _machine_logs(units):
 
 
 def cmd_logs(args):
-    svc = args.service
+    svc = {'server': 'hub', 'client': 'shell'}.get(args.service, args.service)
     if svc in ('shellmcp', 'shell', 'shell-mcp'):
         svc = 'shell'
     if svc in ('cloudflare', 'cloudflared', 'cf'):
@@ -6076,7 +6076,7 @@ def cmd_logs(args):
     if svc not in ('hub', 'shell', 'frpc', 'cloudflared', 'all'):
         if getattr(args, 'json', False):
             return {'error': 'invalid_arguments'}
-        die('unknown service. Use: hub, shellmcp, shell, frpc, cloudflared, all')
+        die('unknown service. Use: server, client, frpc, cloudflared, all')
     if getattr(args, 'json', False):
         names = {'hub': svc_hub_name(), 'shell': svc_shellmcp_name(),
                  'frpc': svc_frpc_name(), 'cloudflared': svc_cloudflared_name()}
@@ -11184,7 +11184,7 @@ def _main(argv, receipt=None):
     oauth_status = sub.add_parser('oauth-registration-status', help='Проверить регистрацию OAuth через разрешённый owner API; восстановление недоступно')
     oauth_status.add_argument('client_id', help='Публичный идентификатор приложения OAuth')
     oauth_status.set_defaults(func=cmd_oauth_registration_status)
-    ap_doctor = sub.add_parser('doctor', help='Проверка здоровья: Hub, MCP clients, Tunnel и конфиг')
+    ap_doctor = sub.add_parser('doctor', help='Проверка здоровья: Server, MCP clients, Tunnel и конфиг')
     ap_doctor.add_argument('--json', action='store_true', help='Вывести машиночитаемый JSON без секретов')
     ap_doctor.set_defaults(func=cmd_doctor)
 
@@ -11192,7 +11192,7 @@ def _main(argv, receipt=None):
     backup_sub = ap_backup.add_subparsers(dest='backup_cmd')
     ap_backup_create = backup_sub.add_parser('create', help='Создать backup с manifest и SHA-256')
     ap_backup_create.add_argument('archive')
-    ap_backup_create.add_argument('--source', default=str(ETC_DIR), help='Каталог конфигурации; по умолчанию текущий Hub config')
+    ap_backup_create.add_argument('--source', default=str(ETC_DIR), help='Каталог конфигурации; по умолчанию конфигурация Server')
     ap_backup_create.set_defaults(func=cmd_backup)
     ap_backup_verify = backup_sub.add_parser('verify', help='Проверить backup без распаковки')
     ap_backup_verify.add_argument('archive')
@@ -11213,7 +11213,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--pkg-all')
     ap_setup.add_argument('--pkg-hub')
     ap_setup.add_argument('--pkg-shellmcp')
-    ap_setup.add_argument('--silent', '--yes', dest='silent', action='store_true', help='Non-interactive install; defaults to hub+shellmcp+FRP')
+    ap_setup.add_argument('--silent', '--yes', dest='silent', action='store_true', help='Non-interactive install; defaults to Full with FRP')
     ap_setup.add_argument('--role', choices=('full', 'client', 'node', 'executor'), metavar='{full,client}', help='Install Full (Server + Client) or a managed Client')
     ap_setup.add_argument('--hub', action='store_true', help='Install hub component in non-interactive mode')
     ap_setup.add_argument('--shellmcp', '--shell', dest='shellmcp', action='store_true', help='Install ShellMCP/rootd component in non-interactive mode')
@@ -11225,7 +11225,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--hub-url', help='Existing public hub URL for manual tunnel or shell-only install')
     ap_setup.add_argument('--admin-password', help='Deprecated for new executors. Approve the device fingerprint or use --mcp-relay-token.')
     ap_setup.add_argument('--mcp-relay-token', help='One-time scoped device grant for executor enrollment')
-    ap_setup.add_argument('--legacy-split', action='store_true', help='Explicit migration layout with separate Hub and ShellMCP')
+    ap_setup.add_argument('--legacy-split', action='store_true', help='Explicit migration layout with separate Server and Client')
     ap_setup.add_argument('--hub-port', help='Local hub port; default 9001')
     ap_setup.add_argument('--shell-transport', choices=['polling', 'webhook', 'websocket'], default='polling', help='Internal hub↔ShellMCP transport; default polling')
     ap_setup.add_argument('--shell-heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')
@@ -11286,7 +11286,7 @@ def _main(argv, receipt=None):
     ap_autoupdate.add_argument('--system', action='store_true', help='Use system install paths/services')
     ap_autoupdate.set_defaults(func=cmd_autoupdate)
 
-    ap_config = sub.add_parser('config', help='Настроить компоненты (shellmcp transport)')
+    ap_config = sub.add_parser('config', help='Настроить транспорт Client')
     config_sub = ap_config.add_subparsers(dest='config_target')
     ap_conf = config_sub.add_parser('shellmcp', help='Настроить транспорт shellmcp: polling/webhook/websocket')
     ap_conf.add_argument('--transport', choices=['polling', 'webhook', 'websocket'])
@@ -11295,7 +11295,7 @@ def _main(argv, receipt=None):
     ap_conf.add_argument('--heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')
     ap_conf.set_defaults(func=cmd_config_shellmcp)
 
-    ap_urls = sub.add_parser('urls', help='Показать текущие публичные URL хаба, MCP и Actions')
+    ap_urls = sub.add_parser('urls', help='Показать текущие публичные URL Server, MCP и Actions')
     ap_urls.add_argument('--json', action='store_true')
     ap_urls.add_argument('--all', action='store_true', help='Показать не только shellmcp, но и все MCP-серверы')
     ap_urls.set_defaults(func=cmd_urls)
@@ -11305,7 +11305,7 @@ def _main(argv, receipt=None):
     sub.add_parser('stop', help='Остановить сервисы').set_defaults(func=cmd_stop)
     sub.add_parser('restart', help='Перезапустить сервисы').set_defaults(func=cmd_restart)
 
-    ap_instructions = sub.add_parser('instructions', help='Управление startup instructions хаба')
+    ap_instructions = sub.add_parser('instructions', help='Стартовые инструкции Server')
     instructions_sub = ap_instructions.add_subparsers(dest='instructions_cmd')
     instructions_sub.add_parser('show', help='Явно показать содержимое инструкций').set_defaults(func=cmd_instructions)
     instructions_sub.add_parser('path', help='Показать путь без содержимого').set_defaults(func=cmd_instructions)
@@ -11315,10 +11315,10 @@ def _main(argv, receipt=None):
 
     hub = sub.add_parser('server', help='Управление Server')
     hub_sub = hub.add_subparsers(dest='hub_cmd')
-    hub_sub.add_parser('status', help='Статус хаба').set_defaults(func=cmd_status)
-    hub_sub.add_parser('start', help='Запустить хаб').set_defaults(func=cmd_start)
-    hub_sub.add_parser('stop', help='Остановить хаб').set_defaults(func=cmd_stop)
-    hub_sub.add_parser('restart', help='Перезапустить хаб').set_defaults(func=cmd_restart)
+    hub_sub.add_parser('status', help='Статус Server').set_defaults(func=cmd_status)
+    hub_sub.add_parser('start', help='Запустить Server').set_defaults(func=cmd_start)
+    hub_sub.add_parser('stop', help='Остановить Server').set_defaults(func=cmd_stop)
+    hub_sub.add_parser('restart', help='Перезапустить Server').set_defaults(func=cmd_restart)
 
     rp = sub.add_parser('client', help='Состояние Client')
     rs = rp.add_subparsers(dest='svc_cmd')
@@ -11327,8 +11327,8 @@ def _main(argv, receipt=None):
     sub.add_parser('enable', help='Включить автозапуск сервисов').set_defaults(func=cmd_enable)
     sub.add_parser('disable', help='Выключить автозапуск сервисов').set_defaults(func=cmd_disable)
 
-    ap_logs = sub.add_parser('logs', help='Логи сервисов (по умолчанию все; shell = shellmcp)')
-    ap_logs.add_argument('service', nargs='?', default='all', metavar='service', help='hub | shell | frpc | all')
+    ap_logs = sub.add_parser('logs', help='Логи сервисов (по умолчанию все)')
+    ap_logs.add_argument('service', nargs='?', default='all', metavar='service', help='server | client | frpc | cloudflared | all')
     ap_logs.set_defaults(func=cmd_logs)
 
     ap_tok = sub.add_parser('tokens', help='Показать состояние подключений Bez Hands')
@@ -11345,7 +11345,7 @@ def _main(argv, receipt=None):
     ap_mcp_token_top.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token_top.set_defaults(func=cmd_mcp_token)
 
-    ap_auth_diag = sub.add_parser('auth-diagnose', help='Безопасно проверить контракт JWT/Hub без раскрытия секретов')
+    ap_auth_diag = sub.add_parser('auth-diagnose', help='Безопасно проверить контракт JWT/Server без раскрытия секретов')
     ap_auth_diag.add_argument('--token', help='JWT для локальной диагностики; значение не выводится')
     ap_auth_diag.add_argument('--offline', action='store_true', help='Не запрашивать public OAuth metadata')
     ap_auth_diag.set_defaults(func=cmd_auth_diagnose)
@@ -11408,15 +11408,15 @@ def _main(argv, receipt=None):
     ap_notice_place_install.add_argument('--json', action='store_true')
     ap_notice_place_install.set_defaults(func=cmd_notice_place)
 
-    ap_rot = sub.add_parser('rotate', help='Переиздать токен (hub/shellmcp/mcp)')
+    ap_rot = sub.add_parser('rotate', help='Переиздать токен')
     ap_rot.add_argument('which', metavar='which', help='hub | shell')
     ap_rot.set_defaults(func=cmd_rotate)
 
-    ap_port = sub.add_parser('port', help='Сменить порт хаба')
+    ap_port = sub.add_parser('port', help='Сменить порт Server')
     ap_port.add_argument('port', type=int)
     ap_port.set_defaults(func=cmd_port)
 
-    ap_url = sub.add_parser('set-url', help='Задать публичный URL хаба (отключает FRP)')
+    ap_url = sub.add_parser('set-url', help='Задать публичный URL Server (отключает FRP)')
     ap_url.add_argument('url')
     ap_url.set_defaults(func=cmd_seturl)
 

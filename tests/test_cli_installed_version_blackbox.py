@@ -13,6 +13,8 @@ def test_bezhands_role_help():
     for command in ('client', 'server', 'full'):
         help_text = subprocess.check_output([sys.executable, str(cli), command, '--help'], text=True)
         assert help_text.startswith('usage: bezhands ' + command + ' ')
+        if command == 'server':
+            assert 'Перезапустить Server' in help_text
 
 
 def test_installed_cli_reports_running_node_version(tmp_path):
