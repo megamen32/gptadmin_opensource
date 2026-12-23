@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from playwright.sync_api import Browser, Playwright, sync_playwright
+from playwright.sync_api import Browser, Playwright, expect, sync_playwright
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,14 +115,15 @@ def _pkce_challenge(verifier: str) -> str:
 
 def _browser(playwright: Playwright) -> tuple[Browser, bool]:
     cdp_url = os.environ.get("GPTADMIN_BROWSER_CDP_URL", "").strip()
-    if cdp_url:
+    if cdp_url and not os.environ.get("GPTADMIN_CI_BROWSER_EXECUTABLE"):
         return playwright.chromium.connect_over_cdp(cdp_url), False
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = os.environ.get("GPTADMIN_CI_BROWSER_EXECUTABLE") or shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         pytest.fail("Google Chrome or Chromium is required for browser acceptance")
     return playwright.chromium.launch(headless=True, executable_path=chrome, args=["--no-sandbox"]), True
 
 
+@pytest.mark.requires_browser
 @pytest.mark.skipif(os.environ.get("GPTADMIN_BROWSER_TESTS") != "1", reason="opt-in Custom GPT browser acceptance lane")
 def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Path) -> None:
     """Prove the exact schema, Bearer and browser OAuth/PKCE contract together."""
@@ -161,6 +162,8 @@ def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Pa
         }
     )
     process = subprocess.Popen([str(binary)], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _CallbackHandler.query = {}
+    _CallbackHandler.event.clear()
     callback = ThreadingHTTPServer((hub_bind_host, callback_port), _CallbackHandler)
     callback_thread = threading.Thread(target=callback.serve_forever, daemon=True)
     callback_thread.start()
@@ -202,7 +205,8 @@ def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Pa
         status, _, registration = _json_request(base_url, "/register", method="POST", payload={"redirect_uris": [redirect_uri]})
         assert status == 201
         client_id = str(registration["client_id"])
-        verifier = "custom-gpt-browser-pkce-verifier"
+        verifier = secrets.token_urlsafe(48)
+        oauth_state = "custom-gpt-browser-state"
         authorize_query = urllib.parse.urlencode(
             {
                 "response_type": "code",
@@ -210,7 +214,7 @@ def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Pa
                 "redirect_uri": redirect_uri,
                 "resource": browser_base_url,
                 "scope": "gptadmin.read",
-                "state": "custom-gpt-browser-state",
+                "state": oauth_state,
                 "code_challenge": _pkce_challenge(verifier),
                 "code_challenge_method": "S256",
             }
@@ -219,14 +223,40 @@ def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Pa
             browser, owns_browser = _browser(playwright)
             context = browser.contexts[0] if browser.contexts else browser.new_context()
             page = context.new_page()
-            page.goto(browser_base_url + "/oauth/authorize?" + authorize_query, wait_until="domcontentloaded")
+            authorize_url = browser_base_url + "/oauth/authorize"
+            response = page.goto(authorize_url + "?" + authorize_query, wait_until="domcontentloaded")
+            assert response is not None and response.status == 200
+            expect(page.get_by_role("heading", name="Вход в BezHands", exact=True)).to_be_visible()
+            expect(page.locator('input[name="consent"]')).to_have_count(0)
             page.locator('input[name="password"]').fill(admin_password)
-            page.get_by_role("button", name="Authorize").click()
+            def authorize_post(response):
+                return response.url == authorize_url and response.request.method == "POST"
+
+            # Logging in must only create the owner session and restore the
+            # original authorize request, not grant this connection authority.
+            with page.expect_response(authorize_post) as login:
+                page.get_by_role("button", name="Продолжить", exact=True).click()
+            assert login.value.status == 303
+            expect(page.get_by_role("heading", name="Права нового подключения", exact=True)).to_be_visible()
+            assert any(cookie["name"] == "gptadmin_admin_session" for cookie in context.cookies())
+            expect(page.locator('input[name="password"]')).to_have_count(0)
+            expect(page.locator('input[name="consent"]')).to_have_count(1)
+            expect(page.locator('input[name="first_choice"][value="default"]')).to_be_checked()
+            expect(page.locator("#access-effect")).to_contain_text("Не может запускать команды или изменять файлы.")
+            assert not _CallbackHandler.event.is_set(), "owner login must not issue an OAuth code"
+
+            # The separate rights confirmation POST is the actual consent.
+            with page.expect_response(authorize_post) as consent:
+                page.get_by_role("button", name="Подтвердить и подключить", exact=True).click()
+            assert consent.value.status == 302
+            page.wait_for_url(redirect_uri + "?*")
             assert _CallbackHandler.event.wait(timeout=10), "browser OAuth callback was not reached"
             page.close()
             if owns_browser:
                 browser.close()
 
+        assert _CallbackHandler.query.get("state") == oauth_state
+        assert "error" not in _CallbackHandler.query
         code = _CallbackHandler.query.get("code", "")
         assert code
         status, _, exchanged = _json_request(
@@ -244,6 +274,12 @@ def test_custom_gpt_actions_schema_bearer_and_oauth_pkce_in_browser(tmp_path: Pa
         )
         assert status == 200
         oauth_bearer = str(exchanged["access_token"])
+        # The signed bearer is exercised below; additionally check the scope
+        # and client carried by that grant without printing the token itself.
+        payload = oauth_bearer.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if claims.get("scope") != "gptadmin.read" or claims.get("client_id") != client_id:
+            raise AssertionError("browser consent changed the requested read-only scope or client")
         status, _, oauth_discovery = _json_request(base_url, "/mcp-relay/servers", token=oauth_bearer)
         assert status == 200
         assert oauth_discovery.get("servers") is not None

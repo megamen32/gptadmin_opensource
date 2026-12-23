@@ -62,18 +62,45 @@ def check_new_source_sizes(base):
     return 1 if violations else 0
 
 
+# Only the existing explicitly opted-in real browser test files need a local
+# browser executable. The regular pytest import still needs Playwright itself.
+BROWSER_TEST_FILES = frozenset({
+    "tests/test_admin_passkey_browser.py",
+    "tests/test_custom_gpt_browser_contract.py",
+})
+
+
+def browser_needed(index, count, opt_in):
+    if opt_in not in ("", "0", "1"):
+        raise ValueError("GPTADMIN_BROWSER_TESTS must be 0 or 1")
+    return bool(selected_names(BROWSER_TEST_FILES, index, count)) and opt_in == "1"
+
+
 class PytestShard:
-    def __init__(self, index, count):
+    def __init__(self, index, count, browser_ci=False):
         self.index, self.count = index, count
+        self.browser_ci = browser_ci
 
     def pytest_collection_modifyitems(self, config, items):
         # Keep a whole file together so module-scoped fixtures retain their normal
         # lifetime. The ordinary ignore/deselect rules still run in pytest.
         keep, other = [], []
         for item in items:
-            (keep if shard_for(item.nodeid.split("::", 1)[0], self.count) == self.index else other).append(item)
+            path = item.nodeid.split("::", 1)[0]
+            if self.browser_ci and bool(item.get_closest_marker("requires_browser")) != (path in BROWSER_TEST_FILES):
+                raise RuntimeError(f"browser setup inventory disagrees with marker: {item.nodeid}")
+            (keep if shard_for(path, self.count) == self.index else other).append(item)
         config.hook.pytest_deselected(items=other)
         items[:] = keep
+
+    def pytest_runtest_call(self, item):
+        # pytest processes its existing skipif before this hook. A browser
+        # test that became runnable must have been opted in and provisioned.
+        if self.browser_ci and item.get_closest_marker("requires_browser"):
+            executable = os.environ.get("GPTADMIN_CI_BROWSER_EXECUTABLE", "")
+            if (not browser_needed(self.index, self.count, os.environ.get("GPTADMIN_BROWSER_TESTS", ""))
+                    or not os.path.isfile(executable) or not os.access(executable, os.X_OK)):
+                raise RuntimeError("runnable browser test lacks verified local browser setup")
 
 
 def run_command(command, module, deadline, on_line, on_heartbeat):
@@ -232,19 +259,28 @@ def main(argv=None) -> int:
         options = parser.parse_args(argv)
         return check_new_source_sizes(options.base)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=("go", "pytest"))
+    parser.add_argument("kind", choices=("go", "pytest", "browser-needed"))
     parser.add_argument("--index", type=int, required=True)
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--module", action="append", default=[])
+    parser.add_argument("--browser-ci", action="store_true", help="Enforce explicit CI browser inventory and ready executable")
     parser.add_argument("--deadline-seconds", type=int, default=900, help="Go shard budget including collection and retry")
     options, remaining = parser.parse_known_args(argv)
     if options.count < 1 or not 0 <= options.index < options.count:
         parser.error("require 0 <= index < count")
     if remaining[:1] == ["--"]:
         remaining = remaining[1:]
+    if options.kind == "browser-needed":
+        if remaining or options.module or options.browser_ci:
+            parser.error("browser-needed accepts only shard index/count")
+        print(json.dumps(browser_needed(options.index, options.count, os.environ.get("GPTADMIN_BROWSER_TESTS", ""))))
+        return 0
     if options.kind == "pytest":
         import pytest
-        return int(pytest.main(remaining, plugins=[PytestShard(options.index, options.count)]))
+        # Run admission before pytest's normal item.runtest call; the
+        # ordinary skipif decision has already been processed at setup.
+        pytest.hookimpl(tryfirst=True)(PytestShard.pytest_runtest_call)
+        return int(pytest.main(remaining, plugins=[PytestShard(options.index, options.count, options.browser_ci)]))
     if remaining or not options.module:
         parser.error("Go shards require --module and accept no extra arguments")
     if options.deadline_seconds < 1:

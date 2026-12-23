@@ -41,7 +41,7 @@ def test_public_product_gate_requires_all_actual_product_jobs():
     gate = workflow['jobs']['ci-gate']
     expected = {'go-unit-tests', 'go-unit-tests-linux', 'admin-ui-build', 'failover-e2e',
                 'installer-e2e-linux', 'candidate-client-contract', 'macos-release-packages', 'macos-build',
-                'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact', 'desktop-installers',
+                'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact', 'node-runtime-acceptance', 'desktop-installers',
                 'release-platform-critical', 'release-platform-android', 'release-platform', 'new-source-size'}
     assert set(gate['needs']) == expected
     assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate'}
@@ -69,15 +69,22 @@ def test_public_product_gate_requires_all_actual_product_jobs():
 
 def test_oauth_browser_contract_blocks_node_publication():
     jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
-    assert 'node-artifact' in jobs['ci-gate']['needs']
-    steps = jobs['node-artifact']['steps']
+    assert {'node-artifact','node-runtime-acceptance'} <= set(jobs['ci-gate']['needs'])
+    acceptance = jobs['node-runtime-acceptance']
+    assert acceptance['needs'] == ['node-artifact']
+    steps = acceptance['steps']
+    download = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/download-artifact@'))
+    verify = next(i for i, step in enumerate(steps) if step.get('name') == 'Verify the exact Node package before runtime acceptance')
+    assert download < verify
+    assert steps[download]['with']['name'] == 'gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}'
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
     for script, required in [('ordered_mesh.py', '--client-access'),
                              ('oauth_onboarding_run.py', 'run_consent\n'),
                              ('oauth_onboarding_run.py', 'run_consent --reconnect-app-owner'),
                              ('client_access_run.py', 'run_consent --issuance-only')]:
         step = next(s for s in steps[:upload] if script in s.get('run', '') and required in s['run'])
-        assert step['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+        assert step['if'] == ("matrix.suite == 'ordered'" if script == 'ordered_mesh.py' else "matrix.suite == 'general'")
+        assert verify < steps.index(step) < upload
         assert not step.get('continue-on-error')
         if script != 'ordered_mesh.py':
             assert 'playwright install' in step['run']
@@ -87,7 +94,7 @@ def test_oauth_browser_contract_blocks_node_publication():
     assert 'socat' in install['run']
     assert 'tests/e2e/node/oauth_writer_return.py' in ordered['run'] and '--third-writer' in ordered['run']
     assert 'playwright install' in install['run']
-    assert install['if'] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+    assert install['if'] == "matrix.suite == 'ordered'"
     assert not install.get('continue-on-error')
 
 
@@ -375,7 +382,7 @@ def test_rolling_node_upgrade_uses_one_dynamic_previous_release():
     workflow = yaml.safe_load(WORKFLOW.read_text())
     steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
     step, = [step for step in steps if "rolling upgrade from" in step.get("name", "")]
-    assert step["if"] == "matrix.platform == 'linux' && matrix.arch == 'amd64'"
+    assert step["if"] == "matrix.suite == 'restart-upgrade'"
     script = step["run"]
     assert 'tools/select_node_upgrade_base.py "$(cat VERSION)"' in script
     assert 'releases/download/$tag/gptadmin-node-linux-amd64.tar.gz' in script

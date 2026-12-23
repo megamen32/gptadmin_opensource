@@ -378,8 +378,8 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    # 41 before the fast tier split the Linux Go (4->8) and Python (2->6) shards.
-    assert expanded_jobs == 49
+    # 49 before splitting Node acceptance into three separate exact-artifact shards.
+    assert expanded_jobs == 52
 
     visiting, visited = set(), set()
 

@@ -259,19 +259,107 @@ jobs:
         ARCH: ${{ matrix.arch }}
       run: |
         python3 tools/build_node.py --platform "$PLATFORM" --arch "$ARCH"
+    - name: Retain immutable package for runtime acceptance and verified publication
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: gptadmin-node-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-packages/gptadmin-node-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz*
+        if-no-files-found: error
+        retention-days: 1
+        compression-level: 0
+  node-runtime-acceptance:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
+    name: Linux Node runtime acceptance (${{ matrix.suite }})
+    needs: [node-artifact]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        suite: [general, ordered, restart-upgrade]
+    env:
+      ACCEPTANCE_SUITE: ${{ matrix.suite }}
+      NODE_ARCHIVE: .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz
+      ACCEPTANCE_RECEIPTS: .tmp/node-acceptance-receipts
+    steps:
+    - name: Checkout exact source
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Download this attempt's immutable Linux Node package
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-packages
+    - name: Verify the exact Node package before runtime acceptance
+      run: |
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        python3 tools/ci_node_acceptance.py record --archive "$NODE_ARCHIVE" --source "$GITHUB_SHA" \
+          --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --version "$(cat VERSION)" \
+          --suite "$ACCEPTANCE_SUITE" --receipts "$ACCEPTANCE_RECEIPTS"
+    - name: Setup Go for CLI/SDK acceptance
+      if: matrix.suite != 'restart-upgrade'
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      with:
+        go-version: 1.27.2
+        cache: false
+    - name: Set scoped Go cache directories
+      if: matrix.suite != 'restart-upgrade'
+      shell: bash
+      run: |
+        echo "GOCACHE=$RUNNER_TEMP/gptadmin-go-build" >> "$GITHUB_ENV"
+        echo "GOMODCACHE=$RUNNER_TEMP/gptadmin-go-mod" >> "$GITHUB_ENV"
+    - name: Restore exact Linux Node Go cache for acceptance
+      if: matrix.suite != 'restart-upgrade'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ${{ runner.temp }}/gptadmin-go-build
+          ${{ runner.temp }}/gptadmin-go-mod
+        key: ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-node-linux-amd64-${{ hashFiles('go-*/go.sum',
+          'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-node-linux-amd64-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
+    - name: Prime and verify offline Go SDK dependencies
+      if: matrix.suite != 'restart-upgrade'
+      working-directory: go-shellmcp
+      run: |
+        # Each runner has a fresh filesystem, and a restored cache can miss.
+        # The external SDK fixture compiles with GOPROXY=off, including in an
+        # isolated NAT namespace. Populate its locked module graph beforehand.
+        consumers="$(mktemp -d)"
+        trap 'rm -rf -- "$consumers"' EXIT
+        for consumer in "$consumers/online" "$consumers/offline"; do
+          mkdir "$consumer"
+          cp go.sum "$consumer/go.sum"
+          cp ./examples/paired-stdio/main.go "$consumer/main.go"
+          printf 'module example.org/consumer\n\ngo 1.26.4\nrequire github.com/megamen32/gptadmin/go-shellmcp v0.0.0\nreplace github.com/megamen32/gptadmin/go-shellmcp => %s\n' "$PWD" > "$consumer/go.mod"
+        done
+        (cd "$consumers/online" && GOWORK=off go list -deps -mod=mod . >/dev/null)
+        (cd "$consumers/offline" && GOWORK=off GOPROXY=off go list -deps -mod=mod . >/dev/null)
+        git diff --exit-code -- go.mod go.sum
+    - name: Install native runtime acceptance dependencies
+      if: matrix.suite != 'ordered'
+      timeout-minutes: 10
+      run: |
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables socat
+    - name: Install pinned Rust toolchain for the iroh relay test
+      if: matrix.suite == 'general'
+      run: rustup toolchain install 1.96.1 --profile minimal
     - name: Gate Linux Node on uninterrupted MCP handoff and isolated 1 GiB Hub budget
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 5
       run: sudo python3 -B tests/e2e/node/update_continuity.py .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz
     - name: Gate publication on OAuth and direct MCP on the packaged Node
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 2
       run: |
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
         python3 tests/e2e/node/mcp_release_run.py "$fixture/bin/gptadmin-node"
     - name: Gate publication on authority-store outage and same-credential recovery
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 3
       run: |
         fixture="$(mktemp -d)"
@@ -282,7 +370,7 @@ jobs:
           sh "$native_user" python3 "$GITHUB_WORKSPACE/tests/e2e/node/auth_availability_run.py" \
           "$fixture/bin/gptadmin-node"
     - name: Install ordered recovery browser dependencies
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'ordered'
       timeout-minutes: 10
       run: |
         # The runner image carries a Microsoft package source that at times answers 403; it is not needed here.
@@ -294,7 +382,7 @@ jobs:
         "$venv/bin/python" -m pip install 'playwright==1.61.0'
         PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" -m playwright install --with-deps chromium --only-shell
     - name: Gate publication on ordered member outage, WebSocket recovery and restart
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'ordered'
       timeout-minutes: 8
       run: |
         fixture="$(mktemp -d)"
@@ -307,7 +395,7 @@ jobs:
         sudo unshare -n env PLAYWRIGHT_BROWSERS_PATH="$venv/browser" "$venv/bin/python" tests/e2e/node/oauth_writer_return.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --third-writer
     - name: Verify packaged CLI and SDK across two outbound-only NATs
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 10
       run: |
         fixture="$(mktemp -d)"
@@ -320,7 +408,7 @@ jobs:
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay" --offline
     - name: Verify ordered task transport isolation
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'ordered'
       timeout-minutes: 4
       run: |
         fixture="$(mktemp -d)"
@@ -332,7 +420,7 @@ jobs:
         sudo unshare -n env GPTADMIN_QA_TRANSPORT_ONLY=1 python3 -B tests/e2e/node/ordered_mesh.py \
           "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
     - name: Gate publication on ordered writer restart recovery
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'restart-upgrade'
       timeout-minutes: 14
       run: |
         fixture="$(mktemp -d)"
@@ -347,7 +435,7 @@ jobs:
             "$fixture/bin/gptadmin-node" "$fixture/bin" --scenario $scenario
         done
     - name: Gate publication on rolling upgrade from the previous published Node
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'restart-upgrade'
       timeout-minutes: 10
       env:
         GH_TOKEN: ${{ github.token }}
@@ -380,7 +468,7 @@ jobs:
           "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
           --previous-version "${tag##*v}" --candidate-version "$candidate_version" --exercise-rollback
     - name: Gate publication on browser OAuth, delegated issuance and atomic access recovery
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 5
       run: |
         venv="$RUNNER_TEMP/gptadmin-oauth-venv"
@@ -406,7 +494,7 @@ jobs:
           "$GITHUB_WORKSPACE/tests/e2e/node/client_access_run.py" \
           "$fixture/bin/gptadmin-node" "$fixture/bin/shellmcp"
     - name: Validate named and guided CLI against the exact Node package
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       timeout-minutes: 12
       run: |
         fixture="$(mktemp -d)"
@@ -421,20 +509,24 @@ jobs:
           --guided \
           --output .tmp/unified-mcp-cli-guided-acceptance.json
     - name: Exercise peer receipts and delegated executor access with the packaged binaries
-      if: matrix.platform == 'linux' && matrix.arch == 'amd64'
+      if: matrix.suite == 'general'
       run: |
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node bin/shellmcp
         python3 tests/e2e/node/peer_run.py "$fixture/bin/gptadmin-node"
         python3 tests/e2e/node/access_tree_run.py "$fixture/bin/gptadmin-node" "$fixture/bin/shellmcp"
-    - name: Retain exact artifact for verified release publication
+    - name: Verify the accepted Node package is unchanged
+      run: |
+        python3 tools/ci_node_acceptance.py unchanged --archive "$NODE_ARCHIVE" --source "$GITHUB_SHA" \
+          --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --version "$(cat VERSION)" \
+          --suite "$ACCEPTANCE_SUITE" --receipts "$ACCEPTANCE_RECEIPTS"
+    - name: Retain exact runtime acceptance receipt
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: gptadmin-node-${{ matrix.platform }}-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_attempt }}
-        path: .tmp/node-packages/gptadmin-node-${{ matrix.platform }}-${{ matrix.arch }}.tar.gz*
+        name: node-acceptance-${{ matrix.suite }}-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-acceptance-receipts/${{ matrix.suite }}.json
         if-no-files-found: error
         retention-days: 1
-        compression-level: 0
   android-dns:
     needs: [release-platform-critical]
     name: Android ARM64 system DNS resolver
@@ -865,9 +957,34 @@ jobs:
             assert (root / 'plugins/marketplace.json').is_file()
         PY
         uv sync
-        uv run python -m playwright install --with-deps chromium --only-shell
-        uv run python tools/ci_test_shards.py pytest --index "$SHARD" --count "$SHARD_COUNT" -- tests/ -q --durations=10 --ignore=tests/test_public_mirror.py --ignore=tests/test_site_docs.py --ignore=tests/test_docs_product_contract.py --ignore=tests/test_release_workflow_contract.py --ignore=tests/test_admin_ui_build_contract.py --deselect=tests/test_completion_matrix.py::test_completion_matrix_commands_execute --deselect=tests/test_golden_paths.py::test_golden_path_commands_execute_once_per_platform_contract --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_waits_for_successful_build_before_tagging --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_uses_the_same_exact_operator_allowlist --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_release_waits_for_installer_and_operator_checks --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_actual_ci_gate_rejects_failure_and_unjustified_skips --deselect=tests/test_gptadmin_codex_plugin.py::test_gptadmin_marketplace_entry_is_installable_and_points_at_plugin --deselect=tests/test_installer_served_contract.py::test_served_installer_matches_repository_copy
+        unset GPTADMIN_CI_BROWSER_EXECUTABLE
+        needs_browser="$(uv run python tools/ci_test_shards.py browser-needed --index "$SHARD" --count "$SHARD_COUNT")"
+        if [[ "$needs_browser" == true ]]; then
+          # Real opt-in fixtures use an explicit executable, not the headless
+          # shell download. Smoke the same bundled browser before admitting them.
+          uv run python -m playwright install --with-deps chromium
+          GPTADMIN_CI_BROWSER_EXECUTABLE="$(uv run python - <<'PY'
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            path = pw.chromium.executable_path
+            browser = pw.chromium.launch(executable_path=path, headless=True, args=["--no-sandbox"])
+            try:
+                page = browser.new_page()
+                page.goto("data:text/html,<title>ready</title>")
+                assert page.title() == "ready"
+            finally:
+                browser.close()
+            print(path)
+        PY
+          )"
+          export GPTADMIN_CI_BROWSER_EXECUTABLE
+        elif [[ "$needs_browser" != false ]]; then
+          echo "invalid browser setup decision" >&2
+          exit 1
+        fi
+        uv run python tools/ci_test_shards.py pytest --browser-ci --index "$SHARD" --count "$SHARD_COUNT" -- tests/ -q --durations=10 --ignore=tests/test_public_mirror.py --ignore=tests/test_site_docs.py --ignore=tests/test_docs_product_contract.py --ignore=tests/test_release_workflow_contract.py --ignore=tests/test_admin_ui_build_contract.py --deselect=tests/test_completion_matrix.py::test_completion_matrix_commands_execute --deselect=tests/test_golden_paths.py::test_golden_path_commands_execute_once_per_platform_contract --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_waits_for_successful_build_before_tagging --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_auto_tag_uses_the_same_exact_operator_allowlist --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_release_waits_for_installer_and_operator_checks --deselect=tests/test_classify_ci_paths.py::ClassifierTests::test_actual_ci_gate_rejects_failure_and_unjustified_skips --deselect=tests/test_gptadmin_codex_plugin.py::test_gptadmin_marketplace_entry_is_installable_and_points_at_plugin --deselect=tests/test_installer_served_contract.py::test_served_installer_matches_repository_copy
       env:
+        GPTADMIN_BROWSER_TESTS: ${{ vars.GPTADMIN_BROWSER_TESTS || '0' }}
         SHARD: ${{ matrix.shard }}
         SHARD_COUNT: ${{ strategy.job-total }}
     strategy:
@@ -884,6 +1001,7 @@ jobs:
         - 4
         - 5
   desktop-installers:
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Desktop installers
     needs: [node-artifact]
     uses: ./.github/workflows/native-installers.yml
@@ -902,6 +1020,7 @@ jobs:
     - go-unit-tests
     - go-unit-tests-linux
     - node-artifact
+    - node-runtime-acceptance
     - android-dns
     - admin-ui-build
     - failover-e2e
@@ -916,7 +1035,7 @@ jobs:
     - release-platform-android
     - release-platform
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
     - name: Require every public product gate of the selected tier
       env:
@@ -930,11 +1049,34 @@ jobs:
         # skipped. Full tier: every job must succeed. Unknown tier fails.
         fast={'new-source-size','go-unit-tests-linux','public-python'}
         full={'true':True,'false':False}[os.environ['FULL_TIER']]
-        assert results and fast <= set(results), results
+        assert results and (fast | {'node-runtime-acceptance'}) <= set(results), results
         bad={name:job['result'] for name,job in results.items()
              if job['result']!=('success' if full or name in fast else 'skipped')}
         assert not bad, bad
         PY
+    - name: Checkout source for exact Linux Node acceptance attestation
+      if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Download the exact accepted Linux Node package
+      if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-packages
+    - name: Download every exact-attempt Linux Node acceptance receipt
+      if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        pattern: node-acceptance-*-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-acceptance-receipts
+        merge-multiple: false
+    - name: Verify all Linux Node gates exercised the exact immutable archive
+      if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        python3 tools/ci_node_acceptance.py all --archive .tmp/node-packages/gptadmin-node-linux-amd64.tar.gz \
+          --source "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+          --version "$(cat VERSION)" --receipts .tmp/node-acceptance-receipts
   release-platform-critical:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})

@@ -24,11 +24,12 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+@pytest.mark.requires_browser
 @pytest.mark.skipif(os.environ.get("GPTADMIN_BROWSER_TESTS") != "1", reason="opt-in browser acceptance lane")
 def test_admin_spa_can_enroll_passkey_with_virtual_authenticator(tmp_path: Path) -> None:
     """Exercise password login, SPA enrollment and the real WebAuthn ceremony."""
 
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = os.environ.get("GPTADMIN_CI_BROWSER_EXECUTABLE") or shutil.which("google-chrome") or shutil.which("chromium")
     if not chrome:
         pytest.fail("Google Chrome or Chromium is required for browser acceptance")
 

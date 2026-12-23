@@ -207,6 +207,11 @@ def _ci_state():
             for pair in release.CI_RELEASE_PAIRS]
     jobs[0]["steps"] = [{"name": release.CI_RELEASE_LIFECYCLE,
                          "status": "completed", "conclusion": "success"}]
+    for name in (*release.CI_NODE_RUNTIME_JOB_NAMES, "Public product CI gate"):
+        names = release.CI_NODE_RUNTIME_STEPS if name != "Public product CI gate" else (release.CI_NODE_ATTESTATION_STEP,)
+        jobs.append({"name": name, "run_id": RUN, "status": "completed", "conclusion": "success",
+                     "run_attempt": ATTEMPT, "head_sha": SOURCE,
+                     "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in names]})
     return run, jobs
 
 
@@ -217,6 +222,7 @@ def _ci_state():
 ])
 def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lifecycle(monkeypatch, fault):
     run, jobs = _ci_state()
+    platform_job = next(job for job in jobs if job["name"] == f"Release bundles ({release.CI_RELEASE_PAIRS[-1]})")
     if fault == "old_ci":
         jobs.clear()
     elif fault == "source":
@@ -228,15 +234,15 @@ def test_release_artifact_guard_requires_this_attempt_all_platforms_and_real_lif
     elif fault == "pull_request":
         run["event"] = "pull_request"
     elif fault in ("failed_job", "skipped_job"):
-        jobs[-1]["conclusion"] = "failure" if fault == "failed_job" else "skipped"
+        platform_job["conclusion"] = "failure" if fault == "failed_job" else "skipped"
     elif fault == "job_from_previous_attempt":
-        jobs[-1]["run_attempt"] = ATTEMPT - 1
+        platform_job["run_attempt"] = ATTEMPT - 1
     elif fault == "job_from_other_head":
-        jobs[-1]["head_sha"] = "0" * 40
+        platform_job["head_sha"] = "0" * 40
     elif fault == "job_missing_attempt":
-        jobs[-1].pop("run_attempt")
+        platform_job.pop("run_attempt")
     elif fault == "duplicate_job":
-        jobs.append(dict(jobs[-1]))
+        jobs.append(dict(platform_job))
     elif fault == "missing_lifecycle":
         jobs[0]["steps"].clear()
     elif fault == "skipped_lifecycle":
@@ -483,7 +489,7 @@ def test_native_updater_only_dispatch_does_not_depend_on_linux_or_release_jobs()
 
 
 def test_release_tests_warmed_successor_against_exact_published_predecessor():
-    steps = _workflow("public-ci.yml")["jobs"]["node-artifact"]["steps"]
+    steps = _workflow("public-ci.yml")["jobs"]["node-runtime-acceptance"]["steps"]
     rolling = next(step for step in steps if "from the previous published Node" in step.get("name", ""))
     script = rolling["run"]
     assert "select_node_upgrade_base.py" in script and "sha256sum --check" in script
