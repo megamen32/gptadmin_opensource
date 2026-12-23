@@ -3,8 +3,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
+
+
+def test_bezhands_role_help():
+    cli = Path(__file__).resolve().parents[1] / 'cli.py'
+    for command in ('client', 'server', 'full'):
+        help_text = subprocess.check_output([sys.executable, str(cli), command, '--help'], text=True)
+        assert help_text.startswith('usage: bezhands ' + command + ' ')
 
 
 def test_installed_cli_reports_running_node_version(tmp_path):

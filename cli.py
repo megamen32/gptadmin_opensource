@@ -11062,8 +11062,10 @@ def _node_machine(manager, args, env=None):
 def main():
     machine, argv = _machine_options(sys.argv[1:])
     index = int(argv[:1] in (['--system'], ['--user']))
-    if len(argv) > index:
-        argv[index] = {'full': 'node', 'server': 'hub', 'client': 'shellmcp'}.get(argv[index], argv[index])
+    if argv[index:index+1] in (['full'], ['node']):
+        argv = ['node', *argv[index+1:]]
+    elif argv[index:index+1] in (['hub'], ['shell'], ['shellmcp']):
+        argv[index] = 'server' if argv[index] == 'hub' else 'client'
     if not machine:
         _main(argv)
         return
@@ -11316,17 +11318,16 @@ def _main(argv, receipt=None):
     ap_instructions_set.add_argument('source')
     ap_instructions_set.set_defaults(func=cmd_instructions)
 
-    hub = sub.add_parser('server', aliases=['hub'], help='Управление Server')
+    hub = sub.add_parser('server', help='Управление Server')
     hub_sub = hub.add_subparsers(dest='hub_cmd')
     hub_sub.add_parser('status', help='Статус хаба').set_defaults(func=cmd_status)
     hub_sub.add_parser('start', help='Запустить хаб').set_defaults(func=cmd_start)
     hub_sub.add_parser('stop', help='Остановить хаб').set_defaults(func=cmd_stop)
     hub_sub.add_parser('restart', help='Перезапустить хаб').set_defaults(func=cmd_restart)
 
-    for alias in ('client', 'shell', 'shellmcp'):
-        rp = sub.add_parser(alias)
-        rs = rp.add_subparsers(dest='svc_cmd')
-        rs.add_parser('status').set_defaults(func=cmd_status)
+    rp = sub.add_parser('client', help='Состояние Client')
+    rs = rp.add_subparsers(dest='svc_cmd')
+    rs.add_parser('status').set_defaults(func=cmd_status)
 
     sub.add_parser('enable', help='Включить автозапуск сервисов').set_defaults(func=cmd_enable)
     sub.add_parser('disable', help='Выключить автозапуск сервисов').set_defaults(func=cmd_disable)

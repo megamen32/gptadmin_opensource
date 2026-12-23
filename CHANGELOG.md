@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Исправлено
 
+- Справка команд `bezhands client`, `bezhands server` и `bezhands full` показывает выбранную роль. Прежние команды продолжают работать.
+
 - Меню браузерного расширения, карточки инструментов и подсказки подключения показывают Bez Hands.
 
 - Установщик macOS для Intel и Apple Silicon доступен в формате DMG с SHA-256. Для сборки без Developer ID указаны ограничения и порядок открытия через настройки macOS.
