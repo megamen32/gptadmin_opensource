@@ -28,12 +28,16 @@ def main():
     parser.add_argument('--file-share', action='store_true', help='probe remote file sharing over MCP')
     parser.add_argument('--share-bytes', type=int, default=4096)
     parser.add_argument('--share-copy', action='store_true')
+    parser.add_argument('--archive-reconnect', action='store_true',
+                        help='scoped synthetic 13-member archive across sender restart')
     args = parser.parse_args()
+    if args.archive_reconnect and (args.protocol != 'mcp' or args.file_share or args.share_copy):
+        parser.error('--archive-reconnect requires --protocol mcp and no other file-share scenario')
     for protocol in (('rest', 'mcp') if args.protocol == 'both' else (args.protocol,)):
-        run_canary(args.binary.resolve(), protocol, args.legacy_probe, args.file_share, args.share_bytes, args.share_copy)
+        run_canary(args.binary.resolve(), protocol, args.legacy_probe, args.file_share or args.archive_reconnect, args.share_bytes, args.share_copy, args.archive_reconnect)
 
 
-def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_bytes=4096, share_copy=False):
+def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_bytes=4096, share_copy=False, archive_reconnect=False):
     project = Path(__file__).resolve().parents[3]
     root = Path(tempfile.mkdtemp(prefix='node-peer-canary-', dir=project / '.tmp'))
     token = secrets.token_urlsafe(32)
@@ -209,6 +213,7 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
             if file_share:
                 # Root-boundary checks need an explicitly scoped client, not owner access.
                 env['HUB_PUBLIC_URL'] = ingress_origin
+            node['env'] = env
             node['log'] = (directory / 'runtime.log').open('w')
             node['reservation'].close()
             node['proc'] = subprocess.Popen([str(binary)], cwd=directory, env=env,
@@ -316,6 +321,42 @@ def run_canary(binary, protocol, legacy_probe=None, file_share=False, share_byte
                 status = subprocess.run(curl + ['--head', '-o', '/dev/null', '-w', '%{http_code}', link],
                                         cwd=sandbox, capture_output=True, timeout=30, check=True)
                 assert status.stdout in (b'404', b'410'), status.stdout
+
+            if archive_reconnect:
+                from peer_archive_reconnect import exercise
+
+                def restart_sender():
+                    node = nodes['nodeB']
+                    assert node['proc'].poll() == 0, 'old sender did not stop cleanly'
+                    versions.pop('nodeB', None)
+                    node['proc'] = subprocess.Popen([str(binary)], cwd=node['directory'],
+                                                    env=node['env'], stdout=node['log'], stderr=node['log'])
+                    deadline = time.monotonic() + 20
+                    while time.monotonic() < deadline:
+                        assert node['proc'].poll() is None, 'restarted sender exited'
+                        try:
+                            request('nodeB', '/healthz')
+                            inventory = request('nodeB', '/mcp-relay/servers?query=nodeB&status=online')
+                            if any(row.get('name') == 'nodeB' and row.get('state') == 'online'
+                                   for row in inventory['servers']):
+                                break
+                        except urllib.error.HTTPError as error:
+                            # A real authorization denial is not a readiness delay.
+                            if error.code not in (502, 503):
+                                raise
+                        except (urllib.error.URLError, TimeoutError, ConnectionResetError):
+                            pass
+                        time.sleep(.1)
+                    else:
+                        raise AssertionError('restarted sender did not become ready')
+                    identity = json.loads((node['directory'] / 'shellmcp_identity.json').read_text())
+                    assert all(identity[key] == identities[1][key] for key in ('server_id', 'public_key')), 'sender identity changed'
+                    initialize('nodeB')
+
+                exercise(nodes['nodeB']['directory'], sandbox, curl,
+                         lambda args, **kw: mcp_tool('nodeA', 'file_share', args, **kw),
+                         lambda: stop(nodes['nodeB']), restart_sender, ingress_origin, check_missing)
+                return
 
             baseline = rss('VmRSS')
             for action in ('upload_url', 'download_url'):

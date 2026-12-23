@@ -113,7 +113,7 @@ jobs:
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"
     - name: Save shared native Go compilation cache once per OS
-      if: matrix.shard == 0 && steps.go-cache.outputs.cache-hit != 'true'
+      if: matrix.shard == 0 && steps.go-cache.outputs.cache-matched-key == '' && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
       continue-on-error: true
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
@@ -195,7 +195,7 @@ jobs:
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"
     - name: Save shared native Go compilation cache once per OS
-      if: matrix.shard == 0 && steps.go-cache.outputs.cache-hit != 'true'
+      if: matrix.shard == 0 && steps.go-cache.outputs.cache-matched-key == '' && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
       continue-on-error: true
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
@@ -231,7 +231,8 @@ jobs:
         echo "GOCACHE=$RUNNER_TEMP/gptadmin-go-build" >> "$GITHUB_ENV"
         echo "GOMODCACHE=$RUNNER_TEMP/gptadmin-go-mod" >> "$GITHUB_ENV"
     - name: Restore Go module and compilation cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      id: node-go-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: |
           ${{ runner.temp }}/gptadmin-go-build
@@ -267,6 +268,15 @@ jobs:
         if-no-files-found: error
         retention-days: 1
         compression-level: 0
+    - name: Save reusable Go compilation cache without duplicate prefix clones
+      if: (matrix.platform == 'linux' && matrix.arch == 'amd64' && steps.node-go-cache.outputs.cache-hit != 'true') || (!(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') && steps.node-go-cache.outputs.cache-matched-key == '')
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ${{ runner.temp }}/gptadmin-go-build
+          ${{ runner.temp }}/gptadmin-go-mod
+        key: ${{ steps.node-go-cache.outputs.cache-primary-key }}
   node-runtime-acceptance:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Linux Node runtime acceptance (${{ matrix.suite }})
@@ -916,7 +926,8 @@ jobs:
         echo "GOCACHE=$RUNNER_TEMP/gptadmin-go-build" >> "$GITHUB_ENV"
         echo "GOMODCACHE=$RUNNER_TEMP/gptadmin-go-mod" >> "$GITHUB_ENV"
     - name: Restore Go module and compilation cache
-      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      id: python-go-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: |
           ${{ runner.temp }}/gptadmin-go-build
@@ -987,6 +998,15 @@ jobs:
         GPTADMIN_BROWSER_TESTS: ${{ vars.GPTADMIN_BROWSER_TESTS || '0' }}
         SHARD: ${{ matrix.shard }}
         SHARD_COUNT: ${{ strategy.job-total }}
+    - name: Save reusable Go compilation cache without duplicate prefix clones
+      if: steps.python-go-cache.outputs.cache-matched-key == '' && !(github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+      continue-on-error: true
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: |
+          ${{ runner.temp }}/gptadmin-go-build
+          ${{ runner.temp }}/gptadmin-go-mod
+        key: ${{ steps.python-go-cache.outputs.cache-primary-key }}
     strategy:
       fail-fast: false
       # Fast tier runs all six shards at once; the full tier keeps its

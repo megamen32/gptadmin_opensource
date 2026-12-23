@@ -12,7 +12,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from threading import Event
+from threading import Event, Lock
 import time
 from types import SimpleNamespace
 from urllib.request import Request, urlopen
@@ -38,10 +38,34 @@ def rpc(hub, seq, tool, code):
     return answer['result']
 
 
+class InstructionChanged(AssertionError):
+    """An explicit pre-execution refusal, not a successful MCP operation."""
+
+
+def replacement_context(result):
+    detail = result.get('structuredContent')
+    if not isinstance(detail, dict) or result.get('isError') is not True:
+        return None
+    error = detail.get('error')
+    if (not isinstance(error, dict) or error.get('code') != 'instructions_required'
+            or detail.get('status') != 'failed' or detail.get('executed') is not False
+            or detail.get('calls') != 0 or error.get('calls_completed') != 0
+            or detail.get('instructions_status') != 'delivered'):
+        return None
+    fields = [detail.get(key) for key in ('context', 'instructions', 'instruction_version')]
+    if not all(isinstance(value, str) and value.strip() for value in fields):
+        return None
+    return fields[0]
+
+
 def strict_rpc(hub, context, timeout=15):
+    current = [context]
+    lock = Lock()
     def call(seq, tool, code):
+        with lock:
+            sent = current[0]
         request = {'jsonrpc': '2.0', 'id': seq, 'method': 'tools/call',
-                   'params': {'name': tool, 'arguments': {'code': code, 'context': context}}}
+                   'params': {'name': tool, 'arguments': {'code': code, 'context': sent}}}
         req = Request(hub.origin + '/mcp', data=json.dumps(request).encode(),
                       headers={'Authorization': 'Bearer ' + hub.owner, 'Content-Type': 'application/json'},
                       method='POST')
@@ -50,7 +74,15 @@ def strict_rpc(hub, context, timeout=15):
             assert response.status == 200
         assert payload.get('id') == seq and not payload.get('error'), payload
         result = payload['result']
-        assert not result.get('isError'), result
+        replacement = replacement_context(result)
+        if replacement is not None:
+            with lock:
+                # A concurrent request may already have replaced this token.
+                # A delayed refusal must not undo the newer caller context.
+                if current[0] == sent:
+                    current[0] = replacement
+            raise InstructionChanged('explicit instruction-context refusal')
+        assert not result.get('isError'), 'strict MCP operation refused'
         detail = result['structuredContent']
         assert 'result' in detail, detail
         return detail['result']
@@ -88,6 +120,48 @@ def idle_polls(hub, pool):
         assert len(polls) == 2, 'writer handoff was skipped'
 
 
+def completion_read_code(value):
+    if not isinstance(value, dict) or value.get('status') != 'running':
+        return None
+    args = {**value['wait']['args'], 'timeout_ms': 8000}
+    return f'return await mcp.tasks.wait({json.dumps(args)});'
+
+
+def completed_receipt_result(receipt):
+    assert isinstance(receipt, dict) and receipt.get('status') == 'completed', 'receipt not completed'
+    return receipt['result']
+
+
+def require_receipt_identity(receipt, handle):
+    if isinstance(receipt, dict) and 'taskId' in receipt:
+        assert receipt['taskId'] == handle['taskId'], 'receipt identity changed'
+    return receipt
+
+
+def read_write_receipt(call, seq, accepted):
+    """Read the exact accepted handle only, retaining any refusal as evidence."""
+    code = completion_read_code(accepted)
+    if code is None:
+        return accepted, False
+    handle = accepted['wait']['args']
+    try:
+        receipt = require_receipt_identity(call(seq, 'exec', code), handle)
+        return completed_receipt_result(receipt), False
+    except InstructionChanged:
+        # Only the read was unexecuted. Never replay the original shell call.
+        # The refreshed context can recover proof of its accepted effect, but
+        # any refusal still makes an uninterrupted-continuity gate fail.
+        read_handle = {key: value for key, value in handle.items() if key != 'timeout_ms'}
+        get_code = f'return await mcp.tasks.get({json.dumps(read_handle)});'
+        try:
+            receipt = require_receipt_identity(call(seq, 'exec', get_code), handle)
+            if isinstance(receipt, dict) and receipt.get('status') == 'working':
+                receipt = require_receipt_identity(call(seq, 'exec', code), handle)
+            return completed_receipt_result(receipt), True
+        except (AssertionError, OSError, ValueError, KeyError, TypeError) as error:
+            raise AssertionError(f'receipt context refusal; exact receipt recovery failed ({type(error).__name__})') from None
+
+
 def traffic(call, kind, root, started, done, target='shell:fixture', after_switch=None, after_complete=None):
     records = []
     while not done.is_set():
@@ -99,7 +173,11 @@ def traffic(call, kind, root, started, done, target='shell:fixture', after_switc
             command = {'cmd': f'content={marker}; printf %s "$content" >> {shlex.quote(str(path))}; cat {shlex.quote(str(path))}', 'timeout': 10, 'run_as_user': 'root'}
             code = f'return await mcp.call({json.dumps(target)},"shell_exec",{json.dumps(command)},{{idempotency_key:{json.dumps(marker)}}});'
             value = call(len(records), 'exec', code)
+            value, receipt_refused = read_write_receipt(call, len(records), value)
             assert exact_stdout(value) == marker, value
+            if receipt_refused:
+                assert path.is_file() and path.read_text() == marker, 'receipt context refusal; recovered receipt does not prove one effect'
+                raise AssertionError('receipt context refusal; exact accepted receipt recovered without replay, continuity failed')
             record.update(path=path, content=marker)
         else:
             try:
