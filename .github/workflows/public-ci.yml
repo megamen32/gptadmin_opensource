@@ -50,7 +50,7 @@ jobs:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -101,11 +101,14 @@ jobs:
       run: |
         mkdir -p .tmp/ci-go-tmp
         export TMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp" GOTMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp"
+        # Leave time for checkout/cache and post-run cleanup before the job limit.
+        deadline=1440
         modules=(--module go-hub --module go-shellmcp)
         if [[ "$RUNNER_OS" == Linux ]]; then
+          deadline=660
           modules+=(--module go-proxyrelay --module bezhook)
         fi
-        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" "${modules[@]}"
+        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" --deadline-seconds "$deadline" "${modules[@]}"
     - name: Parse Python CLI on Mac
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"
@@ -180,11 +183,14 @@ jobs:
       run: |
         mkdir -p .tmp/ci-go-tmp
         export TMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp" GOTMPDIR="$GITHUB_WORKSPACE/.tmp/ci-go-tmp"
+        # Leave time for checkout/cache and post-run cleanup before the job limit.
+        deadline=1440
         modules=(--module go-hub --module go-shellmcp)
         if [[ "$RUNNER_OS" == Linux ]]; then
+          deadline=660
           modules+=(--module go-proxyrelay --module bezhook)
         fi
-        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" "${modules[@]}"
+        python3 tools/ci_test_shards.py go --index "$SHARD" --count "$SHARD_COUNT" --deadline-seconds "$deadline" "${modules[@]}"
     - name: Parse Python CLI on Mac
       if: runner.os == 'macOS' && matrix.shard == 0
       run: python3 -c "import ast; ast.parse(open('cli.py').read())"

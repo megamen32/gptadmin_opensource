@@ -7363,10 +7363,21 @@ def _transactional_update(func):
                 _restart_update_services_after_rollback()
             raise
         finally:
-            release_update_fences()
-            _active_update_snapshot = None
-            if not keep_snapshot:
-                snapshot.cleanup()
+            primary_error = sys.exc_info()[1]
+            try:
+                release_update_fences()
+            except BaseException as release_error:
+                # An unverified release remains a failed update and retains recovery evidence.
+                keep_snapshot = True
+                if isinstance(release_error, SystemExit) and isinstance(primary_error, RuntimeError):
+                    # The CLI already reports RuntimeError to the operator; keep it visible
+                    # alongside the release failure instead of replacing it with SystemExit.
+                    raise primary_error
+                raise
+            finally:
+                _active_update_snapshot = None
+                if not keep_snapshot:
+                    snapshot.cleanup()
 
     return wrapped
 

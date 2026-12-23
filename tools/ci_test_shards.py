@@ -4,10 +4,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import subprocess
 import sys
+import time
 
 
 def shard_for(name: str, count: int) -> int:
@@ -72,58 +76,152 @@ class PytestShard:
         items[:] = keep
 
 
-def run_go_tests(module: str, pattern: str) -> tuple[int, list[str]]:
+def run_command(command, module, deadline, on_line, on_heartbeat):
+    """Stream complete UTF-8 lines without blocking past the shard budget."""
+    with subprocess.Popen(command, cwd=module, stdout=subprocess.PIPE,
+                          start_new_session=True) as proc:
+        pending = b""
+        heartbeat_at = time.monotonic() + 60
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    now = time.monotonic()
+                    if now >= deadline:
+                        raise TimeoutError("Go shard deadline exceeded")
+                    if now >= heartbeat_at:
+                        on_heartbeat("heartbeat")
+                        heartbeat_at = now + 60
+                    if not selector.select(min(deadline, heartbeat_at) - now):
+                        continue
+                    data = os.read(proc.stdout.fileno(), 65536)
+                    if not data:
+                        if pending:
+                            on_line(pending.decode("utf-8", errors="replace"))
+                        break
+                    lines = (pending + data).split(b"\n")
+                    pending = lines.pop()
+                    for line in lines:
+                        on_line((line + b"\n").decode("utf-8", errors="replace"))
+            return proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except (TimeoutError, subprocess.TimeoutExpired):
+            on_heartbeat("deadline exceeded")
+            raise TimeoutError("Go shard deadline exceeded") from None
+        finally:
+            # Even a child holding stdout open must not outlive this CI shard.
+            if proc.returncode is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+
+
+def retryable_test_failures(failed, failed_packages, unfinished, build_failed):
+    """A test retry cannot prove a package/build failure or unfinished test passed."""
+    failed_test_packages = {package for package, _ in failed}
+    if build_failed or unfinished or failed_packages != failed_test_packages:
+        return []
+    return sorted({name for _, name in failed})
+
+
+def run_go_tests(module: str, pattern: str, deadline: float) -> tuple[int, list[str]]:
     failed = set()
+    failed_packages = set()
+    active = set()
+    build_failed = False
     output = {}
-    command = ['go', 'test', '-json', '-count=1', '-run', pattern, './...']
-    with subprocess.Popen(command, cwd=module, text=True, stdout=subprocess.PIPE) as proc:
-        for line in proc.stdout:
+
+    def on_line(line):
+        nonlocal build_failed
+        try:
             event = json.loads(line)
-            package, name = event.get('Package', ''), event.get('Test', '')
-            action = event['Action']
-            key = (package, name)
-            if action == 'output' and name:
-                output.setdefault(key, []).append(event['Output'])
-            elif action in ('output', 'build-output'):
-                print(event['Output'], end='', flush=True)
-            elif action == 'run' and '/' not in name:
-                print(f'RUN {package} {name}', flush=True)
-            elif action in ('fail', 'pass', 'skip') and name:
-                logs = output.pop(key, [])
-                if action == 'fail':
-                    failed.add(name.split('/')[0])
-                    print(''.join(logs), end='', flush=True)
-                if '/' not in name:
-                    print(f"{action.upper()} {package} {name} ({event.get('Elapsed', 0)}s)", flush=True)
-    return proc.returncode, sorted(failed)
+        except json.JSONDecodeError:
+            on_heartbeat("invalid or partial Go JSON event")
+            raise ValueError("invalid or partial Go JSON event") from None
+        package, name = event.get('Package', ''), event.get('Test', '')
+        action = event['Action']
+        key = (package, name)
+        if action == 'output' and name:
+            output.setdefault(key, []).append(event['Output'])
+        elif action in ('output', 'build-output'):
+            print(event['Output'], end='', flush=True)
+        elif action == 'run' and '/' not in name:
+            active.add(key)
+            print(f'RUN {package} {name}', flush=True)
+        elif action in ('fail', 'pass', 'skip') and name:
+            logs = output.pop(key, [])
+            if action == 'fail':
+                failed.add((package, name.split('/')[0]))
+                print(''.join(logs), end='', flush=True)
+            if '/' not in name:
+                active.discard(key)
+                print(f"{action.upper()} {package} {name} ({event.get('Elapsed', 0)}s)", flush=True)
+        elif action == 'fail':
+            failed_packages.add(package)
+            build_failed |= bool(event.get('FailedBuild'))
+        elif action == 'build-fail':
+            build_failed = True
+
+    def on_heartbeat(reason):
+        print(f"Go tests {module}: {reason}; active={len(active)}", flush=True)
+        for package, name in sorted(active)[:20]:
+            print(f"ACTIVE {package} {name}", flush=True)
+            if reason == "deadline exceeded":
+                for (p, n), logs in sorted(output.items()):
+                    if p == package and (n == name or n.startswith(name + '/')):
+                        print(''.join(logs)[-4096:], end='', flush=True)
+
+    command = ['go', 'test', '-json', '-count=1', '-run', pattern, './...']
+    try:
+        code = run_command(command, module, deadline, on_line, on_heartbeat)
+    except TimeoutError:
+        return 124, []
+    if code == 0 and (failed or failed_packages or active or build_failed):
+        # A contradictory receipt is not a known, retryable test failure.
+        on_heartbeat("exit zero conflicts with failed or unfinished Go events")
+        return 1, []
+    return code, retryable_test_failures(failed, failed_packages, active, build_failed)
 
 
-def run_go(module: str, index: int, count: int) -> None:
-    listed = subprocess.run(["go", "test", "-list", ".", "./..."], cwd=module,
-                            check=True, text=True, stdout=subprocess.PIPE)
+def run_go(module: str, index: int, count: int, deadline: float) -> None:
+    listed = []
+
+    def inventory_progress(reason):
+        print(f"Go inventory {module}: {reason}", flush=True)
+
+    inventory_command = ["go", "test", "-list", ".", "./..."]
+    code = run_command(inventory_command, module, deadline, listed.append, inventory_progress)
+    if code != 0:
+        print(''.join(listed), end='', flush=True)
+        raise subprocess.CalledProcessError(code, inventory_command)
     # Go's inventory includes top-level tests, fuzz seed tests and examples.
     # Names are hashed without the package, so duplicate names in different
     # packages still have exactly one owning shard.
-    names = [line for line in listed.stdout.splitlines()
-             if re.fullmatch(r"(?:Test|Fuzz|Example)\w*", line)]
+    names = [line.strip() for line in listed
+             if re.fullmatch(r"(?:Test|Fuzz|Example)\w*", line.strip())]
     selected = selected_names(names, index, count)
     pattern = "^(" + "|".join(selected) + ")$" if selected else "^$"
     print(json.dumps({"module": module, "shard": index, "shards": count,
                       "collected_names": len(set(names)), "selected_names": len(selected)}),
           flush=True)
-    code, failed = run_go_tests(module, pattern)
+    code, failed = run_go_tests(module, pattern, deadline)
     if code != 0 and failed:
-        # One deterministic retry of exactly the failed tests: a loaded shard
-        # runner must not fail the whole build on a single timing flake.
+        # Only known test failures can be retried, within the same shard budget.
         retry = "^(" + "|".join(failed) + ")$"
         print(json.dumps({"module": module, "shard": index, "retry": failed}), flush=True)
-        retry_code, _ = run_go_tests(module, retry)
+        retry_code, _ = run_go_tests(module, retry, deadline)
         if retry_code == 0:
             print(json.dumps({"module": module, "shard": index,
                               "flaky_rerun_passed": failed}), flush=True)
             return
     if code != 0:
         raise subprocess.CalledProcessError(code, ["go", "test", "-run", pattern])
+
+
+def terminate_shard(signum, _frame):
+    # Raising through the active command's finally releases its own process group.
+    raise SystemExit(128 + signum)
 
 
 def main(argv=None) -> int:
@@ -138,6 +236,7 @@ def main(argv=None) -> int:
     parser.add_argument("--index", type=int, required=True)
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--module", action="append", default=[])
+    parser.add_argument("--deadline-seconds", type=int, default=900, help="Go shard budget including collection and retry")
     options, remaining = parser.parse_known_args(argv)
     if options.count < 1 or not 0 <= options.index < options.count:
         parser.error("require 0 <= index < count")
@@ -148,9 +247,18 @@ def main(argv=None) -> int:
         return int(pytest.main(remaining, plugins=[PytestShard(options.index, options.count)]))
     if remaining or not options.module:
         parser.error("Go shards require --module and accept no extra arguments")
-    for module in options.module:
-        run_go(module, options.index, options.count)
-    return 0
+    if options.deadline_seconds < 1:
+        parser.error("--deadline-seconds must be positive")
+    if os.name != "posix":
+        parser.error("Go-source shard runner requires a POSIX host (Linux/macOS)")
+    deadline = time.monotonic() + options.deadline_seconds
+    previous = signal.signal(signal.SIGTERM, terminate_shard)
+    try:
+        for module in options.module:
+            run_go(module, options.index, options.count, deadline)
+        return 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":

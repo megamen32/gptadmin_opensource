@@ -221,7 +221,8 @@ def test_public_go_shards_wire_every_module_on_each_platform(tmp_path):
             subprocess.run(['bash', '-e', '-c', step['run']], cwd=tmp_path, env=env,
                            check=True, capture_output=True, timeout=5)
             expected = ['tools/ci_test_shards.py', 'go', '--index', str(index),
-                        '--count', str(len(matrix['shard']))]
+                        '--count', str(len(matrix['shard'])), '--deadline-seconds',
+                        '660' if runner == 'Linux' else '1440']
             expected += [argument for module in modules for argument in ('--module', module)]
             assert json.loads(capture.read_text()) == expected
 
