@@ -87,7 +87,10 @@ def test_oauth_browser_contract_blocks_node_publication():
         assert verify < steps.index(step) < upload
         assert not step.get('continue-on-error')
         if script != 'ordered_mesh.py':
-            assert 'playwright install' in step['run']
+            setup = steps[steps.index(step) - 1]
+            assert setup['if'] == step['if'] and not setup.get('continue-on-error')
+            assert 'playwright install --with-deps chromium --only-shell' in setup['run']
+            assert 'venv="$RUNNER_TEMP/gptadmin-oauth-venv"' in setup['run'] and 'venv="$RUNNER_TEMP/gptadmin-oauth-venv"' in step['run']
     ordered = next(s for s in steps[:upload] if 'ordered_mesh.py' in s.get('run', '') and '--client-access' in s['run'])
     install = steps[steps.index(ordered) - 1]
     assert install.get('name') == 'Install ordered recovery browser dependencies'
