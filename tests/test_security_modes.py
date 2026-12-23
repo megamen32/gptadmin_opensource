@@ -42,7 +42,7 @@ def test_custom_profile_cannot_claim_privilege_blocking_without_nnp():
 def test_unit_rendering_replaces_import_time_profile_without_prefix_corruption():
     rendered = cli.render_unit_with_hardening(cli.UNIT_HUB, "")
     assert rendered.startswith("\n[Unit]")
-    assert "Description=GPTAdmin Hub Proxy" in rendered
+    assert "Description=Bez Hands Server Proxy" in rendered
 
 
 def test_unified_admin_exposes_explicit_security_presets():
