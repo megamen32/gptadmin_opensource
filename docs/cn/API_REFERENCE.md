@@ -14,7 +14,7 @@
 
 集线器接受可选的 W3C `traceparent` 请求标头。它返回一个
 已验证的子 `traceparent` 和有界的 `X-Request-ID` 响应标头；
-排队中继和 ShellMCP 作业通过轮询携带相同的相关字段
+排队中继和 Client 作业通过轮询携带相同的相关字段
 和结果交付。无效的跟踪标头将被丢弃并替换。踪迹
 元数据从不包含命令参数、凭据或文件内容。
 
@@ -202,7 +202,7 @@ shellmcp 工具作为 MCP 工具：- `shell_exec` — 运行 shell 命令
 
 ## 每服务器 MCP 和 OpenAPI Action 代理
 
-GPTAdmin 通过经过身份验证的每服务器路由公开每个注册的 MCP 服务器。将 `{slug}` 替换为 `GET /mcp-relay/servers` 中的 `meta.public_mcp_slug`。
+Bez Hands 通过经过身份验证的每服务器路由公开每个注册的 MCP 服务器。将 `{slug}` 替换为 `GET /mcp-relay/servers` 中的 `meta.public_mcp_slug`。
 
 |方法|路径|目的|
 |--------|------|---------|

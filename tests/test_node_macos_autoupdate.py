@@ -292,7 +292,7 @@ class MacNodeUpdaterTests(unittest.TestCase):
                  patch.object(manager, 'read_state', return_value={'build_version':1,'git_commit':'a'*40}), \
                  patch.object(manager, 'write_plist'), patch.object(manager, 'load_service'), \
                  patch.object(manager, 'wait_ready', side_effect=[manager.NodeError('candidate unhealthy'), manager.NodeError('prior version/commit mismatch')]) as readback:
-                with self.assertRaisesRegex(manager.NodeError, 'prior Node restore failed verification.*version/commit mismatch'):
+                with self.assertRaisesRegex(manager.NodeError, 'prior Full restore failed verification.*version/commit mismatch'):
                     manager.cmd_install(args)
             self.assertEqual(readback.call_args_list[1].args[1], {'build_version':1,'git_commit':'a'*40})
             self.assertEqual(current.resolve(), previous)

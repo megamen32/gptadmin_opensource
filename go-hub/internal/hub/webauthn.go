@@ -47,7 +47,7 @@ func (u adminWebAuthnUser) WebAuthnID() []byte {
 }
 
 func (u adminWebAuthnUser) WebAuthnName() string        { return "admin" }
-func (u adminWebAuthnUser) WebAuthnDisplayName() string { return "GPTAdmin administrator" }
+func (u adminWebAuthnUser) WebAuthnDisplayName() string { return "Bez Hands administrator" }
 func (u adminWebAuthnUser) WebAuthnCredentials() []webauthnlib.Credential {
 	return append([]webauthnlib.Credential(nil), u.credentials...)
 }
@@ -152,7 +152,7 @@ func (s *Server) webAuthnConfigured(r *http.Request) (*webauthnlib.WebAuthn, err
 		return nil, errors.New("WebAuthn requires HTTPS outside loopback")
 	}
 	return webauthnlib.New(&webauthnlib.Config{
-		RPDisplayName:        "GPTAdmin",
+		RPDisplayName:        "Bez Hands",
 		RPID:                 host,
 		RPOrigins:            []string{origin},
 		EncodeUserIDAsString: false,

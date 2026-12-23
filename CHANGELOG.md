@@ -1,11 +1,33 @@
 # Changelog
 
-All notable changes to GPT‑Админ are documented here.
+All notable changes to Bez Hands are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.2.7.4] — не выпущен
+## [1.2.7.5] — не выпущен
+
+### Исправлено
+
+- В китайском описании архитектуры и английской справке по настройкам исполнитель называется Client.
+
+- Примеры команд на сайте используют `bezhands` и роль `client` для управляемой машины.
+
+- В переводах, примерах и оглавлении документации сайта используются Bez Hands, Server и Client.
+
+- Повторное развёртывание сайта сохраняет проверенную страницу загрузки Bez Hands для macOS.
+
+- Список команд и встроенная инструкция для подключения совпадают с опубликованными названиями Bez Hands.
+
+- Справка команд `bezhands client`, `bezhands server` и `bezhands full` показывает выбранную роль. Прежние команды продолжают работать.
+
+- Меню браузерного расширения, карточки инструментов и подсказки подключения показывают Bez Hands.
+
+- Установщик macOS для Intel и Apple Silicon доступен в формате DMG с SHA-256. Для сборки без Developer ID указаны ограничения и порядок открытия через настройки macOS.
+
+- В списке загрузок GitHub, справке и документации используются названия Bez Hands, Full, Server и Client. Ссылки для обновления прежних установок сохранены.
+
+## [1.2.7.4] — 2026-12-23
 
 ### Исправлено
 

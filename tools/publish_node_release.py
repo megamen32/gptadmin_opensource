@@ -152,6 +152,14 @@ def verify_package(path, arch, source, platform='linux'):
     return manifest
 
 
+def asset_query(name):
+    # Existing updaters verify exact filenames; GitHub displays the label.
+    label = name.replace('gptadmin-node-', 'bezhands-full-').replace('gptadmin-', 'bezhands-')
+    if name == 'desktop-installers.json':
+        label = 'bezhands-' + name
+    return '?name=' + name + '&label=' + label
+
+
 def gh(*args):
     remaining = 150 if DEADLINE is None else DEADLINE - time.monotonic()
     if remaining <= 0:
@@ -282,10 +290,10 @@ def publish(directory, source, repository, *, channel_head=None):
         release = json.loads(gh('api', 'repos/' + repository + '/releases',
             '--method', 'POST', '-f', 'tag_name=' + tag, '-f', 'target_commitish=' + mirror_commit,
             '-F', 'draft=true', '-f', 'make_latest=false',
-            '-f', 'name=GPTAdmin Node ' + str(version),
-            '-f', 'body=Manifest-verified Linux and macOS amd64/arm64 Node binaries. Source: ' + source
+            '-f', 'name=Bez Hands Full ' + str(version),
+            '-f', 'body=Manifest-verified Linux and macOS amd64/arm64 Full binaries. Source: ' + source
             + '. Public mirror commit: ' + mirror_commit
-            + '. Separate Node channel; the full-platform latest release is preserved.'))
+            + '. Separate Full channel; the full-platform latest release is preserved.'))
     if (type(release.get('id')) is not int or release.get('tag_name') != tag):
         raise ValueError('Node release response identity differs')
     verify_tag(repository, tag, mirror_commit)
@@ -305,7 +313,7 @@ def publish(directory, source, repository, *, channel_head=None):
 
     def upload_asset(path):
         uploaded = json.loads(gh('api', 'https://uploads.github.com/repos/' + repository
-            + '/releases/' + str(release['id']) + '/assets?name=' + path.name,
+            + '/releases/' + str(release['id']) + '/assets' + asset_query(path.name),
             '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', str(path)))
         if not asset_matches(uploaded, path):
             raise ValueError('uploaded Node asset digest differs')

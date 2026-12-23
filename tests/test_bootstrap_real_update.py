@@ -71,5 +71,5 @@ echo REAL_BOOTSTRAP_UPDATE_AND_ROLLBACK_OK
                              '-v', f'{fixture}:/fixture:ro', '--entrypoint', '/bin/sh', image, '-c', script],
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + '\n' + result.stderr
-    assert 'GPTAdmin updated in-place.' in result.stdout
+    assert 'Bez Hands updated in-place.' in result.stdout
     assert 'REAL_BOOTSTRAP_UPDATE_AND_ROLLBACK_OK' in result.stdout

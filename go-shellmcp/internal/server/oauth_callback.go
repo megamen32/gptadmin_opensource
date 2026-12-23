@@ -7,7 +7,7 @@ import (
 )
 
 var oauthCallbackPage = template.Must(template.New("mcp-oauth-callback").Parse(`<!doctype html>
-<html><head><meta charset="utf-8"><title>GPTAdmin child MCP</title></head>
+<html><head><meta charset="utf-8"><title>Bez Hands child MCP</title></head>
 <body><p>{{.Message}}</p><script>window.close();</script></body></html>`))
 
 func (s *Server) oauthCallback(w http.ResponseWriter, r *http.Request) {

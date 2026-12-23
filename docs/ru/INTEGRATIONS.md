@@ -9,7 +9,7 @@ ChatGPT или Codex. Если OAuth-метаданные изменились �
 Actions может быть недостаточно. При повторном подключении запросите
 `gptadmin.read gptadmin.exec offline_access`.
 
-Четыре способа подключения AI-клиента к вашему хабу GPTAdmin.
+Четыре способа подключения AI-клиента к вашему хабу Bez Hands.
 
 | # | Адаптер | Лучшее для | Авторизация |
 |---|---------|----------|------|
@@ -28,13 +28,13 @@ Actions может быть недостаточно. При повторном 
 
 **Протокол.** REST + OpenAPI 3.1, проверка подлинности носителя. Поток ретрансляции — `/mcp-relay/servers → /mcp-relay/tools → /mcp-relay/call`; `job` опрашивает фоновую работу. Устаревшие длинные имена остаются принятыми, но не рекламируются.
 
-**URL-адрес схемы.** `https://<your-hub>/actions/openapi.yaml` — каноническая, действующая в реальном времени спецификация для пользовательских тегов GPT. Для импорта на уровне сервера используется `https://<your-hub>/server/{slug}/actions/openapi.yaml`; репозиторий также содержит `public/openapi.json` (синоним той же спецификации), так что вы можете `curl` его локально.
+**URL-адрес схемы.** `https://<your-server>/actions/openapi.yaml` — каноническая, действующая в реальном времени спецификация для пользовательских тегов GPT. Для импорта на уровне сервера используется `https://<your-server>/server/{slug}/actions/openapi.yaml`; репозиторий также содержит `public/openapi.json` (синоним той же спецификации), так что вы можете `curl` его локально.
 
 ### Как подключиться
 
 1. Откройте `https://chatgpt.com/gpts/editor` → **Создать** или изменить GPT.
 2. **Настроить → Действия → Создать новое действие.**
-3. **Импортировать OpenAPI по URL** → `https://<your-hub>/actions/openapi.yaml`.
+3. **Импортировать OpenAPI по URL** → `https://<your-server>/actions/openapi.yaml`.
 4. **Аутентификация** → выберите OAuth и завершите авторизацию на странице подключения к хабу. Код авторизации OAuth + PKCE — рекомендуемый путь.
 5. **Сохранить.** Пользовательский тег GPT теперь отображает рабочий процесс ретрансляции как действия.
 
@@ -43,7 +43,7 @@ Actions может быть недостаточно. При повторном 
 Для именованного неинтерактивного пользовательского подключения GPT Центр администрирования может выдать
 управляемый токен носителя `gptk_…`. Настройте действие с этим токеном и используйте
 URL общедоступной схемы HTTPS; никогда не используйте `localhost` в ChatGPT. Резервный вариант CLI
-`gptadmin issue-token` также совместим с Hub: он связывает как JWT
+`bezhands issue-token` также совместим с Server: он связывает как JWT
 `aud` и `resource` в общедоступный ресурс MCP.
 
 `PUBLIC_ORIGIN` — это эмитент/публичное происхождение, а `MCP_RESOURCE` — точный
@@ -59,12 +59,12 @@ URL общедоступной схемы HTTPS; никогда не испол�
 ### Дополнительные возможности виртуального MCP
 
 `network-proxy` и `webhooks` по умолчанию отключены. Администратор может
-перечислите или установите их через API Hub с аутентификацией:
+перечислите или установите их через API Server с аутентификацией:
 
 ```bash
-curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps
+curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps
 curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' \
-  https://<your-hub>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'
+  https://<your-server>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'
 ```
 
 После включения они появляются в `discover` и имеют обычные изолированные поверхности:
@@ -76,7 +76,7 @@ curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: appl
 ### Пример
 
 ```bash
-curl -sS -X GET https://<your-hub>/mcp-relay/servers \
+curl -sS -X GET https://<your-server>/mcp-relay/servers \
   -H "Authorization: Bearer <scoped-connection>" \
   -H "Content-Type: application/json" -d '{}'
 ```
@@ -108,7 +108,7 @@ POST /mcp-relay/call
 
 **Протокол.** MCP через потоковый HTTP, JSON-RPC 2.0.
 
-**Конечная точка.** `POST https://<your-hub>/mcp` (также `GET` для обнаружения `initialize`).
+**Конечная точка.** `POST https://<your-server>/mcp` (также `GET` для обнаружения `initialize`).
 
 Для управляемого развертывания используйте
 `https://mcp.bezrabotnyi.com/mcp`; отдельная установка должна указывать свой
@@ -120,7 +120,7 @@ POST /mcp-relay/call
 один через [§3](#3-oauth-handshake).
 
 > `/mcp` принимает соединения MCP, выданные OAuth. Локальная разработка может ослабить авторизацию
-> на `http://localhost:<port>/mcp` на самом хосте Hub.
+> на `http://localhost:<port>/mcp` на самом хосте Server.
 
 ### Как подключиться
 
@@ -131,7 +131,7 @@ POST /mcp-relay/call
   "mcpServers": {
     "gptadmin": {
       "type": "http",
-      "url": "https://<your-hub>/mcp",
+      "url": "https://<your-server>/mcp",
       "headers": {
         "Authorization": "Bearer  <paste JWT here>"
       }
@@ -145,33 +145,33 @@ POST /mcp-relay/call
 #### Мэвис
 
 ```bash
-mavis mcp add gptadmin '{"url":"https://<your-hub>/mcp"}'
+mavis mcp add gptadmin '{"url":"https://<your-server>/mcp"}'
 mavis mcp auth login gptadmin     # opens browser → OAuth flow → writes JWT
 ```
 
 #### Кодекс / OpenCode / другие
 
-Та же форма: сервер MCP типа HTTP, указывающий на `https://<your-hub>/mcp` с `Authorization: Bearer <JWT>`.
+Та же форма: сервер MCP типа HTTP, указывающий на `https://<your-server>/mcp` с `Authorization: Bearer <JWT>`.
 
 ### Обнаружение OAuth
 
 Современные клиенты MCP автоматически обнаруживают сервер аутентификации:
 
 ```bash
-curl -sS https://<your-hub>/.well-known/oauth-authorization-server
+curl -sS https://<your-server>/.well-known/oauth-authorization-server
 ```
 
 ```json
 {
-  "issuer": "https://<your-hub>",
-  "authorization_endpoint": "https://<your-hub>/oauth/authorize",
-  "token_endpoint": "https://<your-hub>/oauth/token",
+  "issuer": "https://<your-server>",
+  "authorization_endpoint": "https://<your-server>/oauth/authorize",
+  "token_endpoint": "https://<your-server>/oauth/token",
   "response_types_supported": ["code"],
   "grant_types_supported": ["authorization_code", "refresh_token"],
   "code_challenge_methods_supported": ["S256"],
   "token_endpoint_auth_methods_supported": ["none"],
   "client_id_metadata_document_supported": true,
-  "registration_endpoint": "https://<your-hub>/register",
+  "registration_endpoint": "https://<your-server>/register",
   "scopes_supported": ["gptadmin.read", "gptadmin.exec", "offline_access"]
 }
 ```
@@ -179,9 +179,9 @@ curl -sS https://<your-hub>/.well-known/oauth-authorization-server
 Клиенты, поддерживающие [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) / [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)], получают это, регистрируются по адресу `/register`, запускают PKCE `authorize → callback → token` и представляют собственную страницу согласия концентратора.
 
 ChatGPT требует `offline_access` и грант `refresh_token` для поддержания
-Соединение OAuth после истечения срока действия исходного токена доступа. GPTAdmin вращает
+Соединение OAuth после истечения срока действия исходного токена доступа. Bez Hands вращает
 обновление учетных данных только для дайджеста при каждом использовании; клиент получает замену
-в то время как Hub сохраняет только свой дайджест, поэтому авторизация сохраняется после перезапуска Hub.
+в то время как Server сохраняет только свой дайджест, поэтому авторизация сохраняется после перезапуска Server.
 Соединения, созданные до развертывания этой возможности, должны быть авторизованы один раз.
 еще раз: сервер не может добавить учетные данные обновления к уже выпущенному сеансу.
 
@@ -193,7 +193,7 @@ ChatGPT требует `offline_access` и грант `refresh_token` для п�
 
 - **401 при каждом запросе** — срок действия ограниченного соединения истек или было выдано на
   другой хаб. Повторно запустите поток OAuth.
-- **"Транспорт не поддерживается"** — клиент доступен только для stdio. Оберните `mcp-remote` (`npx -y mcp-remote https://<your-hub>/mcp`) или выберите другой адаптер.
+- **"Транспорт не поддерживается"** — клиент доступен только для stdio. Оберните `mcp-remote` (`npx -y mcp-remote https://<your-server>/mcp`) или выберите другой адаптер.
 - **Поток останавливается в середине вызова** — корпоративный прокси-сервер буферизует SSE/фрагментированные ответы. Принудительно включите режим опроса на клиенте или используйте туннель без буферизации.
 
 ---
@@ -249,14 +249,14 @@ ChatGPT требует `offline_access` и грант `refresh_token` для п�
 }
 ```
 
-> **Список разрешенных URI перенаправления.** `/oauth/authorize` по умолчанию принимает только `https://chatgpt.com/.../connector/oauth/...` и `*.chatgpt.com`. Для других клиентов настройте список разрешенных перенаправлений OAuth в Go Hub.
+> **Список разрешенных URI перенаправления.** `/oauth/authorize` по умолчанию принимает только `https://chatgpt.com/.../connector/oauth/...` и `*.chatgpt.com`. Для других клиентов настройте список разрешенных перенаправлений OAuth в Go Server.
 
 ### Устранение неполадок
 
 - **`invalid_request: invalid redirect_uri`** — нет в списке разрешенных. Используйте канонический `https://chatgpt.com/connector/oauth/...` или ослабьте список разрешенных в хабе.
 - **`invalid_grant` в `/oauth/token`** — `code_verifier` не соответствует `code_challenge`, привязка клиента/перенаправления не совпадает или истекло 5-минутное окно кода. Повторно запустите `/oauth/authorize`.
 - **"истёк" при каждом вызове** — срок жизни JWT составляет 12 часов. Большинство клиентов MCP повторно запускают поток автоматически.
-- **Отменить все** — панель администратора по адресу `https://<your-hub>/admin` →
+- **Отменить все** — панель администратора по адресу `https://<your-server>/admin` →
   **Безопасность → Отозвать все** делает недействительным каждое активное клиентское соединение.
 
 ---
@@ -273,9 +273,9 @@ ChatGPT требует `offline_access` и грант `refresh_token` для п�
    - Рабочий стол Chrome / Edge / Brave → [Tampermonkey](https://www.tampermonkey.net/).
    - iPhone/iPad → Safari + [Userscripts](https://apps.apple.com/app/userscripts/id1463298887) приложение; включите в Safari → Расширения.
    - Android → Firefox из Google Play + Tampermonkey из [tampermonkey.net](https://www.tampermonkey.net/).
-2. **Установите скрипт** — откройте `https://<your-hub>/mcp-bridge.user.js` (или используйте файл `public/mcp-bridge.user.js` в репозитории). Tampermonkey выбирает блок метаданных `@userscript` → **Установить**.
+2. **Установите скрипт** — откройте `https://<your-server>/mcp-bridge.user.js` (или используйте файл `public/mcp-bridge.user.js` в репозитории). Tampermonkey выбирает блок метаданных `@userscript` → **Установить**.
 3. **Настройка**: нажмите <kbd>Alt</kbd>+<kbd>K</kbd> (или значок ключа в правом нижнем углу):
-   - **URL-адрес моста** — `https://<your-hub>` (без косой черты в конце).
+   - **URL-адрес моста** — `https://<your-server>` (без косой черты в конце).
    - **Соединение** — выберите URL-адрес хаба и завершите сопряжение с хабом.
      страница подключения.
 
@@ -284,7 +284,7 @@ ChatGPT требует `offline_access` и грант `refresh_token` для п�
 В интерфейс веб-чата добавлены две кнопки:
 
 - **MCP All** (`Alt+M`) — вставляет компактное описание каждого агента и его инструментов во ввод чата и копирует это же приглашение в буфер обмена.
-- **MCP** — открывает панель для выбора агента с подробным описанием инструментов. Когда ИИ отвечает JSON-блоком ` ```mcp `, нажмите кнопку запуска рядом с ним. Скрипт отправит вызов в `<Bridge URL>/mcp-relay/call` и вставит ответ Hub в чат. Для нескольких шагов Code Mode запускает ограниченный JavaScript через `hub.exec`; `mcp.call(target, tool, args)` составляет вызовы MCP и обрабатывает результаты.
+- **MCP** — открывает панель для выбора агента с подробным описанием инструментов. Когда ИИ отвечает JSON-блоком ` ```mcp `, нажмите кнопку запуска рядом с ним. Скрипт отправит вызов в `<Bridge URL>/mcp-relay/call` и вставит ответ Server в чат. Для нескольких шагов Code Mode запускает ограниченный JavaScript через `hub.exec`; `mcp.call(target, tool, args)` составляет вызовы MCP и обрабатывает результаты.
 
 > Если автоматическая вставка на сайте с пользовательским редактором не удалась, запрос всегда находится в буфере обмена — <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>.
 
@@ -314,19 +314,19 @@ ChatGPT требует `offline_access` и грант `refresh_token` для п�
 ## Устранение неполадок между адаптерами
 
 - **Где учетные данные?** Они управляются хабом и его подключением.
-  страница. Не извлекайте учетные данные службы с хоста Hub; отозвать и
+  страница. Не извлекайте учетные данные службы с хоста Server; отозвать и
   при необходимости воссоздайте именованное клиентское соединение из **Безопасности**.
 - **Хаб недоступен из ChatGPT/Клода/моего клиента** — должен быть общедоступный HTTPS. IP-адреса локального хоста и локальной сети подходят для ручного тестирования, но не для действий ChatGPT или удаленных клиентов MCP. Используйте туннель Cloudflare (см. [TUNNELS.md](./TUNNELS_DOCS.md)) или обратный прокси-сервер с реальным доменом.
-- **MCP подключается, но каждый инструмент возвращает «неавторизованный»** — откройте `https://<your-hub>/.well-known/oauth-authorization-server`; при 404 проверьте версию Go Hub и убедитесь, что OAuth-соединение завершено.
-- **Пользовательский GPT не видит действия** — убедитесь, что URL-адрес схемы общедоступен: `curl -I https://<your-hub>/actions/openapi.yaml` извне вашей сети. Если 4xx/5xx, туннель/DNS не указывает на концентратор.
+- **MCP подключается, но каждый инструмент возвращает «неавторизованный»** — откройте `https://<your-server>/.well-known/oauth-authorization-server`; при 404 проверьте версию Go Server и убедитесь, что OAuth-соединение завершено.
+- **Пользовательский GPT не видит действия** — убедитесь, что URL-адрес схемы общедоступен: `curl -I https://<your-server>/actions/openapi.yaml` извне вашей сети. Если 4xx/5xx, туннель/DNS не указывает на концентратор.
 - **Расширение браузера не внедряется** — разрешения менеджера пользовательских скриптов: Tampermonkey Dashboard → «Разрешить пользовательские скрипты» должно быть включено; iOS Safari → Настройки → Safari → Расширения → Пользовательские скрипты → Разрешить; Android Firefox → дополнение включено для текущего сайта.
 - **Страница согласия OAuth 500** — `PUBLIC_ORIGIN` в `config/gptadmin.env` не соответствует URL-адресу, по которому обращается клиент. Установите для него **точное** происхождение (схема + хост + порт), которое использует клиент.
-- **Быстрый выбор клиентом.** ChatGPT (плюс/командный/пользовательский GPT) → [§1](#1-openai-action-custom-gpt). Claude Desktop / Codex / OpenCode / Mavis → [§2](#2-mcp-remote-streamable-http). Бесплатный веб-чат (DeepSeek/Z.ai/Qwen/Алиса/ChatGPT бесплатно) → [§4](#4-browser-extension). Все еще застряло → [FAQ](./FAQ.md), [SECURITY_DOCS.md](./SECURITY_DOCS.md) или `https://<your-hub>/admin` справочные панели для каждого раздела.
+- **Быстрый выбор клиентом.** ChatGPT (плюс/командный/пользовательский GPT) → [§1](#1-openai-action-custom-gpt). Claude Desktop / Codex / OpenCode / Mavis → [§2](#2-mcp-remote-streamable-http). Бесплатный веб-чат (DeepSeek/Z.ai/Qwen/Алиса/ChatGPT бесплатно) → [§4](#4-browser-extension). Все еще застряло → [FAQ](./FAQ.md), [SECURITY_DOCS.md](./SECURITY_DOCS.md) или `https://<your-server>/admin` справочные панели для каждого раздела.
 
 
 ## Безопасный прокси/реле MCP
 
-Для одноцелевой интеграции откройте один зарегистрированный сервер MCP вместо всего ретранслятора GPTAdmin. На каждом сервере есть:
+Для одноцелевой интеграции откройте один зарегистрированный сервер MCP вместо всего ретранслятора Bez Hands. На каждом сервере есть:
 
 ```text
 /server/{slug}/mcp

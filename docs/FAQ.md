@@ -1,6 +1,6 @@
 # FAQ
 
-## Is GPT‑Админ free?
+## Is Bez Hands free?
 
 Yes. The core (hub, shellmcp, all three adapters, basic web panel) is free
 forever under AGPL-3.0. Future paid offerings (hosted cloud, enterprise SSO,
@@ -15,7 +15,7 @@ Yandex Alice, Sber GigaChat, even free-tier ChatGPT. See
 
 ## Is it safe to give an AI access to my servers?
 
-GPT‑Админ is designed for this. Key safety features:
+Bez Hands is designed for this. Key safety features:
 
 - **User-mode by default** — no root/sudo needed
 - **Command allowlist** — restrict what the AI can run
@@ -44,19 +44,19 @@ See [Adapters](./ADAPTERS.md).
 
 ## How are credentials handled?
 
-You remember only the `AdminPassword`. The Hub creates short-lived scoped
+You remember only the `AdminPassword`. The Server creates short-lived scoped
 OAuth connections for MCP clients and manages agent device credentials in the
 service configuration. Normal setup never asks you to copy an internal key.
 
 ## `/mcp` returns 401 — why?
 
-`/mcp` requires a scoped OAuth connection. Re-open the Hub connection page and
+`/mcp` requires a scoped OAuth connection. Re-open the Server connection page and
 complete the OAuth flow; MCP clients handle the connection automatically. The
 managed deployment uses `https://mcp.bezrabotnyi.com`; a separate installation
-uses its own stable public origin. For local development, the Hub may relax auth
+uses its own stable public origin. For local development, the Server may relax auth
 on localhost. See [Configuration → OAuth](./CONFIGURATION.md#oauth).
 
-If ChatGPT or Codex continues using old OAuth metadata after a Hub change,
+If ChatGPT or Codex continues using old OAuth metadata after a Server change,
 recreate the frozen ChatGPT app or disconnect/recreate the Codex MCP connection.
 Refreshing Actions does not necessarily update saved metadata. Reauthorize with
 `gptadmin.read gptadmin.exec offline_access`.
@@ -106,14 +106,14 @@ update clients.
 
 ## Something broke. Where are the logs?
 
-- Hub: `journalctl -u gptadmin_hub -n 100` (or `--user` for user-mode)
+- Server: `journalctl -u gptadmin_hub -n 100` (or `--user` for user-mode)
 - Agent: `journalctl -u shellmcp -n 100` (or `--user`)
 - Or read them in the web panel: `/admin` → Logs
 
 ## How do I uninstall?
 
 ```bash
-gptadmin uninstall
+bezhands uninstall
 ```
 
 Removes binaries, configs, and service units. File backups are preserved.

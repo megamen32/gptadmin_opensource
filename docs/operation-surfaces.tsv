@@ -7,6 +7,7 @@ CLI	cli.py	auto-update|autoupdate status	operator; installation scoped	--json --
 CLI	cli.py	backup create	operator; installation scoped	--json --user --system <archive>! --source	cmd_backup	no verified counterpart
 CLI	cli.py	backup restore	operator; installation scoped	--json --user --system <archive>! <target>!	cmd_backup	no verified counterpart
 CLI	cli.py	backup verify	operator; installation scoped	--json --user --system <archive>!	cmd_backup	no verified counterpart
+CLI	cli.py	client status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
 CLI	cli.py	config shellmcp|config-shell|config-shellmcp	operator; installation scoped	--json --user --system --transport=polling|webhook|websocket --hub-url --shellmcp-url|--shell-url --heartbeat	cmd_config_shellmcp	no verified counterpart
 CLI	cli.py	connect	operator; installation scoped	--json --user --system <target>! --private-key-file --peer-public-key-file	cmd_connect	no verified counterpart
 CLI	cli.py	connect-mcp|mcp-connect	operator; installation scoped	--json --user --system --client=codex|claude|claude-code|opencode|vscode|fast-agent|zcode|zed --fresh	cmd_mcp_connect	related: connection setup
@@ -16,10 +17,6 @@ CLI	cli.py	direct setup	operator; installation scoped	--json --user --system --s
 CLI	cli.py	disable	operator; installation scoped	--json --user --system	cmd_disable	no verified counterpart
 CLI	cli.py	doctor	operator; installation scoped	--json --user --system	cmd_doctor	related: diagnosis
 CLI	cli.py	enable	operator; installation scoped	--json --user --system	cmd_enable	no verified counterpart
-CLI	cli.py	hub restart	operator; installation scoped	--json --user --system	cmd_restart	no verified counterpart
-CLI	cli.py	hub start	operator; installation scoped	--json --user --system	cmd_start	no verified counterpart
-CLI	cli.py	hub status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
-CLI	cli.py	hub stop	operator; installation scoped	--json --user --system	cmd_stop	no verified counterpart
 CLI	cli.py	indicator hide	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
 CLI	cli.py	indicator show	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
 CLI	cli.py	indicator status	operator; installation scoped	--json --user --system <action>=show|hide|status!	dispatch	no verified counterpart
@@ -54,10 +51,12 @@ CLI	cli.py	restart	operator; installation scoped	--json --user --system	cmd_rest
 CLI	cli.py	rotate	operator; installation scoped	--json --user --system <which>!	cmd_rotate	no verified counterpart
 CLI	cli.py	security bearer	operator; installation scoped	--json --user --system --mode=normal|maximum|custom --require-issuer --allow-issuer --require-audience --allow-audience --require-resource --allow-resource --require-scope --allow-scope --require-subject --allow-subject --require-issued-at --allow-issued-at --require-expiry --allow-expiry --require-pkce --allow-pkce --enforce-token-lifecycle --allow-token-lifecycle --enforce-redirect-allowlist --allow-redirect-allowlist --enforce-resource-allowlist --allow-resource-allowlist	cmd_security_bearer	no verified counterpart
 CLI	cli.py	security profile	operator; installation scoped	--json --user --system --mode=normal|maximum|custom --no-new-privileges --allow-no-new-privileges --private-tmp --allow-private-tmp --protect-system --allow-protect-system --protect-home --allow-protect-home --allow-privileged-execution --deny-privileged-execution	cmd_security_profile	related: security policy
+CLI	cli.py	server restart	operator; installation scoped	--json --user --system	cmd_restart	no verified counterpart
+CLI	cli.py	server start	operator; installation scoped	--json --user --system	cmd_start	no verified counterpart
+CLI	cli.py	server status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	server stop	operator; installation scoped	--json --user --system	cmd_stop	no verified counterpart
 CLI	cli.py	set-url	operator; installation scoped	--json --user --system <url>!	cmd_seturl	no verified counterpart
-CLI	cli.py	setup	operator; installation scoped	--json --user --system --stage-only --browser-use? --no-browser-use --computer-use? --no-computer-use --secrets? --no-secrets --pkg-all --pkg-hub --pkg-shellmcp --silent|--yes --role=node|executor --hub --shellmcp|--shell --no-hub --no-shellmcp|--no-shell --grepmesh --no-grepmesh --tunnel=frp|manual|cloudflare|none --hub-url --admin-password --mcp-relay-token --legacy-split --hub-port --shell-transport=polling|webhook|websocket --shell-heartbeat --security-mode=normal|maximum|custom --pair	setup_interactive	no verified counterpart
-CLI	cli.py	shell status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
-CLI	cli.py	shellmcp status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
+CLI	cli.py	setup	operator; installation scoped	--json --user --system --stage-only --browser-use? --no-browser-use --computer-use? --no-computer-use --secrets? --no-secrets --pkg-all --pkg-hub --pkg-shellmcp --silent|--yes --role=full|client|node|executor --hub --shellmcp|--shell --no-hub --no-shellmcp|--no-shell --grepmesh --no-grepmesh --tunnel=frp|manual|cloudflare|none --hub-url --admin-password --mcp-relay-token --legacy-split --hub-port --shell-transport=polling|webhook|websocket --shell-heartbeat --security-mode=normal|maximum|custom --pair	setup_interactive	no verified counterpart
 CLI	cli.py	start	operator; installation scoped	--json --user --system	cmd_start	no verified counterpart
 CLI	cli.py	status	operator; installation scoped	--json --user --system	cmd_status	related: local vs remote status
 CLI	cli.py	stop	operator; installation scoped	--json --user --system	cmd_stop	no verified counterpart
@@ -70,38 +69,38 @@ CLI	cli.py	uninstall	operator; installation scoped	--json --user --system	cmd_un
 CLI	cli.py	update	operator; installation scoped	--json --user --system --pkg-all --pkg-hub --pkg-shellmcp --force --hub --shellmcp --no-hub --no-shellmcp --grepmesh --no-grepmesh --auto --trigger=timer|server	cmd_update	partial: legacy launcher
 CLI	cli.py	urls	operator; installation scoped	--json --user --system --all	cmd_urls	no verified counterpart
 CLI	cli.py	version	operator; installation scoped	--json --user --system	cmd_version	related: build identity
-CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_macos_manage.py	node autoupdate status	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_macos_manage.py	node install	operator; installation scoped	--package! --allow-dirty	cmd_install	no verified counterpart
-CLI	scripts/gptadmin_node_macos_manage.py	node status	operator; installation scoped		cmd_status	related: local vs remote status
-CLI	scripts/gptadmin_node_macos_manage.py	node uninstall	operator; installation scoped	--purge	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_manage.py	node autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_manage.py	node autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_manage.py	node autoupdate status	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Node updater
-CLI	scripts/gptadmin_node_manage.py	node client-access assign	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
-CLI	scripts/gptadmin_node_manage.py	node client-access show	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	pair: read connection access; partial: connection revisions vs bindings
-CLI	scripts/gptadmin_node_manage.py	node client-access undo	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
-CLI	scripts/gptadmin_node_manage.py	node grant issue	operator; installation scoped	--name! --ttl-mins --frp-relay-ipv4 --frp-spaceweb-pool2 --writer-url --admin-token-env	cmd_grant_issue	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node install	operator; installation scoped	--package! --name! --bind --public-origin --node-public-url --join-url --join-grant --join-grant-stdin --seed-peers --admin-password --yes --ordered-domain-pubkey	cmd_install	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node instruction-set append	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	partial: append vs replace
-CLI	scripts/gptadmin_node_manage.py	node instruction-set list	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: instruction list
-CLI	scripts/gptadmin_node_manage.py	node instruction-set show	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: named non-default read
-CLI	scripts/gptadmin_node_manage.py	node join	operator; installation scoped	--name! --url! --grant --stage-user --join-grant-stdin --identity-file --bind-port --endpoint --connect-to --ordered-domain-pubkey	cmd_join	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
-CLI	scripts/gptadmin_node_manage.py	node proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
-CLI	scripts/gptadmin_node_manage.py	node rollback	operator; installation scoped	--name --to --expected-revision --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node shellmcp rollback	operator; installation scoped	--to	cmd_shellmcp_rollback	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node shellmcp status	operator; installation scoped		cmd_shellmcp_status	related: local vs remote status
-CLI	scripts/gptadmin_node_manage.py	node shellmcp update	operator; installation scoped	--package!	cmd_shellmcp_update	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node site-upgrade	operator; installation scoped	--package! --target-revision! --wait-secs --writer-fence-secs --recovery-secs --operation-deadline-secs --dry-run	cmd_site_upgrade	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node socket-prepare	operator; installation scoped	--name	cmd_socket_prepare	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node status	operator; installation scoped	--name	cmd_status	related: local vs remote status
-CLI	scripts/gptadmin_node_manage.py	node ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node uninstall	operator; installation scoped	--name! --purge --purge-and-delete-data	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	node update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs --planned-profile --planned-receipt --ordered-domain-pubkey	cmd_update	no verified counterpart
+CLI	scripts/gptadmin_node_macos_manage.py	full autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_macos_manage.py	full autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_macos_manage.py	full autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_macos_manage.py	full autoupdate status	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_macos_manage.py	full install	operator; installation scoped	--package! --allow-dirty	cmd_install	no verified counterpart
+CLI	scripts/gptadmin_node_macos_manage.py	full status	operator; installation scoped		cmd_status	related: local vs remote status
+CLI	scripts/gptadmin_node_macos_manage.py	full uninstall	operator; installation scoped	--purge	cmd_uninstall	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate status	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full client-access assign	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
+CLI	scripts/gptadmin_node_manage.py	full client-access show	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	pair: read connection access; partial: connection revisions vs bindings
+CLI	scripts/gptadmin_node_manage.py	full client-access undo	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
+CLI	scripts/gptadmin_node_manage.py	full grant issue	operator; installation scoped	--name! --ttl-mins --frp-relay-ipv4 --frp-spaceweb-pool2 --writer-url --admin-token-env	cmd_grant_issue	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full install	operator; installation scoped	--package! --name! --bind --public-origin --node-public-url --join-url --join-grant --join-grant-stdin --seed-peers --admin-password --yes --ordered-domain-pubkey	cmd_install	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full instruction-set append	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	partial: append vs replace
+CLI	scripts/gptadmin_node_manage.py	full instruction-set list	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: instruction list
+CLI	scripts/gptadmin_node_manage.py	full instruction-set show	operator; installation scoped	<action>=show|append|list! --name! --set-id --text --yes	cmd_instruction_set	verified: named non-default read
+CLI	scripts/gptadmin_node_manage.py	full join	operator; installation scoped	--name! --url! --grant --stage-user --join-grant-stdin --identity-file --bind-port --endpoint --connect-to --ordered-domain-pubkey	cmd_join	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full proxy-route install	operator; installation scoped	--package!	cmd_proxy_route_install	related: proxy route
+CLI	scripts/gptadmin_node_manage.py	full proxy-route status	operator; installation scoped		cmd_proxy_route_status	related: proxy route
+CLI	scripts/gptadmin_node_manage.py	full rollback	operator; installation scoped	--name --to --expected-revision --planned-profile --planned-receipt	cmd_rollback	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full shellmcp rollback	operator; installation scoped	--to	cmd_shellmcp_rollback	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full shellmcp status	operator; installation scoped		cmd_shellmcp_status	related: local vs remote status
+CLI	scripts/gptadmin_node_manage.py	full shellmcp update	operator; installation scoped	--package!	cmd_shellmcp_update	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full site-upgrade	operator; installation scoped	--package! --target-revision! --wait-secs --writer-fence-secs --recovery-secs --operation-deadline-secs --dry-run	cmd_site_upgrade	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full socket-prepare	operator; installation scoped	--name	cmd_socket_prepare	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full status	operator; installation scoped	--name	cmd_status	related: local vs remote status
+CLI	scripts/gptadmin_node_manage.py	full ui-publish	operator; installation scoped	--name	cmd_ui_publish	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full uninstall	operator; installation scoped	--name! --purge --purge-and-delete-data	cmd_uninstall	no verified counterpart
+CLI	scripts/gptadmin_node_manage.py	full update	operator; installation scoped	--package --expected-revision --name --wait-secs --require-drain --node-public-url --legacy-public-origins --ordered-invitation --operation-deadline-secs --planned-profile --planned-receipt --ordered-domain-pubkey	cmd_update	no verified counterpart
 Catalog	control:hub	deployment	caller filtered	access_tools,authorization,id,installations,intents,references,title,topologies,writable	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	failover	caller filtered	access,capabilities,id,notes,persistence,read_api,restart_required,schema,scope,title,writable,writer	control_catalog.go	metadata: control_catalog
 Catalog	control:hub	hub-shellmcp	caller filtered	access,capabilities,definitions,id,notes,persistence,read_api,restart_required,schema,scope,title,values,writable,writer	control_catalog.go	metadata: control_catalog
@@ -218,7 +217,7 @@ HTTP	go-hub/internal/hub	GET /connect	s.connectionPage)	connection_page.go:conne
 HTTP	go-hub/internal/hub	GET /connect.json	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup; published: GET /connect.json
 HTTP	go-hub/internal/hub	GET /connect/callback	s.browserOAuthCallback)	browser_oauth.go:browserOAuthCallback	e529d3001f031547	no verified counterpart
 HTTP	go-hub/internal/hub	GET /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
-HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	49a159997a184ffa	no verified counterpart
+HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/grepmesh	s.requireCtl(s.mcpRelayGrepMeshTopology))	grepmesh_topology.go:mcpRelayGrepMeshTopology	c1353bb425b8d6fd	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/poll/	s.mcpRelayPoll)	server.go:mcpRelayPoll	027a2e611e44f909	no verified counterpart
 HTTP	go-hub/internal/hub	GET /metrics	s.hubMetrics)	hub_metrics.go:hubMetrics	8f2b0ac82dd3416a	no verified counterpart
@@ -242,9 +241,9 @@ HTTP	go-hub/internal/hub	HEAD /bootstrap/	bootstrapNoStore(s.externalBootstrap))
 HTTP	go-hub/internal/hub	OPTIONS /agent/	s.agentMCPEndpoint)	server.go:agentMCPEndpoint	9b81ae6f977bec0f	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /api/browser/grepmesh/	s.browserGrepMeshEndpoint)	browser_grepmesh.go:browserGrepMeshEndpoint	50038d8b42dc03ac	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /connection/	s.connectionMCPEndpoint)	connection_sessions.go:connectionMCPEndpoint	5f89a7050d9ca5f2	no verified counterpart
-HTTP	go-hub/internal/hub	OPTIONS /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	49a159997a184ffa	no verified counterpart
+HTTP	go-hub/internal/hub	OPTIONS /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/call	s.mcpPromptCall)	server.go:mcpPromptCall	6293a278485f0b44	no verified counterpart
-HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/prompt	s.mcpPrompt)	server.go:mcpPrompt	78246bdbbe1d52f0	no verified counterpart
+HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/prompt	s.mcpPrompt)	server.go:mcpPrompt	5ddd7c688312d028	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /server/	s.serverMCPEndpoint)	server.go:serverMCPEndpoint	b0afc6d938730265	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/access-profile-trees/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))	access_profile_tree.go:adminAccessProfileTree	ef85c41d730e5b9b	pair: plan profile tree
 HTTP	go-hub/internal/hub	POST /admin/api/approvals/	s.requireCtl(s.adminApproval))	server.go:adminApproval	628ce65e8d9b0d8f	no verified counterpart
@@ -312,7 +311,7 @@ HTTP	go-hub/internal/hub	POST /connection/	s.connectionMCPEndpoint)	connection_s
 HTTP	go-hub/internal/hub	POST /heartbeat	s.requireShell(s.heartbeat))	server.go:heartbeat	2e23883b1877cc08	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/owner/read	s.ownerReadHTTP)	owner_lookup.go:ownerReadHTTP	00e32b5b064e46e2	no verified counterpart
-HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	49a159997a184ffa	no verified counterpart
+HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/call	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call; published: POST /mcp-relay/call
 HTTP	go-hub/internal/hub	POST /mcp-relay/call_mcp_tool	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call
 HTTP	go-hub/internal/hub	POST /mcp-relay/expand	s.requireCtl(s.mcpRelayExpand))	token_output.go:mcpRelayExpand	96305b351bb77678	related: expansion; published: POST /mcp-relay/expand
@@ -538,17 +537,17 @@ MCP	shell:local	file_transfer upload_replace	target/profile/action filtered	acti
 MCP	shell:local	file_transfer upload_status	target/profile/action filtered	action!,data_base64{"maxLength": 1398104},expected_sha256,hash,max_bytes{"maximum": 1048576, "minimum": 1},offset{"minimum": 0},path!,pattern{"maxLength": 256},record_effect_receipt,sha256,size{"minimum": 0},transfer_id	6566e2b2a8e6668b	no verified counterpart
 MCP	shell:local	mcp_call	target/profile/action filtered	_connection_expires_at,_connection_instance,_connection_scope,_mcp_apps_meta,arguments,name!,ref!	34f1e2e21d125115	related: routed call
 MCP	shell:local	mcp_connection_close	target/profile/action filtered	_connection_instance!,_connection_scope!,ref!	4e694afba1334cb4	no verified counterpart
-MCP	shell:local	mcp_manage config	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage disable	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage enable	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage list	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage oauth_complete	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage oauth_start	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage oauth_state	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage remove	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	related: child config
-MCP	shell:local	mcp_manage restart	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage status	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	no verified counterpart
-MCP	shell:local	mcp_manage upsert	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	328c6cc56a3dabc3	related: child config
+MCP	shell:local	mcp_manage config	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage disable	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage enable	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage list	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage oauth_complete	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage oauth_start	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage oauth_state	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage remove	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	related: child config
+MCP	shell:local	mcp_manage restart	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage status	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
+MCP	shell:local	mcp_manage upsert	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	related: child config
 MCP	shell:local	mcp_request	target/profile/action filtered	_connection_expires_at!,_connection_instance!,_connection_scope!,method!{"enum": ["resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"]},params,ref!	f9b46e70547e3e82	no verified counterpart
 MCP	shell:local	mcp_tools	target/profile/action filtered	_connection_expires_at,_connection_instance,_connection_scope,_mcp_apps_meta,ref!	ad3ab0eddb7e74ef	related: local vs relay discovery
 MCP	shell:local	shell_exec	target/profile/action filtered	argv{"maxItems": 256, "minItems": 1},background,cmd,cwd,env,run_as_user,stdin,timeout	cd9292ea2124a84b	related: shell execution
@@ -557,25 +556,25 @@ MCP	shell:local	system_inspect list_directory	target/profile/action filtered	act
 MCP	shell:local	system_inspect read_file	target/profile/action filtered	action!,max_bytes{"maximum": 67108864, "minimum": 1},offset{"minimum": 0},path!	ab689698d7a081cf	no verified counterpart
 MCP	shell:local	system_resource_summary	target/profile/action filtered		fdca8d9bd184204b	no verified counterpart
 MCP	shell:local	tasks	target/profile/action filtered	task_id	cbe39372d01c0067	no verified counterpart
-OpenAPI	public/openapi.yaml	DELETE /webhook-routes/{route}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
-OpenAPI	public/openapi.yaml	GET /admin/api/webhook-jobs/{job_id}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_tools.go:adminWebhookJobEndpoint
-OpenAPI	public/openapi.yaml	GET /connect.json	published	shared specification	02ae88ac6b22ab2d	registered: connection_page.go:connectionPage
-OpenAPI	public/openapi.yaml	GET /mcp-relay/job/{job_id}	published	shared specification	02ae88ac6b22ab2d	registered: server.go:mcpRelayJob
-OpenAPI	public/openapi.yaml	GET /mcp-relay/servers	published	shared specification	02ae88ac6b22ab2d	registered: server.go:mcpRelayServers
-OpenAPI	public/openapi.yaml	GET /proxy-control/v1/status	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyStatusHTTP
-OpenAPI	public/openapi.yaml	GET /webhook-jobs/{job_id}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_gateway.go:webhookJobEndpoint
-OpenAPI	public/openapi.yaml	GET /webhook-routes	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
-OpenAPI	public/openapi.yaml	POST /mcp-relay/call	published	shared specification	02ae88ac6b22ab2d	registered: server.go:mcpRelayCall
-OpenAPI	public/openapi.yaml	POST /mcp-relay/expand	published	shared specification	02ae88ac6b22ab2d	registered: token_output.go:mcpRelayExpand
-OpenAPI	public/openapi.yaml	POST /mcp-relay/tools	published	shared specification	02ae88ac6b22ab2d	registered: server.go:mcpRelayTools
-OpenAPI	public/openapi.yaml	POST /proxy-control/v1/approve	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyApproveHTTP
-OpenAPI	public/openapi.yaml	POST /proxy-control/v1/issue	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyIssueHTTP
-OpenAPI	public/openapi.yaml	POST /proxy-control/v1/open	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyOpenHTTP
-OpenAPI	public/openapi.yaml	POST /proxy-control/v1/request	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyRequestHTTP
-OpenAPI	public/openapi.yaml	POST /proxy-control/v1/revoke	published	shared specification	02ae88ac6b22ab2d	registered: network_proxy.go:networkProxyRevokeHTTP
-OpenAPI	public/openapi.yaml	POST /webhook-routes	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
-OpenAPI	public/openapi.yaml	POST /webhooks/v1/{route}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_gateway.go:webhookEndpoint
-OpenAPI	public/openapi.yaml	PUT /webhook-routes/{route}	published	shared specification	02ae88ac6b22ab2d	registered: webhook_routes.go:webhookRoutesEndpoint
+OpenAPI	public/openapi.yaml	DELETE /webhook-routes/{route}	published	shared specification	5bf1261a6e1f2723	registered: webhook_routes.go:webhookRoutesEndpoint
+OpenAPI	public/openapi.yaml	GET /admin/api/webhook-jobs/{job_id}	published	shared specification	5bf1261a6e1f2723	registered: webhook_tools.go:adminWebhookJobEndpoint
+OpenAPI	public/openapi.yaml	GET /connect.json	published	shared specification	5bf1261a6e1f2723	registered: connection_page.go:connectionPage
+OpenAPI	public/openapi.yaml	GET /mcp-relay/job/{job_id}	published	shared specification	5bf1261a6e1f2723	registered: server.go:mcpRelayJob
+OpenAPI	public/openapi.yaml	GET /mcp-relay/servers	published	shared specification	5bf1261a6e1f2723	registered: server.go:mcpRelayServers
+OpenAPI	public/openapi.yaml	GET /proxy-control/v1/status	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyStatusHTTP
+OpenAPI	public/openapi.yaml	GET /webhook-jobs/{job_id}	published	shared specification	5bf1261a6e1f2723	registered: webhook_gateway.go:webhookJobEndpoint
+OpenAPI	public/openapi.yaml	GET /webhook-routes	published	shared specification	5bf1261a6e1f2723	registered: webhook_routes.go:webhookRoutesEndpoint
+OpenAPI	public/openapi.yaml	POST /mcp-relay/call	published	shared specification	5bf1261a6e1f2723	registered: server.go:mcpRelayCall
+OpenAPI	public/openapi.yaml	POST /mcp-relay/expand	published	shared specification	5bf1261a6e1f2723	registered: token_output.go:mcpRelayExpand
+OpenAPI	public/openapi.yaml	POST /mcp-relay/tools	published	shared specification	5bf1261a6e1f2723	registered: server.go:mcpRelayTools
+OpenAPI	public/openapi.yaml	POST /proxy-control/v1/approve	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyApproveHTTP
+OpenAPI	public/openapi.yaml	POST /proxy-control/v1/issue	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyIssueHTTP
+OpenAPI	public/openapi.yaml	POST /proxy-control/v1/open	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyOpenHTTP
+OpenAPI	public/openapi.yaml	POST /proxy-control/v1/request	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyRequestHTTP
+OpenAPI	public/openapi.yaml	POST /proxy-control/v1/revoke	published	shared specification	5bf1261a6e1f2723	registered: network_proxy.go:networkProxyRevokeHTTP
+OpenAPI	public/openapi.yaml	POST /webhook-routes	published	shared specification	5bf1261a6e1f2723	registered: webhook_routes.go:webhookRoutesEndpoint
+OpenAPI	public/openapi.yaml	POST /webhooks/v1/{route}	published	shared specification	5bf1261a6e1f2723	registered: webhook_gateway.go:webhookEndpoint
+OpenAPI	public/openapi.yaml	PUT /webhook-routes/{route}	published	shared specification	5bf1261a6e1f2723	registered: webhook_routes.go:webhookRoutesEndpoint
 Registry	hub	instruction_sets.default	default	gptadmin instructions show	bf0a62248f6bece6	verified: default instruction read
 Registry	hub	instruction_sets.get	named_non_default	gptadmin node instruction-set show	e85a9cb1145d1233	verified: named non-default read
 Registry	hub	instruction_sets.list	default_and_named	gptadmin node instruction-set list	3089a616c04142bd	verified: instruction list

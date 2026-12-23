@@ -87,7 +87,7 @@ def test_windows_installer_requires_real_process_after_start() -> None:
     check = "$runtimeName did not remain running after install"
     assert check in source
     assert source.index("Start-Sleep -Seconds 3") < source.index(check)
-    assert source.index(check) < source.index("Installed GPT Admin")
+    assert source.index(check) < source.index("Installed Bez Hands")
 
 
 def test_windows_installer_isolates_agent_identity_and_name_per_install() -> None:

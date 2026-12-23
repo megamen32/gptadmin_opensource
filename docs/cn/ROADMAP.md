@@ -6,8 +6,8 @@
 
 ### ✅ 已建成并正在运行
 
-- **Hub** (`go-hub/`) — MCP 远程 SSE、管理 API、OAuth、Web 面板
-- **ShellMCP** (Go + Python) — 适用于 Linux/macOS/Windows 的代理
+- **Server** (`go-hub/`) — MCP 远程 SSE、管理 API、OAuth、Web 面板
+- **Client** (Go + Python) — 适用于 Linux/macOS/Windows 的代理
 - **三个适配器**：
   - MCP 客户端（Claude Desktop、Codex、OpenCode）
   - 浏览器扩展（免费网络人工智能的用户脚本）
@@ -32,7 +32,7 @@
 
 ## 开放核心模型
 
-GPT‑Админ 在 AGPL-3.0 下是**开放核心**。
+Bez Hands 在 AGPL-3.0 下是**开放核心**。
 
 ### 永久免费（此存储库）
 

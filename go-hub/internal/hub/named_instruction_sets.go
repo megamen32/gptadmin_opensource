@@ -194,7 +194,7 @@ func (s *Server) startupInstructionsTextForRequest(r *http.Request) string {
 	if err != nil {
 		// Never substitute another profile or drop the shared component.
 		// Execution remains fail-closed through requireInstructionContext.
-		return "GPTAdmin instructions unavailable; refresh the selected profile before executing tools."
+		return "Bez Hands instructions unavailable; refresh the selected profile before executing tools."
 	}
 	return set.Content
 }

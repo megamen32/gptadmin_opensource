@@ -17,8 +17,8 @@ The hub exposes **three ways** for an AI to connect. Same hub, same capabilities
 
 **Protocol:** MCP remote SSE (Streamable HTTP).
 
-**Endpoint:** `https://your-hub.example/mcp` (discover it from `/connect`). The
-managed GPTAdmin plugin in this repository defaults to
+**Endpoint:** `https://your-server.example/mcp` (discover it from `/connect`). The
+managed Bez Hands plugin in this repository defaults to
 `https://mcp.bezrabotnyi.com/mcp`. A separate installation must use its own
 explicitly selected, stable public origin.
 
@@ -32,7 +32,7 @@ Add the hub as an MCP server in your client config. For Claude Desktop, edit
   "mcpServers": {
     "gptadmin": {
       "type": "http",
-      "url": "https://your-hub.example/mcp"
+      "url": "https://your-server.example/mcp"
     }
   }
 }
@@ -49,7 +49,7 @@ systemd, etc.) available.
   `/.well-known/oauth-authorization-server` metadata; internal bearer values
   are never copied into client configuration. See
   [Configuration → OAuth](./CONFIGURATION.md#oauth).
-- For local development, use the same OAuth flow against the loopback Hub.
+- For local development, use the same OAuth flow against the loopback Server.
 
 ### Authorization durability
 
@@ -61,7 +61,7 @@ connection unable to call `discover`.
 
 If Codex reports `reauthentication_required` or a missing refresh state, use
 the client’s reconnect control once to recover access; do not paste internal
-Hub credentials into the client. If OAuth metadata or the frozen ChatGPT app
+Server credentials into the client. If OAuth metadata or the frozen ChatGPT app
 configuration changed, recreate the app/connection: refreshing Actions does
 not necessarily refresh saved OAuth metadata. Request
 `gptadmin.read gptadmin.exec offline_access` when reconnecting. Treat the
@@ -85,13 +85,13 @@ any free web chat.
 ### How it works
 
 The userscript adds two buttons to the web chat UI:
-- **MCP All** (`Alt+M`) — inserts your Hub profile instructions and available
+- **MCP All** (`Alt+M`) — inserts your Server profile instructions and available
   target IDs. It does not wait for every target's tool schema.
 - **MCP Tools** — opens a panel to pick one target and load its exact tool docs.
 
 In Chrome 138+, enable Tampermonkey's **Allow User Scripts** permission. On
-first use, **MCP All** opens the Hub's OAuth authorization page; after approval
-it loads that user's Hub instructions and target IDs into the chat. It is setup,
+first use, **MCP All** opens the Server's OAuth authorization page; after approval
+it loads that user's Server instructions and target IDs into the chat. It is setup,
 not itself a tool call.
 
 When the AI responds with a ` ```mcp ` code block containing a JSON command,
@@ -115,10 +115,10 @@ on earlier results. Separate `mcp` blocks require separate clicks.
 ### Configuration
 
 Press `Alt+K` (or the key icon, bottom-right) and check:
-- **Bridge URL** — your configured Hub URL (`https://your-hub.example`); the
+- **Bridge URL** — your configured Server URL (`https://your-server.example`); the
   managed deployment uses `https://mcp.bezrabotnyi.com`
-- Choose **Connect with OAuth** and authorize in the Hub popup; do not paste an
-  internal Hub or agent credential into chat.
+- Choose **Connect with OAuth** and authorize in the Server popup; do not paste an
+  internal Server or agent credential into chat.
 
 ### Supported sites
 
@@ -143,8 +143,8 @@ schema URL you import; native MCP clients use `/mcp` instead.
 
 **Schema URLs:**
 
-- Hub-wide: `https://your-hub.example/actions/openapi.yaml`
-- Single-server: `https://your-hub.example/server/{slug}/actions/openapi.yaml`
+- Server-wide: `https://your-server.example/actions/openapi.yaml`
+- Single-server: `https://your-server.example/server/{slug}/actions/openapi.yaml`
 
 The hub generates these schemas from the current MCP tool list. Import the URL
 you need; do not hand-edit a schema for Custom GPT.
@@ -153,18 +153,18 @@ you need; do not hand-edit a schema for Custom GPT.
 
 1. Open https://chatgpt.com/gpts/editor
 2. Create or edit a GPT → Configure → Actions → Create new action
-3. Import OpenAPI by URL: `https://your-hub.example/actions/openapi.yaml`.
+3. Import OpenAPI by URL: `https://your-server.example/actions/openapi.yaml`.
    This is the generated hub-wide schema. For a single server, import
    `/server/{slug}/actions/openapi.yaml` instead.
 4. Pick the auth path:
 
    - **Bearer** — choose **API key** → **Bearer**, then paste only a scoped
-     token value issued by the Hub.
-   - **OAuth** — choose **OAuth**, then use the Hub authorize/token flow from
-     the Hub URL.
+     token value issued by the Server.
+   - **OAuth** — choose **OAuth**, then use the Server authorize/token flow from
+     the Server URL.
 
 Bearer is the shortest path when the GPT only needs a scoped token. OAuth is
-the better choice when you want the GPT to go through the Hub login flow.
+the better choice when you want the GPT to go through the Server login flow.
 
 5. Save and use the per-operation **Test** control. The first call opens
    ChatGPT's one-time outbound-call confirmation; approve it, then confirm the
@@ -173,46 +173,46 @@ the better choice when you want the GPT to go through the Hub login flow.
 ### OAuth for a Custom GPT
 
 Custom GPT OAuth uses the Authorization Code flow. Choose **OAuth** in the
-Action authentication dialog and configure the public Hub:
+Action authentication dialog and configure the public Server:
 
-- authorization URL: `https://your-hub.example/oauth/authorize`;
-- token URL: `https://your-hub.example/oauth/token`;
+- authorization URL: `https://your-server.example/oauth/authorize`;
+- token URL: `https://your-server.example/oauth/token`;
 - client ID: a stable label for this GPT (for example `chatgpt-custom-gpt`);
 - scopes: `gptadmin.read gptadmin.exec offline_access` (omit `gptadmin.exec`
   only for a deliberately read-only connection).
 
 ChatGPT supplies its callback. Some Custom GPT editor versions do not send
-PKCE parameters, so the Hub accepts that interoperable Authorization Code
+PKCE parameters, so the Server accepts that interoperable Authorization Code
 variant only for the exact `https://chat.openai.com/aip/g-.../oauth/callback`
 callback profile. Every other OAuth client must use PKCE S256.
-On the Hub authorization page, sign in and complete the redirect, then run a
+On the Server authorization page, sign in and complete the redirect, then run a
 harmless test action again. If OAuth metadata or the frozen ChatGPT app
 changes, recreate the app and authorize it again; refreshing Actions alone may
-not update metadata. The Hub rejects a token whose issuer, audience,
+not update metadata. The Server rejects a token whose issuer, audience,
 resource, signature or key id does not match its canonical public origin.
 
 ### Diagnose a 401 without exposing a credential
 
-Run the command below on the same installation that runs the Hub. It prints
+Run the command below on the same installation that runs the Server. It prints
 only config paths, normalized issuer/audience/resource, the signing-key
 fingerprint and a distinct local verdict; it never prints the supplied JWT or
 signing secret.
 
 ```bash
-gptadmin auth-diagnose --token '<paste-token-here>'
+bezhands auth-diagnose --token '<paste-token-here>'
 ```
 
 For a token that works on the public URL but not loopback (or the inverse),
-check that the Hub's origin, resource and signing settings all come from the
-same configuration file, then restart that Hub and issue a new token. Do not
+check that the Server's origin, resource and signing settings all come from the
+same configuration file, then restart that Server and issue a new token. Do not
 point a Custom GPT at `127.0.0.1`.
 
 ### Setup (Open WebUI)
 
 Add the hub as a tool/function endpoint in Open WebUI settings:
-- URL: `https://your-hub.example/mcp-relay`
-- OpenAPI schema: import from `https://your-hub.example/actions/openapi.yaml`
-- Auth: a scoped Bearer token, or OAuth Authorization Code + PKCE from the Hub
+- URL: `https://your-server.example/mcp-relay`
+- OpenAPI schema: import from `https://your-server.example/actions/openapi.yaml`
+- Auth: a scoped Bearer token, or OAuth Authorization Code + PKCE from the Server
   metadata where the client supports dynamic registration.
 
 ### Why "no Codex limits"

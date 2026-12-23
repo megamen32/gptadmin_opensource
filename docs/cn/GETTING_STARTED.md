@@ -1,6 +1,6 @@
 # 开始使用
 
-安装 GPT‑Админ，连接您的 AI，运行您的第一个命令 - 只需几分钟。
+安装 Bez Hands，连接您的 AI，运行您的第一个命令 - 只需几分钟。
 
 ## 1. 安装集线器
 
@@ -17,29 +17,29 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
 安装程序创建集线器，在需要时启动隧道，并打印一个
-**中心网址**。保留该 URL：这是您连接的地方。GPTAdmin 托管插件使用规范
+**中心网址**。保留该 URL：这是您连接的地方。Bez Hands 托管插件使用规范
 identity `https://mcp.bezrabotnyi.com` 和 endpoint
-`https://mcp.bezrabotnyi.com/mcp`；独立安装使用自己的稳定公共 Hub URL。
+`https://mcp.bezrabotnyi.com/mcp`；独立安装使用自己的稳定公共 Server URL。
 
 > 无需域名：选择自动隧道选项（FRP 或 Cloudflare），然后您
 > 获取公共 URL。请参阅[隧道](./TUNNELS_DOCS.md)。
 
 ## 2. 在目标机器上安装代理
 
-在新的 Linux 或 macOS 执行器上，将 `https://hub.example` 替换为管理 Hub 的 HTTPS 地址：
+在新的 Linux 或 macOS 执行器上，将 `https://hub.example` 替换为管理 Server 的 HTTPS 地址：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-不带参数的命令会安装完整节点。在 Hub 上核对安装程序显示的设备指纹，批准该设备，然后执行 `pwd` 并检查返回的目录。
+不带参数的命令会安装完整节点。在 Server 上核对安装程序显示的设备指纹，批准该设备，然后执行 `pwd` 并检查返回的目录。
 
 ## 3. 连接您的人工智能
 
-如果客户端已经使用 MCP，请注册一次 Hub：
+如果客户端已经使用 MCP，请注册一次 Server：
 
 ```bash
-gptadmin connect-mcp
+bezhands connect-mcp
 ```
 
 对于其他客户端，请选择一个适配器：
@@ -69,14 +69,14 @@ AI呼叫hub，hub路由到agent，agent运行命令
 设置后，打印当前公共集线器 URL、隧道模式、MCP 端点和自定义 GPT 操作架构：
 
 ```bash
-sudo gptadmin urls
+sudo bezhands urls
 ```
 
 有用的变体：
 
 ```bash
-sudo gptadmin urls --all   # include every registered MCP server
-sudo gptadmin urls --json  # machine-readable output
+sudo bezhands urls --all   # include every registered MCP server
+sudo bezhands urls --json  # machine-readable output
 ```
 
 ## 后续步骤
@@ -99,14 +99,14 @@ sudo gptadmin urls --json  # machine-readable output
 - 查看代理日志：`journalctl --user -u shellmcp -n 50`
 
 **`/mcp` 返回 401**
-- 从 Hub URL 完成 OAuth 连接； `/mcp` 接受作用域 MCP
+- 从 Server URL 完成 OAuth 连接； `/mcp` 接受作用域 MCP
   连接，而不是复制的服务凭据。托管部署的 URL 是
   `https://mcp.bezrabotnyi.com`。请参阅[配置 → OAuth](./CONFIGURATION.md#oauth)。
 - 如果此连接早于集线器刷新支持，请重新连接一次以获得
   `offline_access` 刷新凭据。现有会话无法接收
   追溯性地。
 
-**ChatGPT/Codex 在 Hub 变更后仍使用旧 OAuth 元数据**
+**ChatGPT/Codex 在 Server 变更后仍使用旧 OAuth 元数据**
 - 刷新 Actions 或 tools 不一定会替换客户端应用中已保存的 OAuth 元数据。
 - 删除并重新创建 ChatGPT 应用（或断开并重新创建 Codex MCP 连接），然后对规范
   endpoint 再次授权，使用 `gptadmin.read gptadmin.exec offline_access`。

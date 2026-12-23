@@ -71,7 +71,7 @@ class OAuthStatus(unittest.TestCase):
                 else:
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertEqual(proc.stdout, '')
-                    self.assertRegex(proc.stderr, r'^ERROR: Node API returned HTTP 40[13]; no redirect or fallback was attempted\n$')
+                    self.assertRegex(proc.stderr, r'^ERROR: Full API returned HTTP 40[13]; no redirect or fallback was attempted\n$')
                     self.assertFalse(any(x in output for x in ('active', 'absent', 'revoked', 'Traceback')))
 
 

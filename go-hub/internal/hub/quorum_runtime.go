@@ -554,7 +554,7 @@ func (s *Server) withQuorumAdmission(next http.Handler) http.Handler {
 			if leaderID == "" && serveOffline() {
 				return
 			}
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "this GPTAdmin node has no quorum-confirmed Hub leadership", "code": "quorum_leader_unavailable", "leader_id": leaderID, "retryable": true, "executed": false})
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "this Bez Hands Full installation has no quorum-confirmed Hub leadership", "code": "quorum_leader_unavailable", "leader_id": leaderID, "retryable": true, "executed": false})
 			return
 		}
 		if r.Header.Get("X-GPTAdmin-Offline-Owner") != "" {

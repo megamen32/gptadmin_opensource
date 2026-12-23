@@ -566,7 +566,7 @@ func (s *Server) searchToolsForRequest(r *http.Request, args map[string]any) map
 	agents := s.publicAgentsLocked(r)
 	s.mu.Unlock()
 	if targetFilter == "" || targetFilter == "hub" {
-		add("hub", s.hubTools(), "GPTAdmin Hub settings webhook failover mesh", "")
+		add("hub", s.hubTools(), "Bez Hands Server settings webhook failover mesh", "")
 	}
 	if targetFilter == "" || targetFilter == "control:hub" {
 		add("control:hub", controlTools("control:hub"), "hub administration failover webhooks mesh proxy", "")

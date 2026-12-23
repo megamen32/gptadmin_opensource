@@ -13,8 +13,10 @@ _custom_cli=${CLI_URL:-}
 CLI_URL=${CLI_URL:-https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/cli.py}
 
 case "${GPTADMIN_INSTALL_ROLE:-}" in
+  full) export GPTADMIN_INSTALL_ROLE=node ;;
+  client) export GPTADMIN_INSTALL_ROLE=executor ;;
   ""|node|executor) ;;
-  *) echo "ERROR: GPTADMIN_INSTALL_ROLE must be node or executor" >&2; exit 2 ;;
+  *) echo "ERROR: GPTADMIN_INSTALL_ROLE must be full or client" >&2; exit 2 ;;
 esac
 
 _os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -173,9 +175,9 @@ PY
 # supported guarded upgrade instead.
 if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current/bin/gptadmin-node}" ]; then
   if [ -e "$CONFIG_DIR" ] || [ -e "$INSTALL_DIR" ] || [ -e "$CLI_PATH" ]; then
-    err "mixed layout: split GPTAdmin and a managed Node on one host; coordinated upgrade required"
+    err "mixed layout: split Bez Hands and a managed Full on one host; coordinated upgrade required"
   fi
-  [ "$(id -u)" -eq 0 ] || err "managed Node upgrade requires root"
+  [ "$(id -u)" -eq 0 ] || err "managed Full upgrade requires root"
   TMP_DIR="$(mktemp -d)"
   trap 'if [ -z "${_keep_tmp:-}" ]; then rm -rf "$TMP_DIR"; fi' EXIT
   _node_machine="$(uname -m)"
@@ -230,7 +232,7 @@ PY
 import sys
 for name in open(sys.argv[1], encoding='utf-8', errors='replace').read().splitlines():
     if name.startswith('/') or '..' in name.split('/'):
-        sys.exit(f'unsafe member path in Node package: {name}')
+        sys.exit(f'unsafe member path in Full package: {name}')
 PY
   mkdir -p "$TMP_DIR/node"
   tar -xzf "$_node_pkg_file" -C "$TMP_DIR/node" manifest.json scripts/gptadmin_node_manage.py scripts/gptadmin_node_probe.py scripts/gptadmin_node_autoupdate.py scripts/gptadmin_dns_sweb.py cli.py
@@ -380,7 +382,7 @@ if [ -z "$ACTION" ] && [ "$EXISTING_INSTALL" = "1" ]; then
   ACTION="update"
   if tty_usable && [ -z "${GPTADMIN_INSTALL_SILENT:-}" ] && { [ "${GPTADMIN_INSTALL_ROLE:-}" != executor ] || [ -z "${GPTADMIN_SETUP_HUB_URL:-}" ]; }; then
     echo
-    echo "Найдена существующая установка GPTAdmin: $ENV_FILE"
+    echo "Найдена существующая установка Bez Hands: $ENV_FILE"
     echo "  1) Обновить существующую установку in-place (по умолчанию)"
     echo "  2) Запустить полный setup заново"
     printf "Ваш выбор [1]: " > /dev/tty
@@ -426,7 +428,7 @@ else
 fi
 
 cat <<EOF
-\n✅ GPTAdmin CLI установлен: $CLI_PATH
+\n✅ Bez Hands CLI установлен: $CLI_PATH
 Режим установки: $INSTALL_MODE
 Настройка ролей: gptadmin setup --help
 Пакет: ${_verified_package_url:-$PKG_ALL_URL}

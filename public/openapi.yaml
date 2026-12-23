@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
-  title: GPTAdmin MCP Relay
+  title: Bez Hands MCP Relay
   version: "1.0.0"
   description: |
     Compact control API: discover → schema → execute. Poll job when background=true.
 
-    Shell hosts and MCP services are exposed as GPTAdmin servers with ids like shell:<server_name>.
+    Shell hosts and MCP services are exposed as Bez Hands servers with ids like shell:<server_name>.
     The hub itself is exposed as target "hub" for registry and approval tools.
 
     Network Tunnel v1 exposes bounded control operations only. Raw proxy streams, offers and

@@ -19,9 +19,9 @@ const statusLabels: Record<BootstrapLink["status"], string> = {
 };
 
 function messageFor(error: unknown): string {
-  if (error instanceof ApiError && error.status === 401) return "Сессия завершена. Войдите в GPTAdmin снова.";
+  if (error instanceof ApiError && error.status === 401) return "Сессия завершена. Войдите в Bez Hands снова.";
   if (error instanceof ApiError && error.status === 403) return "Для управления ссылками нужен доступ администратора.";
-  if (error instanceof TypeError) return "Не удалось связаться с GPTAdmin.";
+  if (error instanceof TypeError) return "Не удалось связаться с Bez Hands.";
   return error instanceof Error ? error.message : "Не удалось выполнить запрос.";
 }
 
@@ -148,7 +148,7 @@ export default function BootstrapLinks() {
           <fieldset className="bootstrap-fields" disabled={loading || busy !== null}>
             <label className="bootstrap-field" htmlFor="bootstrap-label">
               <span>Название подключения</span>
-              <input id="bootstrap-label" value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Например, Z.ai для GPTAdmin" maxLength={120} required autoComplete="off" />
+              <input id="bootstrap-label" value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Например, Z.ai для Bez Hands" maxLength={120} required autoComplete="off" />
             </label>
             <label className="bootstrap-field" htmlFor="bootstrap-profile">
               <span>Профиль доступа</span>

@@ -197,7 +197,9 @@ def test_release_body_omits_old_suspension_and_names_the_full_release_as_the_nod
     body = _field(_create_args(state), "body")
     assert "discovery of 1.2.4.7 are suspended" not in body
     assert "Supported install and update route:" not in body
-    assert "Node packages ship inside this full release; there is no node-v1078 release for it." in body
+    assert "Bez Hands Full includes Server and Client." in body
+    assert "node" not in body.lower()
+    assert any('label=bezhands-full-linux-amd64.tar.gz' in str(call) for call in state['calls'])
 
 
 def test_previous_latest_release_must_survive_publication(monkeypatch, tmp_path):
@@ -232,7 +234,7 @@ def test_release_body_uses_only_exact_checked_changelog_section():
     assert body.startswith("- Fix the new update path.\n")
     assert "### Compatibility" in body
     assert "Older note" not in body and "1.2.4.7" not in body
-    assert body.splitlines().count("Node packages ship inside this full release; there is no node-v1251 release for it.") == 1
+    assert body.count("Bez Hands Full includes Server and Client.") == 1
     assert body.splitlines().count("Public CI run: 123") == 1
     assert body.splitlines().count("Source-Commit: " + "b" * 40) == 1
 

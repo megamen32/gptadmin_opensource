@@ -2,7 +2,7 @@
 
 Full environment-variable reference, auth model, and OAuth setup.
 
-## Hub env vars (`go-hub/`)
+## Server env vars (`go-hub/`)
 
 ### Auth
 
@@ -14,7 +14,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `PUBLIC_ORIGIN` | recommended | — | Public base URL. For the official deployment use `https://mcp.bezrabotnyi.com`; it is used in OAuth + OpenAPI. |
 | `MCP_RESOURCE` | recommended | `$PUBLIC_ORIGIN` | The MCP resource identifier. |
 | `GPTADMIN_RELAX_AUTH_CHECKS` | emergency only | `0` | Set to `1` only during a bounded ingress/auth-state recovery. Keeps signature/key matching but temporarily skips token claim/expiry and OAuth PKCE checks; return to `0` after recovery. |
-| `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed ShellMCP enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
+| `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed Client enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
 | `GPTADMIN_AUTH_RATE_LIMIT` | optional | `60` per client per minute | Maximum failed admin/control/MCP authentication attempts from one client before a temporary `429` response. Successful authentication does not consume the budget. |
 
 ### Network
@@ -30,7 +30,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `EXEC_TIMEOUT` | 120 | Max command execution time (seconds) |
-| `LOG_LIMIT_B` | 65536 | Per-ShellMCP-agent inline stdout/stderr tail budget. Larger command output is spooled to disk; hub/client response budgets are configured separately. |
+| `LOG_LIMIT_B` | 65536 | Per-Client inline stdout/stderr tail budget. Larger command output is spooled to disk; Server and Client response budgets are configured separately. |
 | `MCP_CHILD_RESPONSE_LIMIT_B` | 67108864 | Maximum response bytes per child MCP frame or event (stdio, SSE, streamable HTTP). Oversized responses fail rather than returning partial JSON. Restart the executor to apply. |
 | `HEARTBEAT_TIMEOUT` | 60 | Seconds before an agent is marked offline |
 | `BACKGROUND_TASK_TTL` | 3600 | How long completed background jobs are kept (seconds) |
@@ -42,21 +42,21 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `GPTADMIN_WEBHOOK_STATE_FILE` | `$GPTADMIN_CONFIG_DIR/webhook_state.json` | Durable webhook jobs and replay keys; written with mode `0600`. |
 
 Output controls are independent: an explicit `LOG_LIMIT_B` is the executor's
-per-stream tail limit and is never raised by a Hub request. The Hub's
+per-stream tail limit and is never raised by a Server request. The Server's
 `settings_get` and `settings_schema` expose `exec_output_default_bytes`,
 `exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
 `receipt_*` projection budgets. Use `settings_set` to change them; an exec
-request's `max_output_bytes` overrides its default but cannot exceed the Hub
+request's `max_output_bytes` overrides its default but cannot exceed the Server
 maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
 source ≤ content total. Content quotas take effect when the store is opened;
 `settings_get.effective_output_limits` reports the currently opened values,
 which may differ from pending settings until restart. The fixed safety
-ceilings in the schema protect the Hub's memory budget. Neither setting
+ceilings in the schema protect the Server's memory budget. Neither setting
 causes a completed command to rerun.
 
 ### MCP startup instructions
 
-GPTAdmin supplies generic system-administration guidance in the MCP `initialize`
+Bez Hands supplies generic system-administration guidance in the MCP `initialize`
 result. To customize it persistently, create
 `$GPTADMIN_CONFIG_DIR/startup_instructions.md` (normally
 `$GPTADMIN_ROOT/config/startup_instructions.md`). The file must be a regular file
@@ -69,20 +69,20 @@ via MCP `resources/read` at `gptadmin://startup-instructions`. Startup
 instructions are operational guidance, **not** a security boundary: configured
 permissions and approvals still control access and execution.
 
-Named profile instruction sets are managed through the authenticated Hub
+Named profile instruction sets are managed through the authenticated Server
 endpoints `GET /admin/api/instruction-sets` and
 `GET|PUT|DELETE /admin/api/instruction-sets/{id}`. `PUT` requires `If-Match`
 (`*` for create); a set cannot be deleted while an access profile references
 it. The selected profile set is returned on the next MCP `initialize` and
-startup-resource read without restarting Hub.
+startup-resource read without restarting Server.
 
 Manage the file without exposing its contents accidentally:
 
 ```bash
-gptadmin instructions path
-gptadmin instructions set-file /secure/path/sysadmin_startup.md
-gptadmin hub restart
-gptadmin instructions show  # explicitly prints the potentially sensitive content
+bezhands instructions path
+bezhands instructions set-file /secure/path/sysadmin_startup.md
+bezhands server restart
+bezhands instructions show  # explicitly prints the potentially sensitive content
 ```
 
 `set-file` accepts UTF-8 files up to 16 KiB, installs atomically with mode `0600`,
@@ -90,13 +90,13 @@ and prints only the destination path plus the restart hint. The CLI uses the
 selected installation scope: `~/.config/gptadmin` for `--user` installs and
 `/etc/gptadmin` for `--system` installs, unless `GPTADMIN_CONFIG_DIR` overrides it.
 
-## ShellMCP env vars
+## Client env vars
 
-See [ShellMCP → Environment variables](./SHELLMCP.md#environment-variables).
+See [Client → Environment variables](./SHELLMCP.md#environment-variables).
 
 ## Auth model
 
-GPT‑Админ has **three** auth mechanisms — they're different, don't mix them up.
+Bez Hands has **three** auth mechanisms — they're different, don't mix them up.
 
 ### 1. Legacy `CTL_TOKEN` (temporary compatibility only)
 
@@ -123,20 +123,20 @@ GPT‑Админ has **three** auth mechanisms — they're different, don't mix 
 - Used for: `POST /heartbeat` (agent registration)
 - Each agent has its own `SHELLMCP_TOKEN` — the hub validates it on heartbeat.
 - It is also the credential for authenticated queue polling. A client that
-  cannot authenticate to the Hub must not be auto-approved: queued work can
+  cannot authenticate to the Server must not be auto-approved: queued work can
   contain sensitive command arguments and results, so an impersonating client
   must be rejected before it receives tasks.
 - In-place updates preserve this credential and the service always uses the
   canonical `gptadmin.env`. Explicit token rotation is a separate operation;
   installing a new binary or restarting a service must not rotate it.
 - A new device identity is reported as `awaiting_approval`, not `offline`.
-  Review it with the Hub MCP `pending` tool and approve exactly one returned
+  Review it with the Server MCP `pending` tool and approve exactly one returned
   `server_id` with `approve_pending_server`; approval is not repeated for each
   poll or after a normal binary update.
 - `pending` and approval show the device's `identity`: `hostname`, `os`,
   `arch`, `cores`, `mem_mb`, `build_version`, `git_commit`, `identity_unknown`
-  and `missing_reason`. If fields are missing and an authenticated ShellMCP
-  poll supports identity refresh, the Hub requests those details on that
+  and `missing_reason`. If fields are missing and an authenticated Client
+  poll supports identity refresh, the Server requests those details on that
   connection without leasing a job. A device without a connected refresh
   poll can still be approved immediately. `diagnose` reports the saved
   identity under `shell_identity`, including any missing fields and reason.
@@ -147,7 +147,7 @@ GPT‑Админ has **three** auth mechanisms — they're different, don't mix 
 path. New setup and updates never create or print it. An existing credential
 remains valid until its owner explicitly rotates or removes it; normal clients
 should use the AdminPassword OAuth authorization flow or a scoped MCP JWT.
-ShellMCP agent credentials are separate and are not affected by this rule.
+Client agent credentials are separate and are not affected by this rule.
 
 ## OAuth
 
@@ -180,14 +180,14 @@ read-only connection.
 
 ### Connection lifecycle
 
-The Hub issues the OAuth protocol responses, while a given MCP client or its
+The Server issues the OAuth protocol responses, while a given MCP client or its
 connector may own persisted browser/session and refresh state. An authorized
 client must remain able to refresh or restore its session across its supported
 restart boundary. Do not work around a client-side refresh failure by exposing
 or copying internal credentials. Changes to this boundary require the
 authorization-durability regression and live-client acceptance defined in
 [Integration Control Contract](./INTEGRATION_CONTROL_CONTRACT.md#authorization-durability).
-OAuth access JWTs remain short lived; the Hub-issued opaque refresh credential
+OAuth access JWTs remain short lived; the Server-issued opaque refresh credential
 has a five-calendar-year lifetime and rotates on use. New managed MCP bearers
 without an explicit `ttl_days` default to five years. Existing signed JWTs
 retain their original expiry and are not silently replaced by setup or update.
@@ -199,17 +199,17 @@ disconnect and recreate the MCP connection when its saved metadata is stale.
 
 ### Where to find the admin password
 
-There is no default admin password. GPTAdmin setup generates `ADMIN_PASSWORD`
+There is no default admin password. Bez Hands setup generates `ADMIN_PASSWORD`
 unless the installer or operator supplied one. On Linux/macOS, the installer
 saves it in the protected `gptadmin.env` configuration file: by default this is
 `/etc/gptadmin/gptadmin.env` for a system install or
 `~/.config/gptadmin/gptadmin.env` for a user install. Windows setup displays
 the generated password when installation finishes. If someone else installed
-GPTAdmin, ask that administrator for access to the password. Do not share the
+Bez Hands, ask that administrator for access to the password. Do not share the
 configuration file contents; it also contains other secrets.
 
-To change the password, an operator can set `ADMIN_PASSWORD` in the Hub's
-environment and restart the Hub.
+To change the password, an operator can set `ADMIN_PASSWORD` in the Server's
+environment and restart the Server.
 
 ## Example `.env`
 
@@ -222,12 +222,12 @@ ADMIN_PASSWORD=choose-a-password
 OAUTH_CLIENT_SECRET=internal-signing-secret
 ADMIN_PASSWORD=choose-a-strong-password
 OAUTH_CLIENT_SECRET=$(openssl rand -hex 32)
-PUBLIC_ORIGIN=https://your-hub.example.com
-MCP_RESOURCE=https://your-hub.example.com
+PUBLIC_ORIGIN=https://your-server.example.com
+MCP_RESOURCE=https://your-server.example.com
 ```
 
 ## See also
 
-- [Hub](./HUB.md) — what these vars configure
+- [Server](./HUB.md) — what these vars configure
 - [Security](./SECURITY_DOCS.md) — hardening for production
 - [API Reference](./API_REFERENCE.md) — which auth each endpoint needs

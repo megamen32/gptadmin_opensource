@@ -1,6 +1,6 @@
 # Начало работы
 
-Установите GPT‑Админ, подключите свой ИИ, запустите первую команду — через несколько минут.
+Установите Bez Hands, подключите свой ИИ, запустите первую команду — через несколько минут.
 
 ## 1. Установите хаб
 
@@ -18,7 +18,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 
 Установщик создает хаб, при необходимости запускает туннель и выводит его
 **URL-адрес хаба**. Сохраните этот URL-адрес: это место, откуда вы будете
-подключаться. Управляемый плагин GPTAdmin использует каноническую identity
+подключаться. Управляемый плагин Bez Hands использует каноническую identity
 `https://mcp.bezrabotnyi.com` и endpoint `https://mcp.bezrabotnyi.com/mcp`;
 отдельная установка использует собственный стабильный публичный URL хаба.
 
@@ -30,7 +30,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 Для нового исполнителя Linux или macOS замените `https://hub.example` на HTTPS-адрес вашего хаба:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
 Команда без параметров устанавливает полный узел. Сверьте отпечаток нового устройства на хабе с выводом установщика, подтвердите устройство и проверьте ответ на `pwd`.
@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/
 Если клиент уже говорит на MCP, зарегистрируйте хаб один раз:
 
 ```bash
-gptadmin connect-mcp
+bezhands connect-mcp
 ```
 
 Для других клиентов выберите адаптер:
@@ -70,14 +70,14 @@ gptadmin connect-mcp
 После настройки распечатайте текущий URL-адрес общедоступного концентратора, режим туннеля, конечные точки MCP и схемы пользовательских действий GPT:
 
 ```bash
-sudo gptadmin urls
+sudo bezhands urls
 ```
 
 Полезные варианты:
 
 ```bash
-sudo gptadmin urls --all   # include every registered MCP server
-sudo gptadmin urls --json  # machine-readable output
+sudo bezhands urls --all   # include every registered MCP server
+sudo bezhands urls --json  # machine-readable output
 ```
 
 ## Следующие шаги
@@ -103,7 +103,7 @@ sudo gptadmin urls --json  # machine-readable output
 - Завершите соединение OAuth с URL-адреса концентратора; `/mcp` принимает MCP с ограниченной областью действия
   соединения, а не скопированные учетные данные службы. Для управляемого
   развертывания используйте `https://mcp.bezrabotnyi.com`. См. [Конфигурация → OAuth](./CONFIGURATION.md#oauth).
-- Если это подключение предшествует поддержке обновления Hub, подключитесь повторно, чтобы получить
+- Если это подключение предшествует поддержке обновления Server, подключитесь повторно, чтобы получить
   `offline_access` обновить учетные данные. Существующие сеансы не могут получить один
   задним числом.
 

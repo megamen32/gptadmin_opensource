@@ -17,8 +17,8 @@
 
 **协议：** MCP 远程 SSE（流式 HTTP）。
 
-**端点：** `https://your-hub.example/mcp`（从 `/connect` 发现它）。本仓库的
-GPTAdmin 托管插件默认使用 `https://mcp.bezrabotnyi.com/mcp`；其他安装必须
+**端点：** `https://your-server.example/mcp`（从 `/connect` 发现它）。本仓库的
+Bez Hands 托管插件默认使用 `https://mcp.bezrabotnyi.com/mcp`；其他安装必须
 使用自己明确选择且稳定的公共 origin。
 
 ### 设置
@@ -31,7 +31,7 @@ GPTAdmin 托管插件默认使用 `https://mcp.bezrabotnyi.com/mcp`；其他安�
   "mcpServers": {
     "gptadmin": {
       "type": "http",
-      "url": "https://your-hub.example/mcp"
+      "url": "https://your-server.example/mcp"
     }
   }
 }
@@ -87,7 +87,7 @@ systemd 等）可用。
   并将他们的工具放入聊天输入中。还将提示复制到剪贴板。
 - **MCP** — 打开一个面板来选择具有详细工具文档的特定代理。
 
-当 AI 返回带 JSON 调用的 `mcp` 代码块时，点击旁边的运行按钮：Hub
+当 AI 返回带 JSON 调用的 `mcp` 代码块时，点击旁边的运行按钮：Server
 会执行调用并把结果插入聊天。多步骤任务可使用提示词介绍的 Code Mode
 （`hub.exec`），在受限的 JavaScript 会话中组合工具调用并处理结果。
 
@@ -102,7 +102,7 @@ systemd 等）可用。
 ### 配置
 
 按 `Alt+K` （或右下角的钥匙图标）并输入：
-- **桥 URL** — 您配置的中心 URL (`https://your-hub.example`)；托管部署使用
+- **桥 URL** — 您配置的中心 URL (`https://your-server.example`)；托管部署使用
   `https://mcp.bezrabotnyi.com`
 - 完成一次性 `/connect` 配对/OAuth 流程；不要粘贴内部
   浏览器扩展中的集线器或代理凭据。
@@ -129,8 +129,8 @@ systemd 等）可用。
 
 **架构 URL：**
 
-- 中心范围：`https://your-hub.example/actions/openapi.yaml`
-- 单服务器：`https://your-hub.example/server/{slug}/actions/openapi.yaml`
+- 中心范围：`https://your-server.example/actions/openapi.yaml`
+- 单服务器：`https://your-server.example/server/{slug}/actions/openapi.yaml`
 
 中心从当前 MCP 工具列表生成这些模式。导入网址
 你需要；不要手动编辑自定义 GPT 的架构。
@@ -139,7 +139,7 @@ systemd 等）可用。
 
 1.打开https://chatgpt.com/gpts/editor
 2. 创建或编辑 GPT → 配置 → 操作 → 创建新操作
-3. 通过 URL 导入 OpenAPI：`https://your-hub.example/actions/openapi.yaml`。
+3. 通过 URL 导入 OpenAPI：`https://your-server.example/actions/openapi.yaml`。
    这是生成的中心范围架构。对于单个服务器，导入
    改为 `/server/{slug}/actions/openapi.yaml` 。
 4. 选择身份验证路径：
@@ -150,7 +150,7 @@ systemd 等）可用。
      中心 URL。
 
 当 GPT 只需要一个作用域令牌时，承载是最短路径。 OAuth 是
-当您希望 GPT 完成 Hub 登录流程时，这是更好的选择。
+当您希望 GPT 完成 Server 登录流程时，这是更好的选择。
 
 5. 保存并使用每个操作**测试**控件。第一个通话打开
    ChatGPT的一次性外呼确认；批准它，然后确认
@@ -161,8 +161,8 @@ systemd 等）可用。
 自定义 GPT OAuth 使用授权代码流程。在中选择 **OAuth**
 操作身份验证对话框并配置公共集线器：
 
-- 授权URL：`https://your-hub.example/oauth/authorize`；
-- 令牌 URL：`https://your-hub.example/oauth/token`；
+- 授权URL：`https://your-server.example/oauth/authorize`；
+- 令牌 URL：`https://your-server.example/oauth/token`；
 - 客户端 ID：此 GPT 的稳定标签（例如 `chatgpt-custom-gpt`）；
 - 范围：`gptadmin.read gptadmin.exec offline_access`（只有明确的只读连接才省略
   `gptadmin.exec`）。
@@ -171,33 +171,33 @@ ChatGPT 提供其回调。某些自定义 GPT 编辑器版本不发送
 PKCE 参数，因此集线器接受可互操作的授权代码
 仅适用于确切的 `https://chat.openai.com/aip/g-.../oauth/callback` 的变体
 回调配置文件。所有其他 OAuth 客户端都必须使用 PKCE S256。
-在 Hub 授权页面上，登录并完成重定向，然后运行
+在 Server 授权页面上，登录并完成重定向，然后运行
 再次进行无害的测试动作。如果 OAuth 元数据或冻结的 ChatGPT 应用发生变化，
-请重新创建应用并再次授权；仅刷新 Actions 不一定会更新已保存的元数据。Hub 拒绝其发行者、受众、
+请重新创建应用并再次授权；仅刷新 Actions 不一定会更新已保存的元数据。Server 拒绝其发行者、受众、
 资源、签名或密钥 ID 与其规范公共来源不匹配。
 
 ### 在不暴露凭证的情况下诊断 401
 
-在运行 Hub 的同一安装上运行以下命令。它打印
+在运行 Server 的同一安装上运行以下命令。它打印
 仅配置路径、标准化发行者/受众/资源、签名密钥
 指纹和独特的本地判决；它从不打印提供的 JWT 或
 签名秘密。
 
 ```bash
-gptadmin auth-diagnose --token '<paste-token-here>'
+bezhands auth-diagnose --token '<paste-token-here>'
 ```
 
 对于适用于公共 URL 但不适用于环回（或相反）的令牌，
-检查 Hub 的来源、资源和签名设置均来自
+检查 Server 的来源、资源和签名设置均来自
 相同的配置文件，然后重新启动该集线器并颁发新令牌。不
 将自定义 GPT 指向 `127.0.0.1`。
 
 ### 设置（打开 WebUI）
 
 在 Open WebUI 设置中将集线器添加为工具/功能端点：
-- URL：`https://your-hub.example/mcp-relay`
-- OpenAPI 架构：导入 `https://your-hub.example/actions/openapi.yaml`
-- Auth：使用 scoped Bearer token，或者在客户端支持动态注册时使用来自 Hub
+- URL：`https://your-server.example/mcp-relay`
+- OpenAPI 架构：导入 `https://your-server.example/actions/openapi.yaml`
+- Auth：使用 scoped Bearer token，或者在客户端支持动态注册时使用来自 Server
   元数据的 OAuth 授权码 + PKCE。
 
 ### 为什么“没有法典限制”

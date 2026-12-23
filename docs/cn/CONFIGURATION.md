@@ -28,7 +28,7 @@
 |瓦尔 |默认|目的|
 |-----|---------|---------|
 | `EXEC_TIMEOUT` | 120 | 120最大命令执行时间（秒）|
-| `LOG_LIMIT_B` | 65536 |每个 ShellMCP 代理内联 stdout/stderr 尾部预算。较大的命令输出被假脱机到磁盘；中心/客户端响应预算是单独配置的。 |
+| `LOG_LIMIT_B` | 65536 |每个 Client 代理内联 stdout/stderr 尾部预算。较大的命令输出被假脱机到磁盘；中心/客户端响应预算是单独配置的。 |
 | `HEARTBEAT_TIMEOUT` | 60|座席被标记为离线前的秒数 |
 | `BACKGROUND_TASK_TTL` | 3600 | 3600已完成的后台作业保留多长时间（秒） |
 | `GPTADMIN_STARTUP_INSTRUCTIONS_FILE` | `$GPTADMIN_CONFIG_DIR/startup_instructions.md` | MCP 客户端的可选本地 Markdown 启动说明。 |
@@ -40,7 +40,7 @@
 
 ### MCP启动说明
 
-GPTAdmin 在 MCP `initialize` 中提供通用系统管理指南
+Bez Hands 在 MCP `initialize` 中提供通用系统管理指南
 结果。要持久地自定义它，请创建
 `$GPTADMIN_CONFIG_DIR/startup_instructions.md`（通常
 `$GPTADMIN_ROOT/config/startup_instructions.md`)。该文件必须是常规文件
@@ -61,10 +61,10 @@ GPTAdmin 在 MCP `initialize` 中提供通用系统管理指南
 无需重新启动集线器即可读取启动资源。管理文件而不意外暴露其内容：
 
 ```bash
-gptadmin instructions path
-gptadmin instructions set-file /secure/path/sysadmin_startup.md
-gptadmin hub restart
-gptadmin instructions show  # explicitly prints the potentially sensitive content
+bezhands instructions path
+bezhands instructions set-file /secure/path/sysadmin_startup.md
+bezhands server restart
+bezhands instructions show  # explicitly prints the potentially sensitive content
 ```
 
 `set-file` 接受最大 16 KiB 的 UTF-8 文件，使用模式 `0600` 原子安装，
@@ -72,13 +72,13 @@ gptadmin instructions show  # explicitly prints the potentially sensitive conten
 选定的安装范围：`~/.config/gptadmin` for `--user` 安装并
 `/etc/gptadmin` 用于 `--system` 安装，除非 `GPTADMIN_CONFIG_DIR` 覆盖它。
 
-## ShellMCP 环境变量
+## Client 环境变量
 
-请参阅 [ShellMCP → 环境变量](./SHELLMCP.md#environment-variables)。
+请参阅 [Client → 环境变量](./SHELLMCP.md#environment-variables)。
 
 ## 授权模型
 
-GPT‑Админ 有 **三种** 身份验证机制 - 它们是不同的，不要混淆。
+Bez Hands 有 **三种** 身份验证机制 - 它们是不同的，不要混淆。
 
 ### 1. 旧版 `CTL_TOKEN`（仅临时兼容）
 
@@ -112,7 +112,7 @@ GPT‑Админ 有 **三种** 身份验证机制 - 它们是不同的，不要
   规范的 `gptadmin.env`。显式令牌轮换是一个单独的操作；
   安装新的二进制文件或重新启动服务不得轮换它。
 - 新设备标识报告为 `awaiting_approval`，而不是 `offline`。
-  使用 Hub MCP `pending` 工具对其进行审核并批准返回的确切一个
+  使用 Server MCP `pending` 工具对其进行审核并批准返回的确切一个
   `server_id` 和 `approve_pending_server`；每项均不重复审批
   轮询或在正常的二进制更新之后。
 
@@ -122,7 +122,7 @@ GPT‑Админ 有 **三种** 身份验证机制 - 它们是不同的，不要
 路径。新的设置和更新永远不会创建或打印它。现有凭证
 保持有效，直到其所有者明确轮换或删除它；普通客户
 应使用 AdminPassword OAuth 授权流程或范围内的 MCP JWT。
-ShellMCP 代理凭据是独立的，不受此规则的影响。
+Client 代理凭据是独立的，不受此规则的影响。
 
 ## OAuth
 
@@ -182,12 +182,12 @@ ADMIN_PASSWORD=choose-a-password
 OAUTH_CLIENT_SECRET=internal-signing-secret
 ADMIN_PASSWORD=choose-a-strong-password
 OAUTH_CLIENT_SECRET=$(openssl rand -hex 32)
-PUBLIC_ORIGIN=https://your-hub.example.com
-MCP_RESOURCE=https://your-hub.example.com
+PUBLIC_ORIGIN=https://your-server.example.com
+MCP_RESOURCE=https://your-server.example.com
 ```
 
 ## 另请参阅
 
-- [Hub](./HUB.md) — 这些变量配置什么
+- [Server](./HUB.md) — 这些变量配置什么
 - [Security](./SECURITY_DOCS.md) — 生产强化
 - [API 参考](./API_REFERENCE.md) — 每个端点需要哪个身份验证

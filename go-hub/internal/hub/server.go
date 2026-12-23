@@ -3041,12 +3041,12 @@ func (s *Server) legacyActionsOpenAPIContract(w http.ResponseWriter, r *http.Req
 	origin := s.origin(r)
 	yaml := fmt.Sprintf(`openapi: 3.1.0
 info:
-  title: GPTAdmin MCP Relay
+  title: Bez Hands MCP Relay
   version: "1.0.0"
   description: |
     Compact control API: discover → schema → execute. Poll job when background=true.
 
-    Shell hosts and MCP services are exposed as GPTAdmin servers with ids like shell:<server_name>.
+    Shell hosts and MCP services are exposed as Bez Hands servers with ids like shell:<server_name>.
     The hub itself is exposed as target "hub" for registry and approval tools.
 servers:
   - url: %s
@@ -3635,7 +3635,7 @@ components:
 func defaultCustomGPTActionsOpenAPI(origin string) string {
 	return fmt.Sprintf(`openapi: 3.1.0
 info:
-  title: GPTAdmin MCP Relay
+  title: Bez Hands MCP Relay
   version: "1.0.0"
   description: "Custom GPT relay workflow: discover, schema, execute, then poll a background job when needed. Optional capabilities are separate virtual MCP servers."
 servers:
@@ -5968,7 +5968,7 @@ func (s *Server) withExposeMetaLocked(a Agent, r *http.Request) Agent {
 }
 
 func (s *Server) hubAgentLocked() Agent {
-	agent := Agent{AgentID: "hub", Name: "GPTAdmin Hub", Kind: "hub", Transport: "internal", Status: "online", LastSeen: nowFloat(), Capabilities: []string{"registry", "pending_servers", "mcp_relay"}, Meta: map[string]any{"server_count": len(s.agents)}}
+	agent := Agent{AgentID: "hub", Name: "Bez Hands Server", Kind: "hub", Transport: "internal", Status: "online", LastSeen: nowFloat(), Capabilities: []string{"registry", "pending_servers", "mcp_relay"}, Meta: map[string]any{"server_count": len(s.agents)}}
 	if s.quorumNode != nil {
 		agent.Meta["quorum_mode"] = s.quorumMode
 		if s.quorumControlOnly() {
@@ -7602,7 +7602,7 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 			"build_version": BuildVersion,
 			"access_mode":   requestAccessMode(r),
 			"capabilities":  []string{"mcp", "read_only_demo"},
-			"message":       "GPTAdmin safe demo is ready; no command or credential access was used.",
+			"message":       "Bez Hands safe demo is ready; no command or credential access was used.",
 		}, http.StatusOK
 	default:
 		return map[string]any{"error": "unsupported hub tool", "tool": name, "arguments": args}, http.StatusBadRequest
@@ -7932,7 +7932,7 @@ func hubTools() []map[string]any {
 		{"name": "schema", "description": "Read the exact input schema for one named target tool, or compact target tool summaries. Use search for MCP tool catalog discovery.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"target": map[string]any{"type": "string"}, "tool": map[string]any{"type": "string"}, "detail": toolOutputDetailSchema()}, "required": []string{"target"}, "additionalProperties": false}, "annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false}},
 		{
 			"name":         "resource_receipt",
-			"description":  "Read one GPTAdmin MCP resource and return a metadata-only URI, MIME, byte-size, SHA-256, content-count receipt.",
+			"description":  "Read one Bez Hands MCP resource and return a metadata-only URI, MIME, byte-size, SHA-256, content-count receipt.",
 			"inputSchema":  resourceReceiptInputSchema(),
 			"outputSchema": resourceReceiptOutputSchema(),
 			"annotations":  map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
@@ -9566,7 +9566,7 @@ func mcpCreateTaskResult(jobID string, createdAt, updatedAt float64, status stri
 		"resultType":     "task",
 		"taskId":         jobID,
 		"status":         mcpTaskStatus(status),
-		"statusMessage":  "GPTAdmin operation is running",
+		"statusMessage":  "Bez Hands operation is running",
 		"createdAt":      mcpTaskTime(createdAt),
 		"lastUpdatedAt":  mcpTaskTime(updatedAt),
 		"ttlMs":          mcpTaskTTLMS,
@@ -11040,9 +11040,9 @@ func buildServerActionsOpenAPI(origin, slug string, agent Agent, tools []map[str
 	serverPath := "/server/" + slug + "/actions/tools/"
 	b.WriteString("openapi: 3.1.0\n")
 	b.WriteString("info:\n")
-	b.WriteString("  title: " + yamlQuote("GPTAdmin proxy for "+agent.Name) + "\n")
+	b.WriteString("  title: " + yamlQuote("Bez Hands proxy for "+agent.Name) + "\n")
 	b.WriteString("  version: \"1.0.0\"\n")
-	b.WriteString("  description: " + yamlQuote("OpenAPI action proxy generated from MCP tools/list for one GPTAdmin MCP server: "+agent.AgentID) + "\n")
+	b.WriteString("  description: " + yamlQuote("OpenAPI action proxy generated from MCP tools/list for one Bez Hands MCP server: "+agent.AgentID) + "\n")
 	b.WriteString("servers:\n")
 	b.WriteString("  - url: " + yamlQuote(origin) + "\n")
 	b.WriteString("security:\n")
@@ -11111,7 +11111,7 @@ func buildServerActionsOpenAPIJSON(origin, slug string, agent Agent, tools []map
 	}
 	payload := map[string]any{
 		"openapi":    "3.1.0",
-		"info":       map[string]any{"title": "GPTAdmin proxy for " + agent.Name, "version": "1.0.0", "description": "OpenAPI action proxy generated from MCP tools/list for one GPTAdmin MCP server: " + agent.AgentID},
+		"info":       map[string]any{"title": "Bez Hands proxy for " + agent.Name, "version": "1.0.0", "description": "OpenAPI action proxy generated from MCP tools/list for one Bez Hands MCP server: " + agent.AgentID},
 		"servers":    []map[string]any{{"url": origin}},
 		"security":   []map[string]any{{"bearerAuth": []any{}}},
 		"paths":      paths,
@@ -11544,7 +11544,7 @@ func (s *Server) agentToolsListForRequest(r *http.Request, agent Agent) (any, an
 			if local {
 				result := s.directChildSchemaForRequest(r, agent)
 				if firstString(result, "status") != "completed" {
-					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root GPTAdmin connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": result["error"]}
+					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root Bez Hands connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": result["error"]}
 				}
 				return mapValue(result["response"]), nil
 			}
@@ -11560,7 +11560,7 @@ func (s *Server) agentToolsListForRequest(r *http.Request, agent Agent) (any, an
 			if s.forwardNodePeerRequest(peer, r, parent, payload, "/mcp-relay/tools") {
 				var reply map[string]any
 				if json.Unmarshal(peer.Body.Bytes(), &reply) != nil || peer.Code >= 400 || firstString(reply, "status") != "completed" {
-					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root GPTAdmin connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": reply}
+					return nil, map[string]any{"code": -32000, "message": "Child schema owner unavailable. On the root Bez Hands connection run discover with this child name, then list its tools with ro on control:<host> using mcp_tools({ref}). To diagnose, run ro: " + childDiagnostic(parent, firstString(agent.Meta, "child_ref")), "data": reply}
 				}
 				response := mapValue(reply["response"])
 				if isLogicalBrowserAgent(agent) {
@@ -11772,7 +11772,7 @@ func (s *Server) agentResourcesList(r *http.Request, agent Agent) (any, any) {
 	}
 	if strings.HasPrefix(agent.AgentID, "shell:") {
 		return map[string]any{"resources": []map[string]any{
-			{"uri": startupInstructionsResourceURI, "name": "GPTAdmin startup instructions", "mimeType": "text/markdown"},
+			{"uri": startupInstructionsResourceURI, "name": "Bez Hands startup instructions", "mimeType": "text/markdown"},
 			{"uri": "gptadmin://server/" + agentSlug(agent.AgentID), "name": agent.Name + " card", "mimeType": "application/json"},
 		}}, nil
 	}
@@ -11797,7 +11797,7 @@ func (s *Server) agentResourceRead(r *http.Request, agent Agent, uri string) (an
 	}
 	if isContextPluginResourceURI(uri) {
 		if _, _, ok := contextPluginResource(uri); !ok {
-			return nil, map[string]any{"code": -32602, "message": "unknown GPTAdmin context skill"}
+			return nil, map[string]any{"code": -32602, "message": "unknown Bez Hands context skill"}
 		}
 		return contextPluginResourceRead(uri), nil
 	}
@@ -11877,7 +11877,7 @@ func unwrapMCPUpstream(resp map[string]any) (any, any) {
 
 // Modern MCP clients require resultType on every successful tools/call
 // result. Older child servers may return the otherwise valid content and
-// structuredContent fields without that extension. GPTAdmin owns this relay
+// structuredContent fields without that extension. Bez Hands owns this relay
 // boundary, so complete the envelope here instead of forcing every child
 // server to know the Hub's wire contract.
 func normalizeMCPUpstreamResult(result any) any {
@@ -11980,7 +11980,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": "GPTAdmin MCP", "tools": withReadOnlyExecTool(r, withoutExecuteFacade(r, appsSDKToolsForRequest(r)))})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": "Bez Hands MCP", "tools": withReadOnlyExecTool(r, withoutExecuteFacade(r, appsSDKToolsForRequest(r)))})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -12379,7 +12379,7 @@ func taskOutputResourceURI(taskID, stream string, offset, limit int64) string {
 func (s *Server) taskOutputResourceRead(r *http.Request, uri, owner string) map[string]any {
 	taskID, stream, offset, limit, ok := parseTaskOutputResourceURI(uri)
 	if !ok {
-		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "invalid GPTAdmin task resource"}}}
+		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "invalid Bez Hands task resource"}}}
 	}
 	s.mu.Lock()
 	job := s.shellJobs[taskID]
@@ -12676,7 +12676,7 @@ func detailedRelayTaskBase(j *relayJob) map[string]any {
 	if j.ParentTaskID != "" {
 		out["parentTaskId"] = j.ParentTaskID
 	}
-	out["statusMessage"] = "GPTAdmin relay operation " + mcpTaskStatus(j.Status)
+	out["statusMessage"] = "Bez Hands relay operation " + mcpTaskStatus(j.Status)
 	out["launcher"] = launcherSummary(j.Caller)
 	if j.ParentTaskID != "" {
 		out["parentTaskId"] = j.ParentTaskID
@@ -12781,7 +12781,7 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	}
 	out := mcpCreateTaskResult(j.ID, j.CreatedAt, updated, j.Status)
 	out["resultType"] = "complete"
-	out["statusMessage"] = "GPTAdmin shell operation " + mcpTaskStatus(j.Status)
+	out["statusMessage"] = "Bez Hands shell operation " + mcpTaskStatus(j.Status)
 	out["launcher"] = launcherSummary(j.Caller)
 	out["executor_node"] = j.Server
 	if j.Status == "input_required" {
@@ -12789,7 +12789,7 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	} else if j.Status == "completed" {
 		out["result"] = mcpToolResult(shellJobResponse(j))
 	} else if j.Status == "failed" {
-		out["error"] = map[string]any{"code": -32000, "message": "GPTAdmin shell task failed", "data": redactSecretValues(j.Error, j.SecretValues)}
+		out["error"] = map[string]any{"code": -32000, "message": "Bez Hands shell task failed", "data": redactSecretValues(j.Error, j.SecretValues)}
 	}
 	progress := map[string]any{"stage": mcpTaskStatus(j.Status), "target": "shell:" + j.Server, "tool": j.ToolName}
 	now := nowFloat()
@@ -12841,7 +12841,7 @@ func (s *Server) detailedRelayTask(j *relayJob) map[string]any {
 			out["result"] = v
 		}
 	} else if j.Status == "failed" {
-		out["error"] = map[string]any{"code": -32000, "message": "GPTAdmin relay task failed", "data": j.Error}
+		out["error"] = map[string]any{"code": -32000, "message": "Bez Hands relay task failed", "data": j.Error}
 	}
 	return out
 }
@@ -12871,7 +12871,7 @@ func (s *Server) mcpPrompt(w http.ResponseWriter, r *http.Request) {
 		servers := s.publicServersLocked(nil)
 		s.mu.Unlock()
 		var b strings.Builder
-		b.WriteString("You have GPTAdmin MCP tools. Use JSON target/tool/args.\nAvailable servers:\n")
+		b.WriteString("You have Bez Hands MCP tools. Use JSON target/tool/args.\nAvailable servers:\n")
 		for _, srv := range servers {
 			b.WriteString("  " + fmt.Sprint(srv["server_id"]) + " (" + fmt.Sprint(srv["kind"]) + ")\n")
 		}
@@ -12959,7 +12959,7 @@ func (s *Server) appsSDKCall(name string, args map[string]any) any {
 		s.mu.Unlock()
 		return map[string]any{
 			"status":       "ready",
-			"app":          "GPTAdmin MCP",
+			"app":          "Bez Hands MCP",
 			"server_count": len(servers),
 			"servers":      servers,
 			"hint":         "Interactive dashboard rendered. Search tools, then use exec for calls; discover/schema remain read-only compatibility tools.",
@@ -13341,14 +13341,14 @@ func appsSDKTools() []map[string]any {
 		"ui":                             map[string]any{"resourceUri": "ui://widget/admin-v3.html", "visibility": []string{"model", "app"}},
 		"openai/outputTemplate":          "ui://widget/admin-v3.html",
 		"openai/widgetAccessible":        true,
-		"openai/toolInvocation/invoking": "Opening GPTAdmin…",
-		"openai/toolInvocation/invoked":  "GPTAdmin ready.",
+		"openai/toolInvocation/invoking": "Opening Bez Hands…",
+		"openai/toolInvocation/invoked":  "Bez Hands ready.",
 	}
 	tools := []map[string]any{
 		{
 			"name":            "ui",
 			"title":           "Open UI",
-			"description":     "Open GPTAdmin's interactive server/tool selector.",
+			"description":     "Open Bez Hands's interactive server/tool selector.",
 			"inputSchema":     map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 			"outputSchema":    map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"type": "string"}, "app": map[string]any{"type": "string"}, "server_count": map[string]any{"type": "integer"}, "servers": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}, "hint": map[string]any{"type": "string"}}, "required": []string{"status", "app"}, "additionalProperties": true},
 			"annotations":     map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
@@ -13460,16 +13460,16 @@ const startupInstructionsResourceURI = "gptadmin://startup-instructions"
 
 func (s *Server) appsSDKResourcesList() map[string]any {
 	return map[string]any{"resources": []map[string]any{
-		{"uri": startupInstructionsResourceURI, "name": "GPTAdmin startup instructions", "description": "Operational guidance for GPTAdmin system administration; permissions and approvals remain authoritative.", "mimeType": "text/markdown"},
+		{"uri": startupInstructionsResourceURI, "name": "Bez Hands startup instructions", "description": "Operational guidance for Bez Hands system administration; permissions and approvals remain authoritative.", "mimeType": "text/markdown"},
 		{
 			"uri":         "ui://widget/admin-v3.html",
-			"name":        "GPTAdmin dashboard widget",
-			"title":       "GPTAdmin MCP",
-			"description": "Interactive GPTAdmin dashboard for servers, tools, shell commands, and jobs.",
+			"name":        "Bez Hands dashboard widget",
+			"title":       "Bez Hands MCP",
+			"description": "Interactive Bez Hands dashboard for servers, tools, shell commands, and jobs.",
 			"mimeType":    "text/html;profile=mcp-app",
 			"_meta":       appsSDKWidgetMeta(),
 		},
-		{"uri": "gptadmin://servers", "name": "GPTAdmin servers", "mimeType": "application/json"},
+		{"uri": "gptadmin://servers", "name": "Bez Hands servers", "mimeType": "application/json"},
 	}}
 }
 
@@ -13482,7 +13482,7 @@ func appsSDKWidgetMeta() map[string]any {
 			"prefersBorder": true,
 			"csp":           map[string]any{"connectDomains": connectDomains, "resourceDomains": resourceDomains},
 		},
-		"openai/widgetDescription":   "Interactive GPTAdmin dashboard for selecting MCP servers, listing tools, running calls, and polling jobs.",
+		"openai/widgetDescription":   "Interactive Bez Hands dashboard for selecting MCP servers, listing tools, running calls, and polling jobs.",
 		"openai/widgetPrefersBorder": true,
 		"openai/widgetDomain":        "https://your-subdomain.t.became.bezrabotnyi.com",
 		"openai/widgetCSP":           map[string]any{"connect_domains": connectDomains, "resource_domains": resourceDomains, "redirect_domains": []string{"https://became.bezrabotnyi.com", "https://your-subdomain.t.became.bezrabotnyi.com"}},
@@ -13508,7 +13508,7 @@ func (s *Server) appsSDKResourceRead(r *http.Request, uri string) map[string]any
 		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "application/json", "text": string(b)}}}
 	}
 	if uri != "ui://widget/admin-v3.html" {
-		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "unknown GPTAdmin resource"}}}
+		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "unknown Bez Hands resource"}}}
 	}
 	return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/html;profile=mcp-app", "text": appsSDKWidgetHTML(s.origin(r)), "_meta": appsSDKWidgetMeta()}}}
 }
@@ -13529,11 +13529,11 @@ func (s *Server) appsSDKResourceReceipt(r *http.Request, uri string) map[string]
 		return failure("invalid_uri", "resource uri is required", 0)
 	}
 	if uri != startupInstructionsResourceURI && uri != "gptadmin://servers" && uri != "gptadmin://agents" && uri != "ui://widget/admin-v3.html" && !isMCPSchemaResourceURI(uri) && !isContextPluginResourceURI(uri) {
-		return failure("resource_not_found", "unknown GPTAdmin resource", 0)
+		return failure("resource_not_found", "unknown Bez Hands resource", 0)
 	}
 	if isContextPluginResourceURI(uri) {
 		if _, _, ok := contextPluginResource(uri); !ok {
-			return failure("resource_not_found", "unknown GPTAdmin context skill", 0)
+			return failure("resource_not_found", "unknown Bez Hands context skill", 0)
 		}
 	}
 	contents, ok := s.appsSDKResourceRead(r, uri)["contents"].([]map[string]any)

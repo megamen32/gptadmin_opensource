@@ -13,7 +13,7 @@ func controlCatalogToolDefinition() map[string]any {
 	return map[string]any{
 		"name":        "control_catalog",
 		"title":       "Control settings and capabilities",
-		"description": "Find GPTAdmin installation, setup and deployment topology guidance in section deployment. Inspect redacted settings, schemas, and their existing writers for this control target.",
+		"description": "Find Bez Hands installation, setup and deployment topology guidance in section deployment. Inspect redacted settings, schemas, and their existing writers for this control target.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"section": map[string]any{"type": "string", "description": "Optional exact section id. Use deployment to choose an installation and membership topology."}}, "additionalProperties": false},
 		"annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": false},
 	}

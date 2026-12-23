@@ -1,7 +1,7 @@
 # Native macOS installer
 
-`GPT Admin.app` is a Swift/AppKit installer in a DMG. A fresh install requires an
-explicit choice between creating a GPT Admin centre (`node`) and connecting this
+`Bez Hands.app` is a Swift/AppKit installer in a DMG. A fresh install requires an
+explicit choice between creating a Bez Hands centre (`node`) and connecting this
 Mac to an existing centre (`executor`). The latter requires its HTTP(S) URL. A
 recognised user installation keeps its role and connection identity on update.
 Existing system, managed, and unknown legacy installations are left to their
@@ -37,10 +37,10 @@ Build on a Mac with Xcode tools and Python 3 available:
 
 ```sh
 python3 tools/build-macos-installer.py --output /absolute/path/to/output --cache /absolute/path/to/cache
-bash tests/e2e/install/macos_gui_smoke.sh '/absolute/path/to/output/GPT Admin.app' /absolute/path/to/qa
+bash tests/e2e/install/macos_gui_smoke.sh '/absolute/path/to/output/Bez Hands.app' /absolute/path/to/qa
 ```
 
-The output contains a universal app, `GPTAdmin-macOS-candidate.dmg`, its SHA256,
+The output contains a universal app, `bezhands-macos.dmg`, its SHA256,
 and `build-result.json`. Candidate code is ad-hoc signed for structural
 verification. It is not a public installer approved by Gatekeeper.
 
@@ -66,8 +66,7 @@ The builder signs nested code and the app, submits the DMG to Apple, requires an
 Accepted result, staples the ticket, and validates it before reporting
 `release_ready: true`. It does not change quarantine attributes, disable
 Gatekeeper, request Accessibility or Screen Recording, or bypass system prompts.
-Without Developer ID and notarization the candidate must not be advertised as a
-normal consumer Mac download.
+Publish the ad hoc build with its checksum and a clear warning that Apple has not notarized it.
 
 CI can pass `--keychain /path/to/temporary.keychain-db` to isolate both signing
 and notarization credentials. It does not need to change the login keychain,

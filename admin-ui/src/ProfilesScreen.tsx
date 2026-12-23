@@ -127,8 +127,8 @@ function ProfileEditor({ draft, saved, creating, state, message, saving, catalog
             : <span className="p2-muted">Ничего не выбрано</span>}
       </div>
     </section>
-    <section className="p2-card p2-hub-tools" aria-label="Инструменты GPT Admin">
-      <h3>GPT Admin <span>· нажмите, чтобы разрешить{rootSupported ? " · ★ = наверху" : ""}</span></h3>
+    <section className="p2-card p2-hub-tools" aria-label="Инструменты Bez Hands">
+      <h3>Bez Hands <span>· нажмите, чтобы разрешить{rootSupported ? " · ★ = наверху" : ""}</span></h3>
       {hub?.tools.length ? <div className="p2-chip-list">{hub.tools.map((tool) => <span className={`p2-tool-chip ${tool.allowed ? "is-allowed" : ""}`} key={tool.name}>
         <button type="button" aria-label={`Доступ: hub/${tool.name}`} aria-pressed={tool.allowed} disabled={disabled} onClick={() => changeTool("hub", tool.name, "allowed", !tool.allowed)}>{tool.name}</button>
         {rootSupported && <button type="button" className={`p2-star ${tool.root ? "is-root" : ""}`} aria-label={`Наверху: hub/${tool.name}`} aria-pressed={tool.root} disabled={disabled} onClick={() => changeTool("hub", tool.name, "root", !tool.root)}>★</button>}

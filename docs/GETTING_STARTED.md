@@ -1,6 +1,6 @@
 # Getting Started
 
-Install GPT‑Админ, connect your AI, run your first command — in a few minutes.
+Install Bez Hands, connect your AI, run your first command — in a few minutes.
 
 ## 1. Install the hub
 
@@ -16,33 +16,33 @@ curl -s https://became.bezrabotnyi.com/install.sh | bash
 iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
-The installer creates the Hub, starts a tunnel when needed, and prints one
-**Hub URL**. Keep that URL: it is the place you will connect from. The managed
-GPTAdmin plugin uses the canonical identity `https://mcp.bezrabotnyi.com` and
+The installer creates the Server, starts a tunnel when needed, and prints one
+**Server URL**. Keep that URL: it is the place you will connect from. The managed
+Bez Hands plugin uses the canonical identity `https://mcp.bezrabotnyi.com` and
 endpoint `https://mcp.bezrabotnyi.com/mcp`; a separate installation uses its
-own stable public Hub URL.
+own stable public Server URL.
 
 > No domain needed: choose the auto-tunnel option (FRP or Cloudflare) and you
 > get a public URL. See [Tunnels](./TUNNELS_DOCS.md).
 
 ## 2. Install an agent on a target machine
 
-For a fresh Linux or macOS executor, replace `https://hub.example` with your managing Hub's HTTPS URL:
+For a fresh Linux or macOS executor, replace `https://hub.example` with your managing Server's HTTPS URL:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-The bare interactive command installs a full Node. For a [managed executor](./SHELLMCP.md#install-a-managed-executor), compare the printed fingerprint with the pending device on your Hub before approving it. Ask the connected client to run `pwd` on that device and check the returned directory.
+The bare interactive command installs Full. For a [managed executor](./SHELLMCP.md#install-a-managed-executor), compare the printed fingerprint with the pending device on your Server before approving it. Ask the connected client to run `pwd` on that device and check the returned directory.
 
 ## 3. Connect your AI
 
-For ChatGPT custom MCP apps or Claude custom connectors, add your public HTTPS Hub URL ending in `/mcp`, sign in and review the tools. Workspace policy may require an administrator. A ChatGPT Custom GPT Action instead imports `https://<your-hub>/actions/openapi.yaml`. See [OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+For ChatGPT custom MCP apps or Claude custom connectors, add your public HTTPS Server URL ending in `/mcp`, sign in and review the tools. Workspace policy may require an administrator. A ChatGPT Custom GPT Action instead imports `https://<your-server>/actions/openapi.yaml`. See [OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-For locally supported MCP clients, register the Hub once:
+For locally supported MCP clients, register the Server once:
 
 ```bash
-gptadmin connect-mcp
+bezhands connect-mcp
 ```
 
 For other clients, pick an adapter:
@@ -72,14 +72,14 @@ Bearer or OAuth there. Never paste internal service secrets into the GPT.
 After setup, print the current public hub URL, tunnel mode, MCP endpoints and Custom GPT Action schemas:
 
 ```bash
-sudo gptadmin urls
+sudo bezhands urls
 ```
 
 Useful variants:
 
 ```bash
-sudo gptadmin urls --all   # include every registered MCP server
-sudo gptadmin urls --json  # machine-readable output
+sudo bezhands urls --all   # include every registered MCP server
+sudo bezhands urls --json  # machine-readable output
 ```
 
 ## Next steps
@@ -98,18 +98,18 @@ Optional extras:
 
 **The agent doesn't show up in `/admin`**
 - Check `HUB_URL` is set and reachable from the agent
-- Re-run the agent connection step from the Hub connection page
+- Re-run the agent connection step from the Server connection page
 - Look at the agent logs: `journalctl --user -u shellmcp -n 50`
 
 **`/mcp` returns 401**
-- Complete the OAuth connection from the Hub URL; `/mcp` accepts scoped MCP
+- Complete the OAuth connection from the Server URL; `/mcp` accepts scoped MCP
   connections, not copied service credentials. For the managed deployment that
   URL is `https://mcp.bezrabotnyi.com`. See [Configuration → OAuth](./CONFIGURATION.md#oauth).
-- If this connection predates Hub refresh support, reconnect once to obtain an
+- If this connection predates Server refresh support, reconnect once to obtain an
   `offline_access` refresh credential. Existing sessions cannot receive one
   retroactively.
 
-**ChatGPT/Codex still uses old OAuth metadata after a Hub change**
+**ChatGPT/Codex still uses old OAuth metadata after a Server change**
 - Refreshing Actions or tools does not necessarily replace saved OAuth metadata
   in the client app.
 - Remove/recreate the ChatGPT app (or disconnect and recreate the Codex MCP
@@ -122,7 +122,7 @@ Optional extras:
 - On some sites, auto-insert fails — the prompt is in your clipboard, paste manually
 
 **Custom GPT action test fails**
-- Verify the Hub URL in `servers.url` matches your hub
-- Re-open the Hub connection page and complete the OAuth authorization for the
+- Verify the Server URL in `servers.url` matches your hub
+- Re-open the Server connection page and complete the OAuth authorization for the
   Custom GPT client. If OAuth metadata changed, recreate the app/connection; an
   Actions refresh alone may keep the old metadata.

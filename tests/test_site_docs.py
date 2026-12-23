@@ -17,15 +17,15 @@ def test_windows_landing_offers_graphical_installer_first():
     page = (ROOT / 'website/src/app/page.tsx').read_text()
     component = (ROOT / 'website/src/components/site/install-command.tsx').read_text()
     assert 'gptadmin-setup.exe' not in page
-    assert '/download/windows/gptadmin-setup.exe' in component
-    assert component.index('gptadmin-setup.exe') < component.index('/gptadmin-win.zip')
+    assert '/download/windows/bezhands-setup.exe' in component
+    assert component.index('bezhands-setup.exe') < component.index('/bezhands-windows-x64-full.zip')
     assert '${windowsInstaller}.sha256' in component
 
 
 def test_install_selector_names_all_desktop_platforms_and_missing_installers():
     text = (ROOT / 'website/src/components/site/install-command.tsx').read_text()
     assert all(f'id: "{platform}"' in text for platform in ('linux', 'macos', 'windows'))
-    assert 'downloads.macPending' in text and '.dmg' not in text
+    assert 'downloads.macWarning' in text and 'bezhands-macos.dmg' in text
     assert 'aria-label="Скопировать команду"' in (ROOT / 'website/src/components/site/copy-command.tsx').read_text()
 
 
@@ -57,7 +57,7 @@ def _assert_mirror(root: Path) -> None:
 
 def test_site_docs_cover_live_action_and_oauth_contract():
     docs_text = _site_docs_text()
-    assert "https://<your-hub>/actions/openapi.yaml" in docs_text
+    assert "https://<your-server>/actions/openapi.yaml" in docs_text
     assert "/oauth/authorize" in docs_text
     assert "/oauth/token" in docs_text
     assert "gptadmin.read gptadmin.exec" in docs_text

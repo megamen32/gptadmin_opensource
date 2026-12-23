@@ -54,7 +54,7 @@ def cli(parser, source, path='', inherited=()):
     options = tuple(dict.fromkeys((*inherited, *args)))
     if children:
         for child, names in children.items():
-            if names[0] != 'node':
+            if names[0] != 'full':
                 yield from cli(child, source, (path + ' ' + '|'.join(names)).strip(), options)
         return
     if path == 'config shellmcp':
@@ -165,9 +165,9 @@ def schemas(url):
 def rows(url):
     with patch.object(sys, 'path', [str(ROOT / 'scripts'), *sys.path]):
         for script in ('cli.py', 'scripts/gptadmin_node_manage.py', 'scripts/gptadmin_node_macos_manage.py'):
-            yield from cli(parser_for(script), script, '' if script == 'cli.py' else 'node')
+            yield from cli(parser_for(script), script, '' if script == 'cli.py' else 'full')
         yield from cli(parser_for('cli.py', 'mcp', 'add', '--help'), 'cli.py', 'mcp add (guided)', ('--user', '--system', '-- <command>'))
-    for path in ([], ['node'], ['mcp', 'add'], ['node', 'instruction-set']):
+    for path in ([], ['full'], ['node'], ['mcp', 'add'], ['full', 'instruction-set']):
         help_text = subprocess.check_output([sys.executable, 'cli.py', *path, '--help'], cwd=ROOT, text=True, timeout=15)
         assert 'usage:' in help_text.lower(), path
     directories = {p.parent.relative_to(ROOT).as_posix() for module in ('go-hub', 'go-shellmcp', 'go-proxyrelay')
@@ -266,18 +266,18 @@ LINKS = {
     'related: webhook replace': link(http='PUT /webhook-routes/', mcp='webhook_route_replace'),
     'related: webhook delete': link(http='DELETE /webhook-routes/', mcp='webhook_route_delete'),
     'related: webhook job': link(http='GET /webhook-jobs/;GET /admin/api/webhook-jobs/', mcp='webhook_job_get'),
-    REGISTERED_READS['instruction_sets.get']: link('node instruction-set show', 'GET /admin/api/instruction-sets/', 'instruction_sets get'),
-    'partial: append vs replace': link('node instruction-set append', 'PUT /admin/api/instruction-sets/', 'instruction_sets update'),
-    REGISTERED_READS['instruction_sets.list']: link('node instruction-set list', 'GET /admin/api/instruction-sets', 'instruction_sets list'),
+    REGISTERED_READS['instruction_sets.get']: link('full instruction-set show', 'GET /admin/api/instruction-sets/', 'instruction_sets get'),
+    'partial: append vs replace': link('full instruction-set append', 'PUT /admin/api/instruction-sets/', 'instruction_sets update'),
+    REGISTERED_READS['instruction_sets.list']: link('full instruction-set list', 'GET /admin/api/instruction-sets', 'instruction_sets list'),
     REGISTERED_READS['instruction_sets.default']: link('instructions show', 'GET /admin/api/instruction-sets/default', 'instruction_sets get'),
-    'pair: read connection access': link('node client-access show', 'GET /admin/api/client-access/'),
+    'pair: read connection access': link('full client-access show', 'GET /admin/api/client-access/'),
     'pair: bind client': link(http='PUT /admin/api/client-bindings/', mcp='access_clients bind'),
     'pair: unbind client': link(http='DELETE /admin/api/client-bindings/', mcp='access_clients unbind'),
     'pair: default read': link(http='GET /admin/api/instruction-sets/default', mcp='instruction_sets get'),
     'pair: default replacement': link(http='PUT /admin/api/instruction-sets/default', mcp='instruction_sets update'),
     'pair: named replacement': link(http='PUT /admin/api/instruction-sets/', mcp='instruction_sets update'),
-    'partial: connection revisions vs bindings': link('node client-access show;node client-access assign;node client-access undo', 'GET /admin/api/client-access/;PUT /admin/api/client-access/', 'access_clients list;access_clients bind;access_clients unbind'),
-    'operator only: Node updater': link(';'.join('node autoupdate ' + a for a in ('status', 'enable', 'disable', 'run'))),
+    'partial: connection revisions vs bindings': link('full client-access show;full client-access assign;full client-access undo', 'GET /admin/api/client-access/;PUT /admin/api/client-access/', 'access_clients list;access_clients bind;access_clients unbind'),
+    'operator only: Full updater': link(';'.join('full autoupdate ' + a for a in ('status', 'enable', 'disable', 'run'))),
     'partial: legacy launcher': link('update', 'POST /admin/api/update'),
     'related: local vs relay discovery': link('mcp list;mcp catalog;mcp status', '* /mcp-relay/servers;* /mcp-relay/list_mcp_servers;POST /mcp-relay/tools;POST /mcp-relay/list_mcp_tools', 'discover;schema;search;mcp_tools'),
     'related: routed call': link(http='POST /mcp-relay/call;POST /mcp-relay/call_mcp_tool;POST /admin/api/mcp/tool', mcp='mcp_call;ro;exec'),
@@ -286,7 +286,7 @@ LINKS = {
     'related: client issuance': link('issue-token|token;mcp token', 'POST /admin/api/mcp/issue-token', 'access_clients issue'),
     'pair: plan profile tree': link(http='POST /admin/api/access-profile-trees/', mcp='access_profiles plan_tree'),
     'pair: apply profile tree': link(http='PUT /admin/api/access-profile-trees/', mcp='access_profiles apply_tree'),
-    'related: proxy route': link('node proxy-route status;node proxy-route install', 'GET /admin/api/proxy-route;PUT /admin/api/proxy-route'),
+    'related: proxy route': link('full proxy-route status;full proxy-route install', 'GET /admin/api/proxy-route;PUT /admin/api/proxy-route'),
     'related: settings read': link(http='GET /admin/api/settings', mcp='settings_schema;settings_get;control_catalog'),
     'related: settings write': link(http='POST /admin/api/settings;PUT /admin/api/settings', mcp='settings_set'),
     'related: settings history': link(http='GET /admin/api/settings/history', mcp='settings_history'),
@@ -303,5 +303,5 @@ LINKS = {
     'related: shell execution': link(http='POST /mcp-relay/shell_exec;POST /bulk/exec;POST /api/v1/cloud-os/shell/exec', mcp='shell_exec;fleetExec'),
     'related: file transfer': link(http='GET /_file-share/;PUT /_file-share/', mcp='file_share download_url;file_share upload_url;fleet_transfer'),
     'related: cleanup': link(http='GET /admin/api/registry-maintenance;POST /admin/api/registry-maintenance', mcp='stale_cleanup_preview;stale_cleanup_run'),
-    'related: local vs remote status': link('status;hub status;shell status;shellmcp status;node status;node shellmcp status', '* /admin/api/overview', 'status;system_info'),
+    'related: local vs remote status': link('status;server status;client status;full status;full shellmcp status', '* /admin/api/overview', 'status;system_info'),
 }

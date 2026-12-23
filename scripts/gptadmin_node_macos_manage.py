@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-user GPTAdmin Node lifecycle for macOS (launchd)."""
+"""Per-user Bez Hands Full lifecycle for macOS (launchd)."""
 from __future__ import annotations
 
 import argparse
@@ -184,11 +184,11 @@ def restore_node_service(root, plist, was_loaded, state, plist_snapshot):
     if not loaded(plist):
         subprocess.run(['/bin/launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], check=True)
     if not loaded(plist):
-        raise NodeError('Node launchd service did not return after failed uninstall')
+        raise NodeError('Full launchd service did not return after failed uninstall')
     env = json.loads((root / 'node.env.json').read_text())
     if (not isinstance(state, dict) or type(state.get('build_version')) is not int
             or not re.fullmatch(r'[0-9a-f]{40}', str(state.get('git_commit', '')))):
-        raise NodeError('prior Node version/commit state is unavailable for uninstall recovery')
+        raise NodeError('prior Full version/commit state is unavailable for uninstall recovery')
     wait_ready(env, state)
 
 
@@ -197,7 +197,7 @@ def drain_request(env, action, timeout=5):
     port = env.get('GPTADMIN_HUB_PORT', '9001')
     token = env.get('CTL_TOKEN')
     if not token:
-        raise NodeError('Node drain credential is missing; refusing to stop the running Node')
+        raise NodeError('Full drain credential is missing; refusing to stop the running Full')
     request = urllib.request.Request(
         f'http://{host}:{port}{DRAIN_ENDPOINT}',
         data=json.dumps({'action': action}).encode(),
@@ -214,7 +214,7 @@ def drain_request(env, action, timeout=5):
 def drain_begin(env):
     status, _ = drain_request(env, 'begin')
     if not 200 <= status < 300:
-        raise NodeError(f'Node drain begin failed: HTTP {status}')
+        raise NodeError(f'Full drain begin failed: HTTP {status}')
 
 
 def drain_wait_ready(env, wait_secs=300, poll_interval=1):
@@ -222,11 +222,11 @@ def drain_wait_ready(env, wait_secs=300, poll_interval=1):
     while time.monotonic() < deadline:
         status, payload = drain_request(env, 'status')
         if not 200 <= status < 300:
-            raise NodeError(f'Node drain status failed: HTTP {status}')
+            raise NodeError(f'Full drain status failed: HTTP {status}')
         if isinstance(payload, dict) and payload.get('ready_to_stop') is True:
             return
         time.sleep(min(poll_interval, max(0, deadline - time.monotonic())))
-    raise NodeError(f'Node drain did not reach ready_to_stop within {wait_secs:.0f}s')
+    raise NodeError(f'Full drain did not reach ready_to_stop within {wait_secs:.0f}s')
 
 
 def drain_cancel(env):
@@ -283,7 +283,7 @@ def load_service(plist):
             break
         time.sleep(0.25)
     else:
-        raise NodeError('launchd did not stop the prior Node process')
+        raise NodeError('launchd did not stop the prior Full process')
     last_error = ''
     for attempt in range(8):
         result = subprocess.run(['/bin/launchctl', 'bootstrap', f'gui/{os.getuid()}', str(plist)], capture_output=True, text=True)
@@ -308,7 +308,7 @@ def wait_ready(env, manifest):
         except Exception:
             pass
         time.sleep(0.5)
-    raise NodeError('launchd Node failed version and commit readback')
+    raise NodeError('launchd Full failed version and commit readback')
 
 
 def ensure_not_downgrade(candidate, installed):
@@ -320,13 +320,13 @@ def ensure_not_downgrade(candidate, installed):
         candidate_version = candidate['build_version']
         candidate_commit = candidate['git_commit']
     except (KeyError, TypeError):
-        raise NodeError('installed Node version state is incomplete; refusing automatic replacement') from None
+        raise NodeError('installed Full version state is incomplete; refusing automatic replacement') from None
     if not isinstance(current_version, int) or not isinstance(candidate_version, int):
-        raise NodeError('installed or candidate Node version is invalid')
+        raise NodeError('installed or candidate Full version is invalid')
     if candidate_version < current_version:
-        raise NodeError('candidate Node release is older than the installed version')
+        raise NodeError('candidate Full release is older than the installed version')
     if candidate_version == current_version and candidate_commit != current_commit:
-        raise NodeError('candidate Node release reuses the installed version with different source')
+        raise NodeError('candidate Full release reuses the installed version with different source')
 
 
 @contextmanager
@@ -338,7 +338,7 @@ def update_lock(root):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         os.close(fd)
-        raise NodeError('another Node install or update is already running') from None
+        raise NodeError('another Full install or update is already running') from None
     try:
         yield
     finally:
@@ -353,7 +353,7 @@ def cmd_install(args):
             try:
                 enable_autoupdate(root)
             except (NodeError, OSError, subprocess.SubprocessError) as error:
-                raise NodeError(f'Node installed, but automatic updates could not be enabled: {error}') from None
+                raise NodeError(f'Full installed, but automatic updates could not be enabled: {error}') from None
         print(json.dumps(result))
 
 
@@ -383,7 +383,7 @@ def _cmd_install_locked(args):
             drain_wait_ready(existing_env)
         except Exception:
             if drain_attempted and not drain_cancel(existing_env):
-                raise NodeError('Node drain failed and cancellation could not be verified; manual recovery required') from None
+                raise NodeError('Full drain failed and cancellation could not be verified; manual recovery required') from None
             raise
     try:
         link = root / 'current.new'
@@ -424,13 +424,13 @@ def _cmd_install_locked(args):
             rollback_error = NodeError('prior current target could not be established')
         if rollback_error is not None:
             raise NodeError(
-                f'Node install failed ({install_error}); prior Node restore failed verification '
+                f'Full install failed ({install_error}); prior Full restore failed verification '
                 f'(version/commit): {rollback_error}; manual recovery required') from None
         if drain_attempted and not drain_cancel(existing_env):
-            raise NodeError('Node install failed and drain cancellation is unverified; manual recovery required') from None
+            raise NodeError('Full install failed and drain cancellation is unverified; manual recovery required') from None
         raise
     if drain_attempted and not drain_cancel(existing_env):
-        raise NodeError('new Node is healthy but drain cancellation is unverified; manual recovery required')
+        raise NodeError('new Full is healthy but drain cancellation is unverified; manual recovery required')
     state.setdefault('schema', 'gptadmin.node-macos-state/v1')
     state['build_version'] = manifest['build_version']
     state['git_commit'] = manifest['git_commit']
@@ -469,14 +469,14 @@ def _cmd_uninstall_locked(args, root, plist):
         try:
             env = json.loads((root / 'node.env.json').read_text())
             if not isinstance(env, dict):
-                raise NodeError('Node environment is invalid; refusing to stop the running Node')
+                raise NodeError('Full environment is invalid; refusing to stop the running Full')
             prior_state = read_state(root)
             drain_attempted = True
             drain_begin(env)
             drain_wait_ready(env)
         except Exception as error:
             if drain_attempted and not drain_cancel(env):
-                raise NodeError('Node uninstall drain failed and cancellation is unverified; service left running; manual recovery required') from None
+                raise NodeError('Full uninstall drain failed and cancellation is unverified; service left running; manual recovery required') from None
             raise error
     try:
         # Do not alter updater state until an active Node has reached drain readiness.
@@ -484,7 +484,7 @@ def _cmd_uninstall_locked(args, root, plist):
         if node_was_loaded:
             subprocess.run(['/bin/launchctl', 'bootout', f'gui/{os.getuid()}/{service_label()}'], check=True)
             if loaded(plist):
-                raise NodeError('launchd still reports the Node service loaded after bootout')
+                raise NodeError('launchd still reports the Full service loaded after bootout')
         plist.unlink(missing_ok=True)
         if args.purge:
             shutil.rmtree(root, ignore_errors=True)
@@ -497,23 +497,23 @@ def _cmd_uninstall_locked(args, root, plist):
         try:
             restore_node_service(root, plist, node_was_loaded, prior_state, node_plist_snapshot)
         except Exception as error:
-            compensation_errors.append(f'Node restore failed: {error}')
+            compensation_errors.append(f'Full restore failed: {error}')
         if node_was_loaded and not drain_cancel(env):
             compensation_errors.append('drain cancellation could not be verified')
         if compensation_errors:
             raise NodeError(f'uninstall failed ({uninstall_error}); compensation incomplete: '
                             + '; '.join(compensation_errors) + '; manual recovery required') from None
-        raise NodeError(f'uninstall failed ({uninstall_error}); updater restored, Node availability verified, '
+        raise NodeError(f'uninstall failed ({uninstall_error}); updater restored, Full availability verified, '
                         'drain cancelled') from None
     print(json.dumps({'ok': True, 'state_preserved': not args.purge}))
 
 
 def enable_autoupdate(root):
     if not (root / 'state.json').is_file():
-        raise NodeError('install Node before enabling automatic updates')
+        raise NodeError('install Full before enabling automatic updates')
     script = root / 'current/scripts/gptadmin_node_macos_autoupdate.py'
     if not script.is_file():
-        raise NodeError('the installed Node does not contain an automatic updater')
+        raise NodeError('the installed Full does not contain an automatic updater')
     config = root / 'autoupdate.json'
     plist = Path.home() / 'Library/LaunchAgents' / (AUTOUPDATE_LABEL + '.plist')
     target = f'gui/{os.getuid()}/{AUTOUPDATE_LABEL}'
@@ -566,7 +566,7 @@ def cmd_autoupdate(args):
 
 def main():
     if sys.platform != 'darwin':
-        raise NodeError('macOS Node lifecycle can only run on macOS')
+        raise NodeError('macOS Full lifecycle can only run on macOS')
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     install = sub.add_parser('install', help='install or update a verified macOS package')

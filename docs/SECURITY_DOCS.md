@@ -1,10 +1,10 @@
 # Security
 
-GPT‑Админ gives AI agents access to your servers. Security is the top priority.
+Bez Hands gives AI agents access to your servers. Security is the top priority.
 
 ## Trust boundaries and independent verification
 
-- The installation owner controls the Hub and chooses the permitted devices and permissions. Network transport and authorization are separate concerns.
+- The installation owner controls the Server and chooses the permitted devices and permissions. Network transport and authorization are separate concerns.
 - A hosted FRP tunnel is optional. Its operator must not receive administrative or executor permissions merely by providing transport. Confidentiality depends on the actual TLS termination and credential handling; a tunnel may also expose traffic metadata or affect availability.
 - Separate hosting, software distribution, updates, and optional integrations when assessing dependencies. A download from GitHub does not by itself prove runtime independence or reproducibility.
 - Review release checksums and available provenance, the corresponding source, and the effective permissions. An independent human or AI-assisted review is useful, but is not a substitute for release-specific testing.
@@ -13,7 +13,7 @@ GPT‑Админ gives AI agents access to your servers. Security is the top pri
 
 ## Auth model (summary)
 
-GPT‑Админ has three auth mechanisms — see [Configuration → Auth model](./CONFIGURATION.md#auth-model)
+Bez Hands has three auth mechanisms — see [Configuration → Auth model](./CONFIGURATION.md#auth-model)
 for details:
 
 1. **`CTL_TOKEN`** (Bearer, legacy migration only) — existing admin API + web panel installs; do not use it for new Custom GPT setup.
@@ -43,7 +43,7 @@ Plus `SHELLMCP_TOKEN` for agent → hub registration.
 Locked-down administration accepts an enrolled WebAuthn/passkey credential or
 the TOTP fallback. The WebAuthn ceremonies are exposed at
 `/admin/api/security/mfa/webauthn/register/{begin,finish}` and
-`/admin/api/security/mfa/webauthn/login/{begin,finish}`; the Hub stores public
+`/admin/api/security/mfa/webauthn/login/{begin,finish}`; the Server stores public
 credential records in `webauthn_state.json` with mode `0600` and uses a
 short-lived HttpOnly proof cookie after a verified login. OIDC identity-aware
 proxy integration remains deployment-specific and is not implied by local
@@ -54,7 +54,7 @@ passkey enrollment.
 Remote MCP clients use `secret_request` to create a one-time browser entry
 flow and `secret_status` to read metadata only. Values must never be sent in
 MCP JSON, logs, audit records, job inspection or public responses. A managed
-`shell_exec` may receive an opaque `secret_env` mapping; the Hub resolves it
+`shell_exec` may receive an opaque `secret_env` mapping; the Server resolves it
 node-side and redacts the value again at every response boundary.
 
 The secure defaults are:
@@ -68,7 +68,7 @@ The secure defaults are:
 
 Back up the key and encrypted store together using the existing protected
 backup procedure. If the key is lost or invalid, restore it from a protected
-backup or recreate the request; GPTAdmin never falls back to plaintext files
+backup or recreate the request; Bez Hands never falls back to plaintext files
 or environment variables. Rotate the key only with a planned migration that
 re-encrypts records before removing the old key.
 
@@ -76,7 +76,7 @@ re-encrypts records before removing the old key.
 
 OTLP export is opt-in through `GPTADMIN_OTLP_ENDPOINT`. External endpoints
 must use HTTPS; HTTP is allowed only for loopback development collectors. The
-Hub exports only an allowlisted structured event envelope and bounded
+Server exports only an allowlisted structured event envelope and bounded
 correlation fields. Arguments, commands, credentials, URLs, file contents and
 raw payloads are excluded. The queue is bounded and export errors are
 fail-open for the originating control-plane request.
@@ -107,21 +107,21 @@ rotate to be safe.
 
 ## Gateway mode for MCP servers
 
-When GPTAdmin is used as a secure proxy/relay, external clients should connect to GPTAdmin, not directly to private stdio or LAN-only MCP servers. Prefer per-server URLs when the client only needs one capability:
+When Bez Hands is used as a secure proxy/relay, external clients should connect to Bez Hands, not directly to private stdio or LAN-only MCP servers. Prefer per-server URLs when the client only needs one capability:
 
 ```text
 /server/{slug}/mcp
 /server/{slug}/actions/openapi.yaml
 ```
 
-This keeps the upstream MCP server private while GPTAdmin applies HTTPS, bearer/OAuth auth, audit logging, routing and queue handling. Use the full `/server/hub/mcp` surface only for trusted clients that need cross-server relay/admin capabilities.
+This keeps the upstream MCP server private while Bez Hands applies HTTPS, bearer/OAuth auth, audit logging, routing and queue handling. Use the full `/server/hub/mcp` surface only for trusted clients that need cross-server relay/admin capabilities.
 
 ## Production hardening checklist
 
 - [ ] New Custom GPT setup uses OAuth bearer or a scoped managed MCP token; no new `CTL_TOKEN` is created
 - [ ] `OAUTH_CLIENT_SECRET` is set (for `/mcp`)
 - [ ] `ADMIN_PASSWORD` is strong
-- [ ] Hub is behind HTTPS (via Cloudflare/FRP tunnel or nginx + Certbot)
+- [ ] Server is behind HTTPS (via Cloudflare/FRP tunnel or nginx + Certbot)
 - [ ] Agent IP allowlist is set (only the hub can reach agents)
 - [ ] Firewall: only hub port (25900) is public; agent port (25901) is internal
 - [ ] Approve mode enabled for critical operations
@@ -145,5 +145,5 @@ Every command executed is logged with: timestamp, agent, command, caller
 ## See also
 
 - [Configuration](./CONFIGURATION.md) — how to set the auth vars
-- [Hub](./HUB.md) — endpoints
+- [Server](./HUB.md) — endpoints
 - [SECURITY.md](../SECURITY.md) — responsible disclosure

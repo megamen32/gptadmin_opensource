@@ -49,7 +49,7 @@ func fleetTransferToolDefinition() map[string]any {
 	return map[string]any{
 		"name":        fleetTransferToolName,
 		"title":       "Fleet transfer",
-		"description": "Copy a file between enrolled GPTAdmin file targets. Both stream-capable nodes use node_stream. The caller needs file_transfer read on the source path and write on the new destination path. Repeat an interrupted call with its resume_id. Receipts report received bytes and verified SHA-256. Older peers use bounded hub_relay.",
+		"description": "Copy a file between enrolled Bez Hands file targets. Both stream-capable nodes use node_stream. The caller needs file_transfer read on the source path and write on the new destination path. Repeat an interrupted call with its resume_id. Receipts report received bytes and verified SHA-256. Older peers use bounded hub_relay.",
 		"inputSchema": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

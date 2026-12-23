@@ -21,7 +21,7 @@ it("uses native React MCP and failover screens without the legacy runtime", asyn
       const payload = JSON.parse(String(init.body)) as { target: string; action: string };
       mcpCalls.push(payload);
       return response({ ok: true, target: payload.target, action: payload.action, response: { complete: true, servers: [
-        { server_id: "hub", name: "GPTAdmin Hub", kind: "hub", status: "online", registry_category: "hub_core", enabled: true },
+        { server_id: "hub", name: "Bez Hands Server", kind: "hub", status: "online", registry_category: "hub_core", enabled: true },
         { server_id: "webhooks", name: "Webhooks", kind: "virtual_mcp", status: "disabled", registry_category: "hub_virtual_mcp", enabled: false },
         { server_id: "mcp:shell:fixture:filesystem", name: "Filesystem", kind: "child_mcp", status: "online", registry_category: "registered_runtime_child", enabled: true },
       ] } });
@@ -35,7 +35,7 @@ it("uses native React MCP and failover screens without the legacy runtime", asyn
   expect(document.querySelector("#view-mcpmanage")).toBeNull();
   expect(document.querySelector(".operations-console")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Обновить список" }));
-  expect(await screen.findByText("GPTAdmin Hub")).toBeInTheDocument();
+  expect(await screen.findByText("Bez Hands Server")).toBeInTheDocument();
   expect(screen.getByText("Virtual MCP Hub")).toBeInTheDocument();
   expect(screen.getByText("Дочерний MCP из runtime-реестра")).toBeInTheDocument();
   expect(mcpCalls).toEqual([{ target: "hub", action: "list" }]);

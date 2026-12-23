@@ -1,6 +1,6 @@
-# ShellMCP
+# Client
 
-ShellMCP 是在每台目标计算机上运行的代理。它注册到
+Client 是在每台目标计算机上运行的代理。它注册到
 hub，在本地执行命令，并返回真实的输出。
 
 ## 它的作用
@@ -23,15 +23,15 @@ hub，在本地执行命令，并返回真实的输出。
 ## 在目标机器上安装
 
 ```bash
-# Linux / macOS：将 https://hub.example 替换为管理 Hub 的地址
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+# Linux / macOS：将 https://hub.example 替换为管理 Server 的地址
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-此命令将 ShellMCP 安装为用户服务。批准设备前，请核对 Hub 和安装程序显示的设备指纹。
+此命令将 Client 安装为用户服务。批准设备前，请核对 Server 和安装程序显示的设备指纹。
 
 ## 手动运行
 
-要交互式配置执行器，请运行 `gptadmin setup --user --role executor` 并输入 Hub 地址。
+要交互式配置执行器，请运行 `bezhands setup --user --role client` 并输入 Server 地址。
 
 ## 环境变量
 
@@ -41,22 +41,22 @@ curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/
 | `SHELLMCP_NAME` |没有|主机名 |中心显示的代理名称 |
 | `SHELLMCP_LISTEN` |没有| 25901 | 25901本地监听端口|
 | `EXEC_TIMEOUT` |没有| 120 | 120最大命令执行时间（秒）|
-| `LOG_LIMIT_B` |没有| 65536 |在将完整流假脱机到磁盘之前此 ShellMCP 代理返回的最大内联 stdout/stderr 尾部（字节） |
+| `LOG_LIMIT_B` |没有| 65536 |在将完整流假脱机到磁盘之前此 Client 代理返回的最大内联 stdout/stderr 尾部（字节） |
 
-对于同机安装的 Hub + ShellMCP，installer 会把内部 `HUB_URL` 规范化为 `http://127.0.0.1:<HUB_PORT>`，并把 `QUEUE_URL` 设为对应的本地 `/queue`。因此即使公共入口发生 failover，同机 polling 仍固定连接 primary Hub。`HUB_PUBLIC_URL`、`PUBLIC_ORIGIN` 和 `MCP_RESOURCE` 继续表示外部 identity。仅安装 ShellMCP 时会保留远程 `HUB_URL`。
+对于同机安装的 Server + Client，installer 会把内部 `HUB_URL` 规范化为 `http://127.0.0.1:<HUB_PORT>`，并把 `QUEUE_URL` 设为对应的本地 `/queue`。因此即使公共入口发生 failover，同机 polling 仍固定连接 primary Server。`HUB_PUBLIC_URL`、`PUBLIC_ORIGIN` 和 `MCP_RESOURCE` 继续表示外部 identity。仅安装 Client 时会保留远程 `HUB_URL`。
 
-`LOG_LIMIT_B` 是每个 ShellMCP 代理。它控制本地 `/exec` 结果尾部，并且不会替换集线器/客户端响应预算；中心仍可能对 ChatGPT Actions、Claude 或其他 MCP 客户端应用不同的响应预算。
+`LOG_LIMIT_B` 是每个 Client 代理。它控制本地 `/exec` 结果尾部，并且不会替换集线器/客户端响应预算；中心仍可能对 ChatGPT Actions、Claude 或其他 MCP 客户端应用不同的响应预算。
 
 ## 暴露的操作
 
-当代理版本支持配对文件协议时，一次 ShellMCP 安装会由 Hub 暴露为两个逻辑 MCP target：
+当代理版本支持配对文件协议时，一次 Client 安装会由 Server 暴露为两个逻辑 MCP target：
 
 - `shell:<host>` — 命令执行和子 MCP 管理（`shell_exec`, `mcp_manage`, `mcp_tools`, `mcp_call`）。
 - `file:<host>` — 文件操作（`system_inspect`, `file_editor`, `file_checkpoint`，以及兼容旧客户端的 `file_backup`）。
 
 `file_editor` 支持 `view/create/str_replace/batch_edit/delete`，原子修改文本并返回新的 `N:hhhh` line-id。`file_checkpoint` 使用 CAS 保存显式恢复点；`restore` 会先自动创建 safety checkpoint。系统安装中，文件 target 可通过特权 runtime 操作 root-owned 文件，而普通 `shell_exec` 仍默认以 `SHELLMCP_DEFAULT_USER` 运行。
 
-GrepMesh 默认作为 companion capability 安装；使用 `--no-grepmesh` 可退出内置配置。在 systemd 主机上，内置 companion 使用独立的 `gptadmin-grepmesh-mcp.service`；运营者自己的 `grepmesh-mcp.service` 不会被 GPTAdmin 覆盖或管理。
+GrepMesh 默认作为 companion capability 安装；使用 `--no-grepmesh` 可退出内置配置。在 systemd 主机上，内置 companion 使用独立的 `gptadmin-grepmesh-mcp.service`；运营者自己的 `grepmesh-mcp.service` 不会被 Bez Hands 覆盖或管理。
 
 ## 安全
 
@@ -69,6 +69,6 @@ GrepMesh 默认作为 companion capability 安装；使用 `--no-grepmesh` 可�
 
 ## 另请参阅
 
-- [Hub](./HUB.md) — 代理对话的内容
+- [Server](./HUB.md) — 代理对话的内容
 - [安装路径](./INSTALL_PATHS.md) — 它在每个操作系统上的位置
 - [Configuration](./CONFIGURATION.md) — 完整的环境变量参考

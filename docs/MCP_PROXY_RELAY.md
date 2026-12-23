@@ -1,29 +1,29 @@
-# GPTAdmin as a secure MCP proxy/relay
+# Bez Hands as a secure MCP proxy/relay
 
-GPTAdmin can expose each registered MCP server through two public, authenticated compatibility layers:
+Bez Hands can expose each registered MCP server through two public, authenticated compatibility layers:
 
 1. **MCP-compatible endpoint** for MCP clients such as Claude Desktop, Codex, OpenCode, Cursor-like tools, or any client that can speak MCP over HTTP.
 2. **OpenAPI Action endpoint** for ChatGPT Custom GPTs and other OpenAPI-action clients.
 
-This lets you keep real MCP servers on private machines, behind NAT, behind stdio, or behind an internal tunnel, while giving external AI clients one HTTPS entry point with GPTAdmin authentication, audit logging, routing, queues, and output handling.
+This lets you keep real MCP servers on private machines, behind NAT, behind stdio, or behind an internal tunnel, while giving external AI clients one HTTPS entry point with Bez Hands authentication, audit logging, routing, queues, and output handling.
 
 `network-proxy` and `webhooks` are separate virtual MCP capabilities. They stay off by default and only appear after an operator enables them.
 
-## Why use GPTAdmin as the front door
+## Why use Bez Hands as the front door
 
 - One public HTTPS endpoint instead of exposing many MCP servers.
 - Bearer/OAuth protection at the gateway.
 - Per-server stable URLs and slugs.
-- Works with stdio MCP, remote MCP, shell connectors, and internal GPTAdmin hub tools.
+- Works with stdio MCP, remote MCP, shell connectors, and internal Bez Hands hub tools.
 - OpenAPI schemas are generated from the upstream MCP server `tools/list` response, so the Action schema follows the real tool set.
-- Calls are proxied only to the selected MCP server; a Custom GPT can see OpenMemory only, FileShare only, or any other single server without seeing the full GPTAdmin relay.
+- Calls are proxied only to the selected MCP server; a Custom GPT can see OpenMemory only, FileShare only, or any other single server without seeing the full Bez Hands relay.
 
 ## Optional virtual MCP capabilities
 
 | Capability | Default | Gives | Enable | Check | Use |
 |-----------|---------|-------|--------|-------|-----|
-| `network-proxy` | off | bounded Network Tunnel tools: `network_proxy_request`, `network_proxy_approve`, `network_proxy_issue`, `network_proxy_open`, `network_proxy_status`, `network_proxy_revoke` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-hub>/admin/api/virtual-mcps/network-proxy -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps` | `https://<your-hub>/server/network-proxy/mcp` · `https://<your-hub>/server/network-proxy/actions/openapi.yaml` |
-| `webhooks` | off | secret-free webhook route CRUD and job lookup: `webhook_routes_list`, `webhook_route_create`, `webhook_route_replace`, `webhook_route_delete`, `webhook_job_get` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-hub>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps` | `https://<your-hub>/server/webhooks/mcp` · `https://<your-hub>/server/webhooks/actions/openapi.yaml` |
+| `network-proxy` | off | bounded Network Tunnel tools: `network_proxy_request`, `network_proxy_approve`, `network_proxy_issue`, `network_proxy_open`, `network_proxy_status`, `network_proxy_revoke` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-server>/admin/api/virtual-mcps/network-proxy -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps` | `https://<your-server>/server/network-proxy/mcp` · `https://<your-server>/server/network-proxy/actions/openapi.yaml` |
+| `webhooks` | off | secret-free webhook route CRUD and job lookup: `webhook_routes_list`, `webhook_route_create`, `webhook_route_replace`, `webhook_route_delete`, `webhook_job_get` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-server>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps` | `https://<your-server>/server/webhooks/mcp` · `https://<your-server>/server/webhooks/actions/openapi.yaml` |
 
 ## URL layout
 
@@ -54,7 +54,7 @@ Use this schema URL in the GPT editor Action import:
 https://hub.example.com/server/openmemory/actions/openapi.yaml
 ```
 
-Configure authentication as an API key / bearer token and provide a GPTAdmin token accepted by your hub.
+Configure authentication as an API key / bearer token and provide a Bez Hands token accepted by your hub.
 
 The generated schema will contain OpenMemory tools such as:
 
@@ -65,7 +65,7 @@ openmemory_store
 openmemory_list
 ```
 
-It will not include GPTAdmin relay tools such as `call_mcp_tool` unless the selected server is the internal `hub` server.
+It will not include Bez Hands relay tools such as `call_mcp_tool` unless the selected server is the internal `hub` server.
 
 A direct Action call looks like:
 
@@ -112,7 +112,7 @@ prompts/list
 prompts/get
 ```
 
-For the full GPTAdmin hub surface, use:
+For the full Bez Hands hub surface, use:
 
 ```text
 https://hub.example.com/server/hub/mcp
@@ -134,7 +134,7 @@ When a client requests:
 GET /server/{slug}/actions/openapi.yaml
 ```
 
-GPTAdmin resolves `{slug}` to exactly one registered MCP server, calls `tools/list`, and converts each MCP tool descriptor into an OpenAPI `POST /server/{slug}/actions/tools/{tool_name}` operation. The MCP `inputSchema` becomes the OpenAPI request body schema.
+Bez Hands resolves `{slug}` to exactly one registered MCP server, calls `tools/list`, and converts each MCP tool descriptor into an OpenAPI `POST /server/{slug}/actions/tools/{tool_name}` operation. The MCP `inputSchema` becomes the OpenAPI request body schema.
 
 This means:
 
@@ -146,16 +146,16 @@ This means:
 
 ## Security notes
 
-- Do not expose raw stdio MCP servers directly to the internet; put GPTAdmin in front.
+- Do not expose raw stdio MCP servers directly to the internet; put Bez Hands in front.
 - Use HTTPS for public hubs.
 - Use strong bearer/OAuth credentials and rotate them if shared with a Custom GPT or MCP client.
 - Prefer per-server OpenAPI schemas for Custom GPTs when the GPT only needs one capability.
 - The default hub `/actions/openapi.yaml` is for relay-only Custom GPT imports; it does not include the optional virtual MCPs.
-- Use `/server/hub/mcp` or the GPTAdmin Apps SDK only when the client genuinely needs the full relay/admin surface.
+- Use `/server/hub/mcp` or the Bez Hands Apps SDK only when the client genuinely needs the full relay/admin surface.
 
 ## See also
 
 - [API Reference](./API_REFERENCE.md)
 - [Integrations](./INTEGRATIONS.md)
 - [Security](./SECURITY_DOCS.md)
-- [Hub](./HUB.md)
+- [Server](./HUB.md)

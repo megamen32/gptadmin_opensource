@@ -1,10 +1,10 @@
 # 安全
 
-GPT‑Админ 允许 AI 代理访问您的服务器。安全是重中之重。
+Bez Hands 允许 AI 代理访问您的服务器。安全是重中之重。
 
 ## 信任边界与独立验证
 
-- 安装所有者管理 Hub，并决定允许的设备和权限。网络传输与授权是不同的层次。
+- 安装所有者管理 Server，并决定允许的设备和权限。网络传输与授权是不同的层次。
 - 项目提供的 FRP 隧道是可选服务。仅提供传输不应授予管理或执行权限。保密性取决于实际的 TLS 终止位置及凭据处理。传输运营者也可能看到流量元数据或影响服务可用性。
 - 评估依赖时应区分托管、软件分发、更新和可选集成。从 GitHub 下载并不能单独证明运行时独立性或构建可复现性。
 - 审查发布校验和、可获得的构建来源信息、相应源代码及实际权限。独立人工或 AI 辅助审查有价值，但不能取代对特定版本的测试。
@@ -13,7 +13,7 @@ GPT‑Админ 允许 AI 代理访问您的服务器。安全是重中之重�
 
 ## 认证模型（总结）
 
-GPT‑Админ 具有三种身份验证机制 - 请参阅[配置 → 身份验证模型](./CONFIGURATION.md#auth-model)
+Bez Hands 具有三种身份验证机制 - 请参阅[配置 → 身份验证模型](./CONFIGURATION.md#auth-model)
 详情：
 
 1. **`CTL_TOKEN`**（Bearer，仅限旧版迁移）- 现有管理 API + Web 面板安装；请勿将其用于新的自定义 GPT 设置。
@@ -43,7 +43,7 @@ GPT‑Админ 具有三种身份验证机制 - 请参阅[配置 → 身份验
 锁定管理接受注册的 WebAuthn/密钥凭证或
 TOTP 后备。 WebAuthn 仪式公开于
 `/admin/api/security/mfa/webauthn/register/{begin,finish}` 和
-`/admin/api/security/mfa/webauthn/login/{begin,finish}`； the Hub 公开商店
+`/admin/api/security/mfa/webauthn/login/{begin,finish}`； the Server 公开商店
 `webauthn_state.json` 中模式为 `0600` 的凭证记录并使用
 验证登录后的短暂 HttpOnly 证明 cookie。 OIDC 身份识别
 代理集成仍然是特定于部署的，并不隐含在本地
@@ -68,7 +68,7 @@ MCP JSON、日志、审计记录、作业检查或公共响应。一个托管的
 
 使用现有的受保护的密钥和加密存储一起备份
 备份程序。如果密钥丢失或无效，请从受保护的密钥中恢复它
-备份或重新创建请求； GPTAdmin 永远不会退回到纯文本文件
+备份或重新创建请求； Bez Hands 永远不会退回到纯文本文件
 或环境变量。仅在计划迁移时轮换密钥
 在删除旧密钥之前重新加密记录。
 
@@ -76,7 +76,7 @@ MCP JSON、日志、审计记录、作业检查或公共响应。一个托管的
 
 OTLP 导出可通过 `GPTADMIN_OTLP_ENDPOINT` 选择加入。外部端点
 必须使用 HTTPS；仅允许环回开发收集器使用 HTTP。的
-Hub 仅导出列入许可名单的结构化事件信封和有界的
+Server 仅导出列入许可名单的结构化事件信封和有界的
 相关字段。参数、命令、凭据、URL、文件内容和
 原始有效负载被排除在外。队列是有界的，导出错误是
 原始控制平面请求的故障开放。
@@ -105,21 +105,21 @@ sudo systemctl restart gptadmin_hub  # or: systemctl --user restart gptadmin_hub
 
 ## MCP 服务器的网关模式
 
-当 GPTAdmin 用作安全代理/中继时，外部客户端应连接到 GPTAdmin，而不是直接连接到专用 stdio 或仅限 LAN 的 MCP 服务器。当客户端仅需要一项功能时，首选每服务器 URL：
+当 Bez Hands 用作安全代理/中继时，外部客户端应连接到 Bez Hands，而不是直接连接到专用 stdio 或仅限 LAN 的 MCP 服务器。当客户端仅需要一项功能时，首选每服务器 URL：
 
 ```text
 /server/{slug}/mcp
 /server/{slug}/actions/openapi.yaml
 ```
 
-这使上游 MCP 服务器保持私有，而 GPTAdmin 应用 HTTPS、承载/OAuth 身份验证、审核日志记录、路由和队列处理。仅对需要跨服务器中继/管理功能的可信客户端使用完整的 `/server/hub/mcp` 表面。
+这使上游 MCP 服务器保持私有，而 Bez Hands 应用 HTTPS、承载/OAuth 身份验证、审核日志记录、路由和队列处理。仅对需要跨服务器中继/管理功能的可信客户端使用完整的 `/server/hub/mcp` 表面。
 
 ## 生产强化清单
 
 - [ ] 新的自定义 GPT 设置使用 OAuth 承载或范围内托管的 MCP 令牌；没有创建新的 `CTL_TOKEN`
 - [ ] `OAUTH_CLIENT_SECRET` 已设置（对于 `/mcp`）
 - [ ] `ADMIN_PASSWORD` 很强
-- [ ] Hub 位于 HTTPS 后面（通过 Cloudflare/FRP 隧道或 nginx + Certbot）
+- [ ] Server 位于 HTTPS 后面（通过 Cloudflare/FRP 隧道或 nginx + Certbot）
 - [ ] 代理 IP 允许列表已设置（只有集线器可以到达代理）
 - [ ] 防火墙：仅集线器端口（25900）是公共的；代理端口 (25901) 是内部端口
 - [ ] 为关键操作启用批准模式
@@ -143,5 +143,5 @@ sudo systemctl restart gptadmin_hub  # or: systemctl --user restart gptadmin_hub
 ## 另请参阅
 
 - [Configuration](./CONFIGURATION.md) — 如何设置身份验证变量
-- [Hub](./HUB.md) — 端点
+- [Server](./HUB.md) — 端点
 - [SECURITY.md](../SECURITY.md) — 负责任的披露

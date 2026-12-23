@@ -282,10 +282,9 @@ def exact_changelog_section(changelog: str, version: int) -> str:
 def format_release_body(changelog: str | None, source: str, private_source: str, version: int,
                         ci_run: int, node_release: str, desktop_note: str) -> str:
     section = exact_changelog_section(changelog, version) if changelog is not None else ''
-    node_note = ('Node packages ship inside this full release; there is no node-v'
-                 + str(version) + ' release for it.' if node_release == 'withheld' else
-                 'Node packages ship inside this full release; the separate Node release is node-v'
-                 + str(version) + '-' + source[:12] + '.')
+    node_note = 'Bez Hands Full includes Server and Client. Standalone Client packages are also available.'
+    if node_release != 'withheld':
+        node_note += f' Separate Full release: {version}-{source[:12]}.'
     provenance = ('Public source: ' + source + '\nSource-Commit: ' + private_source
                   + '\nPublic CI run: ' + str(ci_run) + '\n' + node_note
                   + '\nRuntime macOS archives are not Apple Developer ID signed or notarized.'
@@ -328,7 +327,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         assets = [*assets, *native_assets, manifest_path]
         mac_ready = manifest['installers']['macos']['status'] == 'ready'
         desktop_note = ('\nDesktop installers: Windows and notarized macOS available.' if mac_ready else
-                        '\nDesktop installers: Windows available; macOS pending Apple signing and notarization. The macOS candidate remains CI-only.')
+                        '\nDesktop installers: Windows and macOS (Intel and Apple Silicon). The DMG is ad hoc signed, without Developer ID or Apple notarization. Verify SHA-256 before opening. For a trusted copy blocked as unidentified, use System Settings → Privacy & Security → Open Anyway.')
     assets.extend(checked_node_assets(directory, node_dir))
     ci_state = verify_ci_and_node(repository, source, private_source, version, ci_run, node_dir,
                                   node_release=node_release)
@@ -365,7 +364,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         raise ValueError('unexpected draft release response')
 
     def upload_asset(path: Path) -> dict:
-        asset = json.loads(node.gh('api', f'https://uploads.github.com/repos/{repository}/releases/{release["id"]}/assets?name={path.name}',
+        asset = json.loads(node.gh('api', f'https://uploads.github.com/repos/{repository}/releases/{release["id"]}/assets' + node.asset_query(path.name),
             '--method', 'POST', '-H', 'Content-Type: application/octet-stream', '--input', str(path)))
         if not node.asset_matches(asset, path):
             raise ValueError('GitHub uploaded asset digest mismatch')

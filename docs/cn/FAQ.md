@@ -1,6 +1,6 @@
 # 常见问题解答
 
-## GPT‑Админ 是免费的吗？
+## Bez Hands 是免费的吗？
 
 是的。核心（集线器、shellmcp、所有三个适配器、基本 Web 面板）是免费的
 永远在 AGPL-3.0 下。未来的付费产品（托管云、企业 SSO、
@@ -15,7 +15,7 @@ Yandex Alice、Sber GigaChat，甚至免费版 ChatGPT。参见
 
 ## 允许 AI 访问我的服务器安全吗？
 
-GPT‑Админ 就是为此而设计的。主要安全特性：
+Bez Hands 就是为此而设计的。主要安全特性：
 
 - **默认用户模式** — 不需要 root/sudo
 - **命令白名单** — 限制 AI 可以运行的内容
@@ -44,7 +44,7 @@ GPT‑Админ 就是为此而设计的。主要安全特性：
 
 ## 如何处理凭证？
 
-您只记得 `AdminPassword`。 Hub 创建短暂的作用域
+您只记得 `AdminPassword`。 Server 创建短暂的作用域
 MCP 客户端的 OAuth 连接并管理代理设备凭据
 服务配置。正常设置不会要求您复制内部密钥。
 
@@ -53,9 +53,9 @@ MCP 客户端的 OAuth 连接并管理代理设备凭据
 `/mcp` 需要限定范围的 OAuth 连接。重新打开Hub连接页面并
 完成 OAuth 流程； MCP 客户端自动处理连接。托管部署使用
 `https://mcp.bezrabotnyi.com`，其他安装使用自己的稳定公共 origin。对于
-本地开发，Hub 可能会放宽本地主机上的身份验证。参见[配置→OAuth](./CONFIGURATION.md#oauth)。
+本地开发，Server 可能会放宽本地主机上的身份验证。参见[配置→OAuth](./CONFIGURATION.md#oauth)。
 
-如果 ChatGPT 或 Codex 在 Hub 变更后仍使用旧 OAuth 元数据，请重新创建冻结的
+如果 ChatGPT 或 Codex 在 Server 变更后仍使用旧 OAuth 元数据，请重新创建冻结的
 ChatGPT 应用，或断开并重新创建 Codex MCP 连接。仅刷新 Actions 不一定会更新
 已保存的元数据。重新授权时使用 `gptadmin.read gptadmin.exec offline_access`。
 
@@ -110,7 +110,7 @@ openmemory 用于项目内存等）并将它们作为工具公开给每个人
 ## 如何卸载？
 
 ```bash
-gptadmin uninstall
+bezhands uninstall
 ```
 
 删除二进制文件、配置和服务单元。文件备份被保留。

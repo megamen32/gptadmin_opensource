@@ -3,8 +3,16 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from pathlib import Path
+
+
+def test_bezhands_role_help():
+    cli = Path(__file__).resolve().parents[1] / 'cli.py'
+    for command in ('client', 'server', 'full'):
+        help_text = subprocess.check_output([sys.executable, str(cli), command, '--help'], text=True)
+        assert help_text.startswith('usage: bezhands ' + command + ' ')
 
 
 def test_installed_cli_reports_running_node_version(tmp_path):
@@ -32,7 +40,7 @@ def test_installed_cli_reports_running_node_version(tmp_path):
         result = subprocess.run(['python3', str(binary), '--user', 'version'],
                                 env={**os.environ, 'HOME': str(home)},
                                 text=True, capture_output=True, check=True)
-        assert 'GPTAdmin 1248' in result.stdout
+        assert 'Bez Hands 1248' in result.stdout
     finally:
         server.shutdown()
         thread.join()
@@ -50,4 +58,4 @@ def test_installed_cli_reports_saved_version_offline(tmp_path):
     result = subprocess.run(['python3', str(binary), '--user', 'version'],
                             env={**os.environ, 'HOME': str(home)},
                             text=True, capture_output=True, check=True)
-    assert 'GPTAdmin 1248' in result.stdout
+    assert 'Bez Hands 1248' in result.stdout

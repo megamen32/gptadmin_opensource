@@ -5,8 +5,8 @@ What's built, what's coming, and the open-core split.
 ## MCP and context sources — owner priorities, 2026-11-08
 
 The optional schema-resource server implementation is present; release and
-client acceptance remain separate checkpoints in the existing GPTAdmin fullcycle.
-Remote Node SSH/Telnet remains paused. Continue in this order:
+client acceptance remain separate checkpoints in the existing Bez Hands fullcycle.
+Remote Full SSH/Telnet remains paused. Continue in this order:
 
 1. **Optional active MCP schema resources — implemented in source.** In the same resource picker as
    startup instructions and servers, offer a compact active-server/tool index,
@@ -21,7 +21,7 @@ Remote Node SSH/Telnet remains paused. Continue in this order:
    resources does not fetch every child schema or inject their contents.
    An unauthorized resource cannot be listed or read after access revocation.
    **Current boundary:** full schemas, bounded discovery/cache, ACL filtering and
-   explicit completeness are implemented. Native catalog/read and installed Node
+   explicit completeness are implemented. Native catalog/read and installed Full
    checks are tracked separately from phone-picker attachment; the latter remains
    open until observed. See [resource contract and limits](MCP_SCHEMA_RESOURCES.md).
 2. **Child context-source federation and selection.** Relay authorized child
@@ -48,7 +48,7 @@ MCP resources are **application-driven**: the host may use explicit selection,
 heuristics or model selection. Publishing a resource does not itself put its
 contents in every prompt; once attached, its contents can consume context tokens.
 A resource containing a tool schema is documentation, not tool registration or
-an execution grant. Keep GPTAdmin's compact execution facade.
+an execution grant. Keep Bez Hands's compact execution facade.
 
 Specification references checked 2026-11-08:
 [Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources),
@@ -58,8 +58,8 @@ Specification references checked 2026-11-08:
 
 ### ✅ Built and working
 
-- **Hub** (`go-hub/`) — MCP remote SSE, admin API, OAuth, web panel
-- **ShellMCP** (Go + Python) — agent for Linux/macOS/Windows
+- **Server** (`go-hub/`) — MCP remote SSE, admin API, OAuth, web panel
+- **Client** (Go + Python) — agent for Linux/macOS/Windows
 - **Three adapters**:
   - MCP client (Claude Desktop, Codex, OpenCode)
   - Browser extension (userscript for free web AIs)
@@ -84,7 +84,7 @@ Specification references checked 2026-11-08:
 
 ## Open-core model
 
-GPT‑Админ is **open-core** under AGPL-3.0.
+Bez Hands is **open-core** under AGPL-3.0.
 
 ### Free forever (this repo)
 

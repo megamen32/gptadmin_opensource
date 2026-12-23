@@ -1,6 +1,6 @@
 # 中心 (`go-hub/`)
 
-hub 是 GPT‑Админ 的中央进程。它将来自人工智能的命令代理到
+hub 是 Bez Hands 的中央进程。它将来自人工智能的命令代理到
 shellmcp 代理、处理身份验证并为 Web 面板提供服务。
 
 ## 它的作用
@@ -117,4 +117,4 @@ systemctl restart gptadmin-hub.service
 - [Configuration](./CONFIGURATION.md) — 完整的环境变量参考
 - [API 参考](./API_REFERENCE.md) — 端点详细信息
 - [Security](./SECURITY_DOCS.md) — 身份验证模型
-- [ShellMCP](./SHELLMCP.md) — 代理
+- [Client](./SHELLMCP.md) — 代理

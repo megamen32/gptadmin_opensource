@@ -10,7 +10,7 @@ import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "cli.py"
 USER_JOIN_UNAVAILABLE = (
-    "Unified user-mode Node join is not supported; no grant was submitted "
+    "Unified user-mode Full join is not supported; no grant was submitted "
     "and no identity or service was changed."
 )
 

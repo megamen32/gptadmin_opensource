@@ -11,7 +11,7 @@ the wizard, not the runtime selected later.
 wizard. It does not implement another service manager, identity store, updater,
 or download resolver. A fresh interactive install has **no preselected role**.
 
-The user chooses either to start their own GPT Admin or to connect this computer
+The user chooses either to start their own Bez Hands or to connect this computer
 to an existing installation. Only the second choice asks for its URL. Existing
 role, manager, identity and user/system startup scope are retained. Changing
 the role or manager through an update is rejected. Windows performs the normal
@@ -54,8 +54,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/install/windows_gu
 ```
 
 The test drives the compiled GUI, saves `windows-role-choice.png`, installs the
-real published Node and executor into distinct temporary directories, executes
-a harmless command through the real Node, confirms executor pending enrollment,
+published Full and Client packages into distinct temporary directories, executes
+a harmless command through Full, confirms pending Client enrollment,
 checks identity across an update, and checks native uninstall. It never enrolls
 a fixture with a production hub. `finally` cleans up the owned startup tasks.
 

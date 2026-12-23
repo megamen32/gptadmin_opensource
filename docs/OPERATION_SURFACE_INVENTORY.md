@@ -67,7 +67,7 @@ spellings, optional mounts and tool visibility do not resolve these questions.
 
 | Denominator in this snapshot | Rows | Without a recorded comparison or publication link |
 |---|---:|---:|
-| CLI: legacy including guided add / Linux Node / macOS Node | 65 + 24 + 7 | 53 |
+| CLI: including guided add / Linux Full / macOS Full | 70 + 25 + 7 | 60 |
 | HTTP: Hub / Cloud OS / Node Unix diagnostics / executor / exit selector / relay | 233 + 13 + 6 + 17 + 3 + 4 | 194 |
 | MCP: root / Hub / control / executor / ACL / optional proxy / optional webhooks / child observations | 14 + 54 + 7 + 48 + 19 + 10 + 5 + 3 | 86 |
 
@@ -136,7 +136,7 @@ tools have different cardinalities, and a tool can contain many actions.
 
 ## Reproducible inventory
 
-* `python3 cli.py --help` and `python3 cli.py node --help` print the actual
+* `python3 cli.py --help` and `python3 cli.py full --help` print the actual
   commands. Run `python3 cli.py <path> --help` for flags, choices and inherited
   arguments; aliases and dispatch logic are in `cli.py:8920` and `:8945`.
   Traversing the constructed argparse trees, deduplicating aliases and replacing
@@ -183,14 +183,14 @@ equivalence.
 * `version`, `doctor`, `backup {create,verify,restore}`, `setup`, `update`,
   `security {profile,bearer}`, `auto-update`, `config shellmcp`, `urls`.
 * `status`, `start`, `stop`, `restart`, `instructions {show,path,set-file}`,
-  `hub {status,start,stop,restart}`, `shell status`, `shellmcp status`, `enable`,
+  `server {status,start,stop,restart}`, `client status`, `enable`,
   `disable`, `logs`, `tokens`, `issue-token`, `auth-diagnose`, `connect-mcp`.
 * `notice-place {status,install}`, `rotate`, `port`, `set-url`, `indicator`,
   `tunnel {status,logs,enable,disable}`, `uninstall`.
 * `mcp {list,token,connect,catalog,extension-validate,add,remove,edit,cat,import,export,sync,render,install,status}`.
-* `node {install,status,client-access,instruction-set,ui-publish,socket-prepare,update,rollback,uninstall,join,autoupdate}`,
-  `node shellmcp {status,update,rollback}`,
-  `node proxy-route {status,install}`, `node grant issue`.
+* `full {install,status,client-access,instruction-set,ui-publish,socket-prepare,update,rollback,uninstall,join,autoupdate}`,
+  `full shellmcp {status,update,rollback}`,
+  `full proxy-route {status,install}`, `full grant issue`.
 
 Known aliases include `autoupdate` for legacy `auto-update`, `token` for
 `issue-token`, `mcp-connect` for `connect-mcp`, and legacy hidden

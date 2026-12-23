@@ -43,7 +43,7 @@ export function groupToolSources(sources: readonly ToolSource[]): ToolMachineGro
   for (const source of sources) {
     const machineId = sourceMachineId(source, knownMachines);
     const id = machineId ? `machine:${machineId}` : source.target === "hub" ? "hub" : "other";
-    const name = machineId ? source.machineName || machineId : id === "hub" ? "GPT Admin" : "Другие источники";
+    const name = machineId ? source.machineName || machineId : id === "hub" ? "Bez Hands" : "Другие источники";
     const group = groups.get(id);
     if (group) {
       group.sources.push(source);
