@@ -271,9 +271,16 @@ def test_macos_cross_compile_keeps_the_full_package_gate_in_the_smoke_job(tmp_pa
     assert failed.returncode == 37
 
 
+def _public_python_test_step(workflow):
+    steps = [step for step in workflow['jobs']['public-python']['steps']
+             if step.get('name') == 'Public source contract and CLI tests']
+    assert len(steps) == 1, 'expected exactly one public Python test command'
+    return steps[0]
+
+
 def test_public_python_scope_flags_are_in_the_same_shell_command():
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    script = workflow['jobs']['public-python']['steps'][-1]['run']
+    script = _public_python_test_step(workflow)['run']
     commands = [line.strip() for line in script.splitlines()]
     assert not any(line.startswith(('--ignore', '--deselect')) for line in commands)
     pytest_command = next(line for line in commands
@@ -282,7 +289,7 @@ def test_public_python_scope_flags_are_in_the_same_shell_command():
     matrix = workflow['jobs']['public-python']['strategy']['matrix']
     assert matrix['shard'] == list(range(6))
     assert arguments[arguments.index('--count') + 1] == '$SHARD_COUNT'
-    assert workflow['jobs']['public-python']['steps'][-1]['env']['SHARD_COUNT'] == '${{ strategy.job-total }}'
+    assert _public_python_test_step(workflow)['env']['SHARD_COUNT'] == '${{ strategy.job-total }}'
     assert arguments[arguments.index('--index') + 1] == '$SHARD'
     assert arguments[arguments.index('--') + 1] == 'tests/'
     assert '--ignore=tests/test_release_workflow_contract.py' in pytest_command
@@ -345,7 +352,7 @@ def test_public_source_layout_allows_only_curated_marketplace(tmp_path):
     import sys
 
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    script = workflow['jobs']['public-python']['steps'][-1]['run']
+    script = _public_python_test_step(workflow)['run']
     guard = script.split("python3 - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
     def check():
         return subprocess.run([sys.executable, '-c', guard], cwd=tmp_path,
