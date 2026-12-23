@@ -30,7 +30,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `EXEC_TIMEOUT` | 120 | Max command execution time (seconds) |
-| `LOG_LIMIT_B` | 65536 | Per-ShellMCP-agent inline stdout/stderr tail budget. Larger command output is spooled to disk; hub/client response budgets are configured separately. |
+| `LOG_LIMIT_B` | 65536 | Per-Client inline stdout/stderr tail budget. Larger command output is spooled to disk; Server and Client response budgets are configured separately. |
 | `MCP_CHILD_RESPONSE_LIMIT_B` | 67108864 | Maximum response bytes per child MCP frame or event (stdio, SSE, streamable HTTP). Oversized responses fail rather than returning partial JSON. Restart the executor to apply. |
 | `HEARTBEAT_TIMEOUT` | 60 | Seconds before an agent is marked offline |
 | `BACKGROUND_TASK_TTL` | 3600 | How long completed background jobs are kept (seconds) |
@@ -187,7 +187,7 @@ restart boundary. Do not work around a client-side refresh failure by exposing
 or copying internal credentials. Changes to this boundary require the
 authorization-durability regression and live-client acceptance defined in
 [Integration Control Contract](./INTEGRATION_CONTROL_CONTRACT.md#authorization-durability).
-OAuth access JWTs remain short lived; the Hub-issued opaque refresh credential
+OAuth access JWTs remain short lived; the Server-issued opaque refresh credential
 has a five-calendar-year lifetime and rotates on use. New managed MCP bearers
 without an explicit `ttl_days` default to five years. Existing signed JWTs
 retain their original expiry and are not silently replaced by setup or update.

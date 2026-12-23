@@ -30,7 +30,7 @@ AI 连接它的 OUT。
 - 处理 OAuth（用于 OpenAI SDK OAuth 流程）和范围内客户端连接的承载身份验证； `CTL_TOKEN` 仅适用于旧版迁移
 - 为 `/admin` 处的 Web 面板提供服务
 
-### 2.ShellMCP (`go-shellmcp/`, `client/`)
+### 2. Client (`go-shellmcp/`, `client/`)
 
 在每台目标计算机上运行的代理。它：
 - 通过心跳向集线器注册 (`POST /heartbeat`)

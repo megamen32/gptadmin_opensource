@@ -143,7 +143,7 @@ schema URL you import; native MCP clients use `/mcp` instead.
 
 **Schema URLs:**
 
-- Hub-wide: `https://your-server.example/actions/openapi.yaml`
+- Server-wide: `https://your-server.example/actions/openapi.yaml`
 - Single-server: `https://your-server.example/server/{slug}/actions/openapi.yaml`
 
 The hub generates these schemas from the current MCP tool list. Import the URL

@@ -222,7 +222,7 @@ Commands requiring Bash syntax must explicitly invoke it. SSH stdout and stderr
 are currently buffered until the remote command
 finishes, then emitted as stream events. Native `argv`, `stdin`, local
 `background: true` jobs, and callbacks
-without a Server job ID are rejected for SSH. Hub-owned queued jobs continue through
+without a Server job ID are rejected for SSH. Server-owned queued jobs continue through
 the existing queue and dispatch their commands to the configured backend.
 Configuration errors return an explicit failure before a stream starts; runtime
 connection and host-key failures are delivered in the stream's terminal event.

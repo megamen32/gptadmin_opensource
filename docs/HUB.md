@@ -44,7 +44,7 @@ To use the value in a managed shell job, pass only the reference:
 The Server resolves the reference node-side, injects it only into the approved
 job, and redacts it from MCP results, job inspection, audit records and logs.
 Readonly profiles cannot request or inspect secrets. The `file` metadata is an
-opaque Hub-managed storage reference, not permission to read the file through
+opaque Server-managed storage reference, not permission to read the file through
 `system_inspect`. The public router keeps the existing Server origin and does not
 expose the internal 2.1 route.
 
