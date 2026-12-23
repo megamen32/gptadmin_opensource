@@ -27,7 +27,7 @@ hub，在本地执行命令，并返回真实的输出。
 curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-此命令将 ShellMCP 安装为用户服务。批准设备前，请核对 Hub 和安装程序显示的设备指纹。
+此命令将 ShellMCP 安装为用户服务。批准设备前，请核对 Server 和安装程序显示的设备指纹。
 
 ## 手动运行
 
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/
 
 ## 暴露的操作
 
-当代理版本支持配对文件协议时，一次 ShellMCP 安装会由 Hub 暴露为两个逻辑 MCP target：
+当代理版本支持配对文件协议时，一次 ShellMCP 安装会由 Server 暴露为两个逻辑 MCP target：
 
 - `shell:<host>` — 命令执行和子 MCP 管理（`shell_exec`, `mcp_manage`, `mcp_tools`, `mcp_call`）。
 - `file:<host>` — 文件操作（`system_inspect`, `file_editor`, `file_checkpoint`，以及兼容旧客户端的 `file_backup`）。
@@ -69,6 +69,6 @@ GrepMesh 默认作为 companion capability 安装；使用 `--no-grepmesh` 可�
 
 ## 另请参阅
 
-- [Hub](./HUB.md) — 代理对话的内容
+- [Server](./HUB.md) — 代理对话的内容
 - [安装路径](./INSTALL_PATHS.md) — 它在每个操作系统上的位置
 - [Configuration](./CONFIGURATION.md) — 完整的环境变量参考

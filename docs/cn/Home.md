@@ -1,6 +1,6 @@
-# GPT‑Админ — 文档
+# Bez Hands — 文档
 
-欢迎使用 GPT‑Админ 文档。 GPT‑Админ 是一个自托管 MCP 集线器：插入您的
+欢迎使用 Bez Hands 文档。 Bez Hands 是一个自托管 MCP 集线器：插入您的
 服务器和任何 MCP 工具进入其中，然后通过以下三个之一连接任何 AI
 适配器。
 
@@ -21,7 +21,7 @@
 | [适配器](./ADAPTERS.md) |连接 AI 的 3 种方式（MCP/扩展/自定义 GPT）|
 | [集线器](./HUB.md) | gptadmin_hub：配置、环境变量、端点、Web 面板 |
 | [ShellMCP](./SHELLMCP.md) |在目标机器上运行的代理 |
-| [安装路径](./INSTALL_PATHS.md) | GPT‑Админ 在 Linux/macOS/Windows 上的位置 |
+| [安装路径](./INSTALL_PATHS.md) | Bez Hands 在 Linux/macOS/Windows 上的位置 |
 | [配置](./CONFIGURATION.md) |完整的环境变量参考、身份验证模型、OAuth |
 | [API 参考](./API_REFERENCE.md) | REST + MCP 端点 |
 | [MCP 代理中继](./MCP_PROXY_RELAY.md) |使用 Bez Hands 作为安全的每服务器 MCP 和 OpenAPI 操作代理 |

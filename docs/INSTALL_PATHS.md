@@ -1,6 +1,6 @@
 # Install Paths
 
-Where GPT‑Админ lives on each OS, in user-mode and system-mode.
+Where Bez Hands lives on each OS, in user-mode and system-mode.
 
 ## Modes
 
@@ -66,7 +66,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 6. Prints your **Hub URL** and the `/connect` onboarding URL. Internal agent
    credentials are stored node-side and are never printed for copy/paste. The
    managed shared connector uses `https://mcp.bezrabotnyi.com/mcp`; a separate
-   installation registers its own stable public Hub URL.
+   installation registers its own stable public Server URL.
 
 ## Uninstall
 
@@ -82,4 +82,4 @@ Removes binaries, configs, and service units. Backups created via
 
 - [Getting Started](./GETTING_STARTED.md)
 - [Configuration](./CONFIGURATION.md)
-- [Hub](./HUB.md)
+- [Server](./HUB.md)

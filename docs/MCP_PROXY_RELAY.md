@@ -22,8 +22,8 @@ This lets you keep real MCP servers on private machines, behind NAT, behind stdi
 
 | Capability | Default | Gives | Enable | Check | Use |
 |-----------|---------|-------|--------|-------|-----|
-| `network-proxy` | off | bounded Network Tunnel tools: `network_proxy_request`, `network_proxy_approve`, `network_proxy_issue`, `network_proxy_open`, `network_proxy_status`, `network_proxy_revoke` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-hub>/admin/api/virtual-mcps/network-proxy -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps` | `https://<your-hub>/server/network-proxy/mcp` · `https://<your-hub>/server/network-proxy/actions/openapi.yaml` |
-| `webhooks` | off | secret-free webhook route CRUD and job lookup: `webhook_routes_list`, `webhook_route_create`, `webhook_route_replace`, `webhook_route_delete`, `webhook_job_get` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-hub>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps` | `https://<your-hub>/server/webhooks/mcp` · `https://<your-hub>/server/webhooks/actions/openapi.yaml` |
+| `network-proxy` | off | bounded Network Tunnel tools: `network_proxy_request`, `network_proxy_approve`, `network_proxy_issue`, `network_proxy_open`, `network_proxy_status`, `network_proxy_revoke` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-server>/admin/api/virtual-mcps/network-proxy -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps` | `https://<your-server>/server/network-proxy/mcp` · `https://<your-server>/server/network-proxy/actions/openapi.yaml` |
+| `webhooks` | off | secret-free webhook route CRUD and job lookup: `webhook_routes_list`, `webhook_route_create`, `webhook_route_replace`, `webhook_route_delete`, `webhook_job_get` | `curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' https://<your-server>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'` | `curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps` | `https://<your-server>/server/webhooks/mcp` · `https://<your-server>/server/webhooks/actions/openapi.yaml` |
 
 ## URL layout
 
@@ -158,4 +158,4 @@ This means:
 - [API Reference](./API_REFERENCE.md)
 - [Integrations](./INTEGRATIONS.md)
 - [Security](./SECURITY_DOCS.md)
-- [Hub](./HUB.md)
+- [Server](./HUB.md)

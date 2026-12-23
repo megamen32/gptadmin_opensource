@@ -1,10 +1,10 @@
 # Security
 
-GPT‑Админ gives AI agents access to your servers. Security is the top priority.
+Bez Hands gives AI agents access to your servers. Security is the top priority.
 
 ## Trust boundaries and independent verification
 
-- The installation owner controls the Hub and chooses the permitted devices and permissions. Network transport and authorization are separate concerns.
+- The installation owner controls the Server and chooses the permitted devices and permissions. Network transport and authorization are separate concerns.
 - A hosted FRP tunnel is optional. Its operator must not receive administrative or executor permissions merely by providing transport. Confidentiality depends on the actual TLS termination and credential handling; a tunnel may also expose traffic metadata or affect availability.
 - Separate hosting, software distribution, updates, and optional integrations when assessing dependencies. A download from GitHub does not by itself prove runtime independence or reproducibility.
 - Review release checksums and available provenance, the corresponding source, and the effective permissions. An independent human or AI-assisted review is useful, but is not a substitute for release-specific testing.
@@ -13,7 +13,7 @@ GPT‑Админ gives AI agents access to your servers. Security is the top pri
 
 ## Auth model (summary)
 
-GPT‑Админ has three auth mechanisms — see [Configuration → Auth model](./CONFIGURATION.md#auth-model)
+Bez Hands has three auth mechanisms — see [Configuration → Auth model](./CONFIGURATION.md#auth-model)
 for details:
 
 1. **`CTL_TOKEN`** (Bearer, legacy migration only) — existing admin API + web panel installs; do not use it for new Custom GPT setup.
@@ -76,7 +76,7 @@ re-encrypts records before removing the old key.
 
 OTLP export is opt-in through `GPTADMIN_OTLP_ENDPOINT`. External endpoints
 must use HTTPS; HTTP is allowed only for loopback development collectors. The
-Hub exports only an allowlisted structured event envelope and bounded
+Server exports only an allowlisted structured event envelope and bounded
 correlation fields. Arguments, commands, credentials, URLs, file contents and
 raw payloads are excluded. The queue is bounded and export errors are
 fail-open for the originating control-plane request.
@@ -121,7 +121,7 @@ This keeps the upstream MCP server private while Bez Hands applies HTTPS, bearer
 - [ ] New Custom GPT setup uses OAuth bearer or a scoped managed MCP token; no new `CTL_TOKEN` is created
 - [ ] `OAUTH_CLIENT_SECRET` is set (for `/mcp`)
 - [ ] `ADMIN_PASSWORD` is strong
-- [ ] Hub is behind HTTPS (via Cloudflare/FRP tunnel or nginx + Certbot)
+- [ ] Server is behind HTTPS (via Cloudflare/FRP tunnel or nginx + Certbot)
 - [ ] Agent IP allowlist is set (only the hub can reach agents)
 - [ ] Firewall: only hub port (25900) is public; agent port (25901) is internal
 - [ ] Approve mode enabled for critical operations
@@ -145,5 +145,5 @@ Every command executed is logged with: timestamp, agent, command, caller
 ## See also
 
 - [Configuration](./CONFIGURATION.md) — how to set the auth vars
-- [Hub](./HUB.md) — endpoints
+- [Server](./HUB.md) — endpoints
 - [SECURITY.md](../SECURITY.md) — responsible disclosure

@@ -6,9 +6,9 @@ Run `gptadmin status` to find the Hub URL. If it is unreachable, check `gptadmin
 
 ## Who can read web MCP traffic?
 
-With hosted FRP, the client's TLS connection ends at the provider's public HTTPS proxy. The FRP client uses a separate TLS connection to the relay and forwards HTTP to the local Hub. These two encrypted connections do not give the client end-to-end encryption to the Hub.
+With hosted FRP, the client's TLS connection ends at the provider's public HTTPS proxy. The FRP client uses a separate TLS connection to the relay and forwards HTTP to the local Server. These two encrypted connections do not give the client end-to-end encryption to the Server.
 
-The client, the operator of the HTTPS proxy and the Hub can read ordinary MCP requests and responses, including authorization headers, tool arguments and results. Providing the tunnel does not itself grant a Hub role.
+The client, the operator of the HTTPS proxy and the Server can read ordinary MCP requests and responses, including authorization headers, tool arguments and results. Providing the tunnel does not itself grant a Server role.
 
 ## Terminate TLS on your own server
 

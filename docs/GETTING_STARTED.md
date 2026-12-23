@@ -1,6 +1,6 @@
 # Getting Started
 
-Install GPT‑Админ, connect your AI, run your first command — in a few minutes.
+Install Bez Hands, connect your AI, run your first command — in a few minutes.
 
 ## 1. Install the hub
 
@@ -16,11 +16,11 @@ curl -s https://became.bezrabotnyi.com/install.sh | bash
 iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
-The installer creates the Hub, starts a tunnel when needed, and prints one
-**Hub URL**. Keep that URL: it is the place you will connect from. The managed
+The installer creates the Server, starts a tunnel when needed, and prints one
+**Server URL**. Keep that URL: it is the place you will connect from. The managed
 Bez Hands plugin uses the canonical identity `https://mcp.bezrabotnyi.com` and
 endpoint `https://mcp.bezrabotnyi.com/mcp`; a separate installation uses its
-own stable public Hub URL.
+own stable public Server URL.
 
 > No domain needed: choose the auto-tunnel option (FRP or Cloudflare) and you
 > get a public URL. See [Tunnels](./TUNNELS_DOCS.md).
@@ -37,9 +37,9 @@ The bare interactive command installs Full. For a [managed executor](./SHELLMCP.
 
 ## 3. Connect your AI
 
-For ChatGPT custom MCP apps or Claude custom connectors, add your public HTTPS Hub URL ending in `/mcp`, sign in and review the tools. Workspace policy may require an administrator. A ChatGPT Custom GPT Action instead imports `https://<your-hub>/actions/openapi.yaml`. See [OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
+For ChatGPT custom MCP apps or Claude custom connectors, add your public HTTPS Hub URL ending in `/mcp`, sign in and review the tools. Workspace policy may require an administrator. A ChatGPT Custom GPT Action instead imports `https://<your-server>/actions/openapi.yaml`. See [OpenAI](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt) and [Anthropic](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-For locally supported MCP clients, register the Hub once:
+For locally supported MCP clients, register the Server once:
 
 ```bash
 gptadmin connect-mcp
@@ -98,18 +98,18 @@ Optional extras:
 
 **The agent doesn't show up in `/admin`**
 - Check `HUB_URL` is set and reachable from the agent
-- Re-run the agent connection step from the Hub connection page
+- Re-run the agent connection step from the Server connection page
 - Look at the agent logs: `journalctl --user -u shellmcp -n 50`
 
 **`/mcp` returns 401**
 - Complete the OAuth connection from the Hub URL; `/mcp` accepts scoped MCP
   connections, not copied service credentials. For the managed deployment that
   URL is `https://mcp.bezrabotnyi.com`. See [Configuration → OAuth](./CONFIGURATION.md#oauth).
-- If this connection predates Hub refresh support, reconnect once to obtain an
+- If this connection predates Server refresh support, reconnect once to obtain an
   `offline_access` refresh credential. Existing sessions cannot receive one
   retroactively.
 
-**ChatGPT/Codex still uses old OAuth metadata after a Hub change**
+**ChatGPT/Codex still uses old OAuth metadata after a Server change**
 - Refreshing Actions or tools does not necessarily replace saved OAuth metadata
   in the client app.
 - Remove/recreate the ChatGPT app (or disconnect and recreate the Codex MCP
@@ -123,6 +123,6 @@ Optional extras:
 
 **Custom GPT action test fails**
 - Verify the Hub URL in `servers.url` matches your hub
-- Re-open the Hub connection page and complete the OAuth authorization for the
+- Re-open the Server connection page and complete the OAuth authorization for the
   Custom GPT client. If OAuth metadata changed, recreate the app/connection; an
   Actions refresh alone may keep the old metadata.

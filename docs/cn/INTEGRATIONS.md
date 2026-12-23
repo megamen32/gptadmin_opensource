@@ -25,13 +25,13 @@
 
 **协议。** REST + OpenAPI 3.1，承载身份验证。中继流程为`/mcp-relay/servers → /mcp-relay/tools → /mcp-relay/call`； `job` 轮询后台工作。旧的长名称仍然被接受，但不会做广告。
 
-**架构 URL。** `https://<your-hub>/actions/openapi.yaml` — 自定义 GPT 的规范、实时服务规范。每服务器导入使用 `https://<your-hub>/server/{slug}/actions/openapi.yaml`；该存储库还附带 `public/openapi.json` （同一规范的同义词），因此您可以在本地 `curl` 。
+**架构 URL。** `https://<your-server>/actions/openapi.yaml` — 自定义 GPT 的规范、实时服务规范。每服务器导入使用 `https://<your-server>/server/{slug}/actions/openapi.yaml`；该存储库还附带 `public/openapi.json` （同一规范的同义词），因此您可以在本地 `curl` 。
 
 ### 如何连接
 
 1. 打开 `https://chatgpt.com/gpts/editor` → **创建**或编辑 GPT。
 2. **配置 → 操作 → 创建新操作。**
-3. **通过 URL 导入 OpenAPI** → `https://<your-hub>/actions/openapi.yaml`。
+3. **通过 URL 导入 OpenAPI** → `https://<your-server>/actions/openapi.yaml`。
 4. **身份验证** → 选择OAuth并从Hub连接页面完成授权。推荐路径为OAuth授权码+PKCE。
 5. **保存。** 自定义 GPT 现在将中继工作流程公开为操作。
 
@@ -56,12 +56,12 @@ HTTPS 来源，不带尾部斜杠。安装人员将签名材料保存在里面
 ### 可选的虚拟 MCP 功能
 
 默认情况下禁用 `network-proxy` 和 `webhooks`。管理员可以
-通过经过身份验证的 Hub API 列出或设置它们：
+通过经过身份验证的 Server API 列出或设置它们：
 
 ```bash
-curl -H "Authorization: Bearer <admin-credential>" https://<your-hub>/admin/api/virtual-mcps
+curl -H "Authorization: Bearer <admin-credential>" https://<your-server>/admin/api/virtual-mcps
 curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: application/json' \
-  https://<your-hub>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'
+  https://<your-server>/admin/api/virtual-mcps/webhooks -d '{"enabled":true}'
 ```
 
 启用后，它们出现在 `discover` 中并具有普通的隔离表面：
@@ -73,7 +73,7 @@ curl -X PUT -H "Authorization: Bearer <admin-credential>" -H 'Content-Type: appl
 ### 示例
 
 ```bash
-curl -sS -X GET https://<your-hub>/mcp-relay/servers \
+curl -sS -X GET https://<your-server>/mcp-relay/servers \
   -H "Authorization: Bearer <scoped-connection>" \
   -H "Content-Type: application/json" -d '{}'
 ```
@@ -92,7 +92,7 @@ POST /mcp-relay/call
 > 将凭据添加到客户端配置中。
 
 ### 故障排除- **“未找到操作”** — 无法从 ChatGPT 端访问架构 URL。中心必须位于公共 HTTPS（Cloudflare Tunnel、公共域或 `become.bezrabotnyi.com` 样式镜像）上； `http://localhost` 不起作用。
-- **每次调用都会出现 401** — 重新打开 Hub 连接页面并完成 OAuth
+- **每次调用都会出现 401** — 重新打开 Server 连接页面并完成 OAuth
   再次；必须更新过期或不匹配范围的连接。若应用保存了旧元数据，请重新创建
   ChatGPT 应用或 Codex MCP 连接，并请求 `gptadmin.read gptadmin.exec offline_access`。
 - **架构导入，工具不显示** - GPT 编辑器积极缓存架构。重新导入。
@@ -106,13 +106,13 @@ POST /mcp-relay/call
 
 **协议。** MCP over Streamable HTTP、JSON-RPC 2.0。
 
-**端点。** `POST https://<your-hub>/mcp`（也用于 `initialize` 发现的 `GET`）。
+**端点。** `POST https://<your-server>/mcp`（也用于 `initialize` 发现的 `GET`）。
 
 托管插件使用 `https://mcp.bezrabotnyi.com/mcp`。FRP `u-*` 主机名只能作为
 legacy/fallback transport，不能作为 OAuth identity。
 
-**Auth.** 由 Hub 发出的短暂范围的 OAuth 连接，带有
-Hub 的公共来源和 MCP 资源绑定到授权流中。获取
+**Auth.** 由 Server 发出的短暂范围的 OAuth 连接，带有
+Server 的公共来源和 MCP 资源绑定到授权流中。获取
 一个通过 [§3](#3-oauth-handshake).
 
 > `/mcp` 接受 OAuth 颁发的 MCP 连接。地方发展或可放宽授权
@@ -127,7 +127,7 @@ Hub 的公共来源和 MCP 资源绑定到授权流中。获取
   "mcpServers": {
     "gptadmin": {
       "type": "http",
-      "url": "https://<your-hub>/mcp",
+      "url": "https://<your-server>/mcp",
       "headers": {
         "Authorization": "Bearer  <paste JWT here>"
       }
@@ -141,33 +141,33 @@ Hub 的公共来源和 MCP 资源绑定到授权流中。获取
 #### 梅维斯
 
 ```bash
-mavis mcp add gptadmin '{"url":"https://<your-hub>/mcp"}'
+mavis mcp add gptadmin '{"url":"https://<your-server>/mcp"}'
 mavis mcp auth login gptadmin     # opens browser → OAuth flow → writes JWT
 ```
 
 #### Codex / OpenCode / 其他
 
-形状相同：HTTP 类型 MCP 服务器指向 `https://<your-hub>/mcp` 和 `Authorization: Bearer <JWT>`。
+形状相同：HTTP 类型 MCP 服务器指向 `https://<your-server>/mcp` 和 `Authorization: Bearer <JWT>`。
 
 ### OAuth 发现
 
 现代 MCP 客户端自动发现身份验证服务器：
 
 ```bash
-curl -sS https://<your-hub>/.well-known/oauth-authorization-server
+curl -sS https://<your-server>/.well-known/oauth-authorization-server
 ```
 
 ```json
 {
-  "issuer": "https://<your-hub>",
-  "authorization_endpoint": "https://<your-hub>/oauth/authorize",
-  "token_endpoint": "https://<your-hub>/oauth/token",
+  "issuer": "https://<your-server>",
+  "authorization_endpoint": "https://<your-server>/oauth/authorize",
+  "token_endpoint": "https://<your-server>/oauth/token",
   "response_types_supported": ["code"],
   "grant_types_supported": ["authorization_code", "refresh_token"],
   "code_challenge_methods_supported": ["S256"],
   "token_endpoint_auth_methods_supported": ["none"],
   "client_id_metadata_document_supported": true,
-  "registration_endpoint": "https://<your-hub>/register",
+  "registration_endpoint": "https://<your-server>/register",
   "scopes_supported": ["gptadmin.read", "gptadmin.exec", "offline_access"]
 }
 ```
@@ -185,7 +185,7 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
 
 - **每个请求均出现 401** — 范围连接已过期或针对某个请求发出
   不同的枢纽。重新运行 OAuth 流程。
-- **“不支持传输”** — 客户端仅支持 stdio。使用 `mcp-remote` (`npx -y mcp-remote https://<your-hub>/mcp`) 换行或选择其他适配器。
+- **“不支持传输”** — 客户端仅支持 stdio。使用 `mcp-remote` (`npx -y mcp-remote https://<your-server>/mcp`) 换行或选择其他适配器。
 - **流在通话中停止** — 公司代理缓冲 SSE/分块响应。在客户端上强制轮询模式或使用非缓冲隧道。
 
 ---
@@ -248,7 +248,7 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
 - **`invalid_request: invalid redirect_uri`** — 不在允许列表中。使用规范的 `https://chatgpt.com/connector/oauth/...` 或放宽集线器上的允许列表。
 - **`invalid_grant` at `/oauth/token`** — `code_verifier` 与 `code_challenge` 不匹配，客户端/重定向绑定不匹配，或者 5 分钟代码窗口已过。重新运行 `/oauth/authorize`。
 - **每次调用都会“过期”** — JWT TTL 为 12 小时。大多数 MCP 客户端都会以静默方式重新触发流程。
-- **撤销所有内容** — `https://<your-hub>/admin` 的管理仪表板 →
+- **撤销所有内容** — `https://<your-server>/admin` 的管理仪表板 →
   **安全→全部撤销**使每个实时客户端连接失效。
 
 ---
@@ -265,9 +265,9 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
    - 桌面 Chrome / Edge / Brave → [Tampermonkey](https://www.tampermonkey.net/)。
    - iPhone / iPad → Safari + [Userscripts](https://apps.apple.com/app/userscripts/id1463298887) 应用程序；在 Safari → 扩展下启用。
    - Android → 来自 Google Play 的 Firefox + 来自 [tampermonkey.net](https://www.tampermonkey.net/) 的 Tampermonkey。
-2. **安装脚本** — 打开 `https://<your-hub>/mcp-bridge.user.js`（或使用仓库中的 `public/mcp-bridge.user.js`）。Tampermonkey 识别 `@userscript` 元数据块后即可安装。
+2. **安装脚本** — 打开 `https://<your-server>/mcp-bridge.user.js`（或使用仓库中的 `public/mcp-bridge.user.js`）。Tampermonkey 识别 `@userscript` 元数据块后即可安装。
 3. **配置：** 按 <kbd>Alt</kbd>+<kbd>K</kbd> （或右下角的钥匙图标）：
-   - **桥 URL** — `https://<your-hub>`（无尾部斜杠）。
+   - **桥 URL** — `https://<your-server>`（无尾部斜杠）。
    - **连接** — 选择集线器 URL 并从集线器完成配对
      连接页面。
 
@@ -306,14 +306,14 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
 ## 跨适配器故障排除
 
 - **凭证在哪里？** 它们由集线器及其连接管理
-  页。不要从 Hub 主机中提取服务凭证；撤销和
+  页。不要从 Server 主机中提取服务凭证；撤销和
   需要时从 **Security** 重新创建命名客户端连接。
 - **无法从 ChatGPT / Claude / 我的客户端访问集线器** — 必须是公共 HTTPS。本地主机和 LAN IP 适用于手动测试，但不适用于 ChatGPT 操作或远程 MCP 客户端。使用 Cloudflare 隧道（请参阅 [TUNNELS.md](./TUNNELS_DOCS.md)）或具有真实域的反向代理。
-- **MCP 已连接，但工具都返回“未经授权”** — 打开 `https://<your-hub>/.well-known/oauth-authorization-server`；如果是 404，请检查 Go Hub 运行版本和 OAuth 配对是否完成。
-- **自定义 GPT 看不到该操作** — 验证架构 URL 是否公开：来自网络外部的 `curl -I https://<your-hub>/actions/openapi.yaml`。如果是 4xx/5xx，则隧道/DNS 未指向集线器。
+- **MCP 已连接，但工具都返回“未经授权”** — 打开 `https://<your-server>/.well-known/oauth-authorization-server`；如果是 404，请检查 Go Hub 运行版本和 OAuth 配对是否完成。
+- **自定义 GPT 看不到该操作** — 验证架构 URL 是否公开：来自网络外部的 `curl -I https://<your-server>/actions/openapi.yaml`。如果是 4xx/5xx，则隧道/DNS 未指向集线器。
 - **浏览器扩展不会注入** — 用户脚本管理器权限：Tampermonkey 仪表板 → 必须打开“允许用户脚本”； iOS Safari → 设置 → Safari → 扩展 → 用户脚本 → 允许； Android Firefox → 为当前站点启用了附加组件。
 - **OAuth 同意页面 500s** — `config/gptadmin.env` 中的 `PUBLIC_ORIGIN` 与客户端调用的 URL 不匹配。将其设置为客户端使用的**准确**源（方案+主机+端口）。
-- **按客户端快速选择。** ChatGPT（Plus/团队/自定义 GPT）→ [§1](#1-openai-action-custom-gpt)。Claude Desktop / Codex / OpenCode / Mavis → [§2](#2-mcp-remote-streamable-http)。免费网页聊天（DeepSeek / Z.ai / Qwen / Alice / ChatGPT 免费版）→ [§4](#4-browser-extension)。仍有问题 → [FAQ](./FAQ.md)、[SECURITY_DOCS.md](./SECURITY_DOCS.md) 或 `https://<your-hub>/admin` 中的相关帮助面板。
+- **按客户端快速选择。** ChatGPT（Plus/团队/自定义 GPT）→ [§1](#1-openai-action-custom-gpt)。Claude Desktop / Codex / OpenCode / Mavis → [§2](#2-mcp-remote-streamable-http)。免费网页聊天（DeepSeek / Z.ai / Qwen / Alice / ChatGPT 免费版）→ [§4](#4-browser-extension)。仍有问题 → [FAQ](./FAQ.md)、[SECURITY_DOCS.md](./SECURITY_DOCS.md) 或 `https://<your-server>/admin` 中的相关帮助面板。
 
 
 ## 安全 MCP 代理/中继

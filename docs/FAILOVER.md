@@ -86,7 +86,7 @@ The supported HAOS add-on owns the complete fallback runtime:
 /data/config/failover_frpc.pid
 ```
 
-The add-on keeps the standby Hub and proxy available even before promotion.
+The add-on keeps the standby Server and proxy available even before promotion.
 Its systemd-free runtime runs the watchdog loop, promotes only after
 threshold/confirmation, and accepts signed reclaim when the primary returns.
 The deployment source must provide a real Linux/ARM64 `frpc`; copying the
@@ -132,7 +132,7 @@ the previous update receipt before attempting another update. After changing
 startup credentials, one supported Supervisor restart loads them; keep the
 data volume and inspect every outstanding task before starting a new canary.
 
-The HAOS ShellMCP normally polls its configured public Hub URL. With queue mode
+The HAOS ShellMCP normally polls its configured public Server URL. With queue mode
 enabled it has no listener on port 25900; a configured `shell_url` does not
 establish direct connectivity. A valid failover check preserves the poller
 URL and follows its automatic connection through the real recovery ingress.

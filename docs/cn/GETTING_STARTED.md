@@ -1,6 +1,6 @@
 # 开始使用
 
-安装 GPT‑Админ，连接您的 AI，运行您的第一个命令 - 只需几分钟。
+安装 Bez Hands，连接您的 AI，运行您的第一个命令 - 只需几分钟。
 
 ## 1. 安装集线器
 
@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/
 
 ## 3. 连接您的人工智能
 
-如果客户端已经使用 MCP，请注册一次 Hub：
+如果客户端已经使用 MCP，请注册一次 Server：
 
 ```bash
 gptadmin connect-mcp
@@ -106,7 +106,7 @@ sudo gptadmin urls --json  # machine-readable output
   `offline_access` 刷新凭据。现有会话无法接收
   追溯性地。
 
-**ChatGPT/Codex 在 Hub 变更后仍使用旧 OAuth 元数据**
+**ChatGPT/Codex 在 Server 变更后仍使用旧 OAuth 元数据**
 - 刷新 Actions 或 tools 不一定会替换客户端应用中已保存的 OAuth 元数据。
 - 删除并重新创建 ChatGPT 应用（或断开并重新创建 Codex MCP 连接），然后对规范
   endpoint 再次授权，使用 `gptadmin.read gptadmin.exec offline_access`。

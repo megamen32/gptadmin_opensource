@@ -25,7 +25,7 @@ accepted only for loopback development collectors. The exporter uses a
 bounded asynchronous queue and exports allowlisted event fields such as
 policy decision, tool, result reference and trace IDs. It never exports raw
 arguments, commands, credentials, URLs or file contents, and collector
-delivery failures do not fail the originating Hub request.
+delivery failures do not fail the originating Server request.
 
 ## Remote secret ingress
 
@@ -148,7 +148,7 @@ unsupported or failed individual probes remain unavailable in a `partial`
 sample.
 
 The jobs endpoint returns actual recorded task metadata and result/error
-preview for that target. It reports history stored by the Hub; reading it does
+preview for that target. It reports history stored by the Server; reading it does
 not claim that the node answered recently or is currently online.
 
 The proxy-route profile is source-constrained to the VUSA consumer, the

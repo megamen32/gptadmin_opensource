@@ -42,7 +42,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `GPTADMIN_WEBHOOK_STATE_FILE` | `$GPTADMIN_CONFIG_DIR/webhook_state.json` | Durable webhook jobs and replay keys; written with mode `0600`. |
 
 Output controls are independent: an explicit `LOG_LIMIT_B` is the executor's
-per-stream tail limit and is never raised by a Hub request. The Hub's
+per-stream tail limit and is never raised by a Server request. The Server's
 `settings_get` and `settings_schema` expose `exec_output_default_bytes`,
 `exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
 `receipt_*` projection budgets. Use `settings_set` to change them; an exec
@@ -51,7 +51,7 @@ maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
 source ≤ content total. Content quotas take effect when the store is opened;
 `settings_get.effective_output_limits` reports the currently opened values,
 which may differ from pending settings until restart. The fixed safety
-ceilings in the schema protect the Hub's memory budget. Neither setting
+ceilings in the schema protect the Server's memory budget. Neither setting
 causes a completed command to rerun.
 
 ### MCP startup instructions
@@ -69,12 +69,12 @@ via MCP `resources/read` at `gptadmin://startup-instructions`. Startup
 instructions are operational guidance, **not** a security boundary: configured
 permissions and approvals still control access and execution.
 
-Named profile instruction sets are managed through the authenticated Hub
+Named profile instruction sets are managed through the authenticated Server
 endpoints `GET /admin/api/instruction-sets` and
 `GET|PUT|DELETE /admin/api/instruction-sets/{id}`. `PUT` requires `If-Match`
 (`*` for create); a set cannot be deleted while an access profile references
 it. The selected profile set is returned on the next MCP `initialize` and
-startup-resource read without restarting Hub.
+startup-resource read without restarting Server.
 
 Manage the file without exposing its contents accidentally:
 
@@ -96,7 +96,7 @@ See [ShellMCP → Environment variables](./SHELLMCP.md#environment-variables).
 
 ## Auth model
 
-GPT‑Админ has **three** auth mechanisms — they're different, don't mix them up.
+Bez Hands has **three** auth mechanisms — they're different, don't mix them up.
 
 ### 1. Legacy `CTL_TOKEN` (temporary compatibility only)
 
@@ -123,7 +123,7 @@ GPT‑Админ has **three** auth mechanisms — they're different, don't mix 
 - Used for: `POST /heartbeat` (agent registration)
 - Each agent has its own `SHELLMCP_TOKEN` — the hub validates it on heartbeat.
 - It is also the credential for authenticated queue polling. A client that
-  cannot authenticate to the Hub must not be auto-approved: queued work can
+  cannot authenticate to the Server must not be auto-approved: queued work can
   contain sensitive command arguments and results, so an impersonating client
   must be rejected before it receives tasks.
 - In-place updates preserve this credential and the service always uses the
@@ -136,7 +136,7 @@ GPT‑Админ has **three** auth mechanisms — they're different, don't mix 
 - `pending` and approval show the device's `identity`: `hostname`, `os`,
   `arch`, `cores`, `mem_mb`, `build_version`, `git_commit`, `identity_unknown`
   and `missing_reason`. If fields are missing and an authenticated ShellMCP
-  poll supports identity refresh, the Hub requests those details on that
+  poll supports identity refresh, the Server requests those details on that
   connection without leasing a job. A device without a connected refresh
   poll can still be approved immediately. `diagnose` reports the saved
   identity under `shell_identity`, including any missing fields and reason.
@@ -180,7 +180,7 @@ read-only connection.
 
 ### Connection lifecycle
 
-The Hub issues the OAuth protocol responses, while a given MCP client or its
+The Server issues the OAuth protocol responses, while a given MCP client or its
 connector may own persisted browser/session and refresh state. An authorized
 client must remain able to refresh or restore its session across its supported
 restart boundary. Do not work around a client-side refresh failure by exposing
@@ -209,7 +209,7 @@ Bez Hands, ask that administrator for access to the password. Do not share the
 configuration file contents; it also contains other secrets.
 
 To change the password, an operator can set `ADMIN_PASSWORD` in the Hub's
-environment and restart the Hub.
+environment and restart the Server.
 
 ## Example `.env`
 
@@ -222,12 +222,12 @@ ADMIN_PASSWORD=choose-a-password
 OAUTH_CLIENT_SECRET=internal-signing-secret
 ADMIN_PASSWORD=choose-a-strong-password
 OAUTH_CLIENT_SECRET=$(openssl rand -hex 32)
-PUBLIC_ORIGIN=https://your-hub.example.com
-MCP_RESOURCE=https://your-hub.example.com
+PUBLIC_ORIGIN=https://your-server.example.com
+MCP_RESOURCE=https://your-server.example.com
 ```
 
 ## See also
 
-- [Hub](./HUB.md) — what these vars configure
+- [Server](./HUB.md) — what these vars configure
 - [Security](./SECURITY_DOCS.md) — hardening for production
 - [API Reference](./API_REFERENCE.md) — which auth each endpoint needs

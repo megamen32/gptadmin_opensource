@@ -1,19 +1,19 @@
 # ShellMCP
 
-> **Deployment roles (2026-11-26).** Standalone ShellMCP is the executor-only installation for a managed machine. A Full embeds the same executor and owns its local lifecycle. A separate local Hub service plus a standalone ShellMCP service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [Full architecture](UNIFIED_NODE_ARCHITECTURE.md).
+> **Deployment roles (2026-11-26).** Standalone ShellMCP is the executor-only installation for a managed machine. A Full embeds the same executor and owns its local lifecycle. A separate local Server service plus a standalone ShellMCP service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [Full architecture](UNIFIED_NODE_ARCHITECTURE.md).
 
 ShellMCP is the agent that runs on each target machine. It registers with the
 hub, executes commands locally, and returns real output.
 
 Standalone ShellMCP is executor-only by construction. The `go-shellmcp/`
-binary contains no Hub or control-plane code, so a configuration flag cannot
+binary contains no Server or control-plane code, so a configuration flag cannot
 turn it into a manager. If arbitrary shell access with network access is
 allowed, isolation from other machines still depends on execution policy and
 the operating system.
 
 ## What it does
 
-- **Registers** with the Hub via a managed device connection
+- **Registers** with the Server via a managed device connection
 - **Executes** shell commands, file operations, systemd actions
 - **Returns** real stdout/stderr (the hub truncates long output to save tokens)
 - **Runs** in user-mode by default (no sudo), system-mode when needed
@@ -32,7 +32,7 @@ the operating system.
 
 A fresh full installation starts one Full. Choose the executor role to run only ShellMCP. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=executor`; its CLI accepts the same role and the URL of the managing Hub. The Windows installer accepts `-Role executor`.
 
-For a new user-mode executor, replace the example with your own HTTPS Hub URL:
+For a new user-mode executor, replace the example with your own HTTPS Server URL:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
@@ -44,7 +44,7 @@ The Hub owner must approve the device before it can run commands. The installer 
 gptadmin setup --user --silent --role executor --hub-url https://hub.example
 ```
 
-Pair the device through the authorized Hub connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [Full package](NODE_PUBLIC_AUTOUPDATE.md).
+Pair the device through the authorized Server connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [Full package](NODE_PUBLIC_AUTOUPDATE.md).
 
 ### Stage a Full user Full join without activating it
 
@@ -90,9 +90,9 @@ Replace the active credential entry in the executor's protected service
 environment so an older entry cannot override it, then restart the executor
 service so its next poll uses the new credential.
 
-The stage expires after ten minutes or a Hub restart. The first poll using the
+The stage expires after ten minutes or a Server restart. The first poll using the
 new credential can only retrieve a challenge. The executor must sign the reply
-with its existing device key before the Hub replaces the binding. The same queue,
+with its existing device key before the Server replaces the binding. The same queue,
 history, and receipts remain in place. Before proof, cancel the stage with
 `cancel_executor_rebind` and the same three fields; reinstall the original
 service settings if changed and restart the executor service again. After
@@ -170,7 +170,7 @@ Full channel and does not supply these `vN` macOS client assets.
 ## Running manually
 
 For interactive executor setup, run `gptadmin setup --user --role executor` and
-enter the managing Hub URL. Do not copy a service
+enter the managing Server URL. Do not copy a service
 credential into a terminal or chat.
 
 ## Environment variables
@@ -191,7 +191,7 @@ For a Full installation, the installer normalizes the internal `HUB_URL` to `htt
 
 A separate standalone ShellMCP instance can execute shell commands over SSH.
 Configure its SSH settings in the instance's protected service environment.
-An authorized one-shot launch can receive credentials through the Hub's existing
+An authorized one-shot launch can receive credentials through the Server's existing
 `secret_env` mechanism. Persistent child `env` fields contain literal values;
 they do not resolve SecretStore references at startup. Full always keeps
 its embedded executor local and ignores these SSH settings.
@@ -222,7 +222,7 @@ Commands requiring Bash syntax must explicitly invoke it. SSH stdout and stderr
 are currently buffered until the remote command
 finishes, then emitted as stream events. Native `argv`, `stdin`, local
 `background: true` jobs, and callbacks
-without a Hub job ID are rejected for SSH. Hub-owned queued jobs continue through
+without a Server job ID are rejected for SSH. Hub-owned queued jobs continue through
 the existing queue and dispatch their commands to the configured backend.
 Configuration errors return an explicit failure before a stream starts; runtime
 connection and host-key failures are delivered in the stream's terminal event.
@@ -260,7 +260,7 @@ reports that possibility and never replays the request.
 
 ## Operations exposed
 
-One installed ShellMCP transport is projected by the Hub as two logical MCP targets when the agent build supports the paired-file contract:
+One installed ShellMCP transport is projected by the Server as two logical MCP targets when the agent build supports the paired-file contract:
 
 - `shell:<host>` — command execution and child-MCP management (`shell_exec`, `mcp_manage`, `mcp_tools`, `mcp_call`).
 - `file:<host>` — typed filesystem operations (`system_inspect`, `file_editor`, `file_checkpoint`, legacy `file_backup`).
@@ -287,7 +287,7 @@ sudo ./deploy/android-s21-network-mcp.sh status
 
 The installer reads the existing root-managed bearer environment file, writes
 only an environment-file reference into systemd, registers one idempotent child
-definition, and preserves the previous Hub MCP configuration for rollback.
+definition, and preserves the previous Server MCP configuration for rollback.
 
 ```bash
 sudo ./deploy/android-s21-network-mcp.sh rollback
@@ -304,6 +304,6 @@ See [Security](./SECURITY_DOCS.md).
 
 ## See also
 
-- [Hub](./HUB.md) — what the agent talks to
+- [Server](./HUB.md) — what the agent talks to
 - [Install Paths](./INSTALL_PATHS.md) — where it lives on each OS
 - [Configuration](./CONFIGURATION.md) — full env-var reference

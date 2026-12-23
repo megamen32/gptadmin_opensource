@@ -21,9 +21,9 @@ govern setup, resilience, MCP context cost and progressive configuration.
 | [Architecture](./ARCHITECTURE.md) | How the hub, shellmcp, and 3 adapters fit together |
 | [Getting Started](./GETTING_STARTED.md) | Install + first command in 5 minutes |
 | [Adapters](./ADAPTERS.md) | The 3 ways to connect your AI (MCP / extension / Custom GPT) |
-| [Server (Hub)](./HUB.md) | gptadmin_hub: config, env vars, endpoints, web panel |
-| [Client (Shell MCP)](./SHELLMCP.md) | The executor that runs on target machines |
-| [Install Paths](./INSTALL_PATHS.md) | Where GPT‑Админ lives on Linux/macOS/Windows |
+| [Server](./HUB.md) | gptadmin_hub: config, env vars, endpoints, web panel |
+| [Client](./SHELLMCP.md) | The executor that runs on target machines |
+| [Install Paths](./INSTALL_PATHS.md) | Where Bez Hands lives on Linux/macOS/Windows |
 | [Configuration](./CONFIGURATION.md) | Full env-var reference, auth model, OAuth |
 | [API Reference](./API_REFERENCE.md) | REST + MCP endpoints |
 | [MCP Proxy Relay](./MCP_PROXY_RELAY.md) | Use Bez Hands as a secure per-server MCP and OpenAPI Action proxy |

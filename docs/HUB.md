@@ -1,6 +1,6 @@
 # Hub (`go-hub/`)
 
-The hub is the central process of GPT‑Админ. It proxies commands from AIs to
+The hub is the central process of Bez Hands. It proxies commands from AIs to
 shellmcp agents, handles auth, and serves the web panel.
 
 ## What it does
@@ -41,7 +41,7 @@ To use the value in a managed shell job, pass only the reference:
 }
 ```
 
-The Hub resolves the reference node-side, injects it only into the approved
+The Server resolves the reference node-side, injects it only into the approved
 job, and redacts it from MCP results, job inspection, audit records and logs.
 Readonly profiles cannot request or inspect secrets. The `file` metadata is an
 opaque Hub-managed storage reference, not permission to read the file through
@@ -82,8 +82,8 @@ See [Webhooks](./WEBHOOKS.md) for route configuration and delivery semantics.
 ## OAuth credential lifetime
 
 OAuth authorization-code and refresh exchanges use short-lived access JWTs and
-an opaque, rotating refresh credential. The Hub persists only the digest of the
-refresh credential; it survives a Hub restart for five calendar years unless
+an opaque, rotating refresh credential. The Server persists only the digest of the
+refresh credential; it survives a Server restart for five calendar years unless
 explicitly revoked. Clients must persist the replacement value returned by each
 refresh. Managed MCP bearer keys issued without an explicit `ttl_days` also
 default to five years. Existing JWT strings retain their signed lifetime and
@@ -91,7 +91,7 @@ are never silently replaced by an update.
 
 ## Web panel (`/admin`)
 
-Open the Hub URL printed by setup and choose **Admin**. Sign in with your
+Open the Server URL printed by setup and choose **Admin**. Sign in with your
 `AdminPassword`. You'll see:
 
 - **Queue** — active and completed tasks per agent (status, time, result)

@@ -1,6 +1,6 @@
 # Architecture
 
-GPT‑Админ is **one MCP hub** with **three adapters**. Tools plug INTO the hub;
+Bez Hands is **one MCP hub** with **three adapters**. Tools plug INTO the hub;
 AIs connect OUT of it.
 
 ```
@@ -8,7 +8,7 @@ AIs connect OUT of it.
   ┌─────────────────┐          ┌──────────────────────┐
   │ shellmcp        │          │ Claude · Codex       │ (MCP client)
   │ chrome-devtools │  ──►  ┌──┴──────────────┐       │
-  │ openmemory      │       │   GPT‑Админ     │  ──►  │ DeepSeek · Qwen  │ (browser ext)
+  │ openmemory      │       │   Bez Hands     │  ──►  │ DeepSeek · Qwen  │ (browser ext)
   │ any MCP         │  ◄──  │   MCP hub       │       │ Alice · GigaChat │
   └─────────────────┘       └──┬──────────────┘  ──►  │ ChatGPT · OpenUI │ (OpenAI Action)
                               │                │       └──────────────────────┘
@@ -64,7 +64,7 @@ When you ask the AI "restart nginx on node-01":
 3. **Hub** looks up `node-01`, finds its shellmcp agent, forwards the command
 4. **shellmcp** on `node-01` runs `systemctl restart nginx`, captures output
 5. **shellmcp** returns stdout/stderr to the hub
-6. **Hub** truncates long output (saves tokens), returns to the adapter
+6. **Server** truncates long output (saves tokens), returns to the adapter
 7. **Adapter** returns to the AI, which reads the result and reports back
 
 ## Why this design
@@ -78,10 +78,10 @@ When you ask the AI "restart nginx on node-01":
 - **Self-hosted**: your servers, your tokens, your data. Nothing leaves your
   infra.
 - **Any AI, even free ones**: the browser extension means you don't need a paid
-  API. Free web chats (DeepSeek, Z.ai, Qwen, Alice) become GPT‑Админ clients.
+  API. Free web chats (DeepSeek, Z.ai, Qwen, Alice) become Bez Hands clients.
 
 ## See also
 
-- [Hub](./HUB.md) — hub internals, config, endpoints
+- [Server](./HUB.md) — hub internals, config, endpoints
 - [ShellMCP](./SHELLMCP.md) — agent internals
 - [Adapters](./ADAPTERS.md) — how to connect each AI

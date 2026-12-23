@@ -84,7 +84,7 @@ Specification references checked 2026-11-08:
 
 ## Open-core model
 
-GPT‑Админ is **open-core** under AGPL-3.0.
+Bez Hands is **open-core** under AGPL-3.0.
 
 ### Free forever (this repo)
 

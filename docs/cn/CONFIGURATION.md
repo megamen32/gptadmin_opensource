@@ -78,7 +78,7 @@ gptadmin instructions show  # explicitly prints the potentially sensitive conten
 
 ## 授权模型
 
-GPT‑Админ 有 **三种** 身份验证机制 - 它们是不同的，不要混淆。
+Bez Hands 有 **三种** 身份验证机制 - 它们是不同的，不要混淆。
 
 ### 1. 旧版 `CTL_TOKEN`（仅临时兼容）
 
@@ -182,12 +182,12 @@ ADMIN_PASSWORD=choose-a-password
 OAUTH_CLIENT_SECRET=internal-signing-secret
 ADMIN_PASSWORD=choose-a-strong-password
 OAUTH_CLIENT_SECRET=$(openssl rand -hex 32)
-PUBLIC_ORIGIN=https://your-hub.example.com
-MCP_RESOURCE=https://your-hub.example.com
+PUBLIC_ORIGIN=https://your-server.example.com
+MCP_RESOURCE=https://your-server.example.com
 ```
 
 ## 另请参阅
 
-- [Hub](./HUB.md) — 这些变量配置什么
+- [Server](./HUB.md) — 这些变量配置什么
 - [Security](./SECURITY_DOCS.md) — 生产强化
 - [API 参考](./API_REFERENCE.md) — 每个端点需要哪个身份验证
