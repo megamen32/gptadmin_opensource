@@ -9,7 +9,7 @@ describe("machine/source hierarchy", () => {
   it("groups canonical namespaces with exact machine boundaries and keeps unowned sources visible", () => {
     const input = [source("hub"), source("shell:host-a"), source("mcp:shell:host-ab:browser"), source("file:host-a"), source("control:host-a"), source("mcp:shell:host-a:calendar"), source("mcp:global"), source("custom-target")];
     const groups = groupToolSources(input);
-    expect(groups.map((group) => group.name)).toEqual(["GPT Admin", "host-a", "host-ab", "Другие источники"]);
+    expect(groups.map((group) => group.name)).toEqual(["Bez Hands", "host-a", "host-ab", "Другие источники"]);
     expect(machineSources(input, "host-a").map((item) => item.target)).toEqual(["shell:host-a", "file:host-a", "control:host-a", "mcp:shell:host-a:calendar"]);
     expect(groups.at(-1)?.sources.map((item) => item.target)).toEqual(["mcp:global", "custom-target"]);
     expect(machineSources(input, "missing")).toEqual([]);

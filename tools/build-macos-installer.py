@@ -126,7 +126,7 @@ def main():
         runtimes = list(pool.map(lambda value: fetch_verified(value[0], value[1], cache), manifest["architectures"].items()))
     with tempfile.TemporaryDirectory(prefix="gptadmin-macos-build-", dir=output) as temp:
         staging = Path(temp)
-        app = staging / "GPT Admin.app"
+        app = staging / "Bez Hands.app"
         contents = app / "Contents"
         resources = contents / "Resources"
         executable = contents / "MacOS/GPTAdminInstaller"
@@ -193,14 +193,14 @@ def main():
         shutil.move(app, final_app)
         (image_root / "Applications").symlink_to("/Applications")
         (image_root / "Прочитайте перед установкой.txt").write_text(
-            "GPT Admin\n\nПеретащите приложение в «Программы» и откройте его.\n"
-            "Выберите, хотите ли вы начать пользоваться своим GPT Admin или подключить этот Mac к существующему.\n"
+            "Bez Hands\n\nПеретащите приложение в «Программы» и откройте его.\n"
+            "Выберите, хотите ли вы начать пользоваться своим Bez Hands или подключить этот Mac к существующему.\n"
             "Установка выполняется для вашего пользователя; программа запускается при входе в macOS.\n"
             + ("\nЭто кандидат для проверки. Публичная установка требует подписи Developer ID и нотариального подтверждения Apple.\n" if not args.release else ""), encoding="utf-8")
-        dmg = output / ("GPTAdmin-macOS.dmg" if args.release else "GPTAdmin-macOS-candidate.dmg")
+        dmg = output / ("bezhands-macos-notarized.dmg" if args.release else "bezhands-macos.dmg")
         if dmg.exists():
             raise RuntimeError(f"Refusing to overwrite an existing artifact: {dmg}")
-        run(["hdiutil", "create", "-volname", "GPT Admin", "-srcfolder", image_root, "-format", "UDZO", "-ov", dmg])
+        run(["hdiutil", "create", "-volname", "Bez Hands", "-srcfolder", image_root, "-format", "UDZO", "-ov", dmg])
         if identity != "-":
             run(["/usr/bin/codesign", *flags, dmg])
         if args.release:
@@ -223,7 +223,7 @@ def main():
         metadata["bytes"] = dmg.stat().st_size
         (output / (dmg.name + ".sha256")).write_text(metadata["sha256"] + "  " + dmg.name + "\n")
         (output / "build-result.json").write_text(json.dumps(metadata, indent=2) + "\n")
-        shutil.copytree(final_app, output / "GPT Admin.app", symlinks=True)
+        shutil.copytree(final_app, output / "Bez Hands.app", symlinks=True)
         print(json.dumps(metadata, indent=2))
 
 

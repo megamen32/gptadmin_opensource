@@ -1,4 +1,4 @@
-# GPTAdmin legacy managed file backups
+# Bez Hands legacy managed file backups
 
 `file_backup` is retained for compatibility with older clients. New agents should use the paired `file:<host>` target and `file_checkpoint` for durable restore points, plus `file_editor` for normal text edits. Do **not** create a backup/checkpoint before every edit.
 

@@ -18,7 +18,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 
 The installer creates the Hub, starts a tunnel when needed, and prints one
 **Hub URL**. Keep that URL: it is the place you will connect from. The managed
-GPTAdmin plugin uses the canonical identity `https://mcp.bezrabotnyi.com` and
+Bez Hands plugin uses the canonical identity `https://mcp.bezrabotnyi.com` and
 endpoint `https://mcp.bezrabotnyi.com/mcp`; a separate installation uses its
 own stable public Hub URL.
 
@@ -33,7 +33,7 @@ For a fresh Linux or macOS executor, replace `https://hub.example` with your man
 curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-The bare interactive command installs a full Node. For a [managed executor](./SHELLMCP.md#install-a-managed-executor), compare the printed fingerprint with the pending device on your Hub before approving it. Ask the connected client to run `pwd` on that device and check the returned directory.
+The bare interactive command installs Full. For a [managed executor](./SHELLMCP.md#install-a-managed-executor), compare the printed fingerprint with the pending device on your Hub before approving it. Ask the connected client to run `pwd` on that device and check the returned directory.
 
 ## 3. Connect your AI
 

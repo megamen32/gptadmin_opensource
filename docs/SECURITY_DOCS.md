@@ -68,7 +68,7 @@ The secure defaults are:
 
 Back up the key and encrypted store together using the existing protected
 backup procedure. If the key is lost or invalid, restore it from a protected
-backup or recreate the request; GPTAdmin never falls back to plaintext files
+backup or recreate the request; Bez Hands never falls back to plaintext files
 or environment variables. Rotate the key only with a planned migration that
 re-encrypts records before removing the old key.
 
@@ -107,14 +107,14 @@ rotate to be safe.
 
 ## Gateway mode for MCP servers
 
-When GPTAdmin is used as a secure proxy/relay, external clients should connect to GPTAdmin, not directly to private stdio or LAN-only MCP servers. Prefer per-server URLs when the client only needs one capability:
+When Bez Hands is used as a secure proxy/relay, external clients should connect to Bez Hands, not directly to private stdio or LAN-only MCP servers. Prefer per-server URLs when the client only needs one capability:
 
 ```text
 /server/{slug}/mcp
 /server/{slug}/actions/openapi.yaml
 ```
 
-This keeps the upstream MCP server private while GPTAdmin applies HTTPS, bearer/OAuth auth, audit logging, routing and queue handling. Use the full `/server/hub/mcp` surface only for trusted clients that need cross-server relay/admin capabilities.
+This keeps the upstream MCP server private while Bez Hands applies HTTPS, bearer/OAuth auth, audit logging, routing and queue handling. Use the full `/server/hub/mcp` surface only for trusted clients that need cross-server relay/admin capabilities.
 
 ## Production hardening checklist
 

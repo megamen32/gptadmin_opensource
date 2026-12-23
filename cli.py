@@ -1128,12 +1128,12 @@ def _node_mesh_tools(package: Path) -> tuple[Path, ...]:
     if not any(os.path.lexists(tool) or os.path.lexists(BIN_DIR / tool.name) for tool in tools):
         return ()
     if any(tool.is_symlink() or not tool.is_file() or not _binary_looks_native(tool) for tool in tools):
-        die('The Node package must include native meshd, mesh-node and mesh-roster together.')
+        die('The Full package must include native meshd, mesh-node and mesh-roster together.')
     if sys.platform == 'linux':
         for tool in tools:
             with tool.open('rb') as source:
                 if source.read(4) != b'\x7fELF':
-                    die(f'Invalid packaged Node executable: {tool.name}')
+                    die(f'Invalid packaged Full executable: {tool.name}')
     return tools
 
 
@@ -1646,7 +1646,7 @@ else:
 
     UNIT_HUB = f"""
 [Unit]
-Description=GPTAdmin Hub Proxy
+Description=Bez Hands Server Proxy
 After=network-online.target
 Wants=network-online.target
 
@@ -1663,7 +1663,7 @@ WantedBy={LINUX_WANTED_BY}
 
     UNIT_HUB_STANDBY = f"""
 [Unit]
-Description=GPTAdmin Hub Standby for zero-downtime handover
+Description=Bez Hands Server Standby for zero-downtime handover
 After=network-online.target {SYSTEMD_HUB}
 Wants=network-online.target
 
@@ -1684,7 +1684,7 @@ WantedBy={LINUX_WANTED_BY}
 
     UNIT_SHELLMCP = f"""
 [Unit]
-Description=GPTAdmin Shell MCP Agent
+Description=Bez Hands Client Agent
 After=network-online.target
 Wants=network-online.target
 
@@ -1700,7 +1700,7 @@ WantedBy={LINUX_WANTED_BY}
 """
 
     GREPMESH_UNIT_TPL = """[Unit]
-Description=GPTAdmin GrepMesh search MCP
+Description=Bez Hands GrepMesh search MCP
 After=network-online.target
 Wants=network-online.target
 
@@ -1716,7 +1716,7 @@ WantedBy={wanted_by}
 """
 
     FRPC_UNIT_TPL = """[Unit]
-Description=FRP client for GPTAdmin
+Description=FRP client for Bez Hands
 BindsTo=gptadmin-hub.service
 After=network-online.target gptadmin-hub.service
 Wants=network-online.target
@@ -1732,7 +1732,7 @@ WantedBy={wanted_by}
 """
 
     CLOUDFLARED_UNIT_TPL = """[Unit]
-Description=Cloudflare Quick Tunnel for GPTAdmin Hub
+Description=Cloudflare Quick Tunnel for Bez Hands Server
 After=network-online.target gptadmin-hub.service
 Wants=network-online.target
 
@@ -1749,7 +1749,7 @@ WantedBy={wanted_by}
 
 
     AUTO_UPDATE_SERVICE_TPL = """[Unit]
-Description=GPTAdmin automatic update runner
+Description=Bez Hands automatic update runner
 After=network-online.target
 Wants=network-online.target
 
@@ -1760,7 +1760,7 @@ ExecStart={cli_path} --{install_scope} update --auto --trigger {trigger}
 """
 
     AUTO_UPDATE_TIMER_TPL = """[Unit]
-Description=Run GPTAdmin automatic update periodically
+Description=Run Bez Hands automatic update periodically
 
 [Timer]
 OnBootSec=5min
@@ -2036,7 +2036,7 @@ def frpc_endpoint_specs(env: dict) -> list[dict]:
 
     FRP_SERVER_ENDPOINTS is a comma-separated list:
       name=host:port,host2:port2
-    If unset, GPTAdmin uses the public 3-edge defaults for t.gptadmin.
+    If unset, Bez Hands uses the public 3-edge defaults for t.gptadmin.
     Legacy FRP_SERVER_ADDR/FRP_SERVER_PORT still work when endpoints are set to
     an empty string by packagers/users through FRPC_SERVER_ENDPOINTS_DEFAULT=''.
     """
@@ -2901,8 +2901,9 @@ def maybe_autoapprove_local_shellmcp(env: dict, install_hub: bool, install_shell
 
 def selected_install_role(args, env):
     requested = getattr(args, 'role', None) or os.environ.get('GPTADMIN_INSTALL_ROLE', '')
+    requested = {'full': 'node', 'client': 'executor'}.get(requested, requested)
     if requested and requested not in ('node', 'executor'):
-        die('GPTADMIN_INSTALL_ROLE must be node or executor')
+        die('GPTADMIN_INSTALL_ROLE must be full or client')
     saved = env.get('GPTADMIN_INSTALL_ROLE', '')
     if saved and requested and saved != requested:
         die('Changing an installed role requires an explicit migration')
@@ -3061,7 +3062,7 @@ def _linger_query_user() -> str:
 
 
 def ensure_user_linger() -> bool:
-    """Keep GPTAdmin user units alive with no open session (Linux, user mode); never raises."""
+    """Keep Bez Hands user units alive with no open session (Linux, user mode); never raises."""
     try:
         if sys.platform != 'linux':
             return False
@@ -3084,7 +3085,7 @@ def ensure_user_linger() -> bool:
                 break
         enabled = read_linger() == 'yes'
         if enabled:
-            print(f'Службы GPTAdmin работают и без открытой сессии (linger включён для {user}).')
+            print(f'Службы Bez Hands работают и без открытой сессии (linger включён для {user}).')
         else:
             print(f'Без открытой сессии (ssh, терминал) службы пользователя останавливаются. Чтобы работали всегда: sudo loginctl enable-linger {user}')
         return enabled
@@ -3124,7 +3125,7 @@ def setup_interactive(args):
             if 'INSTALL_HUB' in env or 'INSTALL_SHELLMCP' in env:
                 wants_hub = env.get('INSTALL_HUB', 'false') == 'true'
                 wants_shell = env.get('INSTALL_SHELLMCP', 'false') == 'true'
-                print('Сохранённая legacy-конфигурация обновляется прежним способом. Для новой установки используйте Node или Executor.')
+                print('Сохранённая legacy-конфигурация обновляется прежним способом. Для новой установки используйте Full или Client.')
             else:
                 wants_hub = True
                 wants_shell = False
@@ -3135,8 +3136,8 @@ def setup_interactive(args):
         print(f'Non-interactive install: hub={install_hub} shellmcp={install_shellmcp}')
     else:
         print('Что устанавливать?')
-        print('  1) Server + Client (полная установка)')
-        print('  2) Client (ShellMCP под управлением существующего Server)')
+        print('  1) Full (Server + Client)')
+        print('  2) Client (под управлением существующего Server)')
         print('  Для миграции старой схемы используйте --legacy-split.')
         ch = ask('Ваш выбор', '1')
         install_hub = ch == '1'
@@ -3485,10 +3486,10 @@ def setup_interactive(args):
         url = f"http://127.0.0.1:{env.get('HUB_PORT', '9001')}" if role == 'node' else env.get('HUB_URL', '')
         receipt = {'install_id': 'desktop', 'role': role, 'hub_url': url}
         (indicator.parent / 'install-result.json').write_text(json.dumps(receipt), encoding='utf-8')
-        print('GPTAdmin: gptadmin --user indicator show | hide | status')
+        print('Bez Hands: gptadmin --user indicator show | hide | status')
         desktop = os.environ.get('DBUS_SESSION_BUS_ADDRESS') and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
         if fresh_desktop and not silent and desktop and sys.stdin.isatty():
-            choice = input('Show GPTAdmin in the notification area? [Y/n] ').strip().lower()
+            choice = input('Show Bez Hands in the notification area? [Y/n] ').strip().lower()
             if choice in ('', 'y', 'yes'):
                 run_indicator('show')
     if IS_USER_INSTALL and str(CLI_PATH.parent) not in os.environ.get('PATH', '').split(os.pathsep):
@@ -3561,7 +3562,7 @@ def _mcp_node_payload(value, depth=0):
     if depth > 10 or not isinstance(value, dict):
         return None
     if value.get('isError') or value.get('error') or value.get('status') in ('failed', 'cancelled', 'rejected'):
-        die('Node rejected the MCP operation; check owner permissions, child revision and node status')
+        die('Full rejected the MCP operation; check owner permissions, child revision and node status')
     if any(key in value for key in ('agents', 'agent', 'action', 'tools')):
         return value
     for key in ('response', 'structuredContent', 'result', 'data'):
@@ -3600,19 +3601,19 @@ class _MCPNodeClient:
             with self.opener.open(request, timeout=15) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
                 if len(raw) > 2 * 1024 * 1024:
-                    die('Node response exceeds the CLI size limit')
+                    die('Full response exceeds the CLI size limit')
         except urllib.error.HTTPError as error:
             status = error.code
             error.close()
-            die(f'Node API returned HTTP {status}; no redirect or fallback was attempted')
+            die(f'Full API returned HTTP {status}; no redirect or fallback was attempted')
         except (OSError, urllib.error.URLError, ValueError):
-            die('Node API request failed; inspect child status before retrying a change')
+            die('Full API request failed; inspect child status before retrying a change')
         try:
             result = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
-            die('Node API returned invalid JSON')
+            die('Full API returned invalid JSON')
         if not isinstance(result, dict):
-            die('Node API returned an invalid response')
+            die('Full API returned an invalid response')
         return result
 
     def call(self, tool, arguments):
@@ -3620,7 +3621,7 @@ class _MCPNodeClient:
             schema = self.request('POST', '/mcp-relay/tools', {'target': self.target, 'detail': 'full'})
             tools = (schema.get('response') or {}).get('tools', [])
             if not any(item.get('name') == tool for item in tools if isinstance(item, dict)):
-                die('Installed Node does not expose the requested canonical MCP tool')
+                die('Installed Full does not expose the requested canonical MCP tool')
             self._mcp_manage_schema = next((item.get('inputSchema') for item in tools
                                             if isinstance(item, dict) and item.get('name') == 'mcp_manage'), None)
             self.context = schema.get('context') or ''
@@ -3629,7 +3630,7 @@ class _MCPNodeClient:
                           if isinstance(self._mcp_manage_schema, dict) else None)
             revision = properties.get('expected_revision') if isinstance(properties, dict) else None
             if not isinstance(revision, dict) or revision.get('type') != 'string':
-                die('Installed Node lacks conditional MCP writes (expected_revision); update Node before changing child definitions')
+                die('Installed Full lacks conditional MCP writes (expected_revision); update Full before changing child definitions')
         payload = {'target': self.target, 'tool': tool, 'arguments': arguments, 'detail': 'full'}
         if self.context:
             payload['context'] = self.context
@@ -3640,14 +3641,14 @@ class _MCPNodeClient:
         while response.get('status') in ('queued', 'running', 'pending'):
             job = response.get('job_id') or response.get('task_id')
             if not isinstance(job, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,200}', job):
-                die('Node accepted the operation without a readable task receipt; inspect child status')
+                die('Full accepted the operation without a readable task receipt; inspect child status')
             if time.monotonic() >= deadline:
-                die(f'Node operation is pending (task {job}); inspect its receipt before retrying')
+                die(f'Full operation is pending (task {job}); inspect its receipt before retrying')
             time.sleep(0.25)
             response = self.request('GET', '/mcp-relay/job/' + urllib.parse.quote(job, safe='') + '?detail=full')
         result = _mcp_node_payload(response)
         if result is None:
-            die('Node did not return a completed MCP result; inspect child status before retrying')
+            die('Full did not return a completed MCP result; inspect child status before retrying')
         return result
 
 
@@ -3662,7 +3663,7 @@ def _mcp_unified_client(*, resolve_executor=True):
         try:
             text = primary.read_text()
         except OSError:
-            die('Cannot read the installed Node settings; use the installation owner or sudo --system')
+            die('Cannot read the installed Full settings; use the installation owner or sudo --system')
         for raw in text.splitlines():
             key, separator, value = raw.strip().partition('=')
             if separator and not key.startswith('#'):
@@ -3674,16 +3675,16 @@ def _mcp_unified_client(*, resolve_executor=True):
         try:
             token = credential.read_text().strip()
         except OSError:
-            die('Installed Node owner credential is unavailable; configure its owner authentication')
+            die('Installed Full owner credential is unavailable; configure its owner authentication')
     if not token or '\r' in token or '\n' in token:
-        die('Installed Node owner credential is invalid')
+        die('Installed Full owner credential is invalid')
     host = next((env[key].strip() for key in ('GPTADMIN_HUB_HOST', 'HUB_HOST', 'HUB_BIND') if env.get(key)), '127.0.0.1')
     host = {'0.0.0.0': '127.0.0.1', '::': '::1', '[::]': '::1'}.get(host, host).strip('[]')
     if host not in ('127.0.0.1', 'localhost', '::1'):
-        die('Native MCP CLI requires the installed Node owner API on loopback')
+        die('Native MCP CLI requires the installed Full owner API on loopback')
     port = next((env[key].strip() for key in ('GPTADMIN_HUB_PORT', 'HUB_PORT', 'PORT') if env.get(key)), '9001')
     if not port.isdecimal() or not 1 <= int(port) <= 65535:
-        die('Installed Node listener port is invalid')
+        die('Installed Full listener port is invalid')
     origin = f'http://{"[" + host + "]" if ":" in host else host}:{port}'
     client = _MCPNodeClient(origin, token, '')
     if not resolve_executor:
@@ -3723,7 +3724,7 @@ def _mcp_unified_client(*, resolve_executor=True):
         if matching and (not configured or target == 'shell:' + configured):
             local.append(target)
     if len(local) != 1:
-        die('Node did not identify one matching installed local executor; no MCP change was made')
+        die('Full did not identify one matching installed local executor; no MCP change was made')
     client.target = 'control:' + local[0][len('shell:'):]
     return client
 
@@ -3732,16 +3733,16 @@ def _mcp_node_agents(client):
     result = client.call('mcp_manage', {'action': 'list'})
     agents = result.get('agents')
     if not isinstance(agents, list) or not all(isinstance(item, dict) and item.get('ref') for item in agents):
-        die('Node returned an incomplete child inventory; no MCP change was made')
+        die('Full returned an incomplete child inventory; no MCP change was made')
     if len({item['ref'] for item in agents}) != len(agents):
-        die('Node returned duplicate child references; no MCP change was made')
+        die('Full returned duplicate child references; no MCP change was made')
     return {item['ref']: item for item in agents}
 
 
 def _mcp_node_revision(agent):
     revision = agent.get('config_revision')
     if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
-        die('Installed Node does not expose a child config revision; update Node before changing this child')
+        die('Installed Full does not expose a child config revision; update Full before changing this child')
     return revision
 
 
@@ -3854,11 +3855,11 @@ def _mcp_node_report(args, response):
 
 def _mcp_node_add(client, args):
     if getattr(args, 'stdio_format', None):
-        die('--stdio-format is not supported by native Node; omit it and use the native MCP transport')
+        die('--stdio-format is not supported by native Full; omit it and use the native MCP transport')
     if getattr(args, 'hub_url', None) or getattr(args, 'run_as_user', None):
-        die('--hub-url and --run-as-user are legacy standalone options; native children use the installed Node')
+        die('--hub-url and --run-as-user are legacy standalone options; native children use the installed Full')
     if getattr(args, 'agent_id', None) and args.agent_id != args.name:
-        die('For unified Node the child ref is NAME; omit --agent-id')
+        die('For Full the child ref is NAME; omit --agent-id')
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', args.name):
         die('MCP child NAME must contain only letters, digits, dot, underscore and dash')
     headers = _mcp_node_headers(args)
@@ -3942,7 +3943,7 @@ def _mcp_node_add(client, args):
         die('Existing protected configuration is redacted; resupply its headers/env from a protected source')
     result = client.call('mcp_manage', {'action': 'upsert', 'config': config, 'expected_revision': revision})
     if result.get('action') != 'upsert' or result.get('ref') != args.name:
-        die('Node did not confirm the requested child definition')
+        die('Full did not confirm the requested child definition')
     print(f'Saved MCP server {args.name} through {client.target}')
     if args.status:
         _mcp_node_print(client.call('mcp_manage', {'action': 'status', 'ref': args.name}))
@@ -4303,7 +4304,7 @@ def _verify_mcp_catalog_payload(payload: dict) -> None:
     except ImportError:
         raise ValueError(
             'MCP capability catalog verification requires the optional '
-            'Python package "cryptography". Install GPTAdmin with its Python '
+            'Python package "cryptography". Install Bez Hands with its Python '
             'runtime dependencies before using bundled catalog capabilities.'
         ) from None
     try:
@@ -4499,7 +4500,7 @@ class _MCPAddControl:
     def __init__(self):
         self.client = _mcp_unified_client()
         if self.client is None:
-            raise RuntimeError('guided MCP setup requires an installed unified Node; standalone installs keep the named MCP commands')
+            raise RuntimeError('guided MCP setup requires an installed Full; standalone installs keep the named MCP commands')
         self.local_target = self.client.target
         self._clients = {self.local_target: self.client}
 
@@ -4507,7 +4508,7 @@ class _MCPAddControl:
         data = self.client.request('GET', '/mcp-relay/servers?detail=full')
         hosts = data.get('servers')
         if not isinstance(hosts, list):
-            raise RuntimeError('Node returned an incomplete machine inventory')
+            raise RuntimeError('Full returned an incomplete machine inventory')
         return hosts
 
     def client_for_target(self, target):
@@ -4751,9 +4752,9 @@ def cmd_mcp_add(args):
     if client is not None:
         return _mcp_node_add(client, args)
     if any(getattr(args, key, None) for key in ('header_file', 'header_secret', 'bearer_secret', 'owner_profile', 'oauth', 'transport')):
-        die('Native HTTP/transport options require an installed unified Node')
+        die('Native HTTP/transport options require an installed Full')
     if getattr(args, 'install', False) and not getattr(args, 'disabled', False) and not _mcp_go_supervisor_enabled():
-        die('No native MCP supervisor is configured in this installation scope. For a system unified Node use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
+        die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
     cfg = _mcp_config()
     servers = cfg.setdefault('mcpServers', {})
@@ -4827,7 +4828,7 @@ def cmd_mcp_remove(args):
 def cmd_mcp_edit(args):
     need_root()
     if _local_unified_node_enabled():
-        die('Unified Node config is managed by its API; use mcp add --force or the MCP control tools')
+        die('Full config is managed by its API; use mcp add --force or the MCP control tools')
     cfg = _mcp_config()
     _mcp_save(cfg)
     editor = os.environ.get('EDITOR') or ('nano' if have('nano') else 'vi')
@@ -4882,7 +4883,7 @@ def cmd_mcp_install(args):
                     config = {'ref': args.name, 'name': args.name, 'command': str(expected), 'args': ['mcp'], 'transport': 'stdio', 'enabled': True}
                     installed = client.call('mcp_manage', {'action': 'upsert', 'config': config, 'expected_revision': 'absent'})
                     if installed.get('action') != 'upsert' or installed.get('ref') != args.name:
-                        die('Node did not confirm the provider registration; inspect its status before retrying')
+                        die('Full did not confirm the provider registration; inspect its status before retrying')
                     print('Computer Use registered; OS permissions and desktop readiness must be checked separately.')
                     if IS_MACOS:
                         print('macOS: the user must grant Accessibility and Screen Recording in System Settings; setup does not grant or request access.')
@@ -4913,7 +4914,7 @@ def cmd_mcp_install(args):
         svc_restart(svc_shellmcp_name(), UNIT_PATH_SHELLMCP)
         print('ShellMCP Go supervisor owns MCP servers; legacy relay services removed')
         return
-    die('No native MCP supervisor is configured in this installation scope. For a system unified Node use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
+    die('No native MCP supervisor is configured in this installation scope. For a system Full use `sudo gptadmin --system mcp ...`; an intentional standalone executor needs native ShellMCP.')
 
 
 def cmd_mcp_status(args):
@@ -5126,7 +5127,7 @@ def cmd_mcp_import(args):
     _mcp_save(cfg)
     _mcp_refresh_generated_configs(cfg)
     print(f'Imported {n} MCP server(s) from {args.format}: {path}')
-    print(f'GPTAdmin config: {MCP_CONFIG_FILE}')
+    print(f'Bez Hands config: {MCP_CONFIG_FILE}')
     return {'imported': n}
 
 
@@ -5180,7 +5181,7 @@ def maybe_import_and_install_mcp_from_desktop_clients():
     do_it = default in {'1', 'true', 'yes', 'on'}
     if not do_it:
         try:
-            do_it = ask('Найдены MCP servers в Claude. Импортировать и запустить через GPTAdmin shellmcp?', 'y').lower().startswith('y')
+            do_it = ask('Найдены MCP servers в Claude. Импортировать и запустить через Bez Hands shellmcp?', 'y').lower().startswith('y')
         except Exception:
             do_it = False
     if not do_it:
@@ -5297,7 +5298,7 @@ def cmd_autoupdate(args):
     if action == 'status':
         if getattr(args, 'json', False):
             return _machine_autoupdate(env)
-        print_header('GPTAdmin Auto-update')
+        print_header('Bez Hands Auto-update')
         print_autoupdate_status(env)
         return
     if action == 'enable':
@@ -5310,7 +5311,7 @@ def cmd_autoupdate(args):
         env['GPTADMIN_AUTO_UPDATE'] = 'false'
         env_set_many(env)
         svc_autoupdate_disable_stop()
-        print('GPTAdmin auto-update disabled.')
+        print('Bez Hands auto-update disabled.')
         return {'enabled': False}
     if action == 'run':
         args.hub = False
@@ -5395,7 +5396,7 @@ def cmd_version(args):
     if getattr(args, 'json', False):
         return {'version': str(v), 'python': platform.python_version(), 'platform': platform.system(),
                 'architecture': platform.machine(), 'home': str(INSTALL_DIR)}
-    print(f'GPTAdmin {c_bold(v)}')
+    print(f'Bez Hands {c_bold(v)}')
     print(f'  {c_dim("Python:")}    {platform.python_version()}')
     print(f'  {c_dim("Platform:")}  {platform.system()} {platform.machine()}')
     mode = 'user' if _early_install_mode_user() else 'system'
@@ -5823,7 +5824,7 @@ def cmd_doctor(args):
                 'remote_build': _machine_version(report['remote_build']),
                 'checks': [{'name': check['name'], 'status': check['status']} for check in report['checks']]}
 
-    print_header('GPTAdmin Doctor')
+    print_header('Bez Hands Doctor')
     for check in report['checks']:
         message = check['message']
         if check['name'] == 'hub_url' and check['status'] == 'ok':
@@ -5895,7 +5896,7 @@ def cmd_status(args):
         print_warn('Нет установленных сервисов.')
         print_info('Запусти: ' + c_bold('gptadmin setup'))
         return
-    print_header('GPTAdmin Status')
+    print_header('Bez Hands Status')
     svc_status_multi(units)
     env = env_read()
     hub_url = env.get('HUB_URL', env.get('PUBLIC_ORIGIN', ''))
@@ -6117,7 +6118,7 @@ def cmd_tokens(args):
                 'clients': {k[9:-11].lower(): bool(v) for k, v in env.items()
                             if k.startswith('GPTADMIN_') and k.endswith('_MCP_BEARER')}}
     show_shell = getattr(args, 'show_shellmcp', False) if hasattr(args, 'show_shellmcp') else False
-    print_header('GPTAdmin Connections')
+    print_header('Bez Hands Connections')
     print(f'  Hub URL              {env.get("HUB_URL", env.get("PUBLIC_ORIGIN", c_dim("(not set)")))}')
     # Never print internal credential names or prefixes in normal status output.
     for k in sorted(env):
@@ -6365,7 +6366,7 @@ def cmd_urls(args):
                 'endpoints': [{**row, 'url': _machine_url(row['url'], True),
                                'status': row.get('status') if row.get('status') in ('online', 'offline', 'unknown') else None}
                               for row in endpoints]}
-    print_header('GPTAdmin URLs')
+    print_header('Bez Hands URLs')
     print(f'  install scope: {payload["install_scope"]}')
     print(f'  env file:      {payload["env_file"]}')
     print(f'  local hub:     {local_hub or "—"}')
@@ -6390,7 +6391,7 @@ def cmd_urls(args):
         print_warn('public hub URL is not configured')
     if servers:
         print()
-        print_header('Per-server MCP via GPTAdmin tunnel')
+        print_header('Per-server MCP via Bez Hands tunnel')
         for item in servers:
             sid = str(item.get('server_id') or item.get('agent_id') or item.get('id') or '')
             meta = item.get('meta') if isinstance(item.get('meta'), dict) else {}
@@ -7070,7 +7071,7 @@ def _reject_legacy_update_for_unified_node():
     # Independently managed primary nodes keep their existing update transaction.
     if env_read().get('GPTADMIN_INSTALL_ROLE') == 'node' and (BIN_DIR / 'gptadmin-node').is_file():
         if (ENV_FILE.parent / 'nodes' / 'primary.env').exists():
-            die('This Node has a separate primary manager. Use its Node update command.')
+            die('This Full has a separate primary manager. Use its Full update command.')
         return
     if _local_unified_node_enabled():
         die('legacy update is disabled for a unified node; use the unified node deployment path')
@@ -8181,7 +8182,7 @@ def cmd_update(args):
     saved_auth_material = _capture_persistent_auth_material(env)
     saved_slots = _slot_choices(env, {}, False)
     if not env and not any(p.exists() for p in (UNIT_PATH_HUB, UNIT_PATH_SHELLMCP, CLI_PATH, BIN_DIR / 'gptadmin_hub', BIN_DIR / 'shellmcp')):
-        die('GPTAdmin installation was not found. Run: gptadmin setup')
+        die('Bez Hands installation was not found. Run: gptadmin setup')
 
     install_hub = (env.get('INSTALL_HUB') == 'true') if 'INSTALL_HUB' in env else bool(UNIT_PATH_HUB.exists() or (BIN_DIR / 'gptadmin_hub').exists())
     install_shellmcp = (env.get('INSTALL_SHELLMCP') == 'true') if 'INSTALL_SHELLMCP' in env else bool(UNIT_PATH_SHELLMCP.exists() or (BIN_DIR / 'shellmcp').exists())
@@ -8196,7 +8197,7 @@ def cmd_update(args):
     if not install_hub and not install_shellmcp:
         die('No installed components detected. Use --hub and/or --shellmcp, or run: gptadmin setup')
     if getattr(args, 'auto', False) and not auto_update_enabled(env):
-        print('GPTAdmin auto-update is disabled; skipping automatic update.')
+        print('Bez Hands auto-update is disabled; skipping automatic update.')
         return {'status': 'skipped', 'reason': 'disabled'}
     pkg_all = args.pkg_all or platform_pkg_url_default()
     pkg_hub = args.pkg_hub or platform_pkg_url_default('full')
@@ -8232,7 +8233,7 @@ def cmd_update(args):
                 _require_reader_origin(env)
             _verify_resumed_reader(args)
             print(
-                'GPTAdmin already up to date: '
+                'Bez Hands already up to date: '
                 f"installed build_version={installed_info.get('build_version')} "
                 f"git_commit={installed_info.get('git_commit') or 'unknown'}; "
                 f"latest build_version={remote_info.get('build_version')} "
@@ -8341,7 +8342,7 @@ def cmd_update(args):
         # leave the transactional rollback with nothing to restart.
         if update_fence_required(install_hub, _local_unified_node_enabled(), is_auto):
             enter_update_fence(env, is_auto=is_auto, require_executor=require_executor or requires_executor_gate(env))
-        print('Stopping installed GPTAdmin services for safe in-place update...')
+        print('Stopping installed Bez Hands services for safe in-place update...')
         _mark_update_runtime_started()
         svc_stop_multi(_service_pairs_for_update(install_hub, install_shellmcp, env))
         _active_update_snapshot.begin_replacement(initial)
@@ -8425,7 +8426,7 @@ def cmd_update(args):
         ensure_user_linger()
 
     env = env_read()
-    print('GPTAdmin updated in-place.')
+    print('Bez Hands updated in-place.')
     if install_hub:
         print(f"Hub URL: {env.get('HUB_PUBLIC_URL') or env.get('HUB_URL') or '—'}")
         print(f"OAuth resource: {env.get('MCP_RESOURCE') or env.get('PUBLIC_ORIGIN') or '—'}")
@@ -8698,7 +8699,7 @@ def cmd_mcp_connect(args):
                    for k, v in results.items()}
         return {'clients': clients, 'url': _machine_url(url, True),
                 'ok': 'error' not in clients.values() and 'configured' in clients.values()}
-    print('GPTAdmin MCP client install: ' + ', '.join(f'{k}={v}' for k, v in results.items()))
+    print('Bez Hands MCP client install: ' + ', '.join(f'{k}={v}' for k, v in results.items()))
     print(f'URL: {url}')
     if results.get('zed', '').startswith('error:'):
         raise SystemExit(1)
@@ -8775,7 +8776,7 @@ def _configure_opencode_mcp(url: str, token: str) -> str:
 
 
 def _configure_vscode_mcp(url: str, token: str) -> str:
-    """Register GPTAdmin as a global remote MCP server in VS Code."""
+    """Register Bez Hands as a global remote MCP server in VS Code."""
     if not shutil.which('code'):
         return 'skip: VS Code not found'
     config = {
@@ -8791,7 +8792,7 @@ def _configure_vscode_mcp(url: str, token: str) -> str:
 
 
 def _configure_hermes_mcp(url: str, token: str) -> str:
-    """Register GPTAdmin as a remote MCP server in Hermes (Nous/Nous-platform agent).
+    """Register Bez Hands as a remote MCP server in Hermes (Nous/Nous-platform agent).
 
     Mirrors what claude mcp add does for Claude Code: a non-interactive
     `hermes mcp add <name> --url ... --auth header --env KEY=VAL` call.
@@ -8830,7 +8831,7 @@ def _configure_hermes_mcp(url: str, token: str) -> str:
 
 
 def _configure_openclaw_mcp(url: str, token: str) -> str:
-    """Register GPTAdmin as a remote MCP server in OpenClaw (HA add-on assistant).
+    """Register Bez Hands as a remote MCP server in OpenClaw (HA add-on assistant).
 
     OpenClaw runs as a Home Assistant add-on. Its config is managed via the
     HA Supervisor API (POST /core/api/services/<domain>/<service>). The
@@ -8890,7 +8891,7 @@ def _zed_settings(text: str, entry: dict) -> str:
 
 
 def _configure_zed_mcp(url: str, token: str) -> str:
-    """Register GPTAdmin as a remote MCP server in Zed (context_server).
+    """Register Bez Hands as a remote MCP server in Zed (context_server).
 
     Zed stores MCP servers under "context_servers" in ~/.config/zed/settings.json
     using one entry per server, with an HTTP transport exposing URL + headers.
@@ -8924,7 +8925,7 @@ def _configure_zed_mcp(url: str, token: str) -> str:
 
 
 def _write_agent_mcp_config(path: Path, url: str, token: str, *, yaml_format: bool = False, agent_card: bool = False) -> str:
-    """Update just GPTAdmin, retaining peer/model settings and file ownership."""
+    """Update just Bez Hands, retaining peer/model settings and file ownership."""
     try:
         if yaml_format:
             import yaml
@@ -10204,14 +10205,14 @@ def cmd_uninstall(args):
     # Retire the locked directory only after the last installation mutation.
     safe_rm(ETC_DIR)
     if failures:
-        print('GPTAdmin удалён частично, но остались ошибки:', file=sys.stderr)
+        print('Bez Hands удалён частично, но остались ошибки:', file=sys.stderr)
         for failure in failures:
             print(f' - {failure}', file=sys.stderr)
         if not removed_cli and CLI_PATH.exists():
             print(f'Чтобы удалить CLI, выполните: rm -f {CLI_PATH}', file=sys.stderr)
         raise SystemExit(1)
 
-    print('GPTAdmin полностью удалён: службы, конфиги и бинарники.')
+    print('Bez Hands полностью удалён: службы, конфиги и бинарники.')
     if not removed_cli and CLI_PATH.exists():
         print(f'Чтобы удалить CLI, выполните: rm -f {CLI_PATH}')
 
@@ -10676,7 +10677,7 @@ def _node_manager(cli_entry: Path):
 def cmd_oauth_registration_status(args):
     client = _mcp_unified_client(resolve_executor=False)
     if client is None:
-        die('OAuth registration diagnosis unavailable: local Node owner transport is not configured')
+        die('OAuth registration diagnosis unavailable: local Full owner transport is not configured')
     path = '/admin/api/oauth/registration-status?' + urllib.parse.urlencode({'client_id': args.client_id})
     result = client.request('GET', path)
     if result.get('status') not in ('active', 'revoked', 'absent', 'unavailable', 'non_authoritative_reader') or result.get('recovery_eligibility') != 'unavailable':
@@ -10967,7 +10968,7 @@ def _run_install_command(args):
             os.close(request_lock)
         os.close(fd)
     if enable_auto:
-        print('GPTAdmin auto-update enabled.')
+        print('Bez Hands auto-update enabled.')
     return result
 
 
@@ -11060,6 +11061,9 @@ def _node_machine(manager, args, env=None):
 
 def main():
     machine, argv = _machine_options(sys.argv[1:])
+    index = int(argv[:1] in (['--system'], ['--user']))
+    if len(argv) > index:
+        argv[index] = {'full': 'node', 'server': 'hub', 'client': 'shellmcp'}.get(argv[index], argv[index])
     if not machine:
         _main(argv)
         return
@@ -11141,11 +11145,11 @@ def _main(argv, receipt=None):
                 and env_read().get('GPTADMIN_INSTALL_ROLE') == 'node'):
             # The portable manager writes the system-managed layout. A detached
             # identity file is not enrollment of this installed user service.
-            die('Unified user-mode Node join is not supported; no grant was submitted '
+            die('Unified user-mode Full join is not supported; no grant was submitted '
                 'and no identity or service was changed.')
         manager = _node_manager(Path(sys.argv[0]))
         if manager is None:
-            die('Node manager is missing; install the complete Node or CLI package.')
+            die('Full manager is missing; install the complete Full or CLI package.')
         if node_args[:1] == ['join'] and '--stage-user' in node_args:
             stage_env = {**os.environ, 'GPTADMIN_INSTALL_MODE': INSTALL_SCOPE,
                          'GPTADMIN_CONFIG_DIR': str(ETC_DIR), 'GPTADMIN_HOME': str(INSTALL_DIR)}
@@ -11167,17 +11171,17 @@ def _main(argv, receipt=None):
                 # argparse can echo the invitation or other sensitive arguments.
                 _mesh_error(mesh_command, 'invalid_arguments', 2)
             if machine:
-                receipt['command'] = self.prog.removeprefix('gptadmin ')
+                receipt['command'] = self.prog.removeprefix('bezhands ')
                 raise SystemExit(2)
             super().error(message)
 
-    ap = CLIParser(prog='gptadmin', description='GPTAdmin manager (hub + shell agents)')
+    ap = CLIParser(prog='bezhands', description='Bez Hands: Full (Server + Client)')
     ap.add_argument('--json', action='store_true', help='Non-interactive JSON: exit 0 success, 1 failure, 2 usage; put before MCP command tails')
     ap.add_argument('--user', action='store_true', help='Use per-user install paths/services (default when not root)')
     ap.add_argument('--system', action='store_true', help='Use system install paths/services (default when root)')
     sub = ap.add_subparsers(dest='cmd')
 
-    sub.add_parser('node', help='Установить или обновить единый Node (Linux/systemd, macOS/launchd)')
+    sub.add_parser('full', help='Установить или обновить Full (Linux/systemd, macOS/launchd)')
 
     sub.add_parser('version', help='Показать версию и информацию о сборке').set_defaults(func=cmd_version)
     oauth_status = sub.add_parser('oauth-registration-status', help='Проверить регистрацию OAuth через разрешённый owner API; восстановление недоступно')
@@ -11213,7 +11217,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--pkg-hub')
     ap_setup.add_argument('--pkg-shellmcp')
     ap_setup.add_argument('--silent', '--yes', dest='silent', action='store_true', help='Non-interactive install; defaults to hub+shellmcp+FRP')
-    ap_setup.add_argument('--role', choices=('node', 'executor'), help='Install one unified Node or one managed ShellMCP executor')
+    ap_setup.add_argument('--role', choices=('full', 'client', 'node', 'executor'), metavar='{full,client}', help='Install Full (Server + Client) or a managed Client')
     ap_setup.add_argument('--hub', action='store_true', help='Install hub component in non-interactive mode')
     ap_setup.add_argument('--shellmcp', '--shell', dest='shellmcp', action='store_true', help='Install ShellMCP/rootd component in non-interactive mode')
     ap_setup.add_argument('--no-hub', action='store_true', help='Do not install hub component')
@@ -11229,7 +11233,7 @@ def _main(argv, receipt=None):
     ap_setup.add_argument('--shell-transport', choices=['polling', 'webhook', 'websocket'], default='polling', help='Internal hub↔ShellMCP transport; default polling')
     ap_setup.add_argument('--shell-heartbeat', action='store_true', help='Enable optional ShellMCP heartbeat (disabled by default)')
     ap_setup.add_argument('--security-mode', choices=['normal', 'maximum', 'custom'], default=None, help='Process security profile; normal is frictionless by default')
-    ap_setup.add_argument('--pair', help='Reserved one-time pairing token for GPTAdmin Cloud installs')
+    ap_setup.add_argument('--pair', help='Reserved one-time pairing token for Bez Hands Cloud installs')
     ap_setup.add_argument('--user', action='store_true', help='Use per-user install paths/services')
     ap_setup.add_argument('--system', action='store_true', help='Use system install paths/services')
     ap_setup.set_defaults(func=setup_interactive)
@@ -11278,7 +11282,7 @@ def _main(argv, receipt=None):
         ap_security_bearer.add_argument(f'--allow-{key}', dest=dest, action='store_false')
     ap_security_bearer.set_defaults(func=cmd_security_bearer)
 
-    ap_autoupdate = sub.add_parser('auto-update', aliases=['autoupdate'], help='Управление автообновлением GPTAdmin')
+    ap_autoupdate = sub.add_parser('auto-update', aliases=['autoupdate'], help='Управление автообновлением Bez Hands')
     ap_autoupdate.add_argument('action', nargs='?', choices=['status', 'enable', 'disable', 'run'], default='status')
     ap_autoupdate.add_argument('--force', action='store_true', help='For run: reinstall even when already current')
     ap_autoupdate.add_argument('--user', action='store_true', help='Use per-user install paths/services')
@@ -11312,14 +11316,14 @@ def _main(argv, receipt=None):
     ap_instructions_set.add_argument('source')
     ap_instructions_set.set_defaults(func=cmd_instructions)
 
-    hub = sub.add_parser('hub', help='Управление хабом')
+    hub = sub.add_parser('server', aliases=['hub'], help='Управление Server')
     hub_sub = hub.add_subparsers(dest='hub_cmd')
     hub_sub.add_parser('status', help='Статус хаба').set_defaults(func=cmd_status)
     hub_sub.add_parser('start', help='Запустить хаб').set_defaults(func=cmd_start)
     hub_sub.add_parser('stop', help='Остановить хаб').set_defaults(func=cmd_stop)
     hub_sub.add_parser('restart', help='Перезапустить хаб').set_defaults(func=cmd_restart)
 
-    for alias in ('shell', 'shellmcp'):
+    for alias in ('client', 'shell', 'shellmcp'):
         rp = sub.add_parser(alias)
         rs = rp.add_subparsers(dest='svc_cmd')
         rs.add_parser('status').set_defaults(func=cmd_status)
@@ -11331,7 +11335,7 @@ def _main(argv, receipt=None):
     ap_logs.add_argument('service', nargs='?', default='all', metavar='service', help='hub | shell | frpc | all')
     ap_logs.set_defaults(func=cmd_logs)
 
-    ap_tok = sub.add_parser('tokens', help='Показать состояние подключений GPTAdmin')
+    ap_tok = sub.add_parser('tokens', help='Показать состояние подключений Bez Hands')
     ap_tok.add_argument('--show-shellmcp', action='store_true', help='Показать состояние подключения агента; секрет не выводится')
     ap_tok.set_defaults(func=cmd_tokens)
 
@@ -11367,7 +11371,7 @@ def _main(argv, receipt=None):
     direct = sub.add_parser('direct', allow_abbrev=False, help='Локальные права доступа к MCP через MeshD')
     direct.add_argument('--json', action='store_true')
     actions = direct.add_subparsers(dest='action', required=True)
-    setup = actions.add_parser('setup', allow_abbrev=False, help='Связать установленный Node с MeshD без выдачи прав и перезапуска')
+    setup = actions.add_parser('setup', allow_abbrev=False, help='Связать установленный Full с MeshD без выдачи прав и перезапуска')
     setup.add_argument('--service', help='Имя службы MeshD (по умолчанию текущее или shellmcp)')
     setup.add_argument('--mesh-config', '--meshd-config', type=Path, help='Путь к установленному meshd.toml')
     setup.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
@@ -11390,7 +11394,7 @@ def _main(argv, receipt=None):
         command.add_argument('--json', action='store_true')
         command.set_defaults(func=cmd_mesh_pair)
 
-    ap_mcp_connect_top = sub.add_parser('connect-mcp', aliases=['mcp-connect'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
+    ap_mcp_connect_top = sub.add_parser('connect-mcp', aliases=['mcp-connect'], help='Подключить Bez Hands как MCP в локальных AI-клиентах')
     ap_mcp_connect_top.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode', 'zed'], help='Кого настроить; можно повторять. По умолчанию все найденные')
     ap_mcp_connect_top.add_argument('--fresh', action='store_true', help='Выпустить новые токены для AI MCP clients')
     ap_mcp_connect_top.set_defaults(func=cmd_mcp_connect)
@@ -11437,7 +11441,7 @@ def _main(argv, receipt=None):
     ap_mcp_token.add_argument('--readonly', action='store_true', help='Только просмотр без shell-команд; найденные секреты скрываются')
     ap_mcp_token.set_defaults(func=cmd_mcp_token)
 
-    ap_mcp_connect = mcp_sub.add_parser('connect', aliases=['self-install', 'install-self'], help='Подключить GPTAdmin как MCP в локальных AI-клиентах')
+    ap_mcp_connect = mcp_sub.add_parser('connect', aliases=['self-install', 'install-self'], help='Подключить Bez Hands как MCP в локальных AI-клиентах')
     ap_mcp_connect.add_argument('--client', action='append', choices=['codex', 'claude', 'claude-code', 'opencode', 'vscode', 'fast-agent', 'zcode', 'zed'])
     ap_mcp_connect.add_argument('--fresh', action='store_true')
     ap_mcp_connect.set_defaults(func=cmd_mcp_connect)
@@ -11454,10 +11458,10 @@ def _main(argv, receipt=None):
     ap_mcp_add.add_argument('name')
     ap_mcp_add.add_argument('command', nargs='?', help='Command, e.g. npx')
     ap_mcp_add.add_argument('args', nargs=argparse.REMAINDER, help='Command args, e.g. -y mcp-remote https://...')
-    ap_mcp_add.add_argument('--url', help='Remote MCP URL (native HTTP on unified Node)')
+    ap_mcp_add.add_argument('--url', help='Remote MCP URL (native HTTP on Full)')
     ap_mcp_add.add_argument('--transport', choices=['streamable-http', 'sse', 'stdio'], help='Native MCP transport')
     ap_mcp_add.add_argument('--oauth', action='store_true', help='Native OAuth setup; requires --owner-profile')
-    ap_mcp_add.add_argument('--header-file', help='Private owner-owned 0600 file of HTTP headers (unified Node)')
+    ap_mcp_add.add_argument('--header-file', help='Private owner-owned 0600 file of HTTP headers (Full)')
     ap_mcp_add.add_argument('--header-secret', action='append', help='Header=SECRET_REF from the authenticated owner vault')
     ap_mcp_add.add_argument('--bearer-secret', help='Secret reference used as an Authorization Bearer token')
     ap_mcp_add.add_argument('--owner-profile', help='Exact profile ID allowed to use this private child MCP')
@@ -11502,7 +11506,7 @@ def _main(argv, receipt=None):
         p.add_argument('--path')
         p.add_argument('--user')
         if action_name == 'import':
-            p.add_argument('--force', action='store_true', help='Overwrite existing GPTAdmin entries')
+            p.add_argument('--force', action='store_true', help='Overwrite existing Bez Hands entries')
         p.set_defaults(func=func)
 
     for action_name, func, help_text in [
@@ -11522,8 +11526,8 @@ def _main(argv, receipt=None):
     tun_sub.add_parser('enable', help='Включить туннель').set_defaults(func=cmd_tunnel_enable)
     tun_sub.add_parser('disable', help='Выключить туннель').set_defaults(func=cmd_tunnel_disable)
 
-    sub.add_parser('uninstall', help='Полное удаление GPTAdmin и всех сервисов').set_defaults(func=cmd_uninstall)
-    indicator = sub.add_parser('indicator', help='Показать или скрыть значок GPTAdmin без перезапуска службы')
+    sub.add_parser('uninstall', help='Полное удаление Bez Hands и всех сервисов').set_defaults(func=cmd_uninstall)
+    indicator = sub.add_parser('indicator', help='Показать или скрыть значок Bez Hands без перезапуска службы')
     indicator.add_argument('action', choices=['show', 'hide', 'status'])
 
     args = ap.parse_args(argv)

@@ -61,7 +61,7 @@ def test_hub_update_selects_explicit_hub_archive_before_stopping(tmp_path):
         output = result.stdout + result.stderr
         assert result.returncode != 0
         assert 'candidate gate: downloaded package contains no Hub binary' in output, output
-        assert 'Stopping installed GPTAdmin services' not in output
+        assert 'Stopping installed Bez Hands services' not in output
     finally:
         server.shutdown()
         thread.join()
@@ -330,7 +330,7 @@ def test_update_reports_unresolvable_client_origin_before_stopping_hub(tmp_path)
     assert '[Update] black-box testing downloaded Hub before restart' in output
     assert 'candidate gate:' in output and 'client' in output and 'check' in output.lower()
     assert 'Traceback' not in output
-    assert 'Stopping installed GPTAdmin services' not in output
+    assert 'Stopping installed Bez Hands services' not in output
 
 
 @pytest.mark.parametrize('available_origin', ['hub', 'issuer', 'bad_issuer', 'http_error', 'bad_encoding', 'pinned'])
@@ -386,7 +386,7 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
         assert expected in output, output
         if available_origin not in ('hub', 'issuer', 'pinned'):
             assert 'downloaded package contains no Hub binary' not in output
-        assert 'Stopping installed GPTAdmin services' not in output
+        assert 'Stopping installed Bez Hands services' not in output
     finally:
         server.shutdown()
         thread.join()
@@ -567,7 +567,7 @@ def test_real_node_candidate_with_unreachable_issuer(tmp_path):
         output = rejected.stdout + rejected.stderr
         assert rejected.returncode != 0
         assert 'candidate gate: client OpenAPI does not document discover/execute' in output
-        assert 'Stopping installed GPTAdmin services' not in output
+        assert 'Stopping installed Bez Hands services' not in output
     finally:
         server.shutdown()
         thread.join()

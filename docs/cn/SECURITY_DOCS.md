@@ -68,7 +68,7 @@ MCP JSON、日志、审计记录、作业检查或公共响应。一个托管的
 
 使用现有的受保护的密钥和加密存储一起备份
 备份程序。如果密钥丢失或无效，请从受保护的密钥中恢复它
-备份或重新创建请求； GPTAdmin 永远不会退回到纯文本文件
+备份或重新创建请求； Bez Hands 永远不会退回到纯文本文件
 或环境变量。仅在计划迁移时轮换密钥
 在删除旧密钥之前重新加密记录。
 
@@ -105,14 +105,14 @@ sudo systemctl restart gptadmin_hub  # or: systemctl --user restart gptadmin_hub
 
 ## MCP 服务器的网关模式
 
-当 GPTAdmin 用作安全代理/中继时，外部客户端应连接到 GPTAdmin，而不是直接连接到专用 stdio 或仅限 LAN 的 MCP 服务器。当客户端仅需要一项功能时，首选每服务器 URL：
+当 Bez Hands 用作安全代理/中继时，外部客户端应连接到 Bez Hands，而不是直接连接到专用 stdio 或仅限 LAN 的 MCP 服务器。当客户端仅需要一项功能时，首选每服务器 URL：
 
 ```text
 /server/{slug}/mcp
 /server/{slug}/actions/openapi.yaml
 ```
 
-这使上游 MCP 服务器保持私有，而 GPTAdmin 应用 HTTPS、承载/OAuth 身份验证、审核日志记录、路由和队列处理。仅对需要跨服务器中继/管理功能的可信客户端使用完整的 `/server/hub/mcp` 表面。
+这使上游 MCP 服务器保持私有，而 Bez Hands 应用 HTTPS、承载/OAuth 身份验证、审核日志记录、路由和队列处理。仅对需要跨服务器中继/管理功能的可信客户端使用完整的 `/server/hub/mcp` 表面。
 
 ## 生产强化清单
 

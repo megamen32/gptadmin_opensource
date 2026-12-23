@@ -69,7 +69,7 @@ export default function ConsoleScreen() {
 
   return <div className="page-shell console-page">
     <PageHeader eyebrow="АКТИВНОСТЬ · КОНСОЛЬ" title="Логи приложения"
-      description="Технические сообщения самого GPT Admin Hub из systemd journal. Это не журнал пользовательских вызовов."
+      description="Технические сообщения самого Bez Hands Server из systemd journal. Это не журнал пользовательских вызовов."
       actions={<StatusBadge state={error ? "error" : "ready"}>{loading ? "Загрузка…" : live ? "Обновляется · 5 с" : "Обновление выключено"}</StatusBadge>} />
     <div className="console-toolbar card">
       <label>Уровень<select aria-label="Уровень логов" value={level} onChange={(event) => setLevel(event.target.value as LogLevel)}>
@@ -82,8 +82,8 @@ export default function ConsoleScreen() {
     </div>
     <div className="console-meta"><span>{unit}</span><span>{filtered.length} / {entries.length} сообщений{partial ? " · неполный журнал" : ""}</span><span>{updated ? "Обновлено " + updated : "Нет обновлений"}</span></div>
     <ErrorNotice message={error} />
-    <section className="console-terminal card" aria-label="Консоль GPT Admin">
-      <div className="console-terminal-title"><span className="console-lights" aria-hidden="true"><i /><i /><i /></span> GPT Admin · Application console</div>
+    <section className="console-terminal card" aria-label="Консоль Bez Hands">
+      <div className="console-terminal-title"><span className="console-lights" aria-hidden="true"><i /><i /><i /></span> Bez Hands · Application console</div>
       <div className="console-lines" role="log" aria-live="off" ref={logRef} onScroll={() => {
         const box = logRef.current;
         if (box) pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 36;
@@ -98,6 +98,6 @@ export default function ConsoleScreen() {
         {!filtered.length && <div className="console-empty">{error ? "Не удалось загрузить события." : loading ? "Чтение журнала…" : "По выбранным условиям сообщений нет."}</div>}
       </div>
     </section>
-    <p className="muted-help">Здесь отображаются только сообщения текущей службы GPT Admin. Источник определяется сервером. Перед выдачей Hub маскирует известные форматы токенов и паролей. Для просмотра вызовов клиентов используйте «Запросы».</p>
+    <p className="muted-help">Здесь отображаются только сообщения текущей службы Bez Hands. Источник определяется сервером. Перед выдачей Hub маскирует известные форматы токенов и паролей. Для просмотра вызовов клиентов используйте «Запросы».</p>
   </div>;
 }

@@ -10,7 +10,7 @@ const profile: AccessProfile = {
 };
 const catalog: ProfileToolCatalog = {
   sources: [
-    { target: "hub", name: "GPT Admin", status: "online", cache_status: "live", tools: [{ name: "discover" }, { name: "search" }] },
+    { target: "hub", name: "Bez Hands", status: "online", cache_status: "live", tools: [{ name: "discover" }, { name: "search" }] },
     { target: "mcp:shell:alpha:files", name: "Файлы", status: "offline", cache_status: "cached", tools: [{ name: "open" }, { name: "save" }] },
   ], truncated: false, default_root_tools: ["hub/discover"], eligible_default_root_tools: [],
 };

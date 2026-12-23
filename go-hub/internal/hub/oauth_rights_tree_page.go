@@ -373,7 +373,7 @@ func oauthInspectionWarnings(p AccessProfile, agents map[string]Agent) string {
 	if len(missing) == 0 {
 		return ""
 	}
-	return `<tr><td>Просмотр недоступен</td><td>Обновите GPTAdmin на машинах: ` + html.EscapeString(strings.Join(missing, ", ")) + `</td></tr>`
+	return `<tr><td>Просмотр недоступен</td><td>Обновите Bez Hands на машинах: ` + html.EscapeString(strings.Join(missing, ", ")) + `</td></tr>`
 }
 
 func oauthProfileRows(profile AccessProfile, agents map[string]Agent) string {

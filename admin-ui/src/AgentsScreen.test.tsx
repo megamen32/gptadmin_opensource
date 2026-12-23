@@ -73,7 +73,7 @@ it("includes stale nodes in unavailable, while stale remains its own filter", as
   stubOverview([
     { server_id: "shell:admin-node-100", name: "Shell: admin-node-100", status: "stale", last_seen: 1789300000 },
     { server_id: "file:admin-node-100", name: "Files: admin-node-100", status: "offline", last_seen: 1789300000 },
-    { server_id: "hub", name: "GPTAdmin Hub", status: "online", last_seen: 1789300000 },
+    { server_id: "hub", name: "Bez Hands Server", status: "online", last_seen: 1789300000 },
   ]);
   render(<AgentsScreen />);
 
@@ -174,13 +174,13 @@ it("shows only the live ShellMCP's reported build and marks stale or missing obs
     { server_id: "shell:live-shell", name: "live-shell", status: "online", kind: "virtual_shell", last_seen: now, meta: { build_version: "1261" } },
     { server_id: "shell:stale-shell", name: "stale-shell", status: "stale", kind: "virtual_shell", last_seen: now - 86400, meta: { build_version: 1251 } },
     { server_id: "shell:unknown-shell", name: "unknown-shell", status: "online", kind: "virtual_shell", last_seen: now, meta: { desired_build_version: 1260 } },
-    { server_id: "hub", name: "GPTAdmin Hub", status: "online", last_seen: now, meta: { build_version: 9999 } },
+    { server_id: "hub", name: "Bez Hands Server", status: "online", last_seen: now, meta: { build_version: 9999 } },
   ]);
   render(<AgentsScreen />);
   expect((await screen.findByRole("button", { name: /live-shell/ })).textContent).toContain("ShellMCP: 1261");
   expect(screen.getByRole("button", { name: /stale-shell/ }).textContent).toContain("ShellMCP: 1251 (последняя известная)");
   expect(screen.getByRole("button", { name: /unknown-shell/ }).textContent).toContain("ShellMCP: версия неизвестна");
-  expect(screen.getByRole("button", { name: /GPTAdmin Hub/ }).textContent).not.toContain("ShellMCP:");
+  expect(screen.getByRole("button", { name: /Bez Hands Server/ }).textContent).not.toContain("ShellMCP:");
 });
 
 it("reports the responding Hub build separately from ShellMCP and marks stale or missing Hub versions", async () => {

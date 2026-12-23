@@ -1,6 +1,6 @@
 # ShellMCP
 
-> **Deployment roles (2026-11-26).** Standalone ShellMCP is the executor-only installation for a managed machine. A full Node embeds the same executor and owns its local lifecycle. A separate local Hub service plus a standalone ShellMCP service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [unified Node architecture](UNIFIED_NODE_ARCHITECTURE.md).
+> **Deployment roles (2026-11-26).** Standalone ShellMCP is the executor-only installation for a managed machine. A Full embeds the same executor and owns its local lifecycle. A separate local Hub service plus a standalone ShellMCP service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [Full architecture](UNIFIED_NODE_ARCHITECTURE.md).
 
 ShellMCP is the agent that runs on each target machine. It registers with the
 hub, executes commands locally, and returns real output.
@@ -30,7 +30,7 @@ the operating system.
 
 ## Install a managed executor
 
-A fresh full installation starts one unified Node. Choose the executor role to run only ShellMCP. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=executor`; its CLI accepts the same role and the URL of the managing Hub. The Windows installer accepts `-Role executor`.
+A fresh full installation starts one Full. Choose the executor role to run only ShellMCP. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=executor`; its CLI accepts the same role and the URL of the managing Hub. The Windows installer accepts `-Role executor`.
 
 For a new user-mode executor, replace the example with your own HTTPS Hub URL:
 
@@ -38,15 +38,15 @@ For a new user-mode executor, replace the example with your own HTTPS Hub URL:
 curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-The Hub owner must approve the device before it can run commands. The installer selects a published full release rather than GitHub's `latest` pointer, which may designate a Node-only release. The macOS binaries are not notarized; the device's security policy may block them.
+The Hub owner must approve the device before it can run commands. The installer selects a published full release rather than GitHub's `latest` pointer, which may designate a Full-only release. The macOS binaries are not notarized; the device's security policy may block them.
 
 ```sh
 gptadmin setup --user --silent --role executor --hub-url https://hub.example
 ```
 
-Pair the device through the authorized Hub connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [unified Node package](NODE_PUBLIC_AUTOUPDATE.md).
+Pair the device through the authorized Hub connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [Full package](NODE_PUBLIC_AUTOUPDATE.md).
 
-### Stage a Full user Node join without activating it
+### Stage a Full user Full join without activating it
 
 The owner issues a dedicated single-use grant via `POST /admin/api/nodes/grant-user`
 with `name` (`shell:NAME`), `local_id` and `local_fingerprint` from the installed
@@ -148,7 +148,7 @@ tar -xOf "$ASSET" ./README.txt
 ```
 
 Proceed only if every download and verification command succeeded. Confirm the
-README says the selected build and architecture, then let GPTAdmin
+README says the selected build and architecture, then let Bez Hands
 perform its transactional ShellMCP-only update. It validates the published
 release matrix digest and size, keeps the existing installation identity and
 credentials, and restarts the existing service:
@@ -163,9 +163,9 @@ For a system-mode installation, run the same update with `sudo gptadmin` and
 this update. Use the matching `vN` release and checksum file from the same
 release; the changing `latest` URL is not a version pin.
 
-The public build and publication procedure, including the Node alignment hold,
+The public build and publication procedure, including the Full alignment hold,
 is in [Public CI](./PUBLIC_CI.md). A `node-v...` release is a separate Linux
-Node channel and does not supply these `vN` macOS client assets.
+Full channel and does not supply these `vN` macOS client assets.
 
 ## Running manually
 
@@ -183,7 +183,7 @@ credential into a terminal or chat.
 | `EXEC_TIMEOUT` | no | 120 | Max command execution time (seconds) |
 | `LOG_LIMIT_B` | no | 65536 | Max inline stdout/stderr tail returned by this ShellMCP agent before the full stream is spooled to disk (bytes) |
 
-For a unified Node installation, the installer normalizes the internal `HUB_URL` to `http://127.0.0.1:<HUB_PORT>` and `QUEUE_URL` to the matching local `/queue`. This keeps same-host polling pinned to the primary Hub even while public ingress fails over. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN`, and `MCP_RESOURCE` remain the external identity. Standalone ShellMCP installations preserve their remote `HUB_URL`.
+For a Full installation, the installer normalizes the internal `HUB_URL` to `http://127.0.0.1:<HUB_PORT>` and `QUEUE_URL` to the matching local `/queue`. This keeps same-host polling pinned to the primary Hub even while public ingress fails over. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN`, and `MCP_RESOURCE` remain the external identity. Standalone ShellMCP installations preserve their remote `HUB_URL`.
 
 `LOG_LIMIT_B` is per ShellMCP agent. It controls the local `/exec` result tail and does not replace hub/client response budgets; the hub may still apply different response budgets for ChatGPT Actions, Claude, or other MCP clients.
 
@@ -193,7 +193,7 @@ A separate standalone ShellMCP instance can execute shell commands over SSH.
 Configure its SSH settings in the instance's protected service environment.
 An authorized one-shot launch can receive credentials through the Hub's existing
 `secret_env` mechanism. Persistent child `env` fields contain literal values;
-they do not resolve SecretStore references at startup. Unified Node always keeps
+they do not resolve SecretStore references at startup. Full always keeps
 its embedded executor local and ignores these SSH settings.
 
 | Variable | Requirement |

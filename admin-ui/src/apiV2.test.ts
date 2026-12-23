@@ -12,7 +12,7 @@ function json(body: unknown, headers: HeadersInit = {}): Response {
 }
 
 const host = { target: "shell:one", name: "Первый", state: "online", reachable: true, local: true };
-const targets = [{ server_id: "hub", name: "GPT Admin" }, { server_id: "mcp:shell:one:git", name: "Git", parent_server_id: "shell:one", status: "online" }];
+const targets = [{ server_id: "hub", name: "Bez Hands" }, { server_id: "mcp:shell:one:git", name: "Git", parent_server_id: "shell:one", status: "online" }];
 
 function inventoryApi(machineBody: unknown, inventoryBody: unknown) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, options) => {

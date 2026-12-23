@@ -4,8 +4,8 @@
 
 A fresh graphical installer asks for one of two goals before installation:
 
-- Start using GPT Admin: create a unified local Node and open its administration UI.
-- Connect this computer: install an executor and enter the existing center URL.
+- Full: install Server and Client together and open the administration UI.
+- Client: connect this computer to an existing Server.
 
 The wizard does not preselect an unknown role or an operator's private Hub.
 An update retains the existing role, scope, center URL and device identity.
@@ -14,14 +14,14 @@ existing connection settings were retained, without asking for approval again.
 
 ## Optional status indicator
 
-The session helper is separate from the Node and executor. Hiding it leaves
+The session helper is separate from Full and Client. Hiding it leaves
 the service running. It reads a non-secret installation receipt, checks the
 Hub's `/healthz` and, for executors, checks the installed executable. “Hub
 reachable” does not assert that a device has been approved. The setting is
 per user. A second launch reuses the active indicator.
 
 - Windows: the fresh interactive wizard checks **Показывать значок** by default.
-  Use **Показать значок** or **Скрыть значок** in the GPT Admin Start Menu
+  Use **Показать значок** or **Скрыть значок** in the Bez Hands Start Menu
   folder at any time. Silent setup does not opt a new user in. Installed Apps
   removes the helper and shortcuts while preserving settings.
 - macOS: select the menu bar checkbox in the graphical installer. To restore
@@ -41,7 +41,7 @@ per user. A second launch reuses the active indicator.
 | Platform | Installer | Runtime setup |
 | --- | --- | --- |
 | Windows | `gptadmin-setup.exe`, native NSIS wizard | Reviewed PowerShell bootstrap |
-| macOS | `GPTAdmin-macOS.dmg`, universal native application | Reviewed CLI and bundled Python |
+| macOS | `bezhands-macos.dmg`, universal native application | Reviewed CLI and bundled Python |
 | Linux | Existing terminal bootstrap | Existing installation lifecycle |
 
 The Windows executable is a web installer. Its file version and build manifest
@@ -112,9 +112,11 @@ keychain afterward. It does not replace the default keychain or its search list.
 Credentials are not stored in the repository or build artifacts.
 
 When no signing credentials are configured, CI builds and verifies
-`GPTAdmin-macOS-candidate.dmg`. That candidate remains a CI artifact.
-The public desktop manifest records macOS as pending, without a download URL.
-Windows publication continues. An incomplete signing configuration or a failed
+`bezhands-macos.dmg`. Starting with v1275, the publisher ships the verified DMG
+and its SHA-256 file with status `ad-hoc`. It has no Developer ID or notarization.
+After checking the digest, open the trusted app. If macOS cannot identify the
+developer, use System Settings → Privacy & Security → Open Anyway.
+An incomplete signing configuration or a failed
 signing/notarization operation fails the macOS job.
 
 Once the six secrets are configured, subsequent version releases sign, notarize,
@@ -134,7 +136,7 @@ On an elevated disposable Windows runner:
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/e2e/install/windows_gui.ps1 -InstallerPath C:\\path\\gptadmin-setup.exe
 ```
 
-The acceptance drives the real choice screen, installs Node and an executor into
+The acceptance drives the real choice screen, installs Full and Client into
 isolated directories, executes a harmless command, checks pending enrollment,
 retains identity across an update, and removes each installation's owned startup
 and program files while retaining settings.
@@ -143,7 +145,7 @@ On a Mac with the command-line build tools, a candidate can be built and exercis
 
 ```sh
 python3 tools/build-macos-installer.py --output /tmp/gptadmin-macos
-bash tests/e2e/install/macos_gui_smoke.sh "/tmp/gptadmin-macos/GPT Admin.app" /tmp/gptadmin-macos/qa
+bash tests/e2e/install/macos_gui_smoke.sh "/tmp/gptadmin-macos/Bez Hands.app" /tmp/gptadmin-macos/qa
 ```
 
 The smoke checks both architecture slices and exercises the native AppKit view, the bundled

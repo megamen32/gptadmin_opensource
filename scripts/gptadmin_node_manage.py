@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""GPTAdmin Node lifecycle manager: install, status, update, rollback, uninstall, grant, join, site-upgrade.
+"""Bez Hands Full lifecycle manager: install, status, update, rollback, uninstall, grant, join, site-upgrade.
 
-Portable, stdlib-only. Dispatched by the CLI as `gptadmin node ...`.
+Portable, stdlib-only. Dispatched by the CLI as `bezhands full ...`.
 Layout: /opt/gptadmin-node/versions/<git_commit>-<n>/ + atomic `current` symlink,
 state /var/lib/gptadmin-node/<name>/, config /etc/gptadmin-node/<name>/,
 systemd template unit gptadmin-node@.service (instance gptadmin-node@<name>).
@@ -102,7 +102,7 @@ AUTOUPDATE_SERVICE_TIMEOUT_SECS = 2400
 AUTOUPDATE_SERVICE_PATH = Path('/etc/systemd/system') / AUTOUPDATE_SERVICE
 AUTOUPDATE_TIMER_PATH = Path('/etc/systemd/system') / AUTOUPDATE_TIMER
 AUTOUPDATE_SERVICE_TEXT = f'''[Unit]
-Description=Verified public GPTAdmin Node package update
+Description=Verified public Bez Hands Full package update
 After=network-online.target
 Wants=network-online.target
 
@@ -126,7 +126,7 @@ ReadWritePaths=-/etc/systemd/system/gptadmin-hub.service.d
 ProtectSystem=full
 '''
 AUTOUPDATE_TIMER_TEXT = '''[Unit]
-Description=Periodic public GPTAdmin Node updates
+Description=Periodic public Bez Hands Full updates
 
 [Timer]
 OnCalendar=*-*-* *:0/10:00
@@ -146,7 +146,7 @@ PRIMARY_SOCKET_UNIT = 'gptadmin-hub.socket'
 SOCKET_UNIT_PATH = Path('/etc/systemd/system') / PRIMARY_SOCKET_UNIT
 RELEASE_RECEIPT_SCHEMA = 'gptadmin.node-release/v1'
 PRIMARY_SOCKET_UNIT_TEXT = '''[Unit]
-Description=Canonical GPTAdmin Hub primary listener
+Description=Canonical Bez Hands Server primary listener
 
 [Socket]
 Service=gptadmin-hub.service
@@ -249,11 +249,11 @@ class UpdateBudget:
 
     @staticmethod
     def expired(signum, frame):
-        raise RuntimeFailure('native Node update deadline; rollback required')
+        raise RuntimeFailure('native Full update deadline; rollback required')
 
     @staticmethod
     def interrupted(signum, frame):
-        raise RuntimeFailure(f'Node update interrupted by {signal.Signals(signum).name}; rollback required')
+        raise RuntimeFailure(f'Full update interrupted by {signal.Signals(signum).name}; rollback required')
 
     def cleanup(self):
         # Preserve the rollback/cancel attempt if the caller sends the same
@@ -287,7 +287,7 @@ def utc_now_iso() -> str:
 
 
 class Layout:
-    """Filesystem roots of the Node lifecycle. Tests pass temp directories."""
+    """Filesystem roots of the Full lifecycle. Tests pass temp directories."""
 
     def __init__(self, opt_root=Path('/opt/gptadmin-node'),
                  state_root=Path('/var/lib/gptadmin-node'),
@@ -565,7 +565,7 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     route_names = names & PROXY_ROUTE_PACKAGE_VARIANTS.keys()
     if build_version >= 1271 and (expected_arch == 'amd64' or names & ORDERED_PACKAGE_FILES):
         if not ORDERED_PACKAGE_FILES <= names or not re.fullmatch('[0-9a-f]{40}', str(manifest.get('mesh_core_commit', ''))):
-            raise PreflightError('Node package requires pinned meshd, mesh-node and mesh-roster together')
+            raise PreflightError('Full package requires pinned meshd, mesh-node and mesh-roster together')
     elif names & ORDERED_PACKAGE_FILES and not {'bin/mesh-node', 'bin/mesh-roster'} <= names:
         raise PreflightError('ordered package requires both mesh-node and mesh-roster')
     ui_names = names - FIXED_PACKAGE_FILES - route_names - ORDERED_PACKAGE_FILES
@@ -1059,10 +1059,10 @@ def refresh_installed_helpers(verified_root, destination=None):
                  'gptadmin_node_autoupdate.py', 'gptadmin_dns_sweb.py'):
         source = Path(verified_root) / 'scripts' / name
         if source.is_symlink() or not source.is_file() or source.stat().st_size > 2 * 1024**2:
-            raise PreflightError('verified Node package lacks a bounded updater helper')
+            raise PreflightError('verified Full package lacks a bounded updater helper')
         target = destination / name
         if target.is_symlink() or (target.exists() and (target.stat().st_uid != 0 or target.stat().st_mode & 0o022)):
-            raise PreflightError('installed Node updater helper is not protected')
+            raise PreflightError('installed Full updater helper is not protected')
         data = source.read_text(encoding='utf-8')
         temp = target.with_name(target.name + '.new-' + str(os.getpid()))
         mode = 0o755 if name == 'gptadmin_dns_sweb.py' else 0o644
@@ -1587,7 +1587,7 @@ def sync_cpu_budget(layout, runner, unit, version):
     path = layout.unit_path.parent / (unit + '.d') / 'zzzzzz-node-cpu.conf'
     split = _manifest_for_dir(version).get('node_cpu_leaves') is True
     if path.is_symlink() or (path.exists() and path.read_text() != CPU_DROPIN):
-        raise PreflightError(f'unrecognized Node CPU drop-in: {path}')
+        raise PreflightError(f'unrecognized Full CPU drop-in: {path}')
     if split and not path.exists():
         atomic_write(path, CPU_DROPIN, 0o644)
     elif not split and path.exists():
@@ -1819,7 +1819,7 @@ class ManagedPreparedProcess:
         self.process.terminate()
         self.process.wait(timeout=4)
         if not self.alive():
-            raise RuntimeFailure("managed Node did not survive launcher exit")
+            raise RuntimeFailure("managed Full did not survive launcher exit")
 
     def stop(self):
         result = subprocess.run(["systemctl", *self.systemd_scope, "stop", self.unit],
@@ -2619,7 +2619,7 @@ def build_env_values(*, name: str, layout: Layout, bind_host: str, bind_port: in
 
 def render_unit_template(layout: Layout) -> str:
     return f'''[Unit]
-Description=GPTAdmin Node %i
+Description=Bez Hands Full %i
 After=network-online.target
 Wants=network-online.target
 
@@ -3132,7 +3132,7 @@ def preflight_ordered_upgrade(slot, config, env, invitation=None, supplied_pin=N
     for variable, name in (('GPTADMIN_MESHD_BIN', 'meshd'), ('GPTADMIN_MESH_NODE_BIN', 'mesh-node'),
                            ('GPTADMIN_MESH_ROSTER_BIN', 'mesh-roster')):
         if env.get(variable) and Path(env[variable]) != slot.parent.parent / 'current' / 'bin' / name:
-            raise PreflightError(f'{variable} bypasses the managed Node release; remove the override')
+            raise PreflightError(f'{variable} bypasses the managed Full release; remove the override')
     if not os.path.lexists(settings) and not os.path.lexists(config / 'ordered-mesh') and invitation is None:
         if env.get('GPTADMIN_ORDERED_CONFIG_FILE') or env.get('GPTADMIN_ORDERED_INVITATION'):
             raise PreflightError('configured ordered installation is missing; restore it before upgrading')
@@ -3415,25 +3415,25 @@ def validate_primary_current(version_dir: Path, live_version: dict) -> None:
     binary = version_dir / 'bin' / 'gptadmin-node'
     if (version_dir.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file()
             or binary.is_symlink() or not binary.is_file()):
-        raise PreflightError('existing primary Node current package is incomplete or unsafe')
+        raise PreflightError('existing primary Full current package is incomplete or unsafe')
     try:
         manifest = json.loads(manifest_path.read_text())
     except (OSError, ValueError):
-        raise PreflightError('existing primary Node current manifest is invalid') from None
+        raise PreflightError('existing primary Full current manifest is invalid') from None
     if (not isinstance(manifest, dict) or manifest.get('schema') != PACKAGE_SCHEMA
             or manifest.get('source_dirty') is not False
             or manifest.get('git_commit') != live_version.get('git_commit')
             or manifest.get('build_version') != live_version.get('build_version')
             or manifest.get('platform') != 'linux' or manifest.get('arch') != host_arch()):
-        raise PreflightError('existing primary Node current package does not match the live primary')
+        raise PreflightError('existing primary Full current package does not match the live primary')
     files = manifest.get('files')
     if not isinstance(files, dict):
-        raise PreflightError('existing primary Node manifest has invalid file entries')
+        raise PreflightError('existing primary Full manifest has invalid file entries')
     entry = files.get('bin/gptadmin-node')
     data = binary.read_bytes()
     if (not isinstance(entry, dict) or entry.get('size') != len(data)
             or entry.get('sha256') != hashlib.sha256(data).hexdigest()):
-        raise PreflightError('existing primary Node binary does not match its manifest')
+        raise PreflightError('existing primary Full binary does not match its manifest')
     verify_elf_binary(binary)
 
 
@@ -3523,7 +3523,7 @@ def cmd_instruction_set(args, layout: Layout, runner: Runner) -> None:
     env = read_installed_env(layout, name)
     origin = origin_from_env(env)
     if urllib.parse.urlsplit(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
-        raise PreflightError('local owner access requires a loopback Node listener')
+        raise PreflightError('local owner access requires a loopback Full listener')
     token = read_admin_token(layout, name, env)
     if args.action == 'list':
         result = instruction_set_rpc(origin, token, {'action': 'list'})
@@ -3550,13 +3550,13 @@ def cmd_instruction_set(args, layout: Layout, runner: Runner) -> None:
 
 
 def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
-    """Use the installed owner credential and the Node's normal access API."""
+    """Use the installed owner credential and the Full's normal access API."""
     require_root()
     name = resolve_instance_name(args.name, layout)
     env = read_installed_env(layout, name)
     origin = origin_from_env(env)
     if urllib.parse.urlsplit(origin).hostname not in ('127.0.0.1', 'localhost', '::1'):
-        raise PreflightError('local owner access requires a loopback Node listener')
+        raise PreflightError('local owner access requires a loopback Full listener')
     ident = args.connection
     if not ident or ident in ('.', '..') or len(ident.encode()) > 256 or any(c in ident for c in '/\\%\x00\r\n'):
         raise UsageError('invalid connection identifier')
@@ -3586,7 +3586,7 @@ def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
             result = None
         if status != 200 or not isinstance(result, dict) or result.get('ok') is not True:
             code = result.get('error', '') if isinstance(result, dict) else ''
-            raise PreflightError(f'Node access API rejected request (HTTP {status}, {code}); no fallback attempted')
+            raise PreflightError(f'Full access API rejected request (HTTP {status}, {code}); no fallback attempted')
         return result
 
     if args.action == 'show' and args.request_key:
@@ -3597,7 +3597,7 @@ def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
     before = request('GET')
     access, capabilities = before.get('access'), before.get('capabilities')
     if not isinstance(access, dict) or access.get('client_id') != ident or not isinstance(capabilities, dict):
-        raise PreflightError('Node returned an invalid connection identity')
+        raise PreflightError('Full returned an invalid connection identity')
     if args.action == 'show':
         print(json.dumps(before, ensure_ascii=False, sort_keys=True)); return
     if not args.yes or not args.request_key:
@@ -3613,7 +3613,7 @@ def cmd_client_access(args, layout: Layout, runner: Runner) -> None:
     if args.action == 'assign':
         profiles = capabilities.get('available_profiles', [])
         if not isinstance(profiles, list) or not isinstance(capabilities.get('allowed_levels'), list):
-            raise PreflightError('Node returned invalid access capabilities')
+            raise PreflightError('Full returned invalid access capabilities')
         matches = [p for p in profiles if isinstance(p, dict) and p.get('id') == args.profile]
         if args.level not in capabilities.get('allowed_levels', []) or len(matches) != 1 or type(matches[0].get('version')) is not int:
             raise PreflightError('requested profile or level is unavailable; owner reconnect may be required')
@@ -3692,7 +3692,7 @@ def install_locked(args, layout: Layout, runner: Runner) -> None:
         preflight_ordered_upgrade(staging, Path(installed.get('GPTADMIN_CONFIG_DIR') or layout.config(args.name)),
                                   installed, archive=layout.state(args.name) / 'ordered-roster.v1.json')
     refresh_installed_helpers(staging)
-    if not confirm(args.yes, f'Install GPTAdmin node {args.name!r} (commit {manifest.get("git_commit")})? [y/N] '):
+    if not confirm(args.yes, f'Install Bez Hands Full {args.name!r} (commit {manifest.get("git_commit")})? [y/N] '):
         shutil.rmtree(staging, ignore_errors=True)
         raise UsageError('install aborted; pass --yes for non-interactive installs')
 
@@ -3890,29 +3890,29 @@ def verify_ui_payload(version_dir: Path) -> tuple[Path, dict]:
     try:
         manifest = json.loads(manifest_path.read_text())
     except (OSError, ValueError):
-        raise PreflightError('current Node manifest is unavailable or invalid') from None
+        raise PreflightError('current Full manifest is unavailable or invalid') from None
     if manifest.get('schema') != PACKAGE_SCHEMA or not re.fullmatch(
             r'[0-9a-f]{40}', str(manifest.get('git_commit', ''))):
-        raise PreflightError('current Node manifest is not a supported clean release')
+        raise PreflightError('current Full manifest is not a supported clean release')
     if manifest.get('source_dirty') is not False:
         raise PreflightError('admin UI publication requires a clean source package')
     files = manifest.get('files')
     if not isinstance(files, dict):
-        raise PreflightError('current Node manifest has no file map')
+        raise PreflightError('current Full manifest has no file map')
     ui_files = {name: meta for name, meta in files.items() if name.startswith('public/admin/')}
     if 'public/admin/index.html' not in ui_files or len(ui_files) < 2:
-        raise PreflightError('current Node package does not contain the complete admin UI')
+        raise PreflightError('current Full package does not contain the complete admin UI')
     source = version_dir / 'public' / 'admin'
     if source.is_symlink() or not source.is_dir():
-        raise PreflightError('current Node package admin UI directory is missing or unsafe')
+        raise PreflightError('current Full package admin UI directory is missing or unsafe')
     actual_files = set()
     for path in source.rglob('*'):
         if path.is_symlink():
-            raise PreflightError('current Node package admin UI contains a symlink')
+            raise PreflightError('current Full package admin UI contains a symlink')
         if path.is_file():
             actual_files.add((Path('public/admin') / path.relative_to(source)).as_posix())
     if actual_files != set(ui_files):
-        raise PreflightError('current Node package admin UI file set does not match its manifest')
+        raise PreflightError('current Full package admin UI file set does not match its manifest')
     for name, meta in ui_files.items():
         if not isinstance(meta, dict) or not isinstance(meta.get('size'), int) or not re.fullmatch(
                 r'[0-9a-f]{64}', str(meta.get('sha256', ''))):
@@ -4230,7 +4230,7 @@ def cmd_shellmcp_rollback(args, layout: Layout, runner: Runner) -> None:
     require_root()
     managed, contract = verify_shellmcp_service_contract(layout, runner)
     if not managed:
-        raise PreflightError('ShellMCP package rollback requires a Node package managed installation')
+        raise PreflightError('ShellMCP package rollback requires a Full package managed installation')
     current = shellmcp_current_target(layout)
     if current is None:
         raise PreflightError('no current ShellMCP package is installed')
@@ -4459,7 +4459,7 @@ def cmd_proxy_route_install(args, layout: Layout, runner: Runner) -> None:
         if old_text != unit_text and not (isinstance(old_state, dict)
                 and old_state.get('schema') == 'gptadmin.proxy-route-package/v1'
                 and old_state.get('sha256') == hashlib.sha256(old_text.encode()).hexdigest()):
-            raise PreflightError('existing proxy route unit is not owned by the Node package manager')
+            raise PreflightError('existing proxy route unit is not owned by the Full package manager')
     try:
         atomic_write(target, unit_text, 0o644)
         atomic_write(state_path, json.dumps({'schema': 'gptadmin.proxy-route-package/v1',
@@ -4600,7 +4600,7 @@ def cmd_ui_publish(args, layout: Layout, runner: Runner) -> None:
         raise UsageError('admin UI publication is supported only for the primary node')
     current = current_target(layout)
     if current is None:
-        raise PreflightError('no current Node package is installed')
+        raise PreflightError('no current Full package is installed')
     source, manifest = verify_ui_payload(current)
     env = read_installed_env(layout, name)
     public_root = Path(env.get('GPTADMIN_PUBLIC_DIR') or (Path(env.get('GPTADMIN_ROOT') or '.') / 'public'))
@@ -4706,7 +4706,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         if getattr(args, 'site_reader_pending', False) and env.get('GPTADMIN_AUTH_MODE') == 'reader':
             env = {**env, '_SITE_READER_PENDING': True}
     if (previous_manifest.get('build_version') or 0) >= 1271 > manifest['build_version']:
-        raise PreflightError('use managed rollback for a pre-v2 Node version')
+        raise PreflightError('use managed rollback for a pre-v2 Full version')
     new_commit = manifest['git_commit']
     has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
     if has_admin_ui:
@@ -5321,7 +5321,7 @@ def stage_full_user_join(args, origin: str) -> None:
     install = Path(os.environ.get('GPTADMIN_HOME') or home / '.local' / 'share' / 'gptadmin')
     env = parse_env_file(full_user_join_file(cfg / 'gptadmin.env', home))
     if env.get('GPTADMIN_INSTALL_ROLE') != 'node' or env.get('INSTALL_HUB') != 'true':
-        raise PreflightError('user join staging requires an installed unified Full Node')
+        raise PreflightError('user join staging requires an installed Full')
     build = full_user_join_build(install, home, env)
     directory = Path(env.get('SHELL_IDENTITY_DIR') or env.get('SHELLMCP_IDENTITY_DIR') or cfg)
     try:
@@ -5426,7 +5426,7 @@ def activation_candidate(stage: Path, cfg: Path, install: Path):
             or receipt['name'] != membership_target(executor['name'])
             or receipt['local_id'] != executor['server_id'] or receipt['local_fingerprint'] != executor['fingerprint']
             or receipt['build'] != full_user_join_build(install, home, env)):
-        raise PreflightError('staged identity no longer matches the installed Full Node')
+        raise PreflightError('staged identity no longer matches the installed Full')
     status, view = http_json('GET', origin + '/admin/api/nodes/membership', token=identity['node_key'],
                              timeout=JOIN_REGISTRATION_TIMEOUT_SECS, allow_redirects=False)
     if status != 200 or not confirmed_user_member(view, receipt, 'joining'):
@@ -5519,10 +5519,10 @@ def active_node_names(runner: Runner) -> list[str]:
                             timeout=ACTIVE_NODE_DISCOVERY_TIMEOUT)
     except subprocess.TimeoutExpired as error:
         raise PreflightError(
-            'active GPTAdmin Node discovery exceeded its finite deadline; retry later'
+            'active Bez Hands Full discovery exceeded its finite deadline; retry later'
         ) from error
     if result.returncode:
-        raise RuntimeFailure('could not enumerate active GPTAdmin Node instances')
+        raise RuntimeFailure('could not enumerate active Bez Hands Full instances')
     names = []
     for line in result.stdout.splitlines():
         unit = line.split()[0] if line.split() else ''
@@ -5533,7 +5533,7 @@ def active_node_names(runner: Runner) -> list[str]:
     if primary_unified_node(runner) and 'primary' not in names:
         names.append('primary')
     if not 1 <= len(names) <= 8 or len(names) != len(set(names)):
-        raise PreflightError('automatic updates require 1..8 distinct active GPTAdmin Node instances')
+        raise PreflightError('automatic updates require 1..8 distinct active Bez Hands Full instances')
     return sorted(names)
 
 
@@ -5547,7 +5547,7 @@ def active_node_versions(layout: Layout, names: list[str]) -> dict[str, dict]:
         if (status != 200 or not isinstance(version, dict) or version.get('name') != 'gptadmin-go-hub'
                 or not re.fullmatch(r'[0-9a-f]{40}', str(version.get('git_commit', '')))
                 or build is None):
-            raise PreflightError(f'live Node version could not be verified for {name}')
+            raise PreflightError(f'live Full version could not be verified for {name}')
         versions[name] = {'git_commit': version['git_commit'], 'build_version': build}
     return versions
 
@@ -5574,7 +5574,7 @@ def primary_unified_node(runner: Runner) -> bool:
 
 
 def prepare_primary_node(layout: Layout, runner: Runner) -> None:
-    """Adopt the existing unified primary Node into the same version-pointer updater."""
+    """Adopt the existing unified primary Full into the same version-pointer updater."""
     if not primary_unified_node(runner):
         return
     layout.opt_root.mkdir(parents=True, exist_ok=True)
@@ -5585,18 +5585,18 @@ def prepare_primary_node(layout: Layout, runner: Runner) -> None:
 def adopt_primary_locked(layout, runner):
     st = PRIMARY_ENV_FILE.stat()
     if st.st_uid != 0 or st.st_mode & 0o077:
-        raise PreflightError('primary Node environment is not root-owned and private')
+        raise PreflightError('primary Full environment is not root-owned and private')
     if PRIMARY_BINARY.is_symlink() or not PRIMARY_BINARY.is_file() or PRIMARY_BINARY.stat().st_uid != 0:
-        raise PreflightError('primary unified Node binary is not a protected regular file')
+        raise PreflightError('primary Full binary is not a protected regular file')
     env = read_primary_effective_env()
     if not (env.get('CTL_TOKEN') or env.get('ADMIN_PASSWORD')):
-        raise PreflightError('primary unified Node lacks its local drain credential')
+        raise PreflightError('primary Full lacks its local drain credential')
     status, version = http_json('GET', origin_from_env(env) + '/version')
     build = parse_build_version(version.get('build_version')) if isinstance(version, dict) else None
     if (status != 200 or not isinstance(version, dict) or version.get('name') != 'gptadmin-go-hub'
             or not re.fullmatch(r'[0-9a-f]{40}', str(version.get('git_commit', '')))
             or build is None):
-        raise PreflightError('primary unified Node version could not be verified')
+        raise PreflightError('primary Full version could not be verified')
     version = {**version, 'build_version': build}
     version_dir = current_target(layout)
     if version_dir is not None:
@@ -5639,10 +5639,10 @@ def adopt_primary_locked(layout, runner):
     env_alias = layout.env_file('primary')
     if env_alias.exists() and not env_alias.is_symlink():
         if env_alias.read_bytes() != PRIMARY_ENV_FILE.read_bytes():
-            raise PreflightError('primary Node manager environment already has a different owner')
+            raise PreflightError('primary Full manager environment already has a different owner')
     elif env_alias.is_symlink():
         if env_alias.resolve() != PRIMARY_ENV_FILE.resolve():
-            raise PreflightError('primary Node manager environment symlink points elsewhere')
+            raise PreflightError('primary Full manager environment symlink points elsewhere')
     else:
         os.symlink(PRIMARY_ENV_FILE, env_alias)
     prepare_primary_dropin()
@@ -5689,7 +5689,7 @@ def node_socket_files(name: str, env: dict) -> dict[Path, str]:
         raise PreflightError('primary uses its own socket controller')
     unit = socket_unit_name(name)
     socket_path = socket_unit_path(name)
-    text = (f'[Unit]\nDescription=GPTAdmin Node {name} listener\n\n[Socket]\n'
+    text = (f'[Unit]\nDescription=Bez Hands Full {name} listener\n\n[Socket]\n'
             f'Service=gptadmin-node@{name}.service\n'
             f'ListenStream={socket_bind(env)}\nBacklog=4096\nNoDelay=true\n\n'
             '[Install]\nWantedBy=sockets.target\n')
@@ -5781,7 +5781,7 @@ def last_autoupdate_admission(runner: Runner):
 
 
 def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
-    """Manage the explicit opt-in to the verified public Node release channel."""
+    """Manage the explicit opt-in to the verified public Full release channel."""
     require_root()
     action = args.action
     if AUTOUPDATE_CONFIG.is_symlink():
@@ -5825,10 +5825,10 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
     helper_contents = {}
     for destination, source in helpers:
         if source.is_symlink() or not source.is_file() or source.stat().st_size > 2 * 1024**2:
-            raise PreflightError('Node updater helper source is missing or unsafe')
+            raise PreflightError('Full updater helper source is missing or unsafe')
         if destination.is_symlink() or (destination.exists() and
                 (destination.stat().st_uid != 0 or destination.stat().st_mode & 0o022)):
-            raise PreflightError('installed Node updater helper is not protected')
+            raise PreflightError('installed Full updater helper is not protected')
         helper_backups[destination] = (
             destination.read_bytes(), destination.stat().st_mode & 0o777
         ) if destination.exists() else None
@@ -5858,7 +5858,7 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
             else:
                 data, mode = backup
                 atomic_write(destination, data, mode)
-        raise PreflightError('public Node package verification failed; existing timer state was preserved')
+        raise PreflightError('public Full package verification failed; existing timer state was preserved')
     prepare_primary_node(layout, runner)
     service = AUTOUPDATE_SERVICE_TEXT
     for name in names:
@@ -5914,7 +5914,7 @@ def cmd_socket_prepare(args, layout: Layout, runner) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog='gptadmin node', description=__doc__)
+    parser = argparse.ArgumentParser(prog='bezhands full', description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', metavar='COMMAND', required=True)
 
     install = sub.add_parser('install', help='install a node from a portable package tarball')
@@ -5940,7 +5940,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     access = sub.add_parser('client-access', help='owner-only connection access and conditional undo')
     access.add_argument('action', choices=['show', 'assign', 'undo'])
-    access.add_argument('--name', required=True, help='local Node instance')
+    access.add_argument('--name', required=True, help='local Full instance')
     access.add_argument('--connection', required=True, help='exact connection identifier, not display name')
     access.add_argument('--profile', help='existing access profile ID')
     access.add_argument('--level', choices=['owner', 'worker', 'readonly', 'custom'])
@@ -5951,7 +5951,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     instructions = sub.add_parser('instruction-set', help='list sets, inspect or append to a named instruction set')
     instructions.add_argument('action', choices=['show', 'append', 'list'])
-    instructions.add_argument('--name', required=True, help='local Node instance')
+    instructions.add_argument('--name', required=True, help='local Full instance')
     instructions.add_argument('--set-id', help='required for show and append; existing non-default instruction set')
     instructions.add_argument('--text', help='text to append')
     instructions.add_argument('--yes', action='store_true', help='confirm append')
@@ -6018,7 +6018,7 @@ def build_parser() -> argparse.ArgumentParser:
     proxy_sub = proxy_route.add_subparsers(dest='proxy_route_action', metavar='ACTION', required=True)
     proxy_status = proxy_sub.add_parser('status', help='read fixed proxy unit installation/activation state')
     proxy_status.set_defaults(func=cmd_proxy_route_status)
-    proxy_install = proxy_sub.add_parser('install', help='install the fixed unit from a verified Node package; never starts it')
+    proxy_install = proxy_sub.add_parser('install', help='install the fixed unit from a verified Full package; never starts it')
     proxy_install.add_argument('--package', required=True, metavar='TAR.GZ')
     proxy_install.set_defaults(func=cmd_proxy_route_install)
 
@@ -6072,7 +6072,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help='connect directly to this LAN IP while preserving endpoint TLS verification')
     join.set_defaults(func=cmd_join)
 
-    autoupdate = sub.add_parser('autoupdate', help='opt in to verified public Node releases')
+    autoupdate = sub.add_parser('autoupdate', help='opt in to verified public Full releases')
     autoupdate.add_argument('action', choices=('status', 'enable', 'disable', 'run'), nargs='?', default='status')
     autoupdate.set_defaults(func=cmd_autoupdate)
     for command in (install, join, update):
@@ -6085,7 +6085,7 @@ def main(argv: list[str] | None = None) -> None:
     if sys.platform == 'darwin':
         manager = Path(__file__).with_name('gptadmin_node_macos_manage.py')
         if not manager.is_file():
-            fail('macOS Node manager is missing from the complete package.', EX_PREFLIGHT)
+            fail('macOS Full manager is missing from the complete package.', EX_PREFLIGHT)
         os.execv(sys.executable, [sys.executable, str(manager), *(argv if argv is not None else sys.argv[1:])])
     parser = build_parser()
     args = parser.parse_args(argv)

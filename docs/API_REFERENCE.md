@@ -306,7 +306,7 @@ AI only reads what it needs to answer.
 
 ## Per-server MCP and OpenAPI Action proxy
 
-GPTAdmin exposes each registered MCP server through authenticated per-server routes. Replace `{slug}` with `meta.public_mcp_slug` from `GET /mcp-relay/servers`.
+Bez Hands exposes each registered MCP server through authenticated per-server routes. Replace `{slug}` with `meta.public_mcp_slug` from `GET /mcp-relay/servers`.
 
 | Method | Path | Purpose |
 |--------|------|---------|

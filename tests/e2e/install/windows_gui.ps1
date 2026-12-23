@@ -232,7 +232,7 @@ try {
     Run-Setup @('/ROLE=node', "/HUBPORT=$hubPort", ('/PORT=' + (Get-FreePort)), "/NAME=$nodeName") $node
     $cfg = Read-Settings "$node/node.env"
     $nodeReceipt = Get-Content "$node/setup/install-result.json" -Raw | ConvertFrom-Json
-    $nodeMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("GPT Admin ($($nodeReceipt.install_id))")
+    $nodeMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("Bez Hands ($($nodeReceipt.install_id))")
     if (-not (Test-Path -LiteralPath $nodeMenu)) { throw 'Node Start Menu shortcut is missing.' }
     $tray = Join-Path $node 'setup/gptadmin-status.exe'
     $pref = Join-Path $env:APPDATA "GPTAdmin/status/$($nodeReceipt.install_id)/visible"
@@ -285,7 +285,7 @@ try {
     Stop-Installation $leaf
     if (-not (Test-Path "$leaf/shellmcp.env") -or (Test-Path "$leaf/bin/shellmcp.exe") -or (Test-Path "$leaf/Uninstall.exe") -or (Test-Path -LiteralPath $registry)) { throw 'Uninstall did not remove the program while retaining settings.' }
     if (Get-ScheduledTask -TaskName $before.SHELLMCP_SERVICE_NAME -ErrorAction SilentlyContinue) { throw 'Uninstall left its startup task.' }
-    $leafMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("GPT Admin ($($receipt.install_id))")
+    $leafMenu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) ("Bez Hands ($($receipt.install_id))")
     if ((Test-Path -LiteralPath $leafMenu) -or -not (Test-Path -LiteralPath $nodeMenu)) { throw 'Uninstall changed the shortcuts of another installation.' }
     Stop-Installation $node
     Check-Tray 0

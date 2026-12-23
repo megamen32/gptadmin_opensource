@@ -10,7 +10,7 @@ from tools import wait_ci_release as wait
 from tools import verify_desktop_installers as desktop
 
 SOURCE = "a" * 40
-VERSION = 1181
+VERSION = 1275
 ATTEMPT = 2
 
 
@@ -53,7 +53,8 @@ def native_payloads(root: Path, *, mac_ready=False, attempt=ATTEMPT):
             metadata = dict(common, schema="gptadmin.macos-installer/v1",
                             version=f"1.0.{VERSION}", architectures=["arm64", "x86_64"],
                             artifact=name, release_ready=mac_ready,
-                            signing="developer-id" if mac_ready else "ad-hoc-candidate")
+                            signing="developer-id" if mac_ready else "ad-hoc-candidate",
+                            notarization={"status": "not-submitted"}, stapled=False)
             if mac_ready:
                 metadata.update(notarization={"status": "Accepted"}, stapled=True)
             metadata_name = "build-result.json"
@@ -69,13 +70,12 @@ def test_exact_native_payloads_publish_windows_and_only_gated_macos(tmp_path, re
     manifest, paths = desktop.verify_desktop_installers(root, SOURCE, VERSION, attempt=ATTEMPT)
     assert manifest["source_commit"] == SOURCE and manifest["build_version"] == VERSION
     assert manifest["installers"]["windows"]["status"] == "ready"
-    assert manifest["installers"]["macos"]["status"] == ("ready" if ready else "pending")
+    assert manifest["installers"]["macos"]["status"] == ("ready" if ready else "ad-hoc")
     assert {path.name for path in paths} == {
         desktop.WINDOWS_EXE, desktop.WINDOWS_EXE + ".sha256", desktop.WINDOWS_EXE + ".build.json",
-    } | ({desktop.MACOS_DMG, desktop.MACOS_DMG + ".sha256", "build-result.json"} if ready else set())
+    } | ({desktop.MACOS_DMG, desktop.MACOS_DMG + ".sha256", "build-result.json"} if ready else {'bezhands-macos.dmg', 'bezhands-macos.dmg.sha256'})
     if not ready:
-        assert "artifact" not in manifest["installers"]["macos"]
-        assert manifest["installers"]["macos"]["reason"] == "apple-signing-pending"
+        assert manifest["installers"]["macos"]["artifact"] == 'bezhands-macos.dmg'
 
 
 @pytest.mark.parametrize("fault", [
@@ -160,7 +160,8 @@ def test_new_release_requires_both_exact_reusable_desktop_jobs(fault):
 
 
 @pytest.mark.parametrize("mac_ready", [False, True])
-def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypatch, tmp_path, mac_ready):
+def test_publisher_uploads_exact_native_set_with_signing_status(monkeypatch, tmp_path, mac_ready):
+    monkeypatch.setattr(release, 'read_checked_changelog', lambda _: f'## [{VERSION}]\nDesktop release')
     from node_assets_fixture import stage_node_assets
     native = tmp_path / "native"
     native_payloads(native, mac_ready=mac_ready)
@@ -184,10 +185,11 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
         if endpoint.endswith("/releases?per_page=100"): return b"v1180"
         if endpoint.endswith("/git/refs") and method == "POST": return b"{}"
         if endpoint.endswith("/releases") and method == "POST":
+            created['body'] = next(v[5:] for v in args if isinstance(v, str) and v.startswith('body='))
             created["name"] = next(value[5:] for value in args
                                    if isinstance(value, str) and value.startswith("name="))
             return json.dumps({"id": 9, "tag_name": f"v{VERSION}", "draft": True,
-                               "name": created["name"]}).encode()
+                               "name": created["name"], "body": created['body']}).encode()
         if endpoint.startswith("https://uploads.github.com/"):
             path = Path(args[args.index("--input") + 1])
             asset = {"name": path.name, "size": path.stat().st_size,
@@ -196,7 +198,7 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
             return json.dumps(asset).encode()
         if endpoint.endswith("/releases/9") and method == "PATCH":
             return json.dumps({"id": 9, "tag_name": f"v{VERSION}", "draft": False,
-                               "name": created["name"],
+                               "name": created["name"], "body": created['body'],
                                "assets": list(uploaded.values())}).encode()
         raise AssertionError(args)
 
@@ -207,7 +209,7 @@ def test_publisher_uploads_exact_native_set_and_keeps_candidates_in_ci(monkeypat
     assert set(uploaded) == ({archive.name, "desktop-installers.json"}
                              | {p.name for p in expected_native}
                              | {p.name for p in node_paths})
-    assert desktop.MACOS_CANDIDATE not in uploaded
+    assert ('bezhands-macos.dmg' in uploaded) == (not mac_ready)
     assert sum(method == "PATCH" for _, method in calls) == 1
 
 
@@ -245,6 +247,28 @@ def release_api(version, manifest=None):
         responses[prefix + "git/ref/tags/" + tag] = {"ref": "refs/tags/" + tag,
                                                   "object": {"type": "commit", "sha": SOURCE}}
     return identity, responses, payload
+
+
+@pytest.mark.parametrize('version', [1273, 1274])
+def test_reconcile_backfilled_mac_download_only_with_matching_digest(tmp_path, version, monkeypatch):
+    monkeypatch.setitem(globals(), 'VERSION', version)
+    monkeypatch.setattr(desktop, 'MACOS_CANDIDATE', 'GPTAdmin-macOS-candidate.dmg')
+    root = tmp_path / 'native'
+    native_payloads(root)
+    manifest, _ = desktop.verify_desktop_installers(root, SOURCE, version)
+    identity, responses, payload = release_api(version, manifest)
+    full = responses[f'repos/{wait.PUBLIC_REPOSITORY}/releases/tags/v{version}']
+    build = manifest['installers']['macos']['build']
+    checksum = (build['sha256'] + '  bezhands-macos.dmg\n').encode()
+    for file, size, digest in [('bezhands-macos.dmg', build['bytes'], build['sha256']),
+                               ('bezhands-macos.dmg.sha256', len(checksum), hashlib.sha256(checksum).hexdigest())]:
+        full['assets'].append(dict(name=file, size=size, digest='sha256:'+digest, state='uploaded', id=len(full['assets'])+100))
+    def verify():
+        wait.verify_completed_release(identity, version, fetch=lambda path, timeout: responses[path], fetch_asset=lambda *_: payload)
+    verify()
+    full['assets'][-2]['digest'] = 'sha256:' + 'f'*64
+    with pytest.raises(ValueError):
+        verify()
 
 
 def test_legacy_v1180_still_reconciles_its_original_exact_asset_set():

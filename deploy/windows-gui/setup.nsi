@@ -35,7 +35,7 @@ VIAddVersionKey /LANG=1049 "ProductName" "Bez Hands"
 VIAddVersionKey /LANG=1049 "FileDescription" "Мастер установки Bez Hands"
 VIAddVersionKey /LANG=1049 "FileVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1049 "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey /LANG=1049 "LegalCopyright" "GPT Admin contributors; AGPL-3.0"
+VIAddVersionKey /LANG=1049 "LegalCopyright" "Bez Hands contributors; AGPL-3.0"
 
 Var Dialog
 Var NodeChoice
@@ -180,10 +180,10 @@ Function .onInit
   ${Else}
     SetShellVarContext all
   ${EndIf}
-  StrCpy $MenuFolder "GPT Admin"
+  StrCpy $MenuFolder "Bez Hands"
   ${If} $INSTDIR != $SystemDir
   ${AndIf} $INSTDIR != "$LOCALAPPDATA\gptadmin"
-    StrCpy $MenuFolder "GPT Admin ($InstallId)"
+    StrCpy $MenuFolder "Bez Hands ($InstallId)"
   ${EndIf}
   ClearErrors
   ${GetOptions} $Parameters "/NOBROWSERUSE" $0
@@ -417,7 +417,7 @@ FunctionEnd
   Delete "$INSTDIR\setup\status.pause"
 !macroend
 
-Section "GPT Admin"
+Section "Bez Hands"
   !insertmacro MakeRequest
   DetailPrint "Загружаем и устанавливаем Bez Hands. Это может занять несколько минут."
   nsExec::ExecToLog '"$PowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bridge.ps1" -Action install -RequestFile "$RequestFile" -ResultFile "$ResultFile"'
@@ -458,7 +458,8 @@ Section "GPT Admin"
   CreateDirectory "$SMPROGRAMS\$MenuFolder"
   CreateShortcut "$SMPROGRAMS\$MenuFolder\Показать значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "show"
   CreateShortcut "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk" "$INSTDIR\setup\gptadmin-status.exe" "hide"
-  CreateShortcut "$SMSTARTUP\GPTAdmin Status $InstallId.lnk" "$INSTDIR\setup\gptadmin-status.exe" "run"
+  Delete "$SMSTARTUP\GPTAdmin Status $InstallId.lnk"
+  CreateShortcut "$SMSTARTUP\Bez Hands Status $InstallId.lnk" "$INSTDIR\setup\gptadmin-status.exe" "run"
   ${IfNot} ${Silent}
     Exec '"$INSTDIR\setup\gptadmin-status.exe" $TrayAction'
   ${ElseIf} $ExistingRole != ""
@@ -552,7 +553,7 @@ Section "Uninstall"
   !insertmacro RetireStatus
   Delete "$SMPROGRAMS\$MenuFolder\Показать значок.lnk"
   Delete "$SMPROGRAMS\$MenuFolder\Скрыть значок.lnk"
-  Delete "$SMSTARTUP\GPTAdmin Status $InstallId.lnk"
+  Delete "$SMSTARTUP\Bez Hands Status $InstallId.lnk"
   Delete "$SMPROGRAMS\$MenuFolder\Панель управления.url"
   Delete "$SMPROGRAMS\$MenuFolder\Данные для входа.lnk"
   RMDir "$SMPROGRAMS\$MenuFolder"

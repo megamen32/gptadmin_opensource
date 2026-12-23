@@ -20,7 +20,7 @@ it("lists the real Hub registry categories and refreshes a selected node's super
       const payload = JSON.parse(String(init.body)) as { target: string; action: string; ref?: string };
       calls.push(payload);
       if (payload.target === "hub") return response({ ok: true, target: "hub", action: "list", response: { complete: true, servers: [
-        { server_id: "hub", name: "GPTAdmin Hub", kind: "hub", status: "online", registry_category: "hub_core", enabled: true },
+        { server_id: "hub", name: "Bez Hands Server", kind: "hub", status: "online", registry_category: "hub_core", enabled: true },
         { server_id: "webhooks", name: "Webhooks", kind: "virtual_mcp", status: "disabled", registry_category: "hub_virtual_mcp", enabled: false },
         { server_id: "mcp:shell:node-a:filesystem", name: "Filesystem", kind: "child_mcp", status: "online", registry_category: "registered_runtime_child", enabled: true },
       ] } });
@@ -35,7 +35,7 @@ it("lists the real Hub registry categories and refreshes a selected node's super
   render(<App />);
   expect(await screen.findByRole("heading", { name: "Сервисы MCP" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Обновить список" }));
-  expect(await screen.findByText("GPTAdmin Hub")).toBeInTheDocument();
+  expect(await screen.findByText("Bez Hands Server")).toBeInTheDocument();
   expect(screen.getByText("Virtual MCP Hub")).toBeInTheDocument();
   expect(screen.getByText("Дочерний MCP из runtime-реестра")).toBeInTheDocument();
   expect(screen.getByText("Выключен")).toBeInTheDocument();

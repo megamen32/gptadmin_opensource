@@ -187,7 +187,7 @@ def test_mcp_all_loads_hub_context_and_target_names_in_parallel():
     assert "Promise.allSettled([" in inject_all
     assert "promptForTarget('hub', compact)" in inject_all
     assert "mcpCall('discover', {})" in inject_all
-    assert "GPTAdmin MCP targets:" in inject_all
+    assert "Bez Hands MCP targets:" in inject_all
     assert "promptForTarget(target, compact)" not in inject_all
 
 

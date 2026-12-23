@@ -382,8 +382,8 @@
 
   const MCP_USAGE_PROMPT = [
     'Use only the exact target IDs listed below. You cannot run shell, SSH, or other server commands directly. For every requested MCP operation, reply with one fenced `mcp` JSON block using {"target":"...","tool":"...","args":{...}}; never claim a command ran or invent output. Use MCP Tools to load one target’s tool details; in Code Mode, use `mcp.schema` when a tool schema is needed.',
-    'For multi-step work or several independent commands, use ONE GPTAdmin Code Mode call: target `hub`, tool `exec`, with an async JavaScript body in `args.code`. If needed, load independent schemas together with `await Promise.all([...])`, then start all independent `mcp.call(target, tool, args)` calls together with another `await Promise.all([...])`. Do not wait for one independent command before starting another or split them into separate tool-call rounds. Use sequential `await` only when a later call depends on an earlier result. Separate displayed `mcp` blocks are separate clicks and are not automatically parallel. The Code Mode body must explicitly `return` its final value, for example `return await Promise.all(...)`; bare `await` and `console.log(...)` alone produce no returned result.',
-    'Use only exact target IDs present in the current GPTAdmin target list or returned by `mcp.discover`; never guess or invent a hostname/target alias. If a requested target is missing, report it as unavailable and do not call it. Run every available requested target once, in the same `Promise.all`, and label any unavailable targets separately.',
+    'For multi-step work or several independent commands, use ONE Bez Hands Code Mode call: target `hub`, tool `exec`, with an async JavaScript body in `args.code`. If needed, load independent schemas together with `await Promise.all([...])`, then start all independent `mcp.call(target, tool, args)` calls together with another `await Promise.all([...])`. Do not wait for one independent command before starting another or split them into separate tool-call rounds. Use sequential `await` only when a later call depends on an earlier result. Separate displayed `mcp` blocks are separate clicks and are not automatically parallel. The Code Mode body must explicitly `return` its final value, for example `return await Promise.all(...)`; bare `await` and `console.log(...)` alone produce no returned result.',
+    'Use only exact target IDs present in the current Bez Hands target list or returned by `mcp.discover`; never guess or invent a hostname/target alias. If a requested target is missing, report it as unavailable and do not call it. Run every available requested target once, in the same `Promise.all`, and label any unavailable targets separately.',
     'Before returning, check that there is one distinct call for every available requested target in the same `Promise.all`, and that the returned object is keyed by each exact target ID. Use per-call `.catch(error => ({error:String(error)}))` so one unavailable/failing call does not hide the other parallel results. A one-item `Promise.all` does not satisfy a request for several available targets.',
     "For example, for several available shell hosts, use `const rows = await Promise.all(targets.map(async target => [target, await mcp.call(target, 'shell_exec', {cmd:'uptime'}).catch(error => ({error:String(error)}))])); return rows.reduce((out, [target, result]) => { out[target] = result; return out; }, {});`; set `targets` only to exact IDs from the current target list. Use `hub.ro` for read-only code; `mcp.discover`, `mcp.search`, `mcp.schema`, `mcp.job`, and `mcp.expand` are available in Code Mode.",
     'For shell hosts, use the exact tool `shell_exec` and the argument shape `{cmd:"..."}`. Preserve each result in an object keyed by the exact target ID; do not flatten different hosts into an anonymous array.',
@@ -1030,9 +1030,9 @@
     // ── Bridge menu ──
     const btnMain = document.createElement('button');
     btnMain.className = 'mcp-btn mcp-btn-main';
-    btnMain.innerHTML = '<span class="icon">🧩</span> GPTAdmin MCP <span class="chev">▾</span>';
-    btnMain.title = 'GPTAdmin MCP Bridge. Use MCP All to load Hub instructions or MCP Tools to choose a target.';
-    btnMain.setAttribute('aria-label', 'GPTAdmin MCP Bridge menu. Use MCP All to load Hub instructions or MCP Tools to choose a target.');
+    btnMain.innerHTML = '<span class="icon">🧩</span> Bez Hands MCP <span class="chev">▾</span>';
+    btnMain.title = 'Bez Hands MCP Bridge. Use MCP All to load Hub instructions or MCP Tools to choose a target.';
+    btnMain.setAttribute('aria-label', 'Bez Hands MCP Bridge menu. Use MCP All to load Hub instructions or MCP Tools to choose a target.');
     btnMain.addEventListener('click', (e) => {
       e.stopPropagation();
       toolbar.classList.toggle('mcp-open');
@@ -1042,16 +1042,16 @@
     const btnAll = document.createElement('button');
     btnAll.className = 'mcp-btn mcp-btn-all mcp-action mcp-secure';
     btnAll.innerHTML = '<span class="icon">📡</span> MCP All';
-    btnAll.title = 'Connect to GPTAdmin Hub, load its instructions and tools for all targets, and auto-send the setup prompt when enabled';
-    btnAll.setAttribute('aria-label', 'MCP All: connect to GPTAdmin Hub, load this profile’s instructions and available targets, and send the setup prompt');
+    btnAll.title = 'Connect to Bez Hands Server, load its instructions and tools for all targets, and auto-send the setup prompt when enabled';
+    btnAll.setAttribute('aria-label', 'MCP All: connect to Bez Hands Server, load this profile’s instructions and available targets, and send the setup prompt');
     btnAll.addEventListener('click', injectAll);
 
     // ── MCP (agent select) ──
     const btnAgent = document.createElement('button');
     btnAgent.className = 'mcp-btn mcp-btn-agent mcp-action mcp-secure';
     btnAgent.innerHTML = '<span class="icon">🔌</span> MCP Tools';
-    btnAgent.title = 'Connect to GPTAdmin Hub, choose one target, and auto-send its tool instructions when enabled';
-    btnAgent.setAttribute('aria-label', 'MCP Tools: connect to GPTAdmin Hub, choose one target, and load its tool instructions');
+    btnAgent.title = 'Connect to Bez Hands Server, choose one target, and auto-send its tool instructions when enabled';
+    btnAgent.setAttribute('aria-label', 'MCP Tools: connect to Bez Hands Server, choose one target, and load its tool instructions');
     btnAgent.addEventListener('click', toggleAgentDropdown);
 
     // ── Agent dropdown ──
@@ -1123,7 +1123,7 @@ async function injectAll() {
         ? discoveryResult.value.servers || []
         : [];
       const targets = servers.map(server => server.server_id || server.agent_id || server.name).filter(Boolean);
-      if (targets.length) parts.push(`GPTAdmin MCP targets:\n${targets.map(target => `  ${target}`).join('\n')}`);
+      if (targets.length) parts.push(`Bez Hands MCP targets:\n${targets.map(target => `  ${target}`).join('\n')}`);
       else warnings.push('target list unavailable');
       parts.push('Use MCP Tools to load detailed tools for a target.');
       const text = parts.join('\n\n');

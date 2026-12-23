@@ -202,7 +202,7 @@ shellmcp 工具作为 MCP 工具：- `shell_exec` — 运行 shell 命令
 
 ## 每服务器 MCP 和 OpenAPI Action 代理
 
-GPTAdmin 通过经过身份验证的每服务器路由公开每个注册的 MCP 服务器。将 `{slug}` 替换为 `GET /mcp-relay/servers` 中的 `meta.public_mcp_slug`。
+Bez Hands 通过经过身份验证的每服务器路由公开每个注册的 MCP 服务器。将 `{slug}` 替换为 `GET /mcp-relay/servers` 中的 `meta.public_mcp_slug`。
 
 |方法|路径|目的|
 |--------|------|---------|

@@ -24,10 +24,10 @@
 | [安装路径](./INSTALL_PATHS.md) | GPT‑Админ 在 Linux/macOS/Windows 上的位置 |
 | [配置](./CONFIGURATION.md) |完整的环境变量参考、身份验证模型、OAuth |
 | [API 参考](./API_REFERENCE.md) | REST + MCP 端点 |
-| [MCP 代理中继](./MCP_PROXY_RELAY.md) |使用 GPTAdmin 作为安全的每服务器 MCP 和 OpenAPI 操作代理 |
+| [MCP 代理中继](./MCP_PROXY_RELAY.md) |使用 Bez Hands 作为安全的每服务器 MCP 和 OpenAPI 操作代理 |
 | [安全](./SECURITY_DOCS.md) |身份验证、令牌、OAuth、负责任的披露 |
 | [隧道](./TUNNELS_DOCS.md) | FRP 和 Cloudflare 隧道公开集线器 |
-| [故障转移](./FAILOVER.md) |后备节点如何在降级模式下使 GPTAdmin 保持活动状态以及如何恢复 |
+| [故障转移](./FAILOVER.md) |后备节点如何在降级模式下使 Bez Hands 保持活动状态以及如何恢复 |
 | [路线图](./ROADMAP.md) |已构建什么，即将发生什么，开放核心拆分 |
 | [常见问题解答](./FAQ.md) |常见问题 |
 

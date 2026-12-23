@@ -18,7 +18,7 @@
 **协议：** MCP 远程 SSE（流式 HTTP）。
 
 **端点：** `https://your-hub.example/mcp`（从 `/connect` 发现它）。本仓库的
-GPTAdmin 托管插件默认使用 `https://mcp.bezrabotnyi.com/mcp`；其他安装必须
+Bez Hands 托管插件默认使用 `https://mcp.bezrabotnyi.com/mcp`；其他安装必须
 使用自己明确选择且稳定的公共 origin。
 
 ### 设置

@@ -184,7 +184,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash tests/e2e/install/macos_gui_smoke.sh "$RUNNER_TEMP/gptadmin-macos/GPT Admin.app" "$RUNNER_TEMP/gptadmin-macos/qa"
+          bash tests/e2e/install/macos_gui_smoke.sh "$RUNNER_TEMP/gptadmin-macos/Bez Hands.app" "$RUNNER_TEMP/gptadmin-macos/qa"
       - name: Retain the exact tested macOS release payload or marked candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

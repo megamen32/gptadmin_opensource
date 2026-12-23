@@ -18,7 +18,7 @@ The hub exposes **three ways** for an AI to connect. Same hub, same capabilities
 **Protocol:** MCP remote SSE (Streamable HTTP).
 
 **Endpoint:** `https://your-hub.example/mcp` (discover it from `/connect`). The
-managed GPTAdmin plugin in this repository defaults to
+managed Bez Hands plugin in this repository defaults to
 `https://mcp.bezrabotnyi.com/mcp`. A separate installation must use its own
 explicitly selected, stable public origin.
 

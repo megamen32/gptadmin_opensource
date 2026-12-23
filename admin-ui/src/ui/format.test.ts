@@ -178,7 +178,7 @@ describe("serverRowQualifier", () => {
   it("labels standalone MCP servers, virtual MCPs and the hub", () => {
     expect(serverRowQualifier("admin-node-100-browseros", "BrowserOS on admin-node-100", "real_mcp", {})).toBe("MCP-сервер: BrowserOS");
     expect(serverRowQualifier("network-proxy", "Network Proxy", "virtual_mcp", {})).toBe("Встроенный MCP");
-    expect(serverRowQualifier("hub", "GPTAdmin Hub", "hub", {})).toBe("Хаб");
+    expect(serverRowQualifier("hub", "Bez Hands Server", "hub", {})).toBe("Хаб");
   });
 
   it("never repeats the friendly name as the qualifier", () => {

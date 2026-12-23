@@ -18,7 +18,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 
 Установщик создает хаб, при необходимости запускает туннель и выводит его
 **URL-адрес хаба**. Сохраните этот URL-адрес: это место, откуда вы будете
-подключаться. Управляемый плагин GPTAdmin использует каноническую identity
+подключаться. Управляемый плагин Bez Hands использует каноническую identity
 `https://mcp.bezrabotnyi.com` и endpoint `https://mcp.bezrabotnyi.com/mcp`;
 отдельная установка использует собственный стабильный публичный URL хаба.
 

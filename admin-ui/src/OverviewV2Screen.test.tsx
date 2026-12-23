@@ -7,7 +7,7 @@ const now = Date.parse("2026-12-10T18:00:00Z");
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const overview = {
   servers: [
-    { server_id: "hub", name: "GPT Admin", status: "online", kind: "hub" },
+    { server_id: "hub", name: "Bez Hands", status: "online", kind: "hub" },
     { server_id: "shell:alpha", name: "Alpha", status: "online" },
     { server_id: "file:alpha", name: "Файлы Alpha", status: "online" },
     { server_id: "control:alpha", name: "Управление Alpha", status: "online" },

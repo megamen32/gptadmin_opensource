@@ -58,5 +58,5 @@ func addChildLookup(entry, server map[string]any, client string) {
 }
 
 func (s *Server) mcpReauthorization(r *http.Request, cause string) map[string]any {
-	return map[string]any{"error": cause, "next_step": secretCredentialHint, "authorization_endpoint": s.origin(r) + "/oauth/authorize", "next_action": "Reconnect the GPTAdmin connector in your client and open its OAuth link to authorize this session."}
+	return map[string]any{"error": cause, "next_step": secretCredentialHint, "authorization_endpoint": s.origin(r) + "/oauth/authorize", "next_action": "Reconnect the Bez Hands connector in your client and open its OAuth link to authorize this session."}
 }

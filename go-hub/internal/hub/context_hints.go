@@ -314,7 +314,7 @@ func contextPluginResource(uri string) (contextPlugin, string, bool) {
 func contextPluginResourceRead(uri string) map[string]any {
 	plugin, skill, ok := contextPluginResource(uri)
 	if !ok {
-		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "unknown GPTAdmin context skill"}}}
+		return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/plain", "text": "unknown Bez Hands context skill"}}}
 	}
 	return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/markdown", "text": plugin.Skills[skill]}}}
 }

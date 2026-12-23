@@ -16,7 +16,7 @@ const profile: AccessProfile = {
 };
 const catalog: ProfileToolCatalog = {
   sources: [
-    { target: "hub", name: "GPT Admin", status: "online", cache_status: "live", tools: [{ name: "discover" }, { name: "search" }] },
+    { target: "hub", name: "Bez Hands", status: "online", cache_status: "live", tools: [{ name: "discover" }, { name: "search" }] },
     ...Array.from({ length: 8 }, (_, index) => ({ target: `mcp:shell:alpha:child-${index}`, name: `MCP ${index}`, status: "online", cache_status: "live", tools: [{ name: "read" }, { name: "write" }] })),
   ], truncated: false, default_root_tools: ["hub/discover"], eligible_default_root_tools: [],
 };

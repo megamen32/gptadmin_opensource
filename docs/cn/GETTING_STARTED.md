@@ -17,7 +17,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ```
 
 安装程序创建集线器，在需要时启动隧道，并打印一个
-**中心网址**。保留该 URL：这是您连接的地方。GPTAdmin 托管插件使用规范
+**中心网址**。保留该 URL：这是您连接的地方。Bez Hands 托管插件使用规范
 identity `https://mcp.bezrabotnyi.com` 和 endpoint
 `https://mcp.bezrabotnyi.com/mcp`；独立安装使用自己的稳定公共 Hub URL。
 

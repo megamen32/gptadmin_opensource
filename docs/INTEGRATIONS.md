@@ -8,7 +8,7 @@ an old app configuration, recreate the app; refreshing Actions does not
 necessarily refresh saved metadata. Reconnect with
 `gptadmin.read gptadmin.exec offline_access`.
 
-Four ways to connect an AI client to your GPTAdmin hub.
+Four ways to connect an AI client to your Bez Hands hub.
 
 | # | Adapter | Best for | Auth |
 |---|---------|----------|------|
@@ -180,7 +180,7 @@ curl -sS https://<your-hub>/.well-known/oauth-authorization-server
 Clients that support [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) / [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) fetch this, register at `/register`, run PKCE `authorize → callback → token`, and present the hub's own consent page.
 
 ChatGPT requires `offline_access` and the `refresh_token` grant to maintain an
-OAuth connection after the original access token expires. GPTAdmin rotates a
+OAuth connection after the original access token expires. Bez Hands rotates a
 digest-only refresh credential on each use; the client receives the replacement
 while the Hub persists only its digest, so authorization survives a Hub restart.
 Connections created before this capability was deployed must be authorized once
@@ -326,7 +326,7 @@ To add a new site, append an `@match` line to `public/mcp-bridge.user.js`, valid
 
 ## Secure MCP proxy/relay
 
-For a single-purpose integration, expose one registered MCP server instead of the whole GPTAdmin relay. Every server has:
+For a single-purpose integration, expose one registered MCP server instead of the whole Bez Hands relay. Every server has:
 
 ```text
 /server/{slug}/mcp

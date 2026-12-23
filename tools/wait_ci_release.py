@@ -107,7 +107,15 @@ def _verified_release(identity: Identity, tag: str, expected: set, release: dict
             raise ValueError("downloaded desktop manifest digest or size differs from GitHub")
         # An earlier successful attempt may already have published this immutable
         # source. Reconciliation never substitutes its artifacts into a new publish.
-        files = desktop.validate_manifest(desktop.parse_json(data), identity.source, desktop_version)
+        manifest = desktop.parse_json(data)
+        files = desktop.validate_manifest(manifest, identity.source, desktop_version)
+        # These two immutable manifests predate publication of their CI-tested DMGs.
+        if desktop_version in (1273, 1274) and manifest['installers']['macos']['status'] == 'pending':
+            build = manifest['installers']['macos']['build']
+            name = 'bezhands-macos.dmg'
+            checksum = (build['sha256'] + '  ' + name + '\n').encode()
+            files.extend([dict(file=name, bytes=build['bytes'], sha256=build['sha256']),
+                          dict(file=name+'.sha256', bytes=len(checksum), sha256=hashlib.sha256(checksum).hexdigest())])
         expected |= {"desktop-installers.json"} | {item["file"] for item in files}
         for item in files:
             asset = remote.get(item["file"])

@@ -6,7 +6,7 @@
 或 ChatGPT 固定了旧的应用配置，请重新创建应用；仅刷新 Actions 不一定会刷新已保存的
 元数据。重新连接时使用 `gptadmin.read gptadmin.exec offline_access`。
 
-将 AI 客户端连接到 GPTAdmin 中心的四种方法。
+将 AI 客户端连接到 Bez Hands 中心的四种方法。
 
 | ＃|适配器|最适合 |授权 |
 |---|---------|----------|--------|
@@ -175,7 +175,7 @@ curl -sS https://<your-hub>/.well-known/oauth-authorization-server
 支持 [RFC 8414](https://www.rfc-editor.org/rfc/rfc8414) / [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)] 的客户端获取此内容，在 `/register` 注册，运行 PKCE `authorize → callback → token`，并显示中心自己的同意页面。
 
 ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
-原始访问令牌过期后的 OAuth 连接。 GPTAdmin 轮换
+原始访问令牌过期后的 OAuth 连接。 Bez Hands 轮换
 每次使用时仅摘要刷新凭证；客户收到替换品
 而集线器仅保留其摘要，因此授权在集线器重新启动后仍然有效。
 部署此功能之前创建的连接必须经过一次授权
@@ -318,7 +318,7 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
 
 ## 安全 MCP 代理/中继
 
-对于单一用途集成，请公开一台已注册的 MCP 服务器而不是整个 GPTAdmin 中继。每个服务器都有：
+对于单一用途集成，请公开一台已注册的 MCP 服务器而不是整个 Bez Hands 中继。每个服务器都有：
 
 ```text
 /server/{slug}/mcp

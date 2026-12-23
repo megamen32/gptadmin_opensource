@@ -548,12 +548,12 @@ echo '{"ok":true,"name":"gptadmin_hub"}'
     result = subprocess.run([sys.executable, str(CLI), '--user', 'update', '--force', '--no-hub', '--no-grepmesh',
                              '--pkg-shellmcp', str(package)], env=env, capture_output=True, timeout=60)
     assert 'адрес FRP не прошёл проверку' in result.stderr.decode(), (result.stdout[-1000:], result.stderr[-1000:])
-    assert b'GPTAdmin updated in-place.' not in result.stdout
+    assert b'Bez Hands updated in-place.' not in result.stdout
     assert result.returncode and (config / '.reader-resume').exists()
     retry = [sys.executable, str(CLI), '--user', 'update', '--no-hub', '--no-grepmesh', '--pkg-shellmcp', str(package)]
     result = subprocess.run(retry, env=env, capture_output=True, timeout=60)
     assert result.returncode and (config / '.reader-resume').exists()
-    assert b'GPTAdmin updated in-place.' not in result.stdout
+    assert b'Bez Hands updated in-place.' not in result.stdout
     prior_env = (config / 'gptadmin.env').read_bytes()
     prior_binary = tmp_path / 'bin/shellmcp'
     shutil.copyfile('/bin/echo', prior_binary)
@@ -570,7 +570,7 @@ esac
     result = subprocess.run(retry, env=env, capture_output=True, timeout=60)
     assert result.returncode and (config / '.reader-resume').exists()
     assert prior_binary.read_bytes() == prior_bytes
-    assert b'GPTAdmin updated in-place.' not in result.stdout
+    assert b'Bez Hands updated in-place.' not in result.stdout
     assert (config / 'gptadmin.env').read_bytes() == prior_env
     curl.write_text('''#!/bin/sh
 case "$*" in
