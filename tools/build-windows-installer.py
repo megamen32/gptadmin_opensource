@@ -13,6 +13,23 @@ import subprocess
 import tempfile
 
 
+def package_pins(directory, version, source):
+    matrix = json.loads((directory / 'bezhands-release-matrix.json').read_bytes())
+    if (matrix.get('schema') != 'gptadmin.release-matrix/v2' or matrix.get('build_version') != version
+            or matrix.get('git_commit') != source or matrix.get('build_platform') != 'windows_amd64'):
+        raise ValueError('Windows packages do not match this source and version')
+    pins = {}
+    for edition in ('full', 'client'):
+        name = f'bezhands-windows-x64-{edition}.zip'
+        entry, = [item for item in matrix['artifacts'] if item['file'] == name]
+        data = (directory / name).read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if not data or len(data) != entry['size'] or digest != entry['sha256']:
+            raise ValueError(f'Invalid Windows package: {name}')
+        pins[name] = {'Size': len(data), 'Sha256': digest, 'Tag': f'v{version}'}
+    return json.dumps(pins, separators=(',', ':'))
+
+
 def maintenance_script(bootstrap: str, maintenance: str) -> str:
     # Share the reviewed bootstrap functions without executing its setup entry point.
     helpers = []
@@ -52,6 +69,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("build/native/bezhands-setup.exe"))
     parser.add_argument("--version", default="1.0.0.0")
     parser.add_argument("--makensis")
+    parser.add_argument('--packages', type=Path)
     args = parser.parse_args()
     if not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", args.version) or any(int(x) > 65535 for x in args.version.split(".")):
         parser.error("--version must contain four integers in 0..65535")
@@ -81,8 +99,16 @@ def main() -> None:
         for source in sources[:2]:
             # Windows PowerShell 5.1 needs a BOM for non-ASCII UI messages.
             (staging / source.name).write_text(source.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+        bootstrap = staging / 'install_win.ps1'
+        if args.packages:
+            source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            pins = package_pins(args.packages, build_version, source)
+            text = bootstrap.read_text(encoding='utf-8-sig')
+            if text.count("$offlinePins = '{}'") != 1:
+                raise ValueError('Missing offline digest placeholder')
+            bootstrap.write_text(text.replace("$offlinePins = '{}'", f"$offlinePins = '{pins}'"), encoding='utf-8-sig')
         (staging / 'maintenance.ps1').write_text(maintenance_script(
-            sources[0].read_text(encoding='utf-8-sig'), sources[3].read_text(encoding='utf-8-sig')),
+            bootstrap.read_text(encoding='utf-8-sig'), sources[3].read_text(encoding='utf-8-sig')),
             encoding='utf-8-sig')
         shutil.copyfile(license_path, staging / "LICENSE")
         command = [find_makensis(args.makensis), prefix + "V3", prefix + "WX",

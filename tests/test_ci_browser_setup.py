@@ -44,8 +44,9 @@ class BrowserSetupTests(unittest.TestCase):
         self.assertIn('GPTADMIN_BROWSER_TESTS', step['env'])
         # Real package browser tests are still mandatory and independent.
         node = jobs.get('node-runtime-acceptance', jobs['node-artifact'])['steps']
-        self.assertTrue(any('oauth_onboarding_run.py' in s.get('run','') and
-                            'install --with-deps chromium --only-shell' in s['run'] for s in node))
+        oauth = next(i for i,s in enumerate(node) if 'oauth_onboarding_run.py' in s.get('run',''))
+        self.assertIn('install --with-deps chromium --only-shell', node[oauth-1]['run'])
+        self.assertEqual(node[oauth-1]['if'], node[oauth]['if'])
         self.assertTrue(any('ordered_mesh.py' in s.get('run','') and '--client-access' in s['run'] for s in node))
 
     def test_runtime_contract_rejects_missing_or_unscheduled_browser(self):

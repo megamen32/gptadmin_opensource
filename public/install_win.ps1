@@ -381,6 +381,12 @@ function Get-WindowsReleaseCandidates {
 function Resolve-WindowsReleasePackage([string]$Edition, [string]$Arch) {
     $origin = 'https://github.com/megamen32/gptadmin_opensource/releases'
     $name = "bezhands-windows-$Arch-$Edition.zip"
+    $offlinePins = '{}'
+    if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'offline') -PathType Leaf)) {
+        $pin = (ConvertFrom-Json -InputObject $offlinePins).$name
+        if (!$pin) { throw "No embedded release digest for $name." }
+        return [pscustomobject]@{ Url=(Join-Path $PSScriptRoot $name); Tag=$pin.Tag; Size=$pin.Size; Sha256=$pin.Sha256; Offline=$true }
+    }
     foreach ($release in @(Get-WindowsReleaseCandidates)) {
         $download = "$origin/download/$($release.Tag)"
         if ($release.FromFeed) {
