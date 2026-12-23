@@ -43,7 +43,7 @@ Bez Hands 具有三种身份验证机制 - 请参阅[配置 → 身份验证模�
 锁定管理接受注册的 WebAuthn/密钥凭证或
 TOTP 后备。 WebAuthn 仪式公开于
 `/admin/api/security/mfa/webauthn/register/{begin,finish}` 和
-`/admin/api/security/mfa/webauthn/login/{begin,finish}`； the Hub 公开商店
+`/admin/api/security/mfa/webauthn/login/{begin,finish}`； the Server 公开商店
 `webauthn_state.json` 中模式为 `0600` 的凭证记录并使用
 验证登录后的短暂 HttpOnly 证明 cookie。 OIDC 身份识别
 代理集成仍然是特定于部署的，并不隐含在本地

@@ -42,10 +42,10 @@ All four reach the same hub and the same tools. See [ADAPTERS.md](./ADAPTERS.md)
 For a named, non-interactive Custom GPT connection, the Admin Server can issue a
 managed `gptk_…` Bearer token. Configure the Action with that token and use the
 public HTTPS schema URL; never use `localhost` in ChatGPT. The CLI fallback
-`gptadmin issue-token` is also compatible with the Hub: it binds both JWT
+`bezhands issue-token` is also compatible with the Server: it binds both JWT
 `aud` and `resource` to the public MCP resource.
 
-For read-only CLI credentials, `gptadmin issue-token NAME --readonly` does not
+For read-only CLI credentials, `bezhands issue-token NAME --readonly` does not
 issue or reveal a token by default. Add `--no-save` to print it without writing
 configuration, or `--save` to explicitly persist and print it. The signing key
 must already exist when using `--no-save`.
@@ -121,7 +121,7 @@ Server's public origin and MCP resource bound into the authorization flow. Get
 one via [§3](#3-oauth-handshake).
 
 > `/mcp` accepts OAuth-issued MCP connections. Local development may relax auth
-> on `http://localhost:<port>/mcp` on the Hub host itself.
+> on `http://localhost:<port>/mcp` on the Server host itself.
 
 ### How to connect
 
@@ -230,7 +230,7 @@ The hub's `/oauth/authorize` page lists the requested scopes; the user types the
    `http://127.0.0.1:<port>/callback` for local CLI clients) → receives `client_id`.
 3. Browser opens `GET /oauth/authorize?response_type=code&client_id=...&redirect_uri=...&code_challenge=...&code_challenge_method=S256&resource=<hub>&scope=gptadmin.read+gptadmin.exec`.
 4. User reviews scopes → types admin password → submits.
-5. Hub 302s to `redirect_uri?code=...&state=...`.
+5. Server 302s to `redirect_uri?code=...&state=...`.
 6. Client `POST /oauth/token` with `code`, `code_verifier`, `redirect_uri`, `client_id` → `access_token` (JWT) → store in MCP config.
 7. Every `/mcp` call: `Authorization: Bearer <access_token>`.
 
@@ -281,7 +281,7 @@ The hub's `/oauth/authorize` page lists the requested scopes; the user types the
 
 The toolbar is placed at the bottom-right by default and offers two setup actions:
 
-- **MCP All** (`Alt+M`) — loads this Hub profile's instructions and available target IDs, then inserts the setup prompt into the chat. The first use starts OAuth if needed and resumes after authorization. It does not wait for every target's schema.
+- **MCP All** (`Alt+M`) — loads this Server profile's instructions and available target IDs, then inserts the setup prompt into the chat. The first use starts OAuth if needed and resumes after authorization. It does not wait for every target's schema.
 - **MCP Tools** — selects one target and inserts only that target's current instructions and tool descriptions.
 
 These setup buttons provide instructions; the model still needs to make the tool call. For a direct call, it returns a fenced `mcp` JSON block and the Bridge runs that command. For multiple independent commands, use one `hub.exec` Code Mode block and start them together with `await Promise.all([...])`; use sequential `await` only when a call depends on an earlier result. The Bridge inserts the result into the chat. Separate `mcp` blocks are separate clicks and do not run in parallel automatically.
@@ -317,7 +317,7 @@ To add a new site, append an `@match` line to `public/mcp-bridge.user.js`, valid
   page. Do not extract service credentials from the Server host; revoke and
   recreate a named client connection from **Security** when needed.
 - **Server isn't reachable from ChatGPT / Claude / my client** — must be public HTTPS. Localhost and LAN IPs work for manual testing but not for ChatGPT Actions or remote MCP clients. Use a Cloudflare Tunnel (see [TUNNELS.md](./TUNNELS_DOCS.md)) or a reverse proxy with a real domain.
-- **MCP connects but every tool returns "unauthorized"** — open `https://<your-server>/.well-known/oauth-authorization-server` in a browser; if it 404s the OAuth routes aren't enabled in your hub build. Verify the current Go Hub runtime and that the OAuth connection is complete.
+- **MCP connects but every tool returns "unauthorized"** — open `https://<your-server>/.well-known/oauth-authorization-server` in a browser; if it 404s the OAuth routes aren't enabled in your hub build. Verify the current Go Server runtime and that the OAuth connection is complete.
 - **Custom GPT doesn't see the action** — verify the schema URL is public: `curl -I https://<your-server>/actions/openapi.yaml` from outside your network. If 4xx/5xx, the tunnel / DNS isn't pointing at the hub.
 - **Browser extension doesn't inject** — userscript manager permissions: Tampermonkey Dashboard → "Allow user scripts" must be on; iOS Safari → Settings → Safari → Extensions → Userscripts → Allow; Android Firefox → add-on enabled for the current site.
 - **OAuth consent page 500s** — `PUBLIC_ORIGIN` in `config/gptadmin.env` doesn't match the URL the client is calling. Set it to the **exact** origin (scheme + host + port) the client uses.

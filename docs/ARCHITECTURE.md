@@ -6,7 +6,7 @@ AIs connect OUT of it.
 ```
    MCP tools plug IN            AIs connect OUT (3 adapters)
   ┌─────────────────┐          ┌──────────────────────┐
-  │ shellmcp        │          │ Claude · Codex       │ (MCP client)
+  │ Client          │          │ Claude · Codex       │ (MCP client)
   │ chrome-devtools │  ──►  ┌──┴──────────────┐       │
   │ openmemory      │       │   Bez Hands     │  ──►  │ DeepSeek · Qwen  │ (browser ext)
   │ any MCP         │  ◄──  │   MCP hub       │       │ Alice · GigaChat │
@@ -19,18 +19,18 @@ AIs connect OUT of it.
 
 ## Components
 
-### 1. The Hub (`go-hub/`)
+### 1. The Server (`go-hub/`)
 
 The central process. It:
-- Accepts heartbeats from shellmcp agents (registers them, tracks liveness)
+- Accepts heartbeats from Client agents (registers them, tracks liveness)
 - Exposes MCP remote SSE at `/mcp` for MCP clients (Claude, Codex, OpenCode)
 - Exposes a REST admin API at `/admin/api/*` (used by the web panel)
 - Exposes the relay API at `/mcp-relay/*` and the canonical Custom GPT schema at `/actions/openapi.yaml`
-- Proxies commands from AIs to the right shellmcp agent
+- Proxies commands from AIs to the right Client agent
 - Handles OAuth (for OpenAI SDK OAuth flow) and Bearer auth for scoped client connections; `CTL_TOKEN` is legacy migration only
 - Serves the web panel at `/admin`
 
-### 2. ShellMCP (`go-shellmcp/`, `client/`)
+### 2. Client (`go-shellmcp/`, `client/`)
 
 The agent that runs on each target machine. It:
 - Registers with the hub via heartbeat (`POST /heartbeat`)
@@ -61,7 +61,7 @@ When you ask the AI "restart nginx on node-01":
 
 1. **AI** decides to call a tool (MCP tool / OpenAI Action / injected mcp block)
 2. **Adapter** routes the call to the hub (`POST /mcp` or `/mcp-relay/call`)
-3. **Hub** looks up `node-01`, finds its shellmcp agent, forwards the command
+3. **Server** looks up `node-01`, finds its Client agent, forwards the command
 4. **shellmcp** on `node-01` runs `systemctl restart nginx`, captures output
 5. **shellmcp** returns stdout/stderr to the hub
 6. **Server** truncates long output (saves tokens), returns to the adapter
@@ -83,5 +83,5 @@ When you ask the AI "restart nginx on node-01":
 ## See also
 
 - [Server](./HUB.md) — hub internals, config, endpoints
-- [ShellMCP](./SHELLMCP.md) — agent internals
+- [Client](./SHELLMCP.md) — agent internals
 - [Adapters](./ADAPTERS.md) — how to connect each AI

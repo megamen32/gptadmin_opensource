@@ -1,6 +1,6 @@
 # ШеллMCP
 
-ShellMCP — это агент, который работает на каждой целевой машине. Он регистрируется в
+Client — это агент, который работает на каждой целевой машине. Он регистрируется в
 концентратор, выполняет команды локально и возвращает реальный результат.
 
 ## Что он делает
@@ -24,14 +24,14 @@ ShellMCP — это агент, который работает на каждо�
 
 ```bash
 # Linux / macOS: замените https://hub.example на адрес вашего хаба
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-Команда устанавливает пользовательскую службу ShellMCP. Сверьте отпечаток устройства на хабе с выводом установщика перед подтверждением.
+Команда устанавливает пользовательскую службу Client. Сверьте отпечаток устройства на хабе с выводом установщика перед подтверждением.
 
 ## Запуск вручную
 
-Для интерактивной настройки запустите `gptadmin setup --user --role executor` и укажите адрес хаба.
+Для интерактивной настройки запустите `bezhands setup --user --role client` и укажите адрес хаба.
 
 ## Переменные среды
 
@@ -41,15 +41,15 @@ curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/
 | `SHELLMCP_NAME` | нет | имя хоста | Имя агента отображается в хабе |
 | `SHELLMCP_LISTEN` | нет | 25901 | Локальный порт прослушивания |
 | `EXEC_TIMEOUT` | нет | 120 | Максимальное время выполнения команды (секунды) |
-| `LOG_LIMIT_B` | нет | 65536 | Максимальное количество встроенных значений stdout/stderr, возвращаемых этим агентом ShellMCP, прежде чем полный поток будет помещен в буфер на диск (в байтах) |
+| `LOG_LIMIT_B` | нет | 65536 | Максимальное количество встроенных значений stdout/stderr, возвращаемых этим агентом Client, прежде чем полный поток будет помещен в буфер на диск (в байтах) |
 
-Для совместной установки Hub + ShellMCP installer нормализует внутренний `HUB_URL` в `http://127.0.0.1:<HUB_PORT>`, а `QUEUE_URL` — в соответствующий локальный `/queue`. Поэтому same-host polling остаётся привязан к primary Hub даже при failover публичного ingress. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN` и `MCP_RESOURCE` продолжают задавать внешнюю identity. Установки только ShellMCP сохраняют удалённый `HUB_URL`.
+Для совместной установки Server + Client installer нормализует внутренний `HUB_URL` в `http://127.0.0.1:<HUB_PORT>`, а `QUEUE_URL` — в соответствующий локальный `/queue`. Поэтому same-host polling остаётся привязан к primary Server даже при failover публичного ingress. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN` и `MCP_RESOURCE` продолжают задавать внешнюю identity. Установки только Client сохраняют удалённый `HUB_URL`.
 
-`LOG_LIMIT_B` — для каждого агента ShellMCP. Он контролирует локальный хвост результата `/exec` и не заменяет бюджеты ответов концентратора/клиента; концентратор по-прежнему может применять разные бюджеты ответов для действий ChatGPT, Claude или других клиентов MCP.
+`LOG_LIMIT_B` — для каждого агента Client. Он контролирует локальный хвост результата `/exec` и не заменяет бюджеты ответов концентратора/клиента; концентратор по-прежнему может применять разные бюджеты ответов для действий ChatGPT, Claude или других клиентов MCP.
 
 ## Доступные операции
 
-Одна установка ShellMCP публикуется Server как два логических MCP target-а, если версия агента поддерживает файловый контракт:
+Одна установка Client публикуется Server как два логических MCP target-а, если версия агента поддерживает файловый контракт:
 
 - `shell:<host>` — команды и управление дочерними MCP (`shell_exec`, `mcp_manage`, `mcp_tools`, `mcp_call`).
 - `file:<host>` — файловые операции (`system_inspect`, `file_editor`, `file_checkpoint`, legacy `file_backup`).

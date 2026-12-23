@@ -20,7 +20,7 @@
 | [入门](./GETTING_STARTED.md) | 5 分钟内安装 + 第一个命令 |
 | [适配器](./ADAPTERS.md) |连接 AI 的 3 种方式（MCP/扩展/自定义 GPT）|
 | [集线器](./HUB.md) | gptadmin_hub：配置、环境变量、端点、Web 面板 |
-| [ShellMCP](./SHELLMCP.md) |在目标机器上运行的代理 |
+| [Client](./SHELLMCP.md) |在目标机器上运行的代理 |
 | [安装路径](./INSTALL_PATHS.md) | Bez Hands 在 Linux/macOS/Windows 上的位置 |
 | [配置](./CONFIGURATION.md) |完整的环境变量参考、身份验证模型、OAuth |
 | [API 参考](./API_REFERENCE.md) | REST + MCP 端点 |

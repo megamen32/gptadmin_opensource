@@ -1,8 +1,8 @@
 # 隧道
 
-如果没有自己的域名，可在 `gptadmin setup` 中选择 **FRP** 获取公网 HTTPS 地址。静默安装默认使用 FRP，不会默认使用 `cloudflared` 或 `ngrok`。如果只有本机客户端需要连接，请指定 `--tunnel none`。
+如果没有自己的域名，可在 `bezhands setup` 中选择 **FRP** 获取公网 HTTPS 地址。静默安装默认使用 FRP，不会默认使用 `cloudflared` 或 `ngrok`。如果只有本机客户端需要连接，请指定 `--tunnel none`。
 
-运行 `gptadmin status` 查看 Hub 地址。如果无法访问，请检查 `gptadmin tunnel status` 和 `gptadmin tunnel logs`。独立部署时，在 Hub 的公网地址后添加 `/mcp`。对于共享的 ChatGPT/Codex 连接，即使 FRP 地址发生变化，也请继续使用 `https://mcp.bezrabotnyi.com/mcp`。
+运行 `bezhands status` 查看 Server 地址。如果无法访问，请检查 `bezhands tunnel status` 和 `bezhands tunnel logs`。独立部署时，在 Server 的公网地址后添加 `/mcp`。对于共享的 ChatGPT/Codex 连接，即使 FRP 地址发生变化，也请继续使用 `https://mcp.bezrabotnyi.com/mcp`。
 
 ## 谁能读取 Web MCP 流量？
 
@@ -12,7 +12,7 @@
 
 ## 在自己的服务器上终止 TLS
 
-如果不希望第三方 HTTPS 代理读取 Web MCP 内容，请将域名直接指向自己控制的服务器。在该服务器上为反向代理配置有效证书，通过 HTTP 将请求转发到 `127.0.0.1` 上的 Hub 监听端口。安装时选择**手动配置**，输入公网 HTTPS 地址，例如 `https://hub.example.com`。此时自己的代理和 Hub 都能读取流量。仅使用自有域名并不会改变 TLS 的终止位置。
+如果不希望第三方 HTTPS 代理读取 Web MCP 内容，请将域名直接指向自己控制的服务器。在该服务器上为反向代理配置有效证书，通过 HTTP 将请求转发到 `127.0.0.1` 上的 Server 监听端口。安装时选择**手动配置**，输入公网 HTTPS 地址，例如 `https://hub.example.com`。此时自己的代理和 Server 都能读取流量。仅使用自有域名并不会改变 TLS 的终止位置。
 
 ## HPKE 直连是独立模式
 

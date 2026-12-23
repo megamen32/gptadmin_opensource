@@ -6,7 +6,7 @@ AI 连接它的 OUT。
 ```
    MCP tools plug IN            AIs connect OUT (3 adapters)
   ┌─────────────────┐          ┌──────────────────────┐
-  │ shellmcp        │          │ Claude · Codex       │ (MCP client)
+  │ Client          │          │ Claude · Codex       │ (MCP client)
   │ chrome-devtools │  ──►  ┌──┴──────────────┐       │
   │ openmemory      │       │   Bez Hands     │  ──►  │ DeepSeek · Qwen  │ (browser ext)
   │ any MCP         │  ◄──  │   MCP hub       │       │ Alice · GigaChat │
@@ -61,7 +61,7 @@ Go 实现 (`go-shellmcp/`) 是主要实现。 Python 客户端
 
 1. **AI**决定调用一个工具（MCP工具/OpenAI Action/注入的mcp块）
 2. **适配器** 将呼叫路由到集线器（`POST /mcp` 或 `/mcp-relay/call`）
-3. **Hub**查找`node-01`，找到其shellmcp代理，转发命令
+3. **Server**查找`node-01`，找到其Client 代理，转发命令
 4. **shellmcp** 在 `node-01` 上运行 `systemctl restart nginx`，捕获输出
 5. **shellmcp** 将 stdout/stderr 返回到集线器
 6. **Server** 截断长输出（节省令牌），返回到适配器
@@ -83,5 +83,5 @@ Go 实现 (`go-shellmcp/`) 是主要实现。 Python 客户端
 ## 另请参阅
 
 - [Server](./HUB.md) — 集线器内部结构、配置、端点
-- [ShellMCP](./SHELLMCP.md) — 代理内部结构
+- [Client](./SHELLMCP.md) — 代理内部结构
 - [Adapters](./ADAPTERS.md) — 如何连接每个 AI

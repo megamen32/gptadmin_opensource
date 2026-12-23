@@ -44,7 +44,7 @@ Bez Hands 就是为此而设计的。主要安全特性：
 
 ## 如何处理凭证？
 
-您只记得 `AdminPassword`。 Hub 创建短暂的作用域
+您只记得 `AdminPassword`。 Server 创建短暂的作用域
 MCP 客户端的 OAuth 连接并管理代理设备凭据
 服务配置。正常设置不会要求您复制内部密钥。
 
@@ -110,7 +110,7 @@ openmemory 用于项目内存等）并将它们作为工具公开给每个人
 ## 如何卸载？
 
 ```bash
-gptadmin uninstall
+bezhands uninstall
 ```
 
 删除二进制文件、配置和服务单元。文件备份被保留。

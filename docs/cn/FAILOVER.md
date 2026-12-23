@@ -45,7 +45,7 @@ Bez Hands 将此视为优雅降级：首先保持较小的控制平面处于活�
 在主节点上：
 
 ```bash
-gptadmin urls
+bezhands urls
 systemctl status gptadmin-hub gptadmin-tunnel-frpc --no-pager
 journalctl -u gptadmin-hub -n 120 --no-pager
 ```

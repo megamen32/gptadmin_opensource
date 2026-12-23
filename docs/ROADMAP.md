@@ -58,8 +58,8 @@ Specification references checked 2026-11-08:
 
 ### ✅ Built and working
 
-- **Hub** (`go-hub/`) — MCP remote SSE, admin API, OAuth, web panel
-- **ShellMCP** (Go + Python) — agent for Linux/macOS/Windows
+- **Server** (`go-hub/`) — MCP remote SSE, admin API, OAuth, web panel
+- **Client** (Go + Python) — agent for Linux/macOS/Windows
 - **Three adapters**:
   - MCP client (Claude Desktop, Codex, OpenCode)
   - Browser extension (userscript for free web AIs)

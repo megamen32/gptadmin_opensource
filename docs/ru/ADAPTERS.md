@@ -188,7 +188,7 @@ ChatGPT зафиксировало старую конфигурацию, пер
 секрет подписания.
 
 ```bash
-gptadmin auth-diagnose --token '<paste-token-here>'
+bezhands auth-diagnose --token '<paste-token-here>'
 ```
 
 Для токена, который работает с общедоступным URL-адресом, но не с обратной связью (или наоборот),

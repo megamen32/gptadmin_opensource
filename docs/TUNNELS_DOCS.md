@@ -1,8 +1,8 @@
 # Tunnels
 
-For a public HTTPS address without your own domain, choose **FRP** in `gptadmin setup`. Silent setup defaults to FRP. Neither `cloudflared` nor `ngrok` is the default. For local clients only, choose `--tunnel none`.
+For a public HTTPS address without your own domain, choose **FRP** in `bezhands setup`. Silent setup defaults to FRP. Neither `cloudflared` nor `ngrok` is the default. For local clients only, choose `--tunnel none`.
 
-Run `gptadmin status` to find the Hub URL. If it is unreachable, check `gptadmin tunnel status` and `gptadmin tunnel logs`. For a standalone Hub, append `/mcp` to its public origin. For the shared ChatGPT/Codex connector, keep `https://mcp.bezrabotnyi.com/mcp` even when the underlying FRP address changes.
+Run `bezhands status` to find the Server URL. If it is unreachable, check `bezhands tunnel status` and `bezhands tunnel logs`. For a standalone Server, append `/mcp` to its public origin. For the shared ChatGPT/Codex connector, keep `https://mcp.bezrabotnyi.com/mcp` even when the underlying FRP address changes.
 
 ## Who can read web MCP traffic?
 
@@ -12,7 +12,7 @@ The client, the operator of the HTTPS proxy and the Server can read ordinary MCP
 
 ## Terminate TLS on your own server
 
-To keep web MCP content off a third-party proxy, point your domain directly at a server you control. Configure a reverse proxy there with a valid certificate and forward requests to the Hub over loopback HTTP on its configured port. In setup, choose **manual** and enter the public HTTPS URL, for example `https://hub.example.com`. The proxy and Hub can both read the traffic. A custom domain alone does not change who terminates TLS.
+To keep web MCP content off a third-party proxy, point your domain directly at a server you control. Configure a reverse proxy there with a valid certificate and forward requests to the Server over loopback HTTP on its configured port. In setup, choose **manual** and enter the public HTTPS URL, for example `https://hub.example.com`. The proxy and Server can both read the traffic. A custom domain alone does not change who terminates TLS.
 
 ## Direct HPKE is a separate mode
 

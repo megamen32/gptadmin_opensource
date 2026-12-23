@@ -57,7 +57,7 @@ def _assert_mirror(root: Path) -> None:
 
 def test_site_docs_cover_live_action_and_oauth_contract():
     docs_text = _site_docs_text()
-    assert "https://<your-hub>/actions/openapi.yaml" in docs_text
+    assert "https://<your-server>/actions/openapi.yaml" in docs_text
     assert "/oauth/authorize" in docs_text
     assert "/oauth/token" in docs_text
     assert "gptadmin.read gptadmin.exec" in docs_text

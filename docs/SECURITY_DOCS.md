@@ -43,7 +43,7 @@ Plus `SHELLMCP_TOKEN` for agent → hub registration.
 Locked-down administration accepts an enrolled WebAuthn/passkey credential or
 the TOTP fallback. The WebAuthn ceremonies are exposed at
 `/admin/api/security/mfa/webauthn/register/{begin,finish}` and
-`/admin/api/security/mfa/webauthn/login/{begin,finish}`; the Hub stores public
+`/admin/api/security/mfa/webauthn/login/{begin,finish}`; the Server stores public
 credential records in `webauthn_state.json` with mode `0600` and uses a
 short-lived HttpOnly proof cookie after a verified login. OIDC identity-aware
 proxy integration remains deployment-specific and is not implied by local
@@ -54,7 +54,7 @@ passkey enrollment.
 Remote MCP clients use `secret_request` to create a one-time browser entry
 flow and `secret_status` to read metadata only. Values must never be sent in
 MCP JSON, logs, audit records, job inspection or public responses. A managed
-`shell_exec` may receive an opaque `secret_env` mapping; the Hub resolves it
+`shell_exec` may receive an opaque `secret_env` mapping; the Server resolves it
 node-side and redacts the value again at every response boundary.
 
 The secure defaults are:

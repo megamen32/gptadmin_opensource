@@ -21,7 +21,7 @@ This is not magic multi-master replication. Some fresh in-memory state can be st
 
 1. The fallback watchdog checks the primary public health endpoint on an interval.
 2. After the configured failure threshold, the fallback confirms the public URL is still unhealthy.
-3. The fallback keeps its local Hub and reclaim-aware proxy alive, then starts one FRP client per configured endpoint. This is required because modern `frpc` accepts one client server block per process/config.
+3. The fallback keeps its local Server and reclaim-aware proxy alive, then starts one FRP client per configured endpoint. This is required because modern `frpc` accepts one client server block per process/config.
 4. Existing AI clients and admins continue to reach Bez Hands through the public URL, but the system is in degraded mode.
 5. Surviving shell/MCP servers reconnect or continue polling. Dead servers are shown as offline/stale and can be repaired from the fallback control plane.
 6. When the primary is healthy again, the primary sends a signed reclaim message. The active fallback demotes and returns to standby/client mode.
@@ -49,7 +49,7 @@ Bez Hands treats this as graceful degradation: keep a smaller control plane aliv
 On the active node:
 
 ```bash
-gptadmin urls
+bezhands urls
 systemctl status gptadmin-hub gptadmin-tunnel-frpc --no-pager
 journalctl -u gptadmin-hub -n 120 --no-pager
 ```
@@ -132,7 +132,7 @@ the previous update receipt before attempting another update. After changing
 startup credentials, one supported Supervisor restart loads them; keep the
 data volume and inspect every outstanding task before starting a new canary.
 
-The HAOS ShellMCP normally polls its configured public Server URL. With queue mode
+The HAOS Client normally polls its configured public Server URL. With queue mode
 enabled it has no listener on port 25900; a configured `shell_url` does not
 establish direct connectivity. A valid failover check preserves the poller
 URL and follows its automatic connection through the real recovery ingress.

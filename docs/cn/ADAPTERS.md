@@ -87,7 +87,7 @@ systemd 等）可用。
   并将他们的工具放入聊天输入中。还将提示复制到剪贴板。
 - **MCP** — 打开一个面板来选择具有详细工具文档的特定代理。
 
-当 AI 返回带 JSON 调用的 `mcp` 代码块时，点击旁边的运行按钮：Hub
+当 AI 返回带 JSON 调用的 `mcp` 代码块时，点击旁边的运行按钮：Server
 会执行调用并把结果插入聊天。多步骤任务可使用提示词介绍的 Code Mode
 （`hub.exec`），在受限的 JavaScript 会话中组合工具调用并处理结果。
 
@@ -184,7 +184,7 @@ PKCE 参数，因此集线器接受可互操作的授权代码
 签名秘密。
 
 ```bash
-gptadmin auth-diagnose --token '<paste-token-here>'
+bezhands auth-diagnose --token '<paste-token-here>'
 ```
 
 对于适用于公共 URL 但不适用于环回（或相反）的令牌，

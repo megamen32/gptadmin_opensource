@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Исправлено
 
+- Примеры команд на сайте используют `bezhands` и роль `client` для управляемой машины.
+
 - В переводах, примерах и оглавлении документации сайта используются Bez Hands, Server и Client.
 
 - Повторное развёртывание сайта сохраняет проверенную страницу загрузки Bez Hands для macOS.

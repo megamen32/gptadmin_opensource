@@ -85,7 +85,7 @@ any free web chat.
 ### How it works
 
 The userscript adds two buttons to the web chat UI:
-- **MCP All** (`Alt+M`) — inserts your Hub profile instructions and available
+- **MCP All** (`Alt+M`) — inserts your Server profile instructions and available
   target IDs. It does not wait for every target's tool schema.
 - **MCP Tools** — opens a panel to pick one target and load its exact tool docs.
 
@@ -115,7 +115,7 @@ on earlier results. Separate `mcp` blocks require separate clicks.
 ### Configuration
 
 Press `Alt+K` (or the key icon, bottom-right) and check:
-- **Bridge URL** — your configured Hub URL (`https://your-server.example`); the
+- **Bridge URL** — your configured Server URL (`https://your-server.example`); the
   managed deployment uses `https://mcp.bezrabotnyi.com`
 - Choose **Connect with OAuth** and authorize in the Server popup; do not paste an
   internal Server or agent credential into chat.
@@ -199,7 +199,7 @@ fingerprint and a distinct local verdict; it never prints the supplied JWT or
 signing secret.
 
 ```bash
-gptadmin auth-diagnose --token '<paste-token-here>'
+bezhands auth-diagnose --token '<paste-token-here>'
 ```
 
 For a token that works on the public URL but not loopback (or the inverse),

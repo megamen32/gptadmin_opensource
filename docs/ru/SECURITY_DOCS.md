@@ -43,7 +43,7 @@ Bez Hands имеет три механизма аутентификации — 
 Заблокированное администрирование принимает зарегистрированные учетные данные WebAuthn/пароль или
 запасной вариант TOTP. Церемонии WebAuthn представлены по адресу
 `/admin/api/security/mfa/webauthn/register/{begin,finish}` и
-`/admin/api/security/mfa/webauthn/login/{begin,finish}`; Hub хранит общедоступные
+`/admin/api/security/mfa/webauthn/login/{begin,finish}`; Server хранит общедоступные
 записи учетных данных в `webauthn_state.json` с режимом `0600` и использует
 недолговечный файл cookie HttpOnly после подтвержденного входа в систему. OIDC с идентификацией личности
 интеграция прокси остается специфичной для развертывания и не подразумевается локальными

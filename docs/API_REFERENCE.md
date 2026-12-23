@@ -6,16 +6,16 @@
 | --- | --- | --- | --- |
 | `GET` | `/healthz` | none | Liveness only; returns `ok`. |
 | `GET` | `/version` | none | Build version and commit identity. |
-| `GET` | `/metrics` | none | Bounded aggregate Hub counts; never includes credentials, arguments or file contents. |
-| `GET` | `/admin/api/connection-debug?limit=200&server_id=...` | ctl bearer | Secret-safe operator snapshot of Hub, published child MCP connections, heartbeat age, topology metadata, jobs and recent trace-linked audit events. |
+| `GET` | `/metrics` | none | Bounded aggregate Server counts; never includes credentials, arguments or file contents. |
+| `GET` | `/admin/api/connection-debug?limit=200&server_id=...` | ctl bearer | Secret-safe operator snapshot of Server, published child MCP connections, heartbeat age, topology metadata, jobs and recent trace-linked audit events. |
 
 REST + MCP endpoints exposed by the hub.
 
 ## Request correlation
 
-The Hub accepts an optional W3C `traceparent` request header. It returns a
+The Server accepts an optional W3C `traceparent` request header. It returns a
 validated child `traceparent` and the bounded `X-Request-ID` response header;
-queued relay and ShellMCP jobs carry the same correlation fields through poll
+queued relay and Client jobs carry the same correlation fields through poll
 and result delivery. Invalid trace headers are discarded and replaced. Trace
 metadata never contains command arguments, credentials or file contents.
 
@@ -34,7 +34,7 @@ first returns only `request_id`, `input_url`, `secret_ref`, `env_name`, `file`
 and expiry metadata. The operator submits the value once to
 `POST /secret-input/{token}`; neither MCP nor the response body accepts or
 returns the plaintext. A later `shell_exec` may pass
-`secret_env: {"ENV_NAME": "secret_ref"}`. Hub job responses and logs redact
+`secret_env: {"ENV_NAME": "secret_ref"}`. Server job responses and logs redact
 the resolved value, and readonly profiles cannot access these operations.
 
 ### Web-admin Secrets
@@ -108,7 +108,7 @@ relay calls go through `/mcp-relay/*`. `CTL_TOKEN` is legacy/admin only.
 
 ## Current fleet and access endpoints (source contract)
 
-These current Hub routes require an authorized admin request (`CTL_TOKEN`, an
+These current Server routes require an authorized admin request (`CTL_TOKEN`, an
 admin session, or an eligible existing MCP bearer, according to the route's
 auth middleware). The resource-sample and proxy-route mutation handlers also
 require same-origin checks when called with a browser admin session.
@@ -117,7 +117,7 @@ acceptance are separate checks.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `GET` | `/admin/api/overview` | Hub overview, including the current server inventory and recent jobs. |
+| `GET` | `/admin/api/overview` | Server overview, including the current server inventory and recent jobs. |
 | `GET` | `/admin/api/clients` | Safe connection/client inventory; use this instead of any endpoint that reveals a saved token value. |
 | `GET` | `/admin/api/access-profiles` | List access profiles. |
 | `GET` | `/admin/api/access-profiles/{id}` | Get one profile and its `ETag`. |
@@ -128,8 +128,8 @@ acceptance are separate checks.
 | `GET` / `PUT` | `/admin/api/proxy-route` | Read or save the fixed VUSA-to-node-44 proxy-route profile. |
 | `POST` | `/admin/api/proxy-route/{enable,disable,reconcile,probe}` | Operate or probe that fixed route. |
 
-The overview inventory can include the Hub (`hub`), real child MCPs
-(`real_mcp`), remote ShellMCP nodes (`virtual_shell`), internal virtual MCPs
+The overview inventory can include the Server (`hub`), real child MCPs
+(`real_mcp`), remote Client nodes (`virtual_shell`), internal virtual MCPs
 (`virtual_mcp`), and paired file/control surfaces (`virtual_file`,
 `virtual_control`). Paired surfaces refer back to a backing node; they are not
 additional hosts.
@@ -167,7 +167,7 @@ Bearer auth with `CTL_TOKEN`. Legacy admin/web-panel migration detail only.
 
 ### `GET /servers`
 
-List registered shellmcp agents.
+List registered Client agents.
 
 ```json
 {

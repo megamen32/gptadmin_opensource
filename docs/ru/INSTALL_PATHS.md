@@ -59,7 +59,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ## Что делает установщик
 
 1. Загружает CLI (`gptadmin.py`) и пакеты.
-2. Запускает `gptadmin setup --user` (или `--system`) — интерактивный мастер.
+2. Запускает `bezhands setup --user` (или `--system`) — интерактивный мастер.
 3. Вы выбираете, что устанавливать: хаб + агент, только хаб или только агент.
 4. Вы выбираете туннель: автотуннель (FRP/Cloudflare) или собственный домен.
 5. Записывает сервисные модули и запускает их.
@@ -72,7 +72,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ## Удалить
 
 ```bash
-gptadmin uninstall
+bezhands uninstall
 ```
 
 Удаляет двоичные файлы, конфигурации и сервисные модули. Резервные копии, созданные с помощью

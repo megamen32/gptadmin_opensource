@@ -45,7 +45,7 @@ Bez Hands рассматривает это как плавную деграда
 На активном узле:
 
 ```bash
-gptadmin urls
+bezhands urls
 systemctl status gptadmin-hub gptadmin-tunnel-frpc --no-pager
 journalctl -u gptadmin-hub -n 120 --no-pager
 ```

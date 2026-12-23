@@ -1,11 +1,11 @@
-# ShellMCP
+# Client
 
-> **Deployment roles (2026-11-26).** Standalone ShellMCP is the executor-only installation for a managed machine. A Full embeds the same executor and owns its local lifecycle. A separate local Server service plus a standalone ShellMCP service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [Full architecture](UNIFIED_NODE_ARCHITECTURE.md).
+> **Deployment roles (2026-11-26).** Standalone Client is the executor-only installation for a managed machine. A Full embeds the same executor and owns its local lifecycle. A separate local Server service plus a standalone Client service is the historical full layout. See [deployment and update acceptance](TOPOLOGY_ROADMAP.md) and [Full architecture](UNIFIED_NODE_ARCHITECTURE.md).
 
-ShellMCP is the agent that runs on each target machine. It registers with the
+Client is the agent that runs on each target machine. It registers with the
 hub, executes commands locally, and returns real output.
 
-Standalone ShellMCP is executor-only by construction. The `go-shellmcp/`
+Standalone Client is executor-only by construction. The `go-shellmcp/`
 binary contains no Server or control-plane code, so a configuration flag cannot
 turn it into a manager. If arbitrary shell access with network access is
 allowed, isolation from other machines still depends on execution policy and
@@ -30,18 +30,18 @@ the operating system.
 
 ## Install a managed executor
 
-A fresh full installation starts one Full. Choose the executor role to run only ShellMCP. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=executor`; its CLI accepts the same role and the URL of the managing Hub. The Windows installer accepts `-Role executor`.
+Full runs Server and Client together. Choose Client to run only the executor. The Unix installer accepts `GPTADMIN_INSTALL_ROLE=client`; its CLI accepts the same role and the URL of the managing Server. The Windows installer accepts `-Role executor`.
 
 For a new user-mode executor, replace the example with your own HTTPS Server URL:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=executor GPTADMIN_SETUP_HUB_URL=https://hub.example bash
+curl -fsSL https://raw.githubusercontent.com/megamen32/gptadmin_opensource/main/deploy/install.sh | GPTADMIN_INSTALL_SILENT=1 GPTADMIN_INSTALL_MODE=user GPTADMIN_INSTALL_ROLE=client GPTADMIN_SETUP_HUB_URL=https://hub.example bash
 ```
 
-The Hub owner must approve the device before it can run commands. The installer selects a published full release rather than GitHub's `latest` pointer, which may designate a Full-only release. The macOS binaries are not notarized; the device's security policy may block them.
+The Server owner must approve the device before it can run commands. The installer selects a published full release rather than GitHub's `latest` pointer, which may designate a Full-only release. The macOS binaries are not notarized; the device's security policy may block them.
 
 ```sh
-gptadmin setup --user --silent --role executor --hub-url https://hub.example
+bezhands setup --user --silent --role client --hub-url https://hub.example
 ```
 
 Pair the device through the authorized Server connection. Verify its identity, run a permitted operation on that computer and read the result through the normal client. For a host that also accepts clients or routes requests, use the [Full package](NODE_PUBLIC_AUTOUPDATE.md).
@@ -53,7 +53,7 @@ with `name` (`shell:NAME`), `local_id` and `local_fingerprint` from the installe
 executor's public identity. The writer checks both pins and the exact build while consuming
 it at `/admin/api/nodes/join-user`. Neither an ordinary join grant nor a relay grant
 works here. Submit the user grant to the matching-build HTTPS
-writer with `gptadmin node join --stage-user --name NAME --url HTTPS_ORIGIN
+writer with `bezhands full join --stage-user --name NAME --url HTTPS_ORIGIN
 --endpoint HTTPS_ENDPOINT --join-grant-stdin`. Use the intended owner's secure
 grant delivery channel rather than an argument, shell history, or chat. The
 local running Full and the writer must report the same exact build; this stage
@@ -67,7 +67,7 @@ user's `~/.local/state/gptadmin/join-staging`, not the live profile. It does not
 activate or restart the local service. A missing or ambiguous writer response
 retains a private reconciliation record; do not retry an uncertain grant.
 
-As the installed user, run `gptadmin node join --activate-user STAGE` with the
+As the installed user, run `bezhands full join --activate-user STAGE` with the
 absolute `stage` path from the successful response. The CLI checks the build
 and writer registration again before draining the local service. It starts
 a reader without enrolling the former standalone observer as a voter. The
@@ -79,7 +79,7 @@ undo the writer registration or make the consumed grant reusable.
 ### Rebind the credential of an existing standalone executor
 
 For an approved `long_poll` executor with its original on-disk identity, use
-the owner-authenticated `POST /admin/api/registry-maintenance` on the active Hub
+the owner-authenticated `POST /admin/api/registry-maintenance` on the active Server
 (standalone or Ordered Mesh). Set `action` to `stage_executor_rebind`, `agent_id`
 to the existing `shell:<name>`, and provide its existing `fingerprint` plus
 `credential_sha256`, the lowercase SHA-256 of a newly generated, unpadded
@@ -100,7 +100,7 @@ proof, use another staged credential to
 recover, rather than re-enabling the superseded credential. Verify a harmless
 command and retrieve its result through the existing client target.
 
-### Safely update ShellMCP on macOS (Apple silicon or Intel)
+### Safely update Client on macOS (Apple silicon or Intel)
 
 The tagged release pipeline publishes a separate client archive for each Mac
 architecture: `gptadmin-macos-arm64-client.tar.gz` for M1/M-series and
@@ -149,13 +149,13 @@ tar -xOf "$ASSET" ./README.txt
 
 Proceed only if every download and verification command succeeded. Confirm the
 README says the selected build and architecture, then let Bez Hands
-perform its transactional ShellMCP-only update. It validates the published
+perform its transactional Client-only update. It validates the published
 release matrix digest and size, keeps the existing installation identity and
 credentials, and restarts the existing service:
 
 ```bash
-gptadmin update --user --no-hub --shellmcp --pkg-shellmcp "$BASE/$ASSET"
-gptadmin status
+bezhands update --user --no-hub --shellmcp --pkg-shellmcp "$BASE/$ASSET"
+bezhands status
 ```
 
 For a system-mode installation, run the same update with `sudo gptadmin` and
@@ -169,7 +169,7 @@ Full channel and does not supply these `vN` macOS client assets.
 
 ## Running manually
 
-For interactive executor setup, run `gptadmin setup --user --role executor` and
+For interactive executor setup, run `bezhands setup --user --role client` and
 enter the managing Server URL. Do not copy a service
 credential into a terminal or chat.
 
@@ -177,19 +177,19 @@ credential into a terminal or chat.
 
 | Var | Required | Default | Purpose |
 |-----|----------|---------|---------|
-| `HUB_URL` | yes | — | Hub URL to register with |
+| `HUB_URL` | yes | — | Server URL to register with |
 | `SHELLMCP_NAME` | no | hostname | Agent name shown in the hub |
 | `SHELLMCP_LISTEN` | no | 25901 | Local listen port |
 | `EXEC_TIMEOUT` | no | 120 | Max command execution time (seconds) |
-| `LOG_LIMIT_B` | no | 65536 | Max inline stdout/stderr tail returned by this ShellMCP agent before the full stream is spooled to disk (bytes) |
+| `LOG_LIMIT_B` | no | 65536 | Max inline stdout/stderr tail returned by this Client agent before the full stream is spooled to disk (bytes) |
 
-For a Full installation, the installer normalizes the internal `HUB_URL` to `http://127.0.0.1:<HUB_PORT>` and `QUEUE_URL` to the matching local `/queue`. This keeps same-host polling pinned to the primary Hub even while public ingress fails over. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN`, and `MCP_RESOURCE` remain the external identity. Standalone ShellMCP installations preserve their remote `HUB_URL`.
+For a Full installation, the installer normalizes the internal `HUB_URL` to `http://127.0.0.1:<HUB_PORT>` and `QUEUE_URL` to the matching local `/queue`. This keeps same-host polling pinned to the primary Server even while public ingress fails over. `HUB_PUBLIC_URL`, `PUBLIC_ORIGIN`, and `MCP_RESOURCE` remain the external identity. Standalone Client installations preserve their remote `HUB_URL`.
 
-`LOG_LIMIT_B` is per ShellMCP agent. It controls the local `/exec` result tail and does not replace hub/client response budgets; the hub may still apply different response budgets for ChatGPT Actions, Claude, or other MCP clients.
+`LOG_LIMIT_B` is per Client agent. It controls the local `/exec` result tail and does not replace hub/client response budgets; the hub may still apply different response budgets for ChatGPT Actions, Claude, or other MCP clients.
 
 ## SSH command backend
 
-A separate standalone ShellMCP instance can execute shell commands over SSH.
+A separate standalone Client instance can execute shell commands over SSH.
 Configure its SSH settings in the instance's protected service environment.
 An authorized one-shot launch can receive credentials through the Server's existing
 `secret_env` mechanism. Persistent child `env` fields contain literal values;
@@ -228,7 +228,7 @@ Configuration errors return an explicit failure before a stream starts; runtime
 connection and host-key failures are delivered in the stream's terminal event.
 
 Only shell commands use SSH. File operations, system information and child-MCP
-management still refer to the machine running ShellMCP. Do not treat this backend
+management still refer to the machine running Client. Do not treat this backend
 as a complete remote-device filesystem or inventory integration.
 
 ### Run one authorized SSH command
@@ -260,14 +260,14 @@ reports that possibility and never replays the request.
 
 ## Operations exposed
 
-One installed ShellMCP transport is projected by the Server as two logical MCP targets when the agent build supports the paired-file contract:
+One installed Client transport is projected by the Server as two logical MCP targets when the agent build supports the paired-file contract:
 
 - `shell:<host>` — command execution and child-MCP management (`shell_exec`, `mcp_manage`, `mcp_tools`, `mcp_call`).
 - `file:<host>` — typed filesystem operations (`system_inspect`, `file_editor`, `file_checkpoint`, legacy `file_backup`).
 
 `file_editor` performs atomic text edits and returns fresh `N:hhhh` line IDs/context on successful edits and recoverable stale/no-match failures. `file_checkpoint` stores explicit durable restore points in a content-addressed store; restore first creates a safety checkpoint of the live state. A checkpoint is a meaningful rollback boundary, not an automatic pre-edit backup.
 
-On a system installation the ShellMCP runtime may run privileged so `file:<host>` can edit root-owned configuration while preserving owner/group/mode. Ordinary `shell_exec` still defaults to the configured `SHELLMCP_DEFAULT_USER`; root shell execution remains explicit.
+On a system installation the Client runtime may run privileged so `file:<host>` can edit root-owned configuration while preserving owner/group/mode. Ordinary `shell_exec` still defaults to the configured `SHELLMCP_DEFAULT_USER`; root shell execution remains explicit.
 
 GrepMesh is provisioned as a companion capability by default when the package contains a native GrepMesh binary. Use `--no-grepmesh` (or `GPTADMIN_SETUP_GREPMESH=0` for unattended bootstrap) to opt out. Existing operator-managed GrepMesh definitions are preserved. On systemd hosts the bundled companion uses its own `gptadmin-grepmesh-mcp.service`; an operator-owned `grepmesh-mcp.service` is not overwritten or managed.
 

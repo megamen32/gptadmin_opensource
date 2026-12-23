@@ -1,11 +1,11 @@
-# Hub (`go-hub/`)
+# Server (`go-hub/`)
 
 The hub is the central process of Bez Hands. It proxies commands from AIs to
-shellmcp agents, handles auth, and serves the web panel.
+Client agents, handles auth, and serves the web panel.
 
 ## What it does
 
-1. **Registers agents** — shellmcp agents send heartbeats to `POST /heartbeat`;
+1. **Registers agents** — Client agents send heartbeats to `POST /heartbeat`;
    the hub tracks them and marks offline if heartbeat stops.
 2. **Routes commands** — when an AI calls a tool, the hub looks up the target
    agent and forwards the command.
@@ -21,7 +21,7 @@ shellmcp agents, handles auth, and serves the web panel.
 ## Remote secret ingress
 
 An authorized full-access MCP client can call `secret_request` with a label
-and optional `env_name`. The Hub returns an opaque `secret_ref` and a short-
+and optional `env_name`. The Server returns an opaque `secret_ref` and a short-
 lived one-time `input_url`; it never returns the token separately or accepts
 the value in MCP JSON. Open `input_url` in a browser, submit the value once, then call
 `secret_status` to confirm `ready` without receiving plaintext.
@@ -45,7 +45,7 @@ The Server resolves the reference node-side, injects it only into the approved
 job, and redacts it from MCP results, job inspection, audit records and logs.
 Readonly profiles cannot request or inspect secrets. The `file` metadata is an
 opaque Hub-managed storage reference, not permission to read the file through
-`system_inspect`. The public router keeps the existing Hub origin and does not
+`system_inspect`. The public router keeps the existing Server origin and does not
 expose the internal 2.1 route.
 
 ## Running
@@ -71,8 +71,8 @@ By default it listens on `0.0.0.0:25900`. Change with `--port` or `HUB_PORT`.
 | `POST /oauth/authorize` | `ADMIN_PASSWORD` form | Canonical OAuth authorize endpoint |
 | `POST /webhooks/v1/{route}` | Route token or HMAC signature | Universal event ingress |
 | `GET /webhook-jobs/{job_id}` | Same route credential | Read webhook job status/result |
-| `GET/POST /webhook-routes` | Hub control auth | List or create route definitions without returning secrets |
-| `PUT/DELETE /webhook-routes/{route}` | Hub control auth | Replace or remove an operator-owned route |
+| `GET/POST /webhook-routes` | Server control auth | List or create route definitions without returning secrets |
+| `PUT/DELETE /webhook-routes/{route}` | Server control auth | Replace or remove an operator-owned route |
 | `POST /oauth/token` | client credentials | Canonical OAuth token endpoint |
 | `GET/POST /secret-input/{token}` | One-time browser token | Enter a secret value once; responses never include it |
 
@@ -95,7 +95,7 @@ Open the Server URL printed by setup and choose **Admin**. Sign in with your
 `AdminPassword`. You'll see:
 
 - **Queue** — active and completed tasks per agent (status, time, result)
-- **Agent health** — list of shellmcp agents + connected MCPs (openmemory,
+- **Agent health** — list of Client agents + connected MCPs (openmemory,
   chrome-devtools, …) with live online/offline status
 - **Logs** — command journal and outputs, readable from the browser (no SSH)
 
@@ -121,4 +121,4 @@ systemctl restart gptadmin-hub.service
 - [Configuration](./CONFIGURATION.md) — full env-var reference
 - [API Reference](./API_REFERENCE.md) — endpoint details
 - [Security](./SECURITY_DOCS.md) — auth model
-- [ShellMCP](./SHELLMCP.md) — the agent
+- [Client](./SHELLMCP.md) — the agent

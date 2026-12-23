@@ -40,7 +40,7 @@
 对于命名的非交互式自定义 GPT 连接，管理中心可以发出
 托管 `gptk_…` 不记名令牌。使用该令牌配置操作并使用
 公共 HTTPS 架构 URL；切勿在 ChatGPT 中使用 `localhost`。 CLI 后备
-`gptadmin issue-token` 也与 Hub 兼容：它绑定了 JWT
+`bezhands issue-token` 也与 Server 兼容：它绑定了 JWT
 `aud` 和 `resource` 到公共 MCP 资源。
 
 `PUBLIC_ORIGIN` 是发行者/公共来源，`MCP_RESOURCE` 是确切的
@@ -116,7 +116,7 @@ Server 的公共来源和 MCP 资源绑定到授权流中。获取
 一个通过 [§3](#3-oauth-handshake).
 
 > `/mcp` 接受 OAuth 颁发的 MCP 连接。地方发展或可放宽授权
-> 在 Hub 主机本身上的 `http://localhost:<port>/mcp` 上。
+> 在 Server 主机本身上的 `http://localhost:<port>/mcp` 上。
 
 ### 如何连接
 
@@ -276,7 +276,7 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
 网络聊天 UI 中添加了两个按钮：
 
 - **MCP All** (`Alt+M`) — 将每个代理及其工具的紧凑描述插入聊天输入，并将相同的提示复制到剪贴板。
-- **MCP** — 打开面板并选择一个代理查看工具说明。AI 返回 ` ```mcp ` JSON 调用后，点击块旁边的运行按钮，脚本会 POST 到 `<Bridge URL>/mcp-relay/call` 并把 Hub 响应插入聊天。多步骤任务可通过 `hub.exec` 使用受限 JavaScript Code Mode。
+- **MCP** — 打开面板并选择一个代理查看工具说明。AI 返回 ` ```mcp ` JSON 调用后，点击块旁边的运行按钮，脚本会 POST 到 `<Bridge URL>/mcp-relay/call` 并把 Server 响应插入聊天。多步骤任务可通过 `hub.exec` 使用受限 JavaScript Code Mode。
 
 > 如果在使用自定义编辑器的网站上自动插入失败，则提示始终显示在剪贴板上 - <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>。
 
@@ -309,7 +309,7 @@ ChatGPT 需要 `offline_access` 和 `refresh_token` 授予来维持
   页。不要从 Server 主机中提取服务凭证；撤销和
   需要时从 **Security** 重新创建命名客户端连接。
 - **无法从 ChatGPT / Claude / 我的客户端访问集线器** — 必须是公共 HTTPS。本地主机和 LAN IP 适用于手动测试，但不适用于 ChatGPT 操作或远程 MCP 客户端。使用 Cloudflare 隧道（请参阅 [TUNNELS.md](./TUNNELS_DOCS.md)）或具有真实域的反向代理。
-- **MCP 已连接，但工具都返回“未经授权”** — 打开 `https://<your-server>/.well-known/oauth-authorization-server`；如果是 404，请检查 Go Hub 运行版本和 OAuth 配对是否完成。
+- **MCP 已连接，但工具都返回“未经授权”** — 打开 `https://<your-server>/.well-known/oauth-authorization-server`；如果是 404，请检查 Go Server 运行版本和 OAuth 配对是否完成。
 - **自定义 GPT 看不到该操作** — 验证架构 URL 是否公开：来自网络外部的 `curl -I https://<your-server>/actions/openapi.yaml`。如果是 4xx/5xx，则隧道/DNS 未指向集线器。
 - **浏览器扩展不会注入** — 用户脚本管理器权限：Tampermonkey 仪表板 → 必须打开“允许用户脚本”； iOS Safari → 设置 → Safari → 扩展 → 用户脚本 → 允许； Android Firefox → 为当前站点启用了附加组件。
 - **OAuth 同意页面 500s** — `config/gptadmin.env` 中的 `PUBLIC_ORIGIN` 与客户端调用的 URL 不匹配。将其设置为客户端使用的**准确**源（方案+主机+端口）。

@@ -2,7 +2,7 @@
 
 Full environment-variable reference, auth model, and OAuth setup.
 
-## Hub env vars (`go-hub/`)
+## Server env vars (`go-hub/`)
 
 ### Auth
 
@@ -14,7 +14,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `PUBLIC_ORIGIN` | recommended | — | Public base URL. For the official deployment use `https://mcp.bezrabotnyi.com`; it is used in OAuth + OpenAPI. |
 | `MCP_RESOURCE` | recommended | `$PUBLIC_ORIGIN` | The MCP resource identifier. |
 | `GPTADMIN_RELAX_AUTH_CHECKS` | emergency only | `0` | Set to `1` only during a bounded ingress/auth-state recovery. Keeps signature/key matching but temporarily skips token claim/expiry and OAuth PKCE checks; return to `0` after recovery. |
-| `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed ShellMCP enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
+| `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed Client enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
 | `GPTADMIN_AUTH_RATE_LIMIT` | optional | `60` per client per minute | Maximum failed admin/control/MCP authentication attempts from one client before a temporary `429` response. Successful authentication does not consume the budget. |
 
 ### Network
@@ -46,7 +46,7 @@ per-stream tail limit and is never raised by a Server request. The Server's
 `settings_get` and `settings_schema` expose `exec_output_default_bytes`,
 `exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
 `receipt_*` projection budgets. Use `settings_set` to change them; an exec
-request's `max_output_bytes` overrides its default but cannot exceed the Hub
+request's `max_output_bytes` overrides its default but cannot exceed the Server
 maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
 source ≤ content total. Content quotas take effect when the store is opened;
 `settings_get.effective_output_limits` reports the currently opened values,
@@ -79,10 +79,10 @@ startup-resource read without restarting Server.
 Manage the file without exposing its contents accidentally:
 
 ```bash
-gptadmin instructions path
-gptadmin instructions set-file /secure/path/sysadmin_startup.md
-gptadmin hub restart
-gptadmin instructions show  # explicitly prints the potentially sensitive content
+bezhands instructions path
+bezhands instructions set-file /secure/path/sysadmin_startup.md
+bezhands server restart
+bezhands instructions show  # explicitly prints the potentially sensitive content
 ```
 
 `set-file` accepts UTF-8 files up to 16 KiB, installs atomically with mode `0600`,
@@ -90,9 +90,9 @@ and prints only the destination path plus the restart hint. The CLI uses the
 selected installation scope: `~/.config/gptadmin` for `--user` installs and
 `/etc/gptadmin` for `--system` installs, unless `GPTADMIN_CONFIG_DIR` overrides it.
 
-## ShellMCP env vars
+## Client env vars
 
-See [ShellMCP → Environment variables](./SHELLMCP.md#environment-variables).
+See [Client → Environment variables](./SHELLMCP.md#environment-variables).
 
 ## Auth model
 
@@ -130,12 +130,12 @@ Bez Hands has **three** auth mechanisms — they're different, don't mix them up
   canonical `gptadmin.env`. Explicit token rotation is a separate operation;
   installing a new binary or restarting a service must not rotate it.
 - A new device identity is reported as `awaiting_approval`, not `offline`.
-  Review it with the Hub MCP `pending` tool and approve exactly one returned
+  Review it with the Server MCP `pending` tool and approve exactly one returned
   `server_id` with `approve_pending_server`; approval is not repeated for each
   poll or after a normal binary update.
 - `pending` and approval show the device's `identity`: `hostname`, `os`,
   `arch`, `cores`, `mem_mb`, `build_version`, `git_commit`, `identity_unknown`
-  and `missing_reason`. If fields are missing and an authenticated ShellMCP
+  and `missing_reason`. If fields are missing and an authenticated Client
   poll supports identity refresh, the Server requests those details on that
   connection without leasing a job. A device without a connected refresh
   poll can still be approved immediately. `diagnose` reports the saved
@@ -147,7 +147,7 @@ Bez Hands has **three** auth mechanisms — they're different, don't mix them up
 path. New setup and updates never create or print it. An existing credential
 remains valid until its owner explicitly rotates or removes it; normal clients
 should use the AdminPassword OAuth authorization flow or a scoped MCP JWT.
-ShellMCP agent credentials are separate and are not affected by this rule.
+Client agent credentials are separate and are not affected by this rule.
 
 ## OAuth
 
@@ -208,7 +208,7 @@ the generated password when installation finishes. If someone else installed
 Bez Hands, ask that administrator for access to the password. Do not share the
 configuration file contents; it also contains other secrets.
 
-To change the password, an operator can set `ADMIN_PASSWORD` in the Hub's
+To change the password, an operator can set `ADMIN_PASSWORD` in the Server's
 environment and restart the Server.
 
 ## Example `.env`

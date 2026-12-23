@@ -59,11 +59,11 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ## What the installer does
 
 1. Downloads the CLI (`gptadmin.py`) and packages
-2. Runs `gptadmin setup --user` (or `--system`) — an interactive wizard
+2. Runs `bezhands setup --user` (or `--system`) — an interactive wizard
 3. You pick what to install: hub + agent, hub only, or agent only
 4. You pick a tunnel: auto-tunnel (FRP/Cloudflare) or your own domain
 5. Writes service units and starts them
-6. Prints your **Hub URL** and the `/connect` onboarding URL. Internal agent
+6. Prints your **Server URL** and the `/connect` onboarding URL. Internal agent
    credentials are stored node-side and are never printed for copy/paste. The
    managed shared connector uses `https://mcp.bezrabotnyi.com/mcp`; a separate
    installation registers its own stable public Server URL.
@@ -71,7 +71,7 @@ iwr -UseBasicParsing https://became.bezrabotnyi.com/install_win.ps1 | iex
 ## Uninstall
 
 ```bash
-gptadmin uninstall
+bezhands uninstall
 ```
 
 Removes binaries, configs, and service units. Backups created via

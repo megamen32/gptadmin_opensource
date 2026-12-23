@@ -39,8 +39,8 @@ Remote Full SSH/Telnet остаётся на паузе.
 
 ### ✅ Построено и работает
 
-- **Hub** (`go-hub/`) — удаленный SSE MCP, API администратора, OAuth, веб-панель.
-- **ShellMCP** (Go + Python) — агент для Linux/macOS/Windows.
+- **Server** (`go-hub/`) — удаленный SSE MCP, API администратора, OAuth, веб-панель.
+- **Client** (Go + Python) — агент для Linux/macOS/Windows.
 - **Три адаптера**:
   - Клиент MCP (Claude Desktop, Codex, OpenCode)
   - Расширение для браузера (пользовательский скрипт для бесплатных веб-ИИ)

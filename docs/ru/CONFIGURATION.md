@@ -29,7 +29,7 @@
 | Вар | По умолчанию | Цель |
 |-----|---------|---------|
 | `EXEC_TIMEOUT` | 120 | Максимальное время выполнения команды (секунды) |
-| `LOG_LIMIT_B` | 65536 | Встроенный бюджет stdout/stderr для каждого ShellMCP-агента. Вывод команды большего размера записывается на диск; Бюджеты ответов концентратора/клиента настраиваются отдельно. |
+| `LOG_LIMIT_B` | 65536 | Встроенный бюджет stdout/stderr для каждого Client-агента. Вывод команды большего размера записывается на диск; Бюджеты ответов концентратора/клиента настраиваются отдельно. |
 | `HEARTBEAT_TIMEOUT` | 60 | За секунды до того, как агент будет помечен как не в сети |
 | `BACKGROUND_TASK_TTL` | 3600 | Как долго сохраняются выполненные фоновые задания (в секундах) |
 | `GPTADMIN_STARTUP_INSTRUCTIONS_FILE` | `$GPTADMIN_CONFIG_DIR/startup_instructions.md` | Дополнительные локальные инструкции по запуску Markdown для клиентов MCP. |
@@ -62,10 +62,10 @@ Bez Hands предоставляет общие рекомендации по с
 чтение ресурса запуска без перезапуска Server.Управляйте файлом, не допуская случайного раскрытия его содержимого:
 
 ```bash
-gptadmin instructions path
-gptadmin instructions set-file /secure/path/sysadmin_startup.md
-gptadmin hub restart
-gptadmin instructions show  # explicitly prints the potentially sensitive content
+bezhands instructions path
+bezhands instructions set-file /secure/path/sysadmin_startup.md
+bezhands server restart
+bezhands instructions show  # explicitly prints the potentially sensitive content
 ```
 
 `set-file` принимает файлы UTF-8 размером до 16 КиБ, устанавливается атомарно в режиме `0600`,
@@ -73,9 +73,9 @@ gptadmin instructions show  # explicitly prints the potentially sensitive conten
 выбранная область установки: `~/.config/gptadmin` для установки `--user` и
 `/etc/gptadmin` для `--system` устанавливается, если только `GPTADMIN_CONFIG_DIR` не переопределяет его.
 
-## Переменные среды ShellMCP
+## Переменные среды Client
 
-См. [ShellMCP → Переменные среды](./SHELLMCP.md#environment-variables).
+См. [Client → Переменные среды](./SHELLMCP.md#environment-variables).
 
 ## Модель аутентификации
 
@@ -113,7 +113,7 @@ gptadmin instructions show  # explicitly prints the potentially sensitive conten
   канонический `gptadmin.env`. Явное вращение токенов — это отдельная операция;
   установка нового двоичного файла или перезапуск службы не должны его ротировать.
 - Новый идентификатор устройства указывается как `awaiting_approval`, а не `offline`.
-  Просмотрите его с помощью инструмента Hub MCP `pending` и одобрите ровно один возвращенный файл.
+  Просмотрите его с помощью инструмента Server MCP `pending` и одобрите ровно один возвращенный файл.
   `server_id` с `approve_pending_server`; одобрение не повторяется для каждого
   опроса или после обычного бинарного обновления.
 
@@ -123,7 +123,7 @@ gptadmin instructions show  # explicitly prints the potentially sensitive conten
 путь. Новые настройки и обновления никогда не создают и не распечатывают их. Существующие учетные данные
 остается действительным до тех пор, пока его владелец явно не повернет или не удалит его; нормальные клиенты
 следует использовать поток авторизации OAuth AdminPassword или JWT MCP с ограниченной областью действия.
-Учетные данные агента ShellMCP являются отдельными и не подпадают под действие этого правила.
+Учетные данные агента Client являются отдельными и не подпадают под действие этого правила.
 
 ## ОАут
 

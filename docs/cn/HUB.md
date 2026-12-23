@@ -117,4 +117,4 @@ systemctl restart gptadmin-hub.service
 - [Configuration](./CONFIGURATION.md) — 完整的环境变量参考
 - [API 参考](./API_REFERENCE.md) — 端点详细信息
 - [Security](./SECURITY_DOCS.md) — 身份验证模型
-- [ShellMCP](./SHELLMCP.md) — 代理
+- [Client](./SHELLMCP.md) — 代理

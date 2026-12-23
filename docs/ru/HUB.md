@@ -117,4 +117,4 @@ systemctl restart gptadmin-hub.service
 - [Configuration](./CONFIGURATION.md) — полная ссылка на env-var
 - [Справочник API](./API_REFERENCE.md) — сведения о конечной точке
 - [Security](./SECURITY_DOCS.md) — модель аутентификации
-- [ShellMCP](./SHELLMCP.md) — агент
+- [Client](./SHELLMCP.md) — агент
