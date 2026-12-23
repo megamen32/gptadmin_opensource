@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Исправлено
 
+- Повторное развёртывание сайта сохраняет проверенную страницу загрузки Bez Hands для macOS.
+
 - Список команд и встроенная инструкция для подключения совпадают с опубликованными названиями Bez Hands.
 
 - Справка команд `bezhands client`, `bezhands server` и `bezhands full` показывает выбранную роль. Прежние команды продолжают работать.
