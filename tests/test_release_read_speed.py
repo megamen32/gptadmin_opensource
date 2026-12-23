@@ -158,8 +158,12 @@ def _publication_fixture(tmp_path, monkeypatch, fault=None, fault_phase=0):
                      'conclusion': 'success', 'steps': [], 'run_attempt': ATTEMPT, 'head_sha': SOURCE}
                     for pair in full.CI_RELEASE_PAIRS]
             jobs[0]['steps'] = [{'name': full.CI_RELEASE_LIFECYCLE, 'status': 'completed', 'conclusion': 'success'}]
-            jobs += [{'name': name, 'conclusion': 'success'} for name in
-                     ('Public product CI gate', 'Verify both macOS ShellMCP release packages')]
+            for name in (*full.CI_NODE_RUNTIME_JOB_NAMES, 'Public product CI gate'):
+                names = full.CI_NODE_RUNTIME_STEPS if name != 'Public product CI gate' else (full.CI_NODE_ATTESTATION_STEP,)
+                jobs.append({'name': name, 'run_id': RUN, 'status': 'completed', 'conclusion': 'success',
+                             'run_attempt': ATTEMPT, 'head_sha': SOURCE,
+                             'steps': [{'name': step, 'status': 'completed', 'conclusion': 'success'} for step in names]})
+            jobs.append({'name': 'Verify both macOS ShellMCP release packages', 'conclusion': 'success'})
             return json.dumps({'jobs': jobs}).encode()
         if '/git/matching-refs/tags/' in endpoint:
             tag = endpoint.rsplit('/', 1)[1]

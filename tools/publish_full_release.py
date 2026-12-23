@@ -15,12 +15,14 @@ try:
     from . import verify_desktop_installers as desktop
     from .wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
     from .publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+    from .ci_node_acceptance import SUITES as CI_NODE_RUNTIME_SUITES
 except ImportError:
     import publish_node_release as node
     import verify_macos_release as macos
     import verify_desktop_installers as desktop
     from wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
     from publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+    from ci_node_acceptance import SUITES as CI_NODE_RUNTIME_SUITES
 
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
@@ -30,6 +32,11 @@ CI_RELEASE_PAIRS = tuple(f'{platform}_{arch}'
                          for platform in ('linux', 'darwin', 'windows', 'android')
                          for arch in ('amd64', 'arm64'))
 CI_RELEASE_LIFECYCLE = 'Check the exact release Ubuntu package through its lifecycle'
+CI_NODE_RUNTIME_JOB_NAMES = tuple(f'Linux Node runtime acceptance ({suite})' for suite in CI_NODE_RUNTIME_SUITES)
+CI_NODE_RUNTIME_STEPS = ('Verify the exact Node package before runtime acceptance',
+                         'Verify the accepted Node package is unchanged',
+                         'Retain exact runtime acceptance receipt')
+CI_NODE_ATTESTATION_STEP = 'Verify all Linux Node gates exercised the exact immutable archive'
 
 
 def checked_assets(directory: Path, source: str, version: int) -> list[Path]:
@@ -208,6 +215,20 @@ def verify_ci_release_artifacts(repository: str, source: str, ci_run: int, attem
     if (len(lifecycle) != 1 or lifecycle[0].get('status') != 'completed'
             or lifecycle[0].get('conclusion') != 'success'):
         raise ValueError('CI did not exercise the exact release Ubuntu lifecycle')
+
+    def exact_step(job, name):
+        matches = [step for step in job.get('steps', []) if step.get('name') == name]
+        return (len(matches) == 1 and matches[0].get('status') == 'completed'
+                and matches[0].get('conclusion') == 'success')
+
+    for name in CI_NODE_RUNTIME_JOB_NAMES:
+        matches = [job for job in jobs if job.get('name') == name]
+        if (len(matches) != 1 or not exact_success(matches[0])
+                or not all(exact_step(matches[0], step) for step in CI_NODE_RUNTIME_STEPS)):
+            raise ValueError('CI did not pass exact Node runtime acceptance: ' + name)
+    gates = [job for job in jobs if job.get('name') == 'Public product CI gate']
+    if len(gates) != 1 or not exact_success(gates[0]) or not exact_step(gates[0], CI_NODE_ATTESTATION_STEP):
+        raise ValueError('CI did not bind every Node runtime acceptance receipt to the exact archive')
 
     if version is not None and version >= desktop.MIN_DESKTOP_VERSION:
         for name in desktop.DESKTOP_JOB_NAMES:

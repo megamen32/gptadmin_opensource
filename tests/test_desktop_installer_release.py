@@ -129,6 +129,11 @@ def ci_state():
              "conclusion": "success", "steps": [], "run_attempt": ATTEMPT, "head_sha": SOURCE}
             for pair in release.CI_RELEASE_PAIRS]
     jobs[0]["steps"] = [{"name": release.CI_RELEASE_LIFECYCLE, "status": "completed", "conclusion": "success"}]
+    for name in (*release.CI_NODE_RUNTIME_JOB_NAMES, "Public product CI gate"):
+        names = release.CI_NODE_RUNTIME_STEPS if name != "Public product CI gate" else (release.CI_NODE_ATTESTATION_STEP,)
+        jobs.append({"name": name, "run_id": 456, "status": "completed", "conclusion": "success",
+                     "run_attempt": ATTEMPT, "head_sha": SOURCE,
+                     "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in names]})
     jobs.extend({"name": name, "run_id": 456, "status": "completed", "conclusion": "success",
                  "run_attempt": ATTEMPT, "head_sha": SOURCE}
                 for name in desktop.DESKTOP_JOB_NAMES)

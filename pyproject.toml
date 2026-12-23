@@ -52,6 +52,7 @@ packages = ["."]
 exclude = ["build", "tests", ".venv", ".buildcache", ".claude", ".serena", "docs"]
 
 [tool.pytest.ini_options]
+markers = ["requires_browser: explicitly opted-in real browser fixture"]
 # Default pytest discovery is "test_*.py" / "*_test.py". Allow our explicitly-named
 # real-launchd harness at tests/mac/launchd_verify.py to be discovered as well.
 python_files = ["test_*.py", "*_test.py", "launchd_verify.py"]
