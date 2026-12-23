@@ -21,7 +21,7 @@
 | Двоичный | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 | Конфигурация | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 | Сервис | `systemctl --user` | `systemctl` (системный модуль) |
-| интерфейс командной строки | `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+| интерфейс командной строки | `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### macOS
 
@@ -30,7 +30,7 @@
 | Двоичный | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 | Конфигурация | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 | Сервис | Агенты запуска (`~/Library/LaunchAgents/`) | LaunchDaemons (`/Library/LaunchDaemons/`) |
-| интерфейс командной строки | `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+| интерфейс командной строки | `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### Окна
 

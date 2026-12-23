@@ -57,7 +57,7 @@ PY_SIZE
 if [ "$(id -u)" -eq 0 ] && [ "${GPTADMIN_INSTALL_MODE:-system}" != "user" ]; then
   INSTALL_MODE="system"
   INSTALL_DIR="${GPTADMIN_HOME:-/opt/gptadmin}"
-  CLI_PATH="${GPTADMIN_CLI_PATH:-/usr/local/bin/gptadmin}"
+  CLI_PATH="${GPTADMIN_CLI_PATH:-/usr/local/bin/bezhands}"
 else
   INSTALL_MODE="user"
   export GPTADMIN_INSTALL_MODE=user
@@ -71,7 +71,7 @@ else
     USER_HOME="$HOME"
   fi
   INSTALL_DIR="${GPTADMIN_HOME:-$USER_HOME/.local/share/gptadmin}"
-  CLI_PATH="${GPTADMIN_CLI_PATH:-$USER_HOME/.local/bin/gptadmin}"
+  CLI_PATH="${GPTADMIN_CLI_PATH:-$USER_HOME/.local/bin/bezhands}"
 fi
 
 CONFIG_DIR="${GPTADMIN_CONFIG_DIR:-}"

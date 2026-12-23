@@ -21,7 +21,7 @@ The installer auto-detects the mode:
 | Binary | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 | Config | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 | Service | `systemctl --user` | `systemctl` (systemd unit) |
-| CLI | `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+| CLI | `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### macOS
 
@@ -30,7 +30,7 @@ The installer auto-detects the mode:
 | Binary | `~/.local/share/gptadmin/` | `/opt/gptadmin/` |
 | Config | `~/.config/gptadmin/` | `/etc/gptadmin/` |
 | Service | LaunchAgents (`~/Library/LaunchAgents/`) | LaunchDaemons (`/Library/LaunchDaemons/`) |
-| CLI | `~/.local/bin/gptadmin` | `/usr/local/bin/gptadmin` |
+| CLI | `~/.local/bin/bezhands` | `/usr/local/bin/bezhands` |
 
 ### Windows
 

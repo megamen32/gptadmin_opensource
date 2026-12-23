@@ -136,7 +136,7 @@ identity_before=$(docker exec "$name" sha256sum /etc/gptadmin/shellmcp_identity.
 # The updater must accept ordinary local filesystem paths. It discovers the
 # sibling bezhands-release-matrix.json itself and still enforces digest/size;
 # no file:// spelling or manifest bypass is allowed in this gate.
-docker exec "$name" /usr/local/bin/gptadmin --system update --force \
+docker exec "$name" /usr/local/bin/bezhands --system update --force \
     --pkg-all "/work/${package#$repo/}" \
     --pkg-hub "/work/${package#$repo/}" \
     --pkg-shellmcp "/work/${package#$repo/}"

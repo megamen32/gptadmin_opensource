@@ -16,7 +16,7 @@ CONFIG = Path.home() / '.config/gptadmin'
 ENV = CONFIG / 'gptadmin.env'
 SERVER = 'gptadmin-hub.service'
 TUNNEL = 'gptadmin-tunnel-frpc.service'
-CLI = [Path.home() / '.local/bin/gptadmin', '--user', 'tunnel']
+CLI = [Path.home() / '.local/bin/bezhands', '--user', 'tunnel']
 SYSTEMCTL = ['systemctl', '--user']
 
 

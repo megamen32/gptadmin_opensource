@@ -2,7 +2,7 @@
 set -euo pipefail
 install_script="${INSTALL_SCRIPT:-/work/deploy/install.sh}"
 hub_url="${HUB_PUBLIC_URL:-https://hub-public.example.test}"
-rm -rf /home/app/.local/share/gptadmin /home/app/.local/bin/gptadmin /home/app/.config/gptadmin /home/app/.config/systemd/user/gptadmin-*.service
+rm -rf /home/app/.local/share/gptadmin /home/app/.local/bin/bezhands /home/app/.config/gptadmin /home/app/.config/systemd/user/gptadmin-*.service
 mkdir -p /home/app/.local/bin /home/app/.config/systemd/user
 chown -R app:app /home/app
 
@@ -42,7 +42,7 @@ trap 'kill "$health_pid" 2>/dev/null || true' EXIT
   sleep 1
 } | su - app -c "env PATH=/e2e/fakebin:\$PATH CLI_URL=file:///work/cli.py GPTADMIN_DOWNLOAD_QUIET=1 script -qefc 'bash $install_script' /tmp/user-public-hub-shellmcp.typescript"
 
-test -x /home/app/.local/bin/gptadmin
+test -x /home/app/.local/bin/bezhands
 test -f /home/app/.config/gptadmin/gptadmin.env
 grep -q "HUB_PUBLIC_URL=$hub_url" /home/app/.config/gptadmin/gptadmin.env
 grep -q 'INSTALL_HUB=true' /home/app/.config/gptadmin/gptadmin.env

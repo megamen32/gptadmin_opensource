@@ -31,7 +31,7 @@ def test_installed_cli_reports_running_node_version(tmp_path):
     thread.start()
     try:
         home = tmp_path / 'home'
-        binary = home / '.local/bin/gptadmin'
+        binary = home / '.local/bin/bezhands'
         binary.parent.mkdir(parents=True)
         shutil.copyfile(Path(__file__).resolve().parents[1] / 'cli.py', binary)
         config = home / '.config/gptadmin/gptadmin.env'
@@ -49,7 +49,7 @@ def test_installed_cli_reports_running_node_version(tmp_path):
 
 def test_installed_cli_reports_saved_version_offline(tmp_path):
     home = tmp_path / 'home'
-    binary = home / '.local/bin/gptadmin'
+    binary = home / '.local/bin/bezhands'
     binary.parent.mkdir(parents=True)
     shutil.copyfile(Path(__file__).resolve().parents[1] / 'cli.py', binary)
     marker = home / '.local/share/gptadmin/gptadmin_installed_build.json'

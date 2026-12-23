@@ -63,17 +63,19 @@ printf '#!/bin/sh\\nexit 0\\n' > "$2"
     curl.chmod(0o755)
     env = dict(os.environ, PATH=f'{tools}:{os.environ["PATH"]}', HOME=str(tmp_path),
                GPTADMIN_USER_HOME=str(tmp_path), GPTADMIN_HOME=str(tmp_path / 'home'),
-               GPTADMIN_CLI_PATH=str(tmp_path / 'bin/gptadmin'),
                GPTADMIN_CONFIG_DIR=str(tmp_path / 'config'), GPTADMIN_INSTALL_MODE='user',
                GPTADMIN_INSTALL_ROLE=role, GPTADMIN_SETUP_HUB_URL='https://example.invalid',
                GPTADMIN_INSTALL_SILENT='1', CLI_URL='https://mirror.example/cli')
     for name in ('RELEASES_URL', 'PKG_ALL_URL', 'PKG_HUB_URL', 'PKG_SHELLMCP_URL'):
         env.pop(name, None)
     env[package_var] = 'https://mirror.example/component.tar.gz'
+    env.pop('GPTADMIN_CLI_PATH', None)
     if full:
         env['PKG_ALL_URL'] = 'https://mirror.example/full.tar.gz'
     result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / '.local/bin/bezhands').is_file()
+    assert not (tmp_path / '.local/bin/gptadmin').exists()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="setsid is Linux-only")
