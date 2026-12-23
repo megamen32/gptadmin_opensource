@@ -180,7 +180,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/failover/state	s.requireCtl(s.adminFailo
 HTTP	go-hub/internal/hub	GET /admin/api/handover	s.requireCtl(s.adminHandover))	server.go:adminHandover	1b47c6248cbed201	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets	s.requireCtl(s.adminInstructionSets))	named_instruction_sets.go:adminInstructionSets	5320f649e413e2e0	verified: instruction list
 HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/	s.requireCtl(s.adminInstructionSet))	named_instruction_sets.go:adminInstructionSet	bf80ef0456bd38da	verified: named non-default read
-HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	c2c65f4f1b227e77	related: default instructions; verified: default instruction read; pair: default read
+HTTP	go-hub/internal/hub	GET /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	7bfdd52f7c923186	related: default instructions; verified: default instruction read; pair: default read
 HTTP	go-hub/internal/hub	GET /admin/api/machines	s.requireCtl(s.adminMachines))	admin_machines.go:adminMachines	32fc4a063d790a08	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/mcp/tokens/{id}/value	s.requireCtl(s.trackAccessOperation(s.adminMCPTokenAction)))	server.go:adminMCPTokenAction	eaa94aac1f13d888	related: client token
 HTTP	go-hub/internal/hub	GET /admin/api/node/drain	s.requireCtl(s.nodeDrainHTTP))	node_drain.go:nodeDrainHTTP	6c0b320aad30e56f	no verified counterpart
@@ -348,7 +348,7 @@ HTTP	go-hub/internal/hub	PUT /admin/api/client-access/	s.requireCtl(s.adminClien
 HTTP	go-hub/internal/hub	PUT /admin/api/client-bindings/	s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))	access_profiles.go:adminClientBinding	7e7ce968ad6e316c	pair: bind client
 HTTP	go-hub/internal/hub	PUT /admin/api/client-roles/	s.requireCtl(s.trackAccessOperation(s.adminClientRole)))	access_admin_roles.go:adminClientRole	8686bbdeb703cbf4	related: client role
 HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/	s.requireCtl(s.adminInstructionSet))	named_instruction_sets.go:adminInstructionSet	bf80ef0456bd38da	partial: append vs replace; pair: named replacement
-HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	c2c65f4f1b227e77	related: default instructions; pair: default replacement
+HTTP	go-hub/internal/hub	PUT /admin/api/instruction-sets/default	s.requireCtl(s.adminDefaultInstructionSet))	instruction_sets.go:adminDefaultInstructionSet	7bfdd52f7c923186	related: default instructions; pair: default replacement
 HTTP	go-hub/internal/hub	PUT /admin/api/machine-display	s.requireCtl(s.adminMachineDisplay))	admin_machine_display.go:adminMachineDisplay	ea8e3b473b62d066	no verified counterpart
 HTTP	go-hub/internal/hub	PUT /admin/api/proxy-route	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	related: proxy route
 HTTP	go-hub/internal/hub	PUT /admin/api/security/preset	s.requireCtl(s.adminSecurityPreset))	security_settings.go:adminSecurityPreset	c4a3f10da7e1042e	no verified counterpart
