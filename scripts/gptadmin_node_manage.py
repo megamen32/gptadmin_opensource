@@ -3732,6 +3732,8 @@ def install_locked(args, layout: Layout, runner: Runner) -> None:
             default_user=(du := resolve_default_user(os.environ)), default_home=user_home(du))
         if existing_env:
             values = merge_preserving(existing_env, values)
+        elif existing_env is None:
+            values['GPTADMIN_INSTRUCTION_EDITION'] = 'bezhands'
         if args.node_public_url is not None:
             values['GPTADMIN_NODE_PUBLIC_URL'] = node_public_url
         write_env_file(env_path, values)

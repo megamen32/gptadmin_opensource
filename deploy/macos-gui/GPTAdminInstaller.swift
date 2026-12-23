@@ -520,7 +520,7 @@ func runCommandSmoke(root: URL) throws {
     try process.run()
     let result = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     process.waitUntilExit()
-    guard process.terminationStatus == 0, result.contains("gptadmin"), result.contains("setup") else {
+    guard process.terminationStatus == 0, result.contains("usage: bezhands"), result.contains("setup") else {
         throw InstallerError.message("Real bundled CLI help failed: \(result.prefix(1200))")
     }
     let installedBytes = try Data(contentsOf: model.cli)

@@ -33,11 +33,6 @@ func newInstructionSet(cfg Config) InstructionSet {
 	return InstructionSet{ID: defaultInstructionSetID, Content: content, Version: instructionSetVersion(content), UpdatedAt: updatedAt}
 }
 
-func newFileInstructionSet(path string) InstructionSet {
-	content, updatedAt := loadStartupInstructionsFileWithUpdatedAt(path)
-	return InstructionSet{ID: defaultInstructionSetID, Content: content, Version: instructionSetVersion(content), UpdatedAt: updatedAt}
-}
-
 func instructionSetVersion(content string) string {
 	digest := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(digest[:])
@@ -122,7 +117,7 @@ func writeInstructionContentAtomic(path string, content string) (instructionWrit
 
 func (s *Server) instructionSetSnapshot() InstructionSet {
 	if _, inline := effectiveInlineStartupInstructions(s.cfg.StartupInstructions); !inline {
-		current := newFileInstructionSet(s.cfg.StartupInstructionsFile)
+		current := newInstructionSet(s.cfg)
 		s.instructionMu.Lock()
 		s.instructionSet = current
 		s.instructionMu.Unlock()
@@ -190,7 +185,7 @@ func (s *Server) adminDefaultInstructionSet(w http.ResponseWriter, r *http.Reque
 			}
 		}()
 
-		current := newFileInstructionSet(s.cfg.StartupInstructionsFile)
+		current := newInstructionSet(s.cfg)
 		s.instructionMu.Lock()
 		s.instructionSet = current
 		s.instructionMu.Unlock()

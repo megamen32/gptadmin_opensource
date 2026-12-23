@@ -3186,6 +3186,8 @@ def setup_interactive(args):
     env.setdefault('GPTADMIN_HOME', str(INSTALL_DIR))
     env.setdefault('GPTADMIN_CONFIG_DIR', str(ETC_DIR))
     if install_hub:
+        if fresh_desktop:
+            env['GPTADMIN_INSTRUCTION_EDITION'] = 'bezhands'
         _set_server_install_defaults(env, INSTALL_DIR, INSTALL_SCOPE)
     env.setdefault('SHELLMCP_MCP_CONFIG', str(MCP_SUPERVISOR_CONFIG))
     env.setdefault('GPTADMIN_AUDIT_LOG', str((globals().get('LOG_DIR', Path('/var/log/gptadmin'))) / 'audit.log'))
