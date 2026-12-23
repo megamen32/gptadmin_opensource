@@ -77,8 +77,11 @@ func (s *Server) memberWriterRoute(ordinary *http.Client) (string, *http.Client)
 		client.CheckRedirect = refuseNodeRedirect
 		return origin, client
 	}
-	if origin := s.memberQuorumHubs.Current(); origin != "" {
-		return origin, s.nodePeerClient
+	if advertised := s.memberQuorumHubs.Current(); advertised != "" {
+		if pinned := s.memberPinnedWriterOrigin(); memberPinnedRouteApplies(pinned, advertised) {
+			return advertised, ordinary
+		}
+		return advertised, s.nodePeerClient
 	}
 	return s.memberWriterURL(), ordinary
 }
@@ -257,7 +260,7 @@ func (s *Server) memberQueuePeerClient(origin string, executor bool) *http.Clien
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.nodeIdentity == nil || origin != firstNonEmpty(s.nodeIdentity.WriterURL, s.cfg.NodeSeedURL) {
+	if s.nodeIdentity == nil || origin != s.effectiveMemberWriterOriginLocked() {
 		return s.nodePeerClient
 	}
 	route := nodePeerRoute{URL: origin, ConnectTo: s.cfg.NodeWriterConnectTo}
