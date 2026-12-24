@@ -1,15 +1,43 @@
 # Native executor restart: 1260 acceptance and transport boundary
 
-The standalone Linux experiment is disabled by default. Enable only in an
-unprivileged Linux user service with a working systemd user manager and
-an inline/retained stream limit no larger than 8 KiB, using
-`SHELLMCP_DURABLE_LINUX_WORKER=1`. The shipped root service, embedded Node,
-alternate users, SSH executors, unsealed output and unsupported output
-policies stay on the existing path. No privilege, service, or configuration
-change is needed or implied by this flag. The current bounded journal admits
-up to 128 distinct worker operation directories; until compaction is designed
-with the retry-identity track, exhaustion fails closed instead of removing an
-old one-shot claim.
+A command can run in a process of its own, so that restarting, updating or
+killing the executor neither stops it nor loses its answer. This is off by
+default. Turn it on with `SHELLMCP_DURABLE_WORKER=1` in the environment of the
+standalone executor or of the Node (`SHELLMCP_DURABLE_LINUX_WORKER=1` is the
+older name and still works). Remove the line and restart to go back.
+
+| Installation | How the command is separated |
+| --- | --- |
+| Linux service with systemd, root included | a transient unit. If the service has a CPU or memory limit, the units share the same limit in `gptadmin-commands.slice` |
+| Linux user service | a transient unit of the user manager |
+| macOS, or Linux without a reachable systemd | a new session. It survives the death of the executor process. A service manager that kills the whole control group still kills it |
+| SSH executor, Windows | not supported; commands take the ordinary path |
+
+The worker keeps the user, groups, capabilities, `NoNewPrivileges`, seccomp and
+namespaces of the executor. If it would get different ones, it refuses before
+the command starts, the command takes the ordinary path, and new commands do so
+for five minutes.
+
+After a restart the executor reads the original answer and publishes it in its
+history, where the client finds it under the same job ID. There are three
+outcomes and none starts the command again:
+
+- **answer:** the worker finished; output and exit status are the real ones;
+- **`not_started`, `executed:false`:** the launch was fenced before the command;
+- **`task_outcome_unknown`:** the worker died too, or the mode is off.
+
+Output is sealed for the Hub while the mode is on. A stream over 8 MiB keeps
+only its size, as on remote executors, and is no longer spilled whole to a file
+by the embedded Node.
+
+Storage of a finished command is removed as soon as the journal slot holds the
+receipt and the worker has released its lock. The sweep repeats every
+15 seconds and also finishes an interrupted removal. Unknown outcomes stay for
+7 days, directories without a slot for at least a day. At most 128 commands may
+be open at once; finished ones no longer count.
+
+`go test ./cmd/gptadmin-node -run 'Command'` in `go-hub` restarts a real Node
+under a running command, with SIGKILL and SIGTERM.
 
 ## Verified baseline and host capability
 
@@ -105,45 +133,6 @@ Five paired runs used the same already-built Linux x86-64 package from `fedd939a
 | Release of fixture work to receipt | 34.4 ms | 72.2 ms |
 
 RSS is not unique memory and should not be summed as PSS. Observed readiness includes fixture polling. These are isolated samples on a shared Linux host, not effect timing over the network, traffic, a router/Pi benchmark, or fleet capacity. The 208–209 byte sealed output is not HTTP traffic; this fixture did not measure wire bytes.
-
-## Worker storage rollover remains disabled
-
-The 128-directory limit is intentional and fails closed. Sequence retirement
-preserves the stream and sequence rejection state, not the exact acknowledged
-job, terminal classification or original worker invocation. In particular,
-an acknowledged unknown outcome can leave a retirement marker as well.
-A `TOO_OLD` lookup by itself is not evidence that a worker directory is safe
-to delete. The presence of a terminal file also does not prove that the
-original worker has exited.
-
-A future reclamation path must durably bind the exact authenticated owner,
-operation and job to its confirmed terminal receipt, acknowledgement, and
-committed sequence retirement while all of that evidence is still available.
-It must prove the original worker is gone by matching the original invocation
-and boot, prevent concurrent recovery or launch from reopening the record,
-and remain safe across interruption between retirement and storage removal.
-Absent that proof, retain the directory. Legacy, unacknowledged, unknown and
-ambiguous records are not reclamation candidates. Never free quota by replaying
-an operation or by dropping its retirement state.
-
-### Acceptance cases for a future retirement witness
-
-Apply these cases only to evidence verified by the authorized owner. They
-are not an authentication format or a source of authority. Eligibility
-would permit evaluation by a separate storage transaction, not deletion
-by itself.
-
-| Evidence | Eligible |
-| --- | --- |
-| Exact authorized sequenced operation/job and boot/unit/invocation; acknowledged non-unknown terminal receipt; positive proof that the original invocation is no longer live; committed tombstone for its sequence | Yes |
-| Missing, unverifiable or mismatched owner, operation, job, boot, unit or invocation | No |
-| Legacy operation, unknown outcome, no terminal receipt, or no acknowledgement | No |
-| Running or possibly running invocation, inaccessible supervisor, or just a missing PID | No |
-| Missing, uncommitted or mismatched sequence tombstone | No |
-
-Do not treat matching caller-supplied values as authentication. The current
-journal lacks a durable verified witness joining these facts, so no
-eligibility predicate is wired into the worker or its quota.
 
 An opt-in fixture also counted request and response bodies for the one offered
 job, acceptance and result, excluding all headers, TLS, startup and idle polls.

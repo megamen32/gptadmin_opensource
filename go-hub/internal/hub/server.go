@@ -702,6 +702,7 @@ type Server struct {
 	durableProbeDiagnostic    durableProbeDiagnostic
 	sequenceAdmissionBindings *sequenceAdmissionSnapshot
 	sequenceStartupErr        error
+	unanswered                *unansweredOperations
 
 	stoppingPolls        bool            // guarded by mu
 	stopSubscriptions    <-chan struct{} // set before serving; ordinary calls keep their shutdown grace
@@ -1002,6 +1003,7 @@ func New(cfg Config) *Server {
 			s.fleetTransferAllowlistErr = fmt.Errorf("invalid GPTADMIN_FLEET_TRANSFER_DENYLIST: %w", err)
 		}
 	}
+	s.unanswered = newUnansweredOperations(cfg.ConfigDir)
 	s.sequenceAdmissionBindings, s.sequenceStartupErr = startupSequenceAdmission(cfg)
 	if s.sequenceStartupErr == nil && cfg.OriginalRoutesFile != "" {
 		s.originalSenders, s.sequenceStartupErr = loadOriginalSenders(cfg)
@@ -2295,7 +2297,7 @@ func (s *Server) Handler() http.Handler {
 		operationalErrors = &operationalErrorStore{dir: filepath.Join(s.cfg.ConfigDir, "operational-errors"), segmentBytes: segment, now: s.now}
 	}
 	handler := withRequestTrace(withIngressAudit(withCORS(s.withCloudOSAuth(s.withOwnerReceiptRouting(s.withQuorumAdmission(s.authSnapshotGate(mux))))), operationalErrors))
-	return s.withLocalIngressReadiness(s.withExposeIngress(handler))
+	return s.withLocalIngressReadiness(s.withExposeIngress(s.trackAnswers(handler)))
 }
 
 // cloudOSUI serves the locally installed CloudOS UI (cloudos-ui build output
@@ -6493,13 +6495,15 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	}
 	_, virtual := virtualMCPDefinitions[target]
 	clientOperation := r != nil && !offlineShellMCP(r) && target != "hub" && target != "control:hub" && !virtual
-	serverKey := false
+	serverKey, repeated := false, false
 	if clientOperation {
 		if isReadOnlyTool(target, toolName) {
 			key = ""
 			r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
 		} else if key == "" {
-			key, serverKey = newID(), true
+			var fromClient bool
+			key, fromClient, repeated = s.keyForOperation(r, target, toolName, args)
+			serverKey = !fromClient
 		}
 	} else {
 		key = strings.TrimSpace(key)
@@ -6569,6 +6573,9 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		s.auditToolDecision(r, target, toolName, args, "allow", "", response, status)
 		response["idempotency_key"] = key
+		if repeated {
+			noteRepeatedCall(response)
+		}
 		return response, status
 	}
 	if offlineShellMCP(r) {
@@ -11342,7 +11349,11 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if shellExec {
 				claims, _ := r.Context().Value(authClaimsContextKey{}).(map[string]any)
 				var err error
-				if key, err = nativeOperationKey(meta, claims); err != nil {
+				key, err = nativeOperationKey(meta, claims)
+				if _, sequenced := meta[nativeOperationSequenceField]; err == nil && !sequenced && operationNumberTooOld(key, time.Now()) {
+					err = errOperationNumberTooOld
+				}
+				if err != nil {
 					return nil, map[string]any{"code": -32602, "message": err.Error(), "data": map[string]any{"executed": false}}, false
 				}
 			}
@@ -12150,6 +12161,10 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 			if !nodePeerJobTool(name) && !isReadOnlyTool("hub", name) && s.nodeDrainBlocked() {
 				s.writeNodeDrainFailure(w, "/mcp", originalBody.Bytes(), "hub", "")
 				return
+			}
+			if err := s.acceptOperationNumber(r, mapValue(params["_meta"])); err != nil {
+				rpcErr = map[string]any{"code": -32602, "message": err.Error(), "data": map[string]any{"executed": false}}
+				break
 			}
 			callArgs, approvalID := approvalArguments(args)
 			// In MCP Tasks mode the facade is a transparent router for approval:
