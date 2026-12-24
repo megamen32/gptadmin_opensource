@@ -318,6 +318,10 @@ def run(previous, candidate):
         assert blocked.is_file(), "deadline did not reach candidate service start"
         assert first.get("reason") == "verified_deadline_rollback", first
         assert first.get("rollback_receipt", {}).get("restored_commit") == old_sha, first
+        failed_slots = list(layout.versions_root().glob(new_sha + "-*"))
+        assert len(failed_slots) == 1
+        failed_slot = failed_slots[0]
+        failed_inode = failed_slot.stat().st_ino
         assert not (state / "hold.json").exists(), "verified rollback left permanent hold"
         retry = json.loads((state / "retry.json").read_text())
         assert retry["attempt"] == 1 and retry["source"] == new_sha, retry
@@ -341,6 +345,9 @@ def run(previous, candidate):
             time.sleep(0.25)
         third = run_child(*args)
         assert third.get("updated") is True and third.get("source") == new_sha, third
+        assert layout.current_link().resolve() == failed_slot
+        assert failed_slot.stat().st_ino == failed_inode
+        assert list(layout.versions_root().glob(new_sha + "-*")) == [failed_slot]
         assert downloads.read_text().splitlines() == ["download", "download"]
         assert not (state / "retry.json").exists()
         assert not (state / "hold.json").exists()
@@ -498,6 +505,10 @@ def run_primary_deadlines(previous, candidate):
         record = json.loads(journal.read_text())
         assert record["phase"] == "rolled-back" and record["previous_dir"] == old_slot.name
         assert record["previous_commit"] == old_sha and record["target_commit"] == new_sha
+        failed_slots = list(layout.versions_root().glob(new_sha + "-*"))
+        assert len(failed_slots) == 1 and failed_slots[0].name == record["target_dir"]
+        failed_slot = failed_slots[0]
+        failed_inode = failed_slot.stat().st_ino
         assert not (state / "hold.json").exists() and layout.current_link().resolve() == old_slot
         restored = node.verify_inherited_socket(runner, hub.origin, hub.owner,
                                                 expected_commit=old_sha, expected_dir=old_slot)
@@ -515,6 +526,9 @@ def run_primary_deadlines(previous, candidate):
         wait_retry(retry2)
         final = run_child(*args)
         assert final.get("updated") is True and final.get("source") == new_sha, final
+        assert layout.current_link().resolve() == failed_slot
+        assert failed_slot.stat().st_ino == failed_inode
+        assert list(layout.versions_root().glob(new_sha + "-*")) == [failed_slot]
         assert downloads.read_text().splitlines() == ["download", "download", "download"]
         assert not (state / "hold.json").exists() and not (state / "retry.json").exists()
         assert hub.api("/version")["git_commit"] == new_sha

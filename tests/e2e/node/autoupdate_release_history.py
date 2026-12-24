@@ -1,8 +1,10 @@
 """Black-box installed updater package-check with isolated synthetic HTTPS releases.
 
-Run as an ordinary user; this launcher creates private user, mount and network
-namespaces. Only fixture paths and loopback are visible to the updater. No host
-root, real systemd, public API, build, install, or live service is needed.
+Run locally as an ordinary user in private user/mount/network namespaces.
+On GitHub-hosted disposable Linux, explicit --hosted sudo uses independently
+verified mount/network namespaces without unprivileged uid_map writes. Only
+fixture paths and loopback are visible to updater; host systemd is inaccessible.
+Never use hosted mode on a live host.
 """
 import argparse
 import hashlib
@@ -72,16 +74,44 @@ def fixture_rows(count, archive):
     return [row(1276), row(1273)] + [row(v) for v in range(1, count - 2)] + [row(1275)]
 
 
-def run_fixture(work, updater, expect_red):
-    # Fail before any mount unless this is a mapped non-root user namespace,
-    # private network has only loopback, and all paths are owned by the fixture.
-    uid_map = Path("/proc/self/uid_map").read_text().split()
-    if (not __debug__ or os.geteuid() != 0 or len(uid_map) != 3
-            or uid_map[0] != "0" or int(uid_map[1]) <= 0 or int(uid_map[2]) != 1
+def hosted_runner_allowed(env, euid):
+    """Only the explicit sudo invocation on a GitHub-hosted disposable VM."""
+    sudo_uid = env.get("SUDO_UID", "")
+    return (euid == 0 and env.get("GITHUB_ACTIONS") == "true"
+            and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and sudo_uid.isascii() and sudo_uid.isdecimal() and int(sudo_uid) > 0)
+
+
+def namespaces_separated(own, parent, init):
+    if not len(own) == len(parent) == len(init) == 2:
+        return False
+    return all(value and parent_value and init_value and value != parent_value and value != init_value
+               for value, parent_value, init_value in zip(own, parent, init))
+
+
+def proc_namespaces(pid):
+    return tuple(os.readlink(f"/proc/{pid}/ns/{kind}") for kind in ("mnt", "net"))
+
+
+def run_fixture(work, updater, expect_red, hosted=False):
+    # Hosted CI uses sudo+private mount/net namespaces because its kernel
+    # refuses unprivileged uid_map writes. Check the actual parent and PID1
+    # namespaces, not caller-supplied IDs, before touching any native paths.
+    if hosted:
+        isolated = (hosted_runner_allowed(os.environ, os.geteuid())
+                    and not expect_red and updater == ROOT / "scripts/gptadmin_node_autoupdate.py"
+                    and namespaces_separated(proc_namespaces("self"), proc_namespaces(os.getppid()),
+                                             proc_namespaces(1)))
+    else:
+        uid_map = Path("/proc/self/uid_map").read_text().split()
+        isolated = (len(uid_map) == 3 and uid_map[0] == "0"
+                    and int(uid_map[1]) > 0 and int(uid_map[2]) == 1)
+    if (not __debug__ or os.geteuid() != 0 or not isolated
+            or work.parent != Path("/tmp")
             or not work.name.startswith("node-history-") or work.is_symlink()
-            or work.stat().st_uid != 0
+            or work.stat().st_uid != 0 or work.stat().st_mode & 0o077
             or {p["ifname"] for p in json.loads(subprocess.check_output(["ip", "-j", "link"]))} != {"lo"}):
-        raise RuntimeError("Refusing to run without private mapped user and loopback-only network")
+        raise RuntimeError("Refusing to run without private fixture namespaces and loopback-only network")
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     cert, key = work / "cert.pem", work / "key.pem"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
@@ -90,7 +120,7 @@ def run_fixture(work, updater, expect_red):
     os.umask(0o077)
     archive = package()
     for d in ("etc/gptadmin-node/history", "varlib/gptadmin-node/autoupdate",
-              "opt/gptadmin-node/versions/old", "lib/gptadmin", "bin"):
+              "opt/gptadmin-node/versions/old", "lib/gptadmin", "bin", "run"):
         (work / d).mkdir(parents=True)
     (work / "etc/hosts").write_text("127.0.0.1 localhost github.com api.github.com\n")
     (work / "etc/nsswitch.conf").write_text("hosts: files\n")
@@ -112,8 +142,10 @@ def run_fixture(work, updater, expect_red):
                    "echo unexpected-systemctl >&2; exit 99\n")
     ctl.chmod(0o755)
     # The only host paths mounted over are in this private mount namespace.
-    for src, dst in (("etc", "/etc"), ("varlib", "/var/lib"), ("opt", "/opt"), ("lib", "/usr/local/lib")):
+    for src, dst in (("etc", "/etc"), ("varlib", "/var/lib"), ("opt", "/opt"), ("lib", "/usr/local/lib"), ("run", "/run")):
         subprocess.run(["mount", "--bind", str(work / src), dst], check=True)
+    if Path("/run/systemd/private").exists() or Path("/run/dbus/system_bus_socket").exists():
+        raise RuntimeError("refusing fixture with host system service IPC")
     subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
     requests = []
     scenario = dict(rows=fixture_rows(253, archive), fail=None, corrupt=False)
@@ -230,16 +262,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--updater", type=Path, default=ROOT / "scripts/gptadmin_node_autoupdate.py")
     parser.add_argument("--expect-red", action="store_true")
+    parser.add_argument("--hosted", action="store_true",
+                        help="explicit disposable GitHub-hosted sudo launcher; no userns mapping")
     parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.inside:
-        run_fixture(args.inside, args.updater.resolve(), args.expect_red)
+        run_fixture(args.inside, args.updater.resolve(), args.expect_red, args.hosted)
         return
-    if os.geteuid() == 0 or sys.platform != "linux" or manager.host_arch() != "amd64":
-        raise SystemExit("Requires ordinary Linux amd64 user and isolated user namespaces")
-    with tempfile.TemporaryDirectory(prefix="node-history-") as tmp:
-        argv = ["unshare", "-Urnm", "/usr/bin/python3", str(Path(__file__).resolve()),
+    if sys.platform != "linux" or manager.host_arch() != "amd64":
+        raise SystemExit("Requires Linux amd64 and isolated namespaces")
+    if args.hosted:
+        if (not hosted_runner_allowed(os.environ, os.geteuid()) or args.expect_red
+                or args.updater.resolve() != ROOT / "scripts/gptadmin_node_autoupdate.py"):
+            raise SystemExit("Refusing hosted mode outside explicit disposable GitHub-hosted sudo")
+        namespace_args = ["-mn", "--propagation", "private"]
+    else:
+        if os.geteuid() == 0:
+            raise SystemExit("Local fixture requires an ordinary user and isolated user namespaces")
+        namespace_args = ["-Urnm"]
+    with tempfile.TemporaryDirectory(prefix="node-history-", dir="/tmp") as tmp:
+        argv = ["unshare", *namespace_args, "/usr/bin/python3", str(Path(__file__).resolve()),
                 "--inside", tmp, "--updater", str(args.updater.resolve())]
+        if args.hosted:
+            argv.append("--hosted")
         if args.expect_red:
             argv.append("--expect-red")
         subprocess.run(argv, check=True)

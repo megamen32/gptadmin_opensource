@@ -1152,7 +1152,7 @@ def cleanup_deadline_staging(layout, staging, owner):
         return False
 
 
-def deadline_release_receipt_matches(layout, name, slot, restored, phase, target=None):
+def deadline_release_receipt_matches(layout, name, slot, restored, phase, target=None, target_dir=None):
     """Only the protected terminal release journal for the exact slot is proof."""
     try:
         path = layout.release_receipt('primary')
@@ -1168,7 +1168,8 @@ def deadline_release_receipt_matches(layout, name, slot, restored, phase, target
         if phase == 'committed':
             return receipt.get('target_dir') == slot and receipt.get('target_commit') == restored
         return (phase == 'rolled-back' and receipt.get('previous_dir') == slot
-                and receipt.get('previous_commit') == restored and receipt.get('target_commit') == target)
+                and receipt.get('previous_commit') == restored and receipt.get('target_commit') == target
+                and (target_dir is None or receipt.get('target_dir') == target_dir))
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -1758,6 +1759,126 @@ def verify_inherited_socket_for(runner, name: str, env: dict, origin: str, token
         raise PreflightError(f'{name} writer version verification failed')
     return {'pid': identity['pid'], 'socket_unit': socket_unit_name(name),
             'executable': identity.get('executable'), 'git_commit': version.get('git_commit'), 'handoff': handoff}
+
+
+def deadline_candidate_record(layout, name, current, candidate, manifest):
+    source = _manifest_for_dir(current).get('git_commit')
+    if (not isinstance(source, str) or not re.fullmatch('[0-9a-f]{40}', source)
+            or not re.fullmatch(manifest['git_commit'] + r'-[1-9][0-9]*', candidate.name)):
+        raise PreflightError('unverified deadline candidate identity')
+    return {'schema': 1, 'instance': name, 'restored_dir': current.name,
+            'restored_commit': source,
+            'candidate_dir': candidate.name, 'candidate_commit': manifest['git_commit'],
+            'candidate_identity': release_identity(manifest)}
+
+
+def write_deadline_candidate_record(layout, name, current, candidate, manifest):
+    """Record the exact otherwise-implicit failed fallback after legacy rollback."""
+    path = layout.state(name) / 'deadline-retry-candidate.json'
+    record = deadline_candidate_record(layout, name, current, candidate, manifest)
+    if os.path.lexists(path):
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.geteuid()
+                or path.stat().st_mode & 0o077 or path.stat().st_size > 65536):
+            raise PreflightError('unsafe deadline candidate record')
+        try:
+            prior = json.loads(path.read_text())
+        except ValueError as error:
+            raise PreflightError('unrecognized deadline candidate record') from error
+        if not isinstance(prior, dict) or set(prior) != set(record) or prior.get('schema') != 1 or prior.get('instance') != name:
+            raise PreflightError('unrecognized deadline candidate record')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if (path.parent.is_symlink() or path.parent.stat().st_uid != os.geteuid()
+            or path.parent.stat().st_mode & 0o022):
+        raise PreflightError('unsafe deadline candidate record directory')
+    temp = path.with_name(f'.{path.name}.new-{os.getpid()}-{secrets.token_hex(6)}')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def deadline_candidate_record_matches(layout, name, current, candidate, manifest):
+    path = layout.state(name) / 'deadline-retry-candidate.json'
+    try:
+        if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.geteuid()
+                or path.stat().st_mode & 0o077 or path.stat().st_size > 65536):
+            return False
+        return json.loads(path.read_text()) == deadline_candidate_record(layout, name, current, candidate, manifest)
+    except (OSError, ValueError):
+        return False
+
+
+def reusable_release_slot(layout, name, manifest):
+    """Choose identical, inactive installed bytes; never overwrite or remove them."""
+    commit = manifest.get('git_commit')
+    if not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit):
+        raise PreflightError('invalid candidate source for release reuse')
+    root = layout.versions_root()
+    exact = []
+    candidates = [path for path in sorted(root.iterdir())
+                  if re.fullmatch(commit + r'-[1-9][0-9]*', path.name)]
+    if len(candidates) > 64:
+        raise PreflightError('too many candidate slots to establish exact safe reuse')
+    for path in candidates:
+        info = path.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or path.is_mount()):
+            raise PreflightError('unsafe candidate release slot')
+        # Full manifest closure, file hashes and modes; not merely commit-name.
+        if checked_release(path) == manifest:
+            exact.append(path)
+    if not exact:
+        return None
+    if os.path.lexists(layout.previous_link()) and not layout.previous_link().is_symlink():
+        raise PreflightError('unsafe previous release pointer')
+    slots = release_slots(layout)
+    current, previous = slots['current'], slots['previous']
+    if current is None:
+        raise PreflightError('cannot reuse release without current identity')
+    implicit = None
+    if previous is None or previous == current:
+        implicit = select_rollback_dir(root, current, None)
+    try:
+        paths = {path: str(path.resolve()) for path in exact}
+        in_use = set()
+        for ref in release_process_paths():
+            in_use.update(path for path, resolved in paths.items() if resolved in ref)
+    except (OSError, PreflightError) as error:
+        raise PreflightError('candidate process inventory unavailable') from error
+    for path in exact:
+        if path.resolve() in (current, previous) or path in in_use:
+            continue
+        if path == implicit:
+            # A failed candidate may be newest after rollback, but that is
+            # not an actual old rollback slot. Require exact terminal proof.
+            source = _manifest_for_dir(current).get('git_commit')
+            if not (deadline_release_receipt_matches(layout, name, current.name, source,
+                                                     'rolled-back', commit, path.name)
+                    or deadline_candidate_record_matches(layout, name, current, path, manifest)):
+                continue
+        return path
+    raise PreflightError('identical candidate exists but is current, rollback-protected or in use')
+
+
+def capture_completed_staging_owner(layout, staging, owner):
+    """The exclusive verified extraction returned successfully under the lock."""
+    if owner:
+        return
+    root, info = layout.versions_root().lstat(), staging.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022 or staging.is_mount()):
+        raise PreflightError('unverified completed staging identity')
+    owner.update(identity=(info.st_dev, info.st_ino), root_identity=(root.st_dev, root.st_ino))
 
 
 def release_slot(layout: Layout, staging: Path, commit: str, rollback: bool) -> Path:
@@ -4912,6 +5033,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     snapshot = deadline_preflight_snapshot(layout, runner, name, current, previous_manifest)
     staging_owner = {}
     staging = None
+    reuse_slot = None
     try:
         # Preflight: full digest + ELF verification into a staging dir (no install mutation yet).
         versions_root = layout.versions_root()
@@ -4932,6 +5054,21 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
         if has_admin_ui:
             verify_ui_payload(staging)
+        if getattr(args, 'planned_profile', None) is None:
+            try:
+                reuse_slot = reusable_release_slot(layout, name, manifest)
+            except (UpdateDeadlineExceeded, UpdateInterrupted):
+                raise
+            except (OSError, RuntimeFailure, PreflightError):
+                capture_completed_staging_owner(layout, staging, staging_owner)
+                cleanup_deadline_staging(layout, staging, staging_owner)
+                raise
+            if reuse_slot is not None:
+                capture_completed_staging_owner(layout, staging, staging_owner)
+                if not cleanup_deadline_staging(layout, staging, staging_owner):
+                    raise PreflightError('cannot remove redundant verified staging safely')
+                staging_owner.clear()
+                staging = None
 
     except UpdateDeadlineExceeded:
         budget.cleanup()
@@ -4954,8 +5091,9 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     # The host's helpers must match the package that is about to become
     # current. Refresh them from the verified staging before any live
     # mutation, so a helper that cannot be written fails the update closed.
+    candidate_slot = reuse_slot or staging
     try:
-        refresh_installed_helpers(staging)
+        refresh_installed_helpers(candidate_slot)
     except UpdateDeadlineExceeded:
         budget.cleanup()
         if snapshot is not None and cleanup_deadline_staging(layout, staging, staging_owner):
@@ -4967,9 +5105,15 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     if socket_unit_path(name).is_file():
         if ordered_invitation and not ordered_settings(config, None, env)[0]:
             raise PreflightError('socket update requires a previously installed ordered domain pin')
-        result = update_socket_controller(layout, runner, name=name, staging=staging,
+        # Existing-slot promotion is exactly the same read-only path used by
+        # managed rollback; no candidate bytes or explicit rollback link change.
+        if reuse_slot is not None and reusable_release_slot(layout, name, manifest) != reuse_slot:
+            raise PreflightError('verified candidate reuse identity changed')
+        existing = {'rollback': True} if reuse_slot is not None else {}
+        result = update_socket_controller(layout, runner, name=name, staging=candidate_slot,
                                            manifest=manifest, env=env, token=token,
-                                           expected_revision=expected_revision, invitation=ordered_invitation, budget=budget)
+                                           expected_revision=expected_revision, invitation=ordered_invitation,
+                                           budget=budget, **existing)
         print(json.dumps(result, sort_keys=True))
         return
 
@@ -5001,8 +5145,13 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     try:
         require_current_revision(layout, expected_revision)
         pending = pin_pending_switch(layout, current)
-        final = next_version_dir(versions_root, new_commit)
-        os.rename(staging, final)
+        if reuse_slot is None:
+            final = next_version_dir(versions_root, new_commit)
+            os.rename(staging, final)
+        else:
+            if reusable_release_slot(layout, name, manifest) != reuse_slot:
+                raise PreflightError('verified candidate reuse identity changed')
+            final = reuse_slot
         if any(value is not None for value in (
                 requested_node_url, requested_legacy_origins, requested_ordered_invitation)):
             updated_env = parse_env_file(env_path)
@@ -5075,12 +5224,17 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         except (RuntimeFailure, PreflightError, OSError) as rollback_error:
             rollback_note = f' ROLLBACK ALSO FAILED: {rollback_error}'
         if not rollback_note and isinstance(error, UpdateDeadlineExceeded):
-            # This receipt is emitted only after the previous slot, health,
-            # observer and drain cancellation all passed the rollback above.
-            print(json.dumps({'ok':False,'command':'update','name':name,
-                'reason':'verified_deadline_rollback','target_commit':new_commit,
-                'restored_commit':previous_manifest['git_commit'],
-                'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
+            # Persist the exact failed candidate identity before authorizing
+            # another retry; legacy has no terminal socket release journal.
+            try:
+                write_deadline_candidate_record(layout, name, current, final, manifest)
+            except (OSError, RuntimeFailure, PreflightError):
+                rollback_note = ' verified rollback but candidate reuse proof could not be recorded'
+            else:
+                print(json.dumps({'ok':False,'command':'update','name':name,
+                    'reason':'verified_deadline_rollback','target_commit':new_commit,
+                    'restored_commit':previous_manifest['git_commit'],
+                    'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
         raise RuntimeFailure(
             f'update to {final.name if final else new_commit} failed ({error});{rollback_note} '
             f'{"rolled back to " + current.name if not rollback_note else "manual recovery required"}') from None
