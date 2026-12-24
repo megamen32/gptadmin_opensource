@@ -450,7 +450,7 @@ jobs:
       run: python3 -B tests/e2e/node/autoupdate_release_history.py
     - name: Gate publication on rolling upgrade from the previous published Node
       if: matrix.suite == 'restart-upgrade'
-      timeout-minutes: 10
+      timeout-minutes: 15
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -466,6 +466,8 @@ jobs:
           "https://github.com/megamen32/gptadmin_opensource/releases/download/$tag/$archive" \
           --output "$old/previous.tar.gz"
         printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_verified_retry.py \
+          "$old/previous.tar.gz" .tmp/node-packages/bezhands-full-linux-amd64.tar.gz
         sudo python3 -B tests/e2e/node/update_continuity.py \
           .tmp/node-packages/bezhands-full-linux-amd64.tar.gz "$old/previous.tar.gz"
         # Restore the previous runtime with its own roster verifier and observer.
