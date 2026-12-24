@@ -80,7 +80,7 @@ any free web chat.
 
 **Protocol:** userscript (runs in the browser via Tampermonkey/Firefox).
 
-**Install:** https://became.bezrabotnyi.com/mcp-bridge.user.js
+**Install:** https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js
 
 ### How it works
 

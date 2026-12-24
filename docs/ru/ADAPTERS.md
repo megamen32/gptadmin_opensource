@@ -80,7 +80,7 @@ systemd и т. д.).
 
 **Протокол:** пользовательский скрипт (запускается в браузере через Tampermonkey/Firefox).
 
-**Установить:** https://became.bezrabotnyi.com/mcp-bridge.user.js
+**Установить:** https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js
 
 ### Как это работает
 

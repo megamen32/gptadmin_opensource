@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Изменено
 
+- MCP Bridge 2.3.17 устанавливается и обновляется напрямую из публичного GitHub, независимо от шлюза became.
+
 - BezHands разрабатывается и выпускается в этом репозитории. Коммит выпуска готовит `tools/release_commit.py`, а `scripts/public_push_guard.py` не даёт отправить ключи и закрытые файлы.
 
 - Появился канал обновлений `dev`: сервер на Linux получает проверенные сборки следующей версии до её выпуска, а затем сам переходит на готовую. Включение: `autoupdate enable --channel dev`, возврат: `--channel fleet`. Остальные каналы dev-сборок не видят.

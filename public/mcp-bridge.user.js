@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         MCP Bridge
 // @namespace    mcp-bridge
-// @version      2.3.16
+// @version      2.3.17
 // @description  Universal MCP bridge for any chat LLM — ChatGPT, DeepSeek, Qwen, Yandex Alice, Z.ai
 // @author       admin
-// @downloadURL  https://became.bezrabotnyi.com/mcp-bridge.user.js
-// @updateURL    https://became.bezrabotnyi.com/mcp-bridge.user.js
+// @downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js
+// @updateURL    https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js
 // @match        *://chatgpt.com/*
 // @match        *://chat.deepseek.com/*
 // @match        *://chat.z.ai/*

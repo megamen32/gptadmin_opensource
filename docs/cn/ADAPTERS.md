@@ -78,7 +78,7 @@ systemd 等）可用。
 
 **协议：** 用户脚本（通过 Tampermonkey/Firefox 在浏览器中运行）。
 
-**安装：** https://became.bezrabotnyi.com/mcp-bridge.user.js
+**安装：** https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js
 
 ### 它是如何工作的
 
