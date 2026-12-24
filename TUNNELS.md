@@ -135,7 +135,6 @@ The Hub can end public TLS itself, so that your own FRP server forwards
 ciphertext. Set in the installation environment and restart:
 
 ```ini
-GPTADMIN_ORIGIN_TLS_PORT=9443
 GPTADMIN_ORIGIN_TLS_HOSTS=home.relay.example
 # Either your certificate files ...
 GPTADMIN_ORIGIN_TLS_CERT=/path/fullchain.pem
@@ -145,6 +144,9 @@ GPTADMIN_ORIGIN_TLS_KEY=/path/key.pem
 # GPTADMIN_ORIGIN_TLS_ACME_TERMS=accepted
 FRP_ORIGIN_TLS=1
 ```
+
+TLS and plain HTTP share the Hub's one listener, so an update or a rollback
+keeps public connections waiting for the new process instead of refusing them.
 
 The FRP server needs `vhostHTTPSPort`. If nginx already owns port 443 there,
 let it choose by server name without opening the connection:

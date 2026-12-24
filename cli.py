@@ -2296,15 +2296,15 @@ def _require_reader_origin(env: dict):
     die('Bez Hands установлен локально, но адрес FRP не прошёл проверку. Диагностика: bezhands tunnel logs')
 
 
-def _frp_origin_route(env: dict, local_port, shared):
-    """FRP proxy type and local port; `https` hands TLS records on unopened."""
+def _frp_origin_type(env: dict, shared):
+    """FRP proxy type; `https` hands TLS records to the Hub unopened."""
     mode = env.get('FRP_ORIGIN_TLS', '')
     if mode in ('', '0'):
-        return 'http', local_port
-    if mode != '1' or shared or not str(env.get('GPTADMIN_ORIGIN_TLS_PORT', '')).isdecimal():
+        return 'http'
+    if mode != '1' or shared or not str(env.get('GPTADMIN_ORIGIN_TLS_HOSTS', '')).strip(' ,'):
         # Never fall back to a route that shows the relay the plain text.
-        raise ValueError('FRP_ORIGIN_TLS=1 needs GPTADMIN_ORIGIN_TLS_PORT and a dedicated FRP address')
-    return 'https', int(env['GPTADMIN_ORIGIN_TLS_PORT'])
+        raise ValueError('FRP_ORIGIN_TLS=1 needs GPTADMIN_ORIGIN_TLS_HOSTS and a dedicated FRP address')
+    return 'https'
 
 
 def write_frpc_conf(env: dict):
@@ -2349,7 +2349,7 @@ def write_frpc_conf(env: dict):
     endpoints = frpc_endpoint_specs(env)
     if shared_domain and any(shared_domain == env['FRP_SUBDOMAIN'] + '.' + spec['domain'] for spec in endpoints):
         raise ValueError('the shared FRP hostname must differ from the dedicated origin')
-    web_type, web_port = _frp_origin_route(env, local_port, shared)
+    web_type = _frp_origin_type(env, shared)
     for spec in endpoints:
         proxy_name = f"gptadmin-web-{env['FRP_SUBDOMAIN']}"
         if not spec['primary']:
@@ -2368,7 +2368,7 @@ serverName = "{spec['domain']}"
 name = "{proxy_name}"
 type = "{web_type}"
 localIP = "{local_ip}"
-localPort = {web_port}
+localPort = {local_port}
 subdomain = "{env['FRP_SUBDOMAIN']}"
 """
         if shared:

@@ -77,7 +77,7 @@ class Recorder:
 def main(hub, frps, frpc, pebble=None):
     with tempfile.TemporaryDirectory(prefix='gptadmin-tls-') as tmp, ExitStack() as stack:
         root = Path(tmp)
-        hub_port, tls_port, bind, web, web_tls = (free_port() for _ in range(5))
+        hub_port, bind, web, web_tls = (free_port() for _ in range(4))
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=' + HOST,
                         '-addext', 'subjectAltName=DNS:' + HOST, '-keyout', root / 'key', '-out', root / 'crt'],
                        check=True, capture_output=True)
@@ -106,12 +106,11 @@ def main(hub, frps, frpc, pebble=None):
             certificate,
             PATH=os.environ['PATH'], HOME=tmp, GPTADMIN_CONFIG_DIR=tmp, GPTADMIN_ROOT=tmp, GPTADMIN_MESH_MODE='off',
             GPTADMIN_HUB_HOST='127.0.0.1', GPTADMIN_HUB_PORT=str(hub_port), CTL_TOKEN=token, OAUTH_CLIENT_SECRET=token,
-            PUBLIC_ORIGIN='https://' + HOST, MCP_RESOURCE=f'https://{HOST}/mcp', GPTADMIN_ORIGIN_TLS_PORT=str(tls_port),
-            GPTADMIN_ORIGIN_TLS_HOSTS=HOST))
+            PUBLIC_ORIGIN='https://' + HOST, MCP_RESOURCE=f'https://{HOST}/mcp', GPTADMIN_ORIGIN_TLS_HOSTS=HOST))
         (root / 'frps.toml').write_text(f'bindAddr = "127.0.0.1"\nbindPort = {bind}\nproxyBindAddr = "127.0.0.1"\nvhostHTTPPort = {web}\n'
                                         f'vhostHTTPSPort = {web_tls}\nsubDomainHost = "relay.test"\nauth.token = "{token}"\n')
         start('frps', frps, '-c', root / 'frps.toml')
-        until('Hub', lambda: socket.create_connection(('127.0.0.1', tls_port), 1))
+        until('Hub', lambda: socket.create_connection(('127.0.0.1', hub_port), 1))
         until('relay', lambda: socket.create_connection(('127.0.0.1', bind), 1))
         if pebble:
             issuer = ssl.create_default_context(cafile=str(root / 'acme.crt'))
@@ -137,7 +136,7 @@ def main(hub, frps, frpc, pebble=None):
             import cli
             cli.FRPC_CONF = root / f'frpc{mode}.toml'
             env = dict(HUB_PORT=str(hub_port), FRP_SUBDOMAIN='home', FRP_DOMAIN='relay.test', FRP_TOKEN=token, FRP_ORIGIN_TLS=mode,
-                       GPTADMIN_ORIGIN_TLS_PORT=str(tls_port), FRP_SERVER_ENDPOINTS=f'primary=127.0.0.1:{bind}')
+                       GPTADMIN_ORIGIN_TLS_HOSTS=HOST, FRP_SERVER_ENDPOINTS=f'primary=127.0.0.1:{bind}')
             cli.write_frpc_conf(env)
             tunnel = start('frpc' + mode, frpc, '-c', next(root.glob(f'frpc{mode}*.toml')))
             until(f'route {mode!r}', lambda: call(upstream, bool(mode)))

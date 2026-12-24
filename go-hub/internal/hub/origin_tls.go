@@ -1,28 +1,23 @@
 package hub
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 )
 
-// originTLSConfig describes the listener that ends public TLS on this machine.
-// A tunnel in passthrough mode forwards its records without the key.
+// originTLSConfig ends public TLS on the Hub's own listener, beside plain HTTP.
+// A tunnel in passthrough mode forwards the records without the key.
 type originTLSConfig struct {
-	Port              int
 	Hosts             []string
 	CertFile, KeyFile string
 	// ACMETermsAccepted records the operator's own agreement with the
@@ -32,16 +27,8 @@ type originTLSConfig struct {
 }
 
 func originTLSFromEnv(get func(string) string) (*originTLSConfig, error) {
-	rawPort := strings.TrimSpace(get("GPTADMIN_ORIGIN_TLS_PORT"))
-	if rawPort == "" {
-		return nil, nil
-	}
-	port, err := strconv.Atoi(rawPort)
-	if err != nil || port < 1 || port > 65535 {
-		return nil, errors.New("GPTADMIN_ORIGIN_TLS_PORT must be a port number")
-	}
 	cfg := &originTLSConfig{
-		Port: port, CertFile: get("GPTADMIN_ORIGIN_TLS_CERT"), KeyFile: get("GPTADMIN_ORIGIN_TLS_KEY"),
+		CertFile: get("GPTADMIN_ORIGIN_TLS_CERT"), KeyFile: get("GPTADMIN_ORIGIN_TLS_KEY"),
 		ACMETermsAccepted: get("GPTADMIN_ORIGIN_TLS_ACME_TERMS") == "accepted",
 		ACMEDirectory:     get("GPTADMIN_ORIGIN_TLS_ACME_DIRECTORY"),
 	}
@@ -50,12 +37,13 @@ func originTLSFromEnv(get func(string) string) (*originTLSConfig, error) {
 			cfg.Hosts = append(cfg.Hosts, host)
 		}
 	}
+	if len(cfg.Hosts) == 0 {
+		return nil, nil
+	}
 	files := cfg.CertFile != "" && cfg.KeyFile != ""
 	switch {
 	case (cfg.CertFile == "") != (cfg.KeyFile == ""):
 		return nil, errors.New("GPTADMIN_ORIGIN_TLS_CERT and GPTADMIN_ORIGIN_TLS_KEY belong together")
-	case len(cfg.Hosts) == 0:
-		return nil, errors.New("GPTADMIN_ORIGIN_TLS_HOSTS must name the public host")
 	case !files && !cfg.ACMETermsAccepted:
 		return nil, errors.New("set a certificate and key, or GPTADMIN_ORIGIN_TLS_ACME_TERMS=accepted to request one")
 	}
@@ -87,10 +75,14 @@ func (c originTLSConfig) tlsConfig(cache string) (*tls.Config, error) {
 	return config, nil
 }
 
-// originTLSHandler serves only its own names. No proxy stands in front of this
-// listener, so forwarding headers can only come from the client itself.
+// originTLSHandler serves only its own names over TLS and leaves plain requests
+// alone. No proxy ends this TLS, so forwarding headers come from the client.
 func originTLSHandler(hosts []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if !slices.Contains(hosts, strings.ToLower(stripPort(r.Host))) {
 			writeJSON(w, http.StatusMisdirectedRequest, map[string]any{"detail": "unknown public host"})
 			return
@@ -103,31 +95,22 @@ func originTLSHandler(hosts []string, next http.Handler) http.Handler {
 	})
 }
 
-// serveOriginTLS never falls back to plain HTTP. A broken setting leaves the
-// passthrough address closed and every other listener untouched.
-func (s *Server) serveOriginTLS(handler http.Handler) *http.Server {
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+// withOriginTLS adds TLS to the Hub's only public listener, so an update or a
+// rollback hands both protocols over together. A broken setting refuses TLS and
+// leaves plain HTTP untouched; it never turns a TLS route into a plain one.
+func (s *Server) withOriginTLS(listener net.Listener, handler http.Handler) (net.Listener, http.Handler) {
 	config, err := originTLSFromEnv(os.Getenv)
-	if err == nil && config != nil {
-		err = s.startOriginTLS(server, *config, handler)
+	if err == nil && config == nil {
+		return listener, handler
+	}
+	var tlsConfig *tls.Config
+	if err == nil {
+		tlsConfig, err = config.tlsConfig(filepath.Join(s.cfg.ConfigDir, "origin-tls"))
 	}
 	if err != nil {
-		log.Printf("origin TLS listener unavailable: %v", err)
+		log.Printf("origin TLS unavailable: %v", err)
+		return listener, handler
 	}
-	return server
-}
-
-func (s *Server) startOriginTLS(server *http.Server, config originTLSConfig, handler http.Handler) error {
-	tlsConfig, err := config.tlsConfig(filepath.Join(s.cfg.ConfigDir, "origin-tls"))
-	if err != nil {
-		return err
-	}
-	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Port)))
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	server.Handler, server.TLSConfig = originTLSHandler(config.Hosts, handler), tlsConfig
-	go func() { _ = server.ServeTLS(listener, "", "") }()
-	log.Printf("origin TLS listener ready addr=%s hosts=%s", listener.Addr(), strings.Join(config.Hosts, ","))
-	return nil
+	log.Printf("origin TLS ready addr=%s hosts=%s", listener.Addr(), strings.Join(config.Hosts, ","))
+	return newTLSOrPlainListener(listener, tlsConfig), originTLSHandler(config.Hosts, handler)
 }

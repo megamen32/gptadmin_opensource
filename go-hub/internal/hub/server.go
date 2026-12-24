@@ -2044,7 +2044,8 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		}
 		defer stop()
 	}
-	srv := &http.Server{Addr: s.cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	listener, public := s.withOriginTLS(listener, handler)
+	srv := &http.Server{Addr: s.cfg.Addr, Handler: public, ReadHeaderTimeout: 10 * time.Second}
 	s.setNodeHandoffHTTPServer(srv)
 	defer srv.Close()
 	done := make(chan error, 2)
@@ -2061,8 +2062,6 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 	}
 	meshSrv := s.serveMeshPeers(handler)
 	defer meshSrv.Close()
-	originSrv := s.serveOriginTLS(handler)
-	defer originSrv.Close()
 	go func() { done <- srv.Serve(listener) }()
 	if start != nil {
 		stop := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2089,7 +2088,7 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
-		if err := errors.Join(meshSrv.Shutdown(shutdownCtx), originSrv.Shutdown(shutdownCtx)); err != nil {
+		if err := meshSrv.Shutdown(shutdownCtx); err != nil {
 			return err
 		}
 		if privateSrv != nil {
