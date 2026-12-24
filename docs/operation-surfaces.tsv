@@ -247,7 +247,7 @@ HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/prompt	s.mcpPrompt)	server.go:mcpPr
 HTTP	go-hub/internal/hub	OPTIONS /server/	s.serverMCPEndpoint)	server.go:serverMCPEndpoint	b0afc6d938730265	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/access-profile-trees/	s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))	access_profile_tree.go:adminAccessProfileTree	ef85c41d730e5b9b	pair: plan profile tree
 HTTP	go-hub/internal/hub	POST /admin/api/approvals/	s.requireCtl(s.adminApproval))	server.go:adminApproval	628ce65e8d9b0d8f	no verified counterpart
-HTTP	go-hub/internal/hub	POST /admin/api/auth-snapshot/	s.authSnapshotHTTP)	auth_snapshot.go:authSnapshotHTTP	57e3a1e419067f77	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/auth-snapshot/	s.authSnapshotHTTP)	auth_snapshot.go:authSnapshotHTTP	f3417f77251a3108	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/auth/rotate-oauth	s.requireCtl(s.adminRotateOAuth))	server.go:adminRotateOAuth	bcfe97a1d43973aa	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
