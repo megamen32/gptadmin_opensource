@@ -90,8 +90,8 @@ def matrix(version, commit='f' * 40, sha='a' * 64, size=None):
 
 
 class FleetChannelTableTests(unittest.TestCase):
-    def test_channel_table_ships_stable_and_fleet_with_repository_and_rule(self):
-        self.assertEqual(set(update.CHANNELS), {'stable', 'fleet'})
+    def test_channel_table_ships_every_channel_with_repository_and_rule(self):
+        self.assertEqual(set(update.CHANNELS), {'stable', 'fleet', 'dev'})
         for channel in update.CHANNELS.values():
             self.assertEqual(channel['repository'], update.REPOSITORY)
             self.assertTrue(channel.get('rule'))
