@@ -34,7 +34,10 @@ has not received the answer to the first one:
 - both wait at once: both run.
 
 So a second run that a person asks for happens. After a lost answer it takes one
-more call. The Hub keeps this as small notes with hashes and random keys in
+more call, also when the person stopped waiting and sent the command again on
+purpose: `repeated_call` says that this is the earlier call, whether it is still
+running, and that the next equal call starts a new run. A new `idempotency_key`
+starts one at once. The Hub keeps this as small notes with hashes and random keys in
 `unanswered-operations` of its configuration directory, and removes a note once
 the answer is sent. An answer that was sent but lost on the way cannot be seen.
 Direct calls to child MCP tools outside `exec` are not covered.

@@ -26,6 +26,15 @@ outcomes and none starts the command again:
 - **`not_started`, `executed:false`:** the launch was fenced before the command;
 - **`task_outcome_unknown`:** the worker died too, or the mode is off.
 
+An update from one build with this mode to another keeps the running command and
+its answer. Leaving a build without it cancels the command, as before. Going back
+to such a build during a command lets it finish once, but that build cannot read
+the answer.
+
+A Hub and an executor of different builds work together. The executor alone
+decides whether the answer survives its own restart, the Hub alone recognizes a
+repeat without a number.
+
 Output is sealed for the Hub while the mode is on. A stream over 8 MiB keeps
 only its size, as on remote executors, and is no longer spilled whole to a file
 by the embedded Node.

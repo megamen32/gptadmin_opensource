@@ -142,12 +142,18 @@ func TestRepeatedCallNoteStandsBesideTheOutput(t *testing.T) {
 	response := map[string]any{"status": "completed", "response": map[string]any{"structuredContent": map[string]any{"result": stored}}}
 	noteRepeatedCall(response)
 	shown := mapValue(mapValue(mapValue(response["response"])["structuredContent"])["result"])
-	if shown["repeated_call"] != repeatedCallNote || shown["stdout"] != "x" || stored["repeated_call"] != nil {
+	if shown["repeated_call"] != repeatedCallNote("completed") || shown["stdout"] != "x" || stored["repeated_call"] != nil {
 		t.Fatalf("note misplaced or stored receipt changed: %v %v", response, stored)
 	}
 	failed := map[string]any{"status": "failed", "error": "task_outcome_unknown"}
-	if noteRepeatedCall(failed); failed["repeated_call"] != nil {
-		t.Fatal("an unknown outcome was presented as a result")
+	if noteRepeatedCall(failed); failed["repeated_call"] != repeatedCallNote("failed") || failed["repeated_call"] == repeatedCallNote("completed") {
+		t.Fatalf("an unknown outcome was hidden or presented as a result: %v", failed)
+	}
+	running := map[string]any{"status": "running", "job_id": "j"}
+	noteRepeatedCall(running)
+	if codeModeRunningReceipt(running, "shell:a", "shell_exec")["repeated_call"] != repeatedCallNote("running") ||
+		codeModeCallPayload(failed, http.StatusOK, "shell:a", "shell_exec")["repeated_call"] == nil {
+		t.Fatal("a script never learns that it got the earlier call")
 	}
 }
 

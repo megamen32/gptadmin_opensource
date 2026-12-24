@@ -33,7 +33,17 @@ const (
 	operationNumberMaxAge = 10 * time.Minute
 )
 
-const repeatedCallNote = "This is the result of the earlier identical call, whose answer never reached the client. The command did not run again. Call once more to run it again."
+// repeatedCallNote says whose answer this is and how to get a second run. A
+// person may repeat a command on purpose before the first answer arrives.
+func repeatedCallNote(status string) string {
+	switch status {
+	case "completed":
+		return "This is the result of the earlier identical call, whose answer never reached the client. The command did not run again. Call once more to run it again."
+	case "running":
+		return "This is the earlier identical call, still running; its answer never reached the client. No second run was started. Call once more to start another."
+	}
+	return "This is the outcome of the earlier identical call, whose answer never reached the client. The command was not started again. Check its effect, then call once more to run it again."
+}
 
 var errOperationNumberTooOld = errors.New("operation_too_old: this operationID was issued more than 10 minutes ago, so its first run can no longer be recognized. Nothing was started now; check the effect, then send a new operationID")
 
@@ -303,14 +313,11 @@ func operationNumberTooOld(number string, now time.Time) bool {
 	return err == nil && now.Sub(time.UnixMilli(issued)) > operationNumberMaxAge
 }
 
-// noteRepeatedCall tells the caller why the command did not run again. A failure
-// or an unknown outcome already speaks for itself. The note goes beside the
-// command's own output, the one place every client and script reads.
+// noteRepeatedCall tells the caller why the command did not run again. The note
+// goes beside the command's own output if there is one: every client and script
+// reads that place.
 func noteRepeatedCall(response map[string]any) {
-	if firstString(response, "status") != "completed" {
-		return
-	}
-	level := response
+	status, level := firstString(response, "status"), response
 	for _, key := range []string{"response", "structuredContent", "result"} {
 		inner, ok := level[key].(map[string]any)
 		if !ok {
@@ -321,5 +328,5 @@ func noteRepeatedCall(response map[string]any) {
 		level[key] = inner
 		level = inner
 	}
-	level["repeated_call"] = repeatedCallNote
+	level["repeated_call"] = repeatedCallNote(status)
 }
