@@ -15,7 +15,9 @@ import publish_node_release as node
 from merge_release_shards import MATRIX_SCHEMA, NODE_TARGETS, validate_node_packages
 from scripts.gptadmin_node_autoupdate import FINAL_BUILD, dev_build, dev_channel_order
 
-KEEP = 3
+DEFAULT_KEEP = 3
+# releases.atom lists ten entries and must keep room for final releases.
+MAX_KEEP = 5
 MATRIX = 'bezhands-release-matrix.json'
 
 
@@ -31,7 +33,7 @@ def next_dev_tag(rows, version, source):
     return f'v{version}-dev.{number}-{source[:12]}'
 
 
-def stale_dev_releases(rows, keep=KEEP):
+def stale_dev_releases(rows, keep):
     """Published dev builds of finished versions and all but the newest `keep`."""
     ordered = [(order, row) for row in rows if (order := dev_channel_order(row))]
     final = max((order[0] for order, _ in ordered if order[1] == FINAL_BUILD), default=0)
@@ -54,7 +56,7 @@ def follows_newest_build(rows, source):
     return api(f'compare/{newest}...{source}')['status'] == 'ahead'
 
 
-def publish(directory, source, version):
+def publish(directory, source, version, keep=DEFAULT_KEEP):
     rows = api('releases?per_page=100')
     tag = next_dev_tag(rows, version, source)
     if tag is None or not follows_newest_build(rows, source):
@@ -85,7 +87,7 @@ def publish(directory, source, version):
     if dev_channel_order(final) is None or final['tag_name'] != tag:
         raise ValueError('dev release publication is not confirmed')
     removed = []
-    for row in stale_dev_releases([final, *(row for row in rows if not row.get('draft'))]):
+    for row in stale_dev_releases([final, *(row for row in rows if not row.get('draft'))], keep):
         api(f'releases/{row["id"]}', '--method', 'DELETE')
         api('git/refs/tags/' + row['tag_name'], '--method', 'DELETE')
         removed.append(row['tag_name'])
@@ -93,13 +95,21 @@ def publish(directory, source, version):
     return tag
 
 
+def retained_builds(text):
+    if not text.isdecimal() or not 1 <= int(text) <= MAX_KEEP:
+        raise argparse.ArgumentTypeError(f'must be a whole number from 1 to {MAX_KEEP}')
+    return int(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', required=True, type=Path)
     parser.add_argument('--source', required=True)
     parser.add_argument('--version', required=True, type=int)
+    parser.add_argument('--keep', type=retained_builds, default=DEFAULT_KEEP,
+                        help=f'dev builds to keep, 1 to {MAX_KEEP} (default: %(default)s); older ones are deleted')
     args = parser.parse_args()
-    publish(args.directory, args.source, args.version)
+    publish(args.directory, args.source, args.version, args.keep)
 
 
 if __name__ == '__main__':
