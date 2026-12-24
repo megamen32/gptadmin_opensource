@@ -424,7 +424,7 @@ def run_primary_deadlines(previous, candidate):
     with tempfile.TemporaryDirectory(prefix="verified-primary-retry-") as work, ExitStack() as stack:
         root = Path(work)
         for directory in owned_dirs:
-            directory.mkdir(mode=0o700 if directory in (layout.state_root, env_root) else 0o755)
+            own_directory(directory, 0o700 if directory in (layout.state_root, env_root) else 0o755)
             stack.callback(shutil.rmtree, directory)
         layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
