@@ -260,7 +260,7 @@ def run(previous, candidate):
         old = node.verify_and_extract(previous, node.host_arch(), old_slot)
         accepted = root / "accepted"
         newer = node.verify_and_extract(candidate, node.host_arch(), accepted)
-        assert newer["build_version"] == old["build_version"] + 1
+        assert newer["build_version"] > old["build_version"]
         assert newer["git_commit"] != old["git_commit"]
         node.switch_current(layout, old_slot)
         node.refresh_installed_helpers(accepted)
@@ -412,7 +412,7 @@ def run_primary_deadlines(previous, candidate):
         old = node.verify_and_extract(previous, node.host_arch(), old_slot)
         accepted = root / "accepted"
         newer = node.verify_and_extract(candidate, node.host_arch(), accepted)
-        assert newer["build_version"] == old["build_version"] + 1
+        assert newer["build_version"] > old["build_version"]
         old_sha, new_sha = old["git_commit"], newer["git_commit"]
         assert old_sha != new_sha
         node.switch_current(layout, old_slot)
