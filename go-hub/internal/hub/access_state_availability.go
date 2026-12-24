@@ -99,5 +99,6 @@ func (s *Server) replyAccessStateUnavailable(w http.ResponseWriter, r *http.Requ
 func (s *Server) bindAuthenticatedAccessProfile(w http.ResponseWriter, r *http.Request, claims map[string]any) bool {
 	*r = *s.applyAccessProfileContext(r, claims)
 	*r = *s.withLaunchConnection(r, claims)
+	s.ensureConnectionRights(r, claims)
 	return !s.replyAccessStateUnavailable(w, r, requestAccessStateFailure(r))
 }

@@ -41,7 +41,7 @@ func revokeFixtureConnection(t *testing.T, writer *Server) {
 }
 
 func TestReaderAdmitsSignedConnectionWithLeaderDown(t *testing.T) {
-	_, member, token, _ := bearerAdmissionNodes(t)
+	_, member, token, _ := signedConnectionNodes(t)
 	stopLeader(member)
 	if got := leaderDownAdmission(member, token); got.Code != http.StatusOK {
 		t.Fatalf("live connection refused with the leader down: %d %s", got.Code, got.Body.String())
@@ -52,7 +52,7 @@ func TestReaderAdmitsSignedConnectionWithLeaderDown(t *testing.T) {
 }
 
 func TestReaderRefusesRevokedConnectionWithLeaderDown(t *testing.T) {
-	writer, member, token, _ := bearerAdmissionNodes(t)
+	writer, member, token, _ := signedConnectionNodes(t)
 	revokeFixtureConnection(t, writer)
 	member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
 	stopLeader(member)
@@ -62,7 +62,7 @@ func TestReaderRefusesRevokedConnectionWithLeaderDown(t *testing.T) {
 }
 
 func TestReaderDoesNotAskLeaderPerCall(t *testing.T) {
-	writer, member, token, _ := bearerAdmissionNodes(t)
+	writer, member, token, _ := signedConnectionNodes(t)
 	var asked atomic.Int32
 	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == nodeBearerAdmissionPath {

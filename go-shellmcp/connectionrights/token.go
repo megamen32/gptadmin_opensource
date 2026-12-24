@@ -3,40 +3,26 @@ package connectionrights
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
-	"maps"
 )
 
-// TokenClaim lets a node without the token secret verify who issued an access
-// token. Older nodes ignore it and keep checking the ordinary token signature.
-// The claim is as sensitive as the token: strip it before logging claims.
-const TokenClaim = "bza"
+// TokenHeader is the access token header field that lets a node without the
+// token secret verify who issued the token. Older nodes ignore it and keep
+// checking the ordinary token signature, which covers the header too. It lives
+// in the header because claims are logged and passed between nodes.
+const TokenHeader = "bza"
 
-const tokenLabel = "bezhands/access-token-claims/v1\n"
+const tokenLabel = "bezhands/access-token-payload/v1\n"
 
-func tokenBytes(claims map[string]any) ([]byte, error) {
-	unsigned := maps.Clone(claims)
-	delete(unsigned, TokenClaim)
-	raw, err := json.Marshal(unsigned)
-	return append([]byte(tokenLabel), raw...), err
-}
-
-func SignClaims(key ed25519.PrivateKey, claims map[string]any) (string, error) {
-	raw, err := tokenBytes(claims)
-	if err != nil || len(key) != ed25519.PrivateKeySize {
+// SignPayload signs the encoded payload segment exactly as it is transmitted.
+func SignPayload(key ed25519.PrivateKey, segment string) (string, error) {
+	if len(key) != ed25519.PrivateKeySize || segment == "" {
 		return "", ErrInvalid
 	}
-	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, raw)), nil
+	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(tokenLabel+segment))), nil
 }
 
-// VerifyClaims expects claims decoded with json.Number, so that every number
-// keeps the exact text that was signed.
-func VerifyClaims(key ed25519.PublicKey, claims map[string]any) bool {
-	text, _ := claims[TokenClaim].(string)
-	signature, err := base64.RawURLEncoding.Strict().DecodeString(text)
-	if err != nil || len(signature) != ed25519.SignatureSize || len(key) != ed25519.PublicKeySize {
-		return false
-	}
-	raw, err := tokenBytes(claims)
-	return err == nil && ed25519.Verify(key, raw, signature)
+func VerifyPayload(key ed25519.PublicKey, segment, signature string) bool {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(signature)
+	return err == nil && len(raw) == ed25519.SignatureSize && len(key) == ed25519.PublicKeySize &&
+		ed25519.Verify(key, []byte(tokenLabel+segment), raw)
 }

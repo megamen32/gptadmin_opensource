@@ -671,6 +671,8 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 		s.nodeMembershipControlSnapshot(w, r)
 	case "/bearer-admission":
 		s.nodeBearerAdmissionHTTP(w, r)
+	case "/connection-rights":
+		s.nodeConnectionRightsHTTP(w, r)
 	case "/secret-resolve":
 		s.nodeSecretResolveHTTP(w, r)
 	case "/secret-use":
@@ -1502,6 +1504,8 @@ func (s *Server) nodeMembershipSetState(w http.ResponseWriter, r *http.Request, 
 func (s *Server) startMembershipLoops() {
 	s.membershipStop = make(chan struct{})
 	s.startNodeConnLoop()
+	s.membershipDone.Add(1)
+	go s.connectionRightsLoop()
 	if s.quorumNode != nil || s.membership != nil {
 		s.membershipDone.Add(1)
 		go s.membershipWriterLoop()
@@ -2041,6 +2045,7 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 	if heartbeatResponse.AuthGeneration > 0 && s.quorumNode == nil {
 		s.membershipApplyControlSnapshot(client, writer)
 	}
+	s.pullConnectionRights(client, writer)
 }
 
 func (s *Server) membershipReportedState() string {

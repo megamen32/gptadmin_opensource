@@ -38,6 +38,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/cloudos"
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
@@ -109,6 +110,9 @@ type Config struct {
 	AuthMode      string
 	// Shared signer is opt-in because this node can also mint writer tokens.
 	ReaderOfflineSharedSigner bool
+	// ConnectionRightsTTL is how long a signed access decision stays valid when
+	// no leading node can renew it.
+	ConnectionRightsTTL time.Duration
 	OfflineDurableBearer      bool
 	AuthSourceID              string
 	LegacyMemberControlSource string
@@ -240,6 +244,7 @@ func FromEnv() Config {
 		NodePublicURL:              normalizePublicURL(env("GPTADMIN_NODE_PUBLIC_URL", "")),
 		AuthMode:                   strings.ToLower(strings.TrimSpace(env("GPTADMIN_AUTH_MODE", "legacy"))),
 		ReaderOfflineSharedSigner:  truthyString(env("GPTADMIN_READER_OFFLINE_SHARED_SIGNER", "0")),
+		ConnectionRightsTTL:        connectionRightsTTLFromEnv(),
 		OfflineDurableBearer:       truthyString(env("GPTADMIN_OFFLINE_DURABLE_BEARER", "0")),
 		StandaloneAutoTrust:        truthyString(env("GPTADMIN_STANDALONE", "0")),
 		OperationSequenceV1:        truthyString(env("GPTADMIN_OPERATION_SEQUENCE_V1", "0")),
@@ -789,6 +794,7 @@ type Server struct {
 	nodeBearerAdmissionClient     *http.Client
 	nodeBearerAdmissionSlots      chan struct{}
 	nodeBearerCache               nodeBearerCache
+	connectionRights              connectionRightsState
 	nodeConns                     *nodeConnRegistry
 	membershipMu                  sync.Mutex
 	membershipStopOnce            sync.Once
@@ -2026,6 +2032,7 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		defer func() { cancelCopies(); <-contentStopped }()
 	}
 	go s.registryCleanupLoop()
+	s.loadConnectionRights()
 	s.startMembershipLoops()
 	defer s.stopMembershipLoops()
 	s.stopSubscriptions = ctx.Done()
@@ -2544,6 +2551,9 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if dangling := s.danglingAccessProfiles.Load(); dangling != nil && len(*dangling) > 0 {
 			response["access_profiles_dangling"] = *dangling
 		}
+		if rights := s.connectionRightsHealth(); rights != nil {
+			response["connection_rights"] = rights
+		}
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
@@ -2586,7 +2596,11 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	response := map[string]any{"ok": true}
+	if rights := s.connectionRightsHealth(); rights != nil {
+		response["connection_rights"] = rights
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) requireCtl(next http.HandlerFunc) http.HandlerFunc {
@@ -4417,7 +4431,7 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 	if desired <= 0 {
 		desired = intFromAny(BuildVersion)
 	}
-	return map[string]any{
+	settings := map[string]any{
 		"queue_long_poll_seconds":      int(s.shellQueuePollMaxLocked() / time.Second),
 		"file_transfer_chunk_bytes":    s.hubSettingIntLocked("file_transfer_chunk_bytes"),
 		"file_transfer_concurrency":    s.hubSettingIntLocked("file_transfer_concurrency"),
@@ -4431,6 +4445,10 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		"desired_build_version":        desired,
 		"release_repo":                 "megamen32/gptadmin_opensource",
 	}
+	if revoked := s.connectionRights.revocations(); len(revoked) > 0 {
+		settings[connectionrights.UpdatesField] = revoked
+	}
+	return settings
 }
 
 // Legacy agents read at most 1 MiB. Updated agents explicitly advertise their
@@ -10471,7 +10489,7 @@ func (s *Server) issueOAuthConnectionToken(record managedMCPToken) (string, erro
 	if client.Onboarded {
 		claims["oauth_onboarded"] = true
 	}
-	return s.signJWT(claims)
+	return s.signConnectionJWT(claims)
 }
 
 func (s *Server) issueOAuthRefreshToken(clientID, resource, scope string) (string, managedMCPToken, error) {
@@ -13666,9 +13684,16 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 			return nil, errors.New("invalid managed MCP bearer")
 		}
 		if s.effectiveAuthMode() == "reader" {
+			local, decision := s.verifySignedConnection(token)
+			if decision == admissionGranted {
+				return local, nil
+			}
 			delegated, err := s.verifyNodeWriterBearer(r, token)
 			if err == nil {
 				return delegated, nil
+			}
+			if decision == admissionRevoked {
+				return nil, errConnectionRevoked
 			}
 			var failure *nodeBearerAdmissionError
 			if !s.cfg.ReaderOfflineSharedSigner || !errors.As(err, &failure) || !failure.offlineEligible || !s.readerOfflineAuthReady() {
@@ -13689,12 +13714,8 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		fullOwner := exists && oauthHasFullOwnerShape(client)
-		if (id != firstString(claims, "client_id") && (!registered || parent.Revoked || !exists || client.RegistrationID != firstString(claims, "client_id"))) || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded && !fullOwner) {
-			return nil, errors.New("OAuth connection is unavailable or revoked")
-		}
-		if fullOwner {
-			delete(claims, "oauth_onboarded")
+		if err := oauthClientDecision(claims, client, exists, parent, registered); err != nil {
+			return nil, err
 		}
 	}
 	profile := s.effectiveBearerSecurityProfile()
@@ -14185,19 +14206,22 @@ func isCustomGPTActionsCallback(uri string) bool {
 }
 
 func (s *Server) signJWT(claims map[string]any) (string, error) {
-	if s.cfg.OAuthClientSecret == "" {
-		return "", errors.New("OAuth client secret is not configured")
-	}
-	header := map[string]any{"alg": "HS256", "typ": "JWT"}
-	hb, err := json.Marshal(header)
-	if err != nil {
-		return "", err
-	}
 	pb, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}
-	unsigned := b64url(hb) + "." + b64url(pb)
+	return s.signJWTSegment(map[string]any{"alg": "HS256", "typ": "JWT"}, b64url(pb))
+}
+
+func (s *Server) signJWTSegment(header map[string]any, payload string) (string, error) {
+	if s.cfg.OAuthClientSecret == "" {
+		return "", errors.New("OAuth client secret is not configured")
+	}
+	hb, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+	unsigned := b64url(hb) + "." + payload
 	mac := hmac.New(sha256.New, []byte(s.cfg.OAuthClientSecret))
 	_, _ = mac.Write([]byte(unsigned))
 	return unsigned + "." + b64url(mac.Sum(nil)), nil

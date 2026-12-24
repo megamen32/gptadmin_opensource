@@ -14,7 +14,23 @@ import (
 
 // Focused real HTTP/private-store regression. No fleet execution or runtime
 // acceptance is claimed. Expected <5 seconds; maximum 30 seconds in cloud CI.
+//
+// The token has the form issued before signed connection rights, which every
+// reader still has to take to the writer.
 func bearerAdmissionNodes(t *testing.T) (*Server, *Server, string, string) {
+	t.Helper()
+	writer, member, token, nodeKey := signedConnectionNodes(t)
+	claims, err := writer.verifyJWT(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err = writer.signJWT(claims); err != nil {
+		t.Fatal(err)
+	}
+	return writer, member, token, nodeKey
+}
+
+func signedConnectionNodes(t *testing.T) (*Server, *Server, string, string) {
 	t.Helper()
 	writer := membershipWriterNode(t, "writer-node")
 	server := httptest.NewServer(writer.Handler())

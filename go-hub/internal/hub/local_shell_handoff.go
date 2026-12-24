@@ -315,6 +315,9 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 	if job.FilesystemACL != nil {
 		payload["filesystem_acl"] = job.FilesystemACL
 	}
+	if !opaque {
+		s.attachConnectionRights(payload, job, r)
+	}
 	if opaque {
 		// An unaware/downgraded executor must not find executable legacy
 		// arguments alongside an opaque value it cannot independently verify.

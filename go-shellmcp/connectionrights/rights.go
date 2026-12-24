@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
@@ -35,11 +36,15 @@ const (
 	scope        = "fleet"
 	machineTool  = "machine"
 	anyMachine   = "any"
+	noMachine    = "none"
 	maxMachines  = 64
 	maxRecord    = 32 << 10
 	keyInfo      = "bezhands/connection-rights/ed25519/v1"
 	subjectLabel = "bezhands/connection-subject/v1"
 )
+
+// NoMachine names a live connection that may use a Hub but no machine.
+const NoMachine = ""
 
 // Kinds of connection identity. KindHub covers work a Hub starts itself.
 const (
@@ -121,22 +126,42 @@ func machineAction(name string) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
+// permissions is the sorted, duplicate-free form that a record signs.
+func permissions(machines []string) ([]originalenvelope.Permission, error) {
+	allow := make([]originalenvelope.Permission, 0, len(machines))
+	for _, name := range machines {
+		if name == "*" {
+			return []originalenvelope.Permission{{Tool: machineTool, Action: anyMachine}}, nil
+		}
+		action := noMachine
+		if name != NoMachine {
+			action = machineAction(name)
+		}
+		allow = append(allow, originalenvelope.Permission{Tool: machineTool, Action: action})
+	}
+	slices.SortFunc(allow, func(a, b originalenvelope.Permission) int { return strings.Compare(a.Action, b.Action) })
+	allow = slices.Compact(allow)
+	if len(allow) > maxMachines {
+		return nil, ErrTooManyMachines
+	}
+	return allow, nil
+}
+
+// Grants reports whether a record already names exactly these machines.
+func Grants(record Record, machines []string) bool {
+	allow, err := permissions(machines)
+	return err == nil && slices.Equal(allow, record.Record.Allow)
+}
+
 // Issue signs a complete decision. No machines means a revocation; "*" means
 // every machine.
 func Issue(key ed25519.PrivateKey, subject Subject, version uint64, machines []string, notAfter time.Time) (Record, error) {
 	if len(key) != ed25519.PrivateKeySize || notAfter.IsZero() {
 		return Record{}, ErrInvalid
 	}
-	machines = slices.Compact(slices.Sorted(slices.Values(machines)))
-	allow := make([]originalenvelope.Permission, 0, len(machines))
-	for _, name := range machines {
-		allow = append(allow, originalenvelope.Permission{Tool: machineTool, Action: machineAction(name)})
-	}
-	if slices.Contains(machines, "*") {
-		allow = []originalenvelope.Permission{{Tool: machineTool, Action: anyMachine}}
-	}
-	if len(allow) > maxMachines {
-		return Record{}, ErrTooManyMachines
+	allow, err := permissions(machines)
+	if err != nil {
+		return Record{}, err
 	}
 	until := notAfter.UTC().Truncate(time.Second)
 	record := Record{Record: originalenvelope.Rights{Domain: domain, Executor: scope, Subject: subject,
@@ -167,6 +192,9 @@ func Expired(record Record, at time.Time) bool {
 }
 
 func AllowsMachine(record Record, name string) bool {
+	if name == NoMachine {
+		return false
+	}
 	return slices.Contains(record.Record.Allow, originalenvelope.Permission{Tool: machineTool, Action: anyMachine}) ||
 		slices.Contains(record.Record.Allow, originalenvelope.Permission{Tool: machineTool, Action: machineAction(name)})
 }

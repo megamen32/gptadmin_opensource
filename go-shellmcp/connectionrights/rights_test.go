@@ -1,9 +1,7 @@
 package connectionrights
 
 import (
-	"bytes"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -96,26 +94,26 @@ func TestVersionNeverMovesBackAndGenerationWins(t *testing.T) {
 	}
 }
 
-func TestTokenClaimSurvivesTransportAndCatchesChanges(t *testing.T) {
+func TestTokenPayloadSignatureCatchesChanges(t *testing.T) {
 	key, public := testKeys(t, "shared")
-	claims := map[string]any{"sub": "user", "exp": time.Now().Unix(), "aud": []string{"a", "b"}, "scope": "x y"}
-	signature, err := SignClaims(key, claims)
+	_, other := testKeys(t, "different")
+	signature, err := SignPayload(key, "payload")
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims[TokenClaim] = signature
-	raw, _ := json.Marshal(claims)
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var received map[string]any
-	if err := decoder.Decode(&received); err != nil {
-		t.Fatal(err)
+	if !VerifyPayload(public, "payload", signature) || VerifyPayload(public, "payloaD", signature) ||
+		VerifyPayload(other, "payload", signature) || VerifyPayload(public, "payload", "") {
+		t.Fatal("wrong token payload decision")
 	}
-	if !VerifyClaims(public, received) {
-		t.Fatal("own token refused")
+}
+
+func TestConnectionWithoutMachinesIsNotRevoked(t *testing.T) {
+	key, _ := testKeys(t, "shared")
+	record, err := Issue(key, SubjectOf(KindOAuth, "hub only"), 1, []string{NoMachine}, time.Now().Add(time.Hour))
+	if err != nil || Revoked(record) || AllowsMachine(record, "a") || AllowsMachine(record, NoMachine) {
+		t.Fatalf("wrong decision: %v", err)
 	}
-	received["exp"] = json.Number("99999999999")
-	if VerifyClaims(public, received) {
-		t.Fatal("a longer lifetime was accepted")
+	if !Grants(record, []string{NoMachine}) || Grants(record, []string{"a"}) || Grants(record, nil) {
+		t.Fatal("wrong machine comparison")
 	}
 }
