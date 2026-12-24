@@ -43,7 +43,7 @@ class NodeAcceptanceSplit(unittest.TestCase):
         self.assertEqual(shard['strategy']['max-parallel'], 3)
         self.assertEqual(self.jobs['desktop-installers']['needs'], ['node-artifact', 'release-platform'])
         self.assertIn('node-runtime-acceptance', self.jobs['ci-gate']['needs'])
-        self.assertEqual(set(self.jobs['ci-gate']['needs']), set(self.jobs)-{'ci-gate'})
+        self.assertEqual(set(self.jobs['ci-gate']['needs']), set(self.jobs)-{'ci-gate','dev-release'})
         self.assertFalse(any(step.get('name') in GATES for step in self.jobs['node-artifact']['steps']))
         for name, suite in GATES.items():
             gates=[step for step in shard['steps'] if step.get('name') == name]
