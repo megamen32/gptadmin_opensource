@@ -122,19 +122,30 @@ def installed_helpers():
             if (path := HELPER_INSTALL_DIR/('gptadmin_node_'+name+'.py')).is_file()}
 
 
-def restore_helpers(helpers):
-    for path, data in helpers.items():
-        if not path.is_file() or path.read_bytes() != data:
+def save_helpers(source):
+    """Keep them on disk: a killed updater must be able to undo the build too."""
+    record(STATE/'helpers-before-update.json', {'source': source, 'files': {
+        path.name: data.decode() for path, data in installed_helpers().items()}})
+
+
+def restore_helpers(source):
+    saved = STATE/'helpers-before-update.json'
+    if not saved.is_file():
+        return
+    saved = json.loads(saved.read_text())
+    for path, data in installed_helpers().items() if saved['source'] == source else ():
+        before = saved['files'].get(path.name)
+        if before is not None and data.decode() != before:
             temp = path.with_name(path.name+'.new-'+str(os.getpid()))
             try:
-                temp.write_bytes(data)
+                temp.write_text(before)
                 temp.chmod(0o644)
                 os.replace(temp, path)
             finally:
                 temp.unlink(missing_ok=True)
 
 
-def settle_failed_update(manager, names, source, tag=None, helpers=None):
+def settle_failed_update(manager, names, source, tag=None):
     """Continue after a failed update as soon as the node proves what it runs.
     The old release: this build waits for its retry. The new release: it is
     installed after all. Returns the receipt, or None while nothing is proven."""
@@ -155,7 +166,7 @@ def settle_failed_update(manager, names, source, tag=None, helpers=None):
         record(STATE/'last-update.json', receipt)
         clear_retry_state()
     else:
-        restore_helpers(helpers or {})
+        restore_helpers(source)
         receipt = persist_safe_deferral({'complete': False, 'updated': False, 'deferred': True, 'source': source,
                                          'reason': 'failed_update_restored', 'restored_commit': commit}, source)
     if (STATE/'hold.json').exists():
@@ -1792,7 +1803,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                 receipt = persist_safe_deferral(receipt, source)
                 print(json.dumps(receipt, sort_keys=True))
                 return
-            helpers=installed_helpers()
+            save_helpers(source)
             if kind=='guarded':
                 try:
                     result=subprocess.run(['python3',str(controller),'site-upgrade',
@@ -1805,14 +1816,14 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                              'reason':'manager_cleanup_unverified','instance':'+'.join(readers)}
                     record(STATE/'partial-update.json',receipt)
                     write_hold({**receipt,'tag':release['tag_name']})
-                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                    if settle_failed_update(manager,names,source,release['tag_name']):
                         return
                     raise RuntimeError('manager cleanup unverified; no further automatic update') from None
                 (STATE/'site-upgrade-last-private.log').write_bytes(result.stdout+result.stderr)
                 if result.returncode:
                     write_hold({'complete':False,'source':source,'tag':release['tag_name'],'verified_instances':[],
                         'reason':'manager_update_failed_review_required','instance':','.join(readers)})
-                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                    if settle_failed_update(manager,names,source,release['tag_name']):
                         return
                     raise RuntimeError('native Node site-upgrade failed; manager rollback/disposition retained')
                 terminal=site_upgrade_receipt(result.stdout,source)
@@ -1864,7 +1875,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                              'reason':'manager_cleanup_unverified','instance':name}
                     record(STATE/'partial-update.json',receipt)
                     write_hold({**receipt,'tag':release['tag_name']})
-                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                    if settle_failed_update(manager,names,source,release['tag_name']):
                         return
                     raise RuntimeError('manager cleanup unverified; no further automatic update') from None
                 (STATE/(name+'-last-private.log')).write_bytes(result.stdout+result.stderr)
@@ -1874,6 +1885,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                                  'verified_instances':results,'instance':name,
                                  'reason':'busy_drain_cancelled_retry_on_next_timer'}
                         receipt = persist_safe_deferral(receipt, source)
+                        restore_helpers(source)
                         record(STATE/'partial-update.json',receipt)
                         clear_hold()
                         print(json.dumps(receipt));return
@@ -1886,13 +1898,13 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                                  'verified_instances':results,'instance':name,
                                  'reason':rollback['reason'],'rollback_receipt':rollback}
                         receipt = persist_safe_deferral(receipt, source)
-                        restore_helpers(helpers)
+                        restore_helpers(source)
                         record(STATE/'partial-update.json',receipt)
                         clear_hold()
                         print(json.dumps(receipt));return
                     write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                         'verified_instances':results,'reason':'manager_update_failed_review_required','instance':name})
-                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                    if settle_failed_update(manager,names,source,release['tag_name']):
                         return
                     raise RuntimeError('native Node update failed; manager rollback/disposition retained')
                 terminal=completed_manager_receipt(result.stdout,name,source)

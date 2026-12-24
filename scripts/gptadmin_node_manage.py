@@ -1553,6 +1553,8 @@ def settle_release(layout: Layout, runner, names: list) -> str:
                 raise PreflightError('current pointer names a release this update did not install')
             switch_current(layout, slot)
         if pending.is_symlink():
+            if pending.resolve() != slot.resolve() and pending.resolve().is_dir():
+                atomic_link(layout.previous_link(), pending.resolve())  # rollback goes to the release just replaced
             pending.unlink()
         if unfinished:
             write_release_receipt(layout, {**receipt, 'phase': 'rolled-back' if before else 'committed',
@@ -1932,7 +1934,7 @@ def reusable_release_slot(layout, name, manifest):
                     or deadline_candidate_record_matches(layout, name, current, path, manifest)):
                 continue
         return path
-    raise PreflightError('identical candidate exists but is current, rollback-protected or in use')
+    return None  # every identical slot is current, protected or in use: unpack another
 
 
 def capture_completed_staging_owner(layout, staging, owner):
@@ -5288,20 +5290,24 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 raise RuntimeFailure('rollback drain cancel unverified')
         except (RuntimeFailure, PreflightError, OSError) as rollback_error:
             rollback_note = f' ROLLBACK ALSO FAILED: {rollback_error}'
+        error_text, reuse_proof = str(error), True
         if not rollback_note:
             # Persist the exact failed candidate identity before authorizing
             # another retry; legacy has no terminal socket release journal.
             try:
                 write_deadline_candidate_record(layout, name, current, final, manifest)
-            except (OSError, RuntimeFailure, PreflightError):
-                rollback_note = ' verified rollback but candidate reuse proof could not be recorded'
-        if not rollback_note and isinstance(error, UpdateDeadlineExceeded):
+            except (OSError, RuntimeFailure, PreflightError) as proof_error:
+                # The old release is serving and verified. Without the proof the
+                # same candidate is only unpacked again, nobody has to step in.
+                reuse_proof = False
+                error_text = f'{error_text}; candidate reuse proof not recorded: {proof_error}'
+        if not rollback_note and reuse_proof and isinstance(error, UpdateDeadlineExceeded):
             print(json.dumps({'ok':False,'command':'update','name':name,
                 'reason':'verified_deadline_rollback','target_commit':new_commit,
                 'restored_commit':previous_manifest['git_commit'],
                 'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
         raise RuntimeFailure(
-            f'update to {final.name if final else new_commit} failed ({error});{rollback_note} '
+            f'update to {final.name if final else new_commit} failed ({error_text});{rollback_note} '
             f'{"rolled back to " + current.name if not rollback_note else "manual recovery required"}') from None
     budget.cleanup()
     if not drain_cancel(origin, token):

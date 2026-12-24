@@ -81,6 +81,14 @@ def test_pointer_returns_to_the_running_release_after_a_kill_before_the_restart(
     manager.pin_pending_switch(node.layout, node.slots[OLD])  # the next update is not refused
 
 
+def test_rollback_target_survives_a_kill_before_the_previous_pointer_moved(node):
+    manager.pin_pending_switch(node.layout, node.slots[OLD])
+    manager.switch_current(node.layout, node.slots[NEW])
+    node.runs = node.answers = NEW
+    assert node.settle() == NEW
+    assert node.layout.previous_link().resolve() == node.slots[OLD].resolve()
+
+
 @pytest.mark.parametrize('broken', [{'active': False}, {'answers': NEW}, {'draining': True},
                                     {'socket': True, 'handoff': 'ready'}])
 def test_unproven_runtime_changes_nothing(node, broken):
@@ -182,9 +190,10 @@ def test_build_that_runs_after_all_is_recorded_with_its_tag(updater):
 
 def test_failed_build_does_not_leave_its_updater_behind(updater):
     before = update.installed_helpers()
+    update.save_helpers(NEW)
     (updater.helpers/'gptadmin_node_autoupdate.py').write_text('broken build\n')
     hold()
-    assert update.settle_failed_update(updater, ['server'], NEW, None, before)
+    assert update.settle_hold(updater, ['server'])  # a later run, the first one was killed
     assert update.installed_helpers() == before
 
 

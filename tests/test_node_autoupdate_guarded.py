@@ -26,10 +26,10 @@ DIGEST='c'*64
 PACKAGE_URL='https://github.com/'+update.REPOSITORY+'/releases/download/'+TAG_NEW+'/'+ASSET
 
 _real_stat=pathlib.Path.stat
-def _root_stat(self,*,follow_symlinks=True):
-    """Show updater-controlled fixtures as root-owned without running as root."""
-    st=_real_stat(self,follow_symlinks=follow_symlinks)
-    if st.st_uid==REAL_EUID:
+def _root_stat(path,root,*,follow_symlinks=True):
+    """Adapt only fixture-owned UID; preserve type, mode and no-follow semantics."""
+    st=_real_stat(path,follow_symlinks=follow_symlinks)
+    if path.is_relative_to(root) and st.st_uid==REAL_EUID:
         fields=list(st);fields[4]=0
         st=os.stat_result(fields)
     return st
@@ -133,7 +133,9 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         try:
             with patch('os.geteuid',return_value=0), \
                  patch('sys.argv',['gptadmin_node_autoupdate.py']), \
-                 patch.object(pathlib.Path,'stat',_root_stat), \
+                 patch.object(pathlib.Path,'stat',lambda path,*,follow_symlinks=True: \
+                     _root_stat(path,self.root,follow_symlinks=follow_symlinks)), \
+                 patch.object(pathlib.Path,'lstat',lambda path:_root_stat(path,self.root,follow_symlinks=False)), \
                  patch.object(update,'CONFIG',config), \
                  patch.object(update,'MANAGER',self.manager_path), \
                  patch.object(update,'STATE',self.state), \
@@ -333,6 +335,43 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.assertEqual(p.read_bytes(),before)
         self.assertEqual(self.hub_calls,[])
         self.assertEqual(self.downloads,[])
+
+    def test_retry_state_rejects_symlink_and_group_readable_file(self):
+        rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
+        self.state.mkdir(mode=0o700)
+        p=self.state/'retry.json'
+        other=self.root/'foreign-retry.json'
+        payload=json.dumps(update.retry_state_after_deferral(None,NEW_SOURCE,'site_upgrade_plan_refused',1000))
+        other.write_text(payload)
+        other.chmod(0o600)
+        p.symlink_to(other)
+        with self.assertRaisesRegex(RuntimeError,'native retry state is not protected'):
+            self.run_main(['writer-a'],rows,[])
+        self.assertTrue(p.is_symlink())
+        self.assertEqual(other.read_text(),payload)
+        p.unlink()
+        p.write_text(payload)
+        p.chmod(0o640)
+        with self.assertRaisesRegex(RuntimeError,'native retry state is not protected'):
+            self.run_main(['writer-a'],rows,[])
+        self.assertEqual(p.read_text(),payload)
+        self.assertEqual(self.hub_calls,[])
+        self.assertEqual(self.downloads,[])
+
+    def test_fixture_stat_preserves_foreign_owner_and_file_type(self):
+        import stat
+        p=self.root/'retry.json'
+        p.write_text('fixture')
+        link=self.root/'retry-link'
+        link.symlink_to(p)
+        self.assertTrue(stat.S_ISLNK(_root_stat(link,self.root,follow_symlinks=False).st_mode))
+        self.assertTrue(stat.S_ISREG(_root_stat(link,self.root,follow_symlinks=True).st_mode))
+        actual=_real_stat(p,follow_symlinks=False)
+        foreign_uid=REAL_EUID+1
+        fields=list(actual);fields[4]=foreign_uid
+        with patch(__name__+'._real_stat',return_value=os.stat_result(fields)):
+            self.assertEqual(_root_stat(p,self.root,follow_symlinks=False).st_uid,foreign_uid)
+        self.assertEqual(_root_stat(p,self.root/'unrelated').st_uid,actual.st_uid)
 
     def test_already_current_is_not_hidden_by_retry_cooldown(self):
         self.state.mkdir(mode=0o700)
