@@ -148,7 +148,7 @@ def test_ordinary_snapshot_probe_failure_is_not_recovery_proof(tmp_path):
         assert m.deadline_preflight_snapshot(layout,m.Runner(),'primary',old,{'git_commit':OLD}) is None
 
 
-def tiny_verified_deadline_package(path):
+def tiny_verified_deadline_package(path, commit=NEW):
     import io
     import tarfile
     files=m.FIXED_PACKAGE_FILES | m.ORDERED_PACKAGE_FILES | {
@@ -163,7 +163,7 @@ def tiny_verified_deadline_package(path):
             payload[name]=('[Unit]\n[Service]\n'+m.PROXY_ROUTE_PACKAGE_VARIANTS[name]+'\n').encode()
         else:
             payload[name]=b'fixture'
-    manifest=dict(schema=m.PACKAGE_SCHEMA,platform='linux',arch='amd64',git_commit=NEW,
+    manifest=dict(schema=m.PACKAGE_SCHEMA,platform='linux',arch='amd64',git_commit=commit,
                   build_version=1275,source_dirty=False,mesh_core_commit='7'*40,
                   files={k:dict(size=len(v),sha256=hashlib.sha256(v).hexdigest()) for k,v in payload.items()})
     payload['manifest.json']=json.dumps(manifest).encode()
@@ -236,3 +236,88 @@ def test_interrupted_extraction_never_leaves_own_partial_or_erases_unknown(tmp_p
         assert m.verify_and_extract(package,'amd64',retry_stage,layout=layout)==manifest
         assert (retry_stage/'manifest.json').is_file()
     assert m.current_target(layout)==old
+
+
+@pytest.mark.parametrize('explicit_previous',[True,False])
+def test_repeated_verified_rollback_reuses_exact_candidate_without_slot_growth(tmp_path,capsys,explicit_previous):
+    layout=m.Layout(opt_root=tmp_path/'opt',config_root=tmp_path/'conf',state_root=tmp_path/'state',
+                    unit_path=tmp_path/'units/node@.service')
+    for v in ('1','3','4','5'):
+        package=tmp_path/(v+'.tar.gz')
+        tiny_verified_deadline_package(package,v*40)
+        m.verify_and_extract(package,'amd64',layout.versions_root()/(v*40+'-1'))
+    old=layout.versions_root()/(OLD+'-1')
+    m.switch_current(layout,old)
+    if explicit_previous:
+        m.atomic_link(layout.previous_link(),layout.versions_root()/('3'*40+'-1'))
+    m.write_env_file(layout.env_file('one'),{})
+    package=tmp_path/'candidate.tar.gz'
+    manifest=tiny_verified_deadline_package(package)
+    args=SimpleNamespace(name='one',package=str(package),wait_secs=20,require_drain=True)
+    candidate=layout.versions_root()/(NEW+'-1')
+    paths=None
+    for attempt in range(3):
+        budget=SimpleNamespace(cleanup=lambda: None)
+        with ExitStack() as stack:
+            for key,value in [('require_root',None),('resolve_instance_name','one'),
+                              ('read_installed_env',{}),('read_admin_token','fixture'),
+                              ('origin_from_env','http://unit.invalid'),('host_arch','amd64'),
+                              ('check_disk_floor',None),('preflight_ordered_upgrade',None),
+                              ('verify_ui_payload',None),('refresh_installed_helpers',None),
+                              ('prepare_update_drain',True),('sync_cpu_budget',None),
+                              ('wait_managed_healthy',{'git_commit':OLD}),
+                              ('wait_ordered_observer',None),('drain_cancel',True),
+                              ('service_identity',{'pid':42}),('release_process_paths',[])]:
+                stack.enter_context(patch.object(m,key,return_value=value))
+            stack.enter_context(patch.object(m,'socket_unit_path',return_value=tmp_path/'absent.socket'))
+            stack.enter_context(patch.object(m,'systemctl',side_effect=[m.UpdateDeadlineExceeded('deadline'),None]))
+            with pytest.raises(m.RuntimeFailure,match='rolled back'):
+                m.update_with_budget(args,layout,m.Runner(),budget)
+        receipt=json.loads(capsys.readouterr().out)
+        assert receipt['reason']=='verified_deadline_rollback'
+        assert m.current_target(layout)==old
+        assert m.checked_release(candidate)==manifest
+        if paths is None:
+            paths={p.name:p.stat().st_ino for p in layout.versions_root().iterdir()}
+        assert {p.name:p.stat().st_ino for p in layout.versions_root().iterdir()}==paths
+        assert len(paths)==5
+
+
+@pytest.mark.parametrize('case',['previous','in-use','unreadable-process','implicit-anchor','socket-failed-target','different-package','corrupt'])
+def test_reuse_only_full_exact_inactive_nonrollback_candidate(tmp_path,case):
+    layout=m.Layout(opt_root=tmp_path/'opt',state_root=tmp_path/'state',
+                    unit_path=tmp_path/'units/node@.service')
+    old=layout.versions_root()/(OLD+'-1')
+    old.mkdir(parents=True,mode=0o755)
+    (old/'manifest.json').write_text(json.dumps(dict(git_commit=OLD,build_version=1273)))
+    m.switch_current(layout,old)
+    candidate=layout.versions_root()/(NEW+'-1')
+    package=tmp_path/'candidate.tar.gz'
+    manifest=tiny_verified_deadline_package(package)
+    m.verify_and_extract(package,'amd64',candidate)
+    previous=layout.versions_root()/('3'*40+'-1')
+    if case=='previous':
+        m.atomic_link(layout.previous_link(),candidate)
+    elif case not in ('implicit-anchor','socket-failed-target'):
+        previous.mkdir()
+        m.atomic_link(layout.previous_link(),previous)
+    if case=='socket-failed-target':
+        # The terminal journal says this newest implicit alternative failed;
+        # reusing it read-only does not consume a genuine old rollback anchor.
+        m.write_release_receipt(layout,dict(phase='rolled-back',instance='primary',
+            previous_dir=old.name,previous_commit=OLD,target_dir=candidate.name,target_commit=NEW))
+    if case=='different-package':
+        manifest=dict(manifest,other_fixture_metadata=True)
+    if case=='corrupt':
+        (candidate/'bin/gptadmin-node').write_bytes(b'corrupt')
+    refs=[str(candidate/'bin/gptadmin-node')] if case=='in-use' else []
+    with patch.object(m,'release_process_paths',return_value=refs,
+                      side_effect=OSError('fixture inaccessible proc') if case=='unreadable-process' else None):
+        if case=='socket-failed-target':
+            assert m.reusable_release_slot(layout,'primary',manifest)==candidate
+        elif case=='different-package':
+            assert m.reusable_release_slot(layout,'primary',manifest) is None
+        else:
+            with pytest.raises(m.PreflightError):
+                m.reusable_release_slot(layout,'primary',manifest)
+    assert candidate.exists() and m.current_target(layout)==old
