@@ -61,14 +61,14 @@ def test_userscript_supported_sites():
     content = USERSCRIPT.read_text()
     for site in ["chatgpt.com", "deepseek.com", "chat.z.ai", "qwen.ai", "alice.yandex.ru"]:
         assert site in content, f"expected @match for {site} not found"
-    assert "@downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
-    assert "@updateURL    https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
+    assert "@downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js" in content
+    assert "@updateURL    https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js" in content
     assert "// @connect      mcp.bezrabotnyi.com" in content
 
 
 def test_userscript_version_is_bumped_for_installable_update():
     content = USERSCRIPT.read_text()
-    assert "// @version      2.3.17" in content
+    assert "// @version      2.3.18" in content
 
 
 def test_injected_prompt_describes_current_code_mode():
@@ -112,12 +112,12 @@ def test_auto_submit_waits_for_the_real_provider_send_button():
     assert "'chat.z.ai':         ['button.sendMessageButton']" in content
     assert "'chat.qwen.ai':      ['button.send-button', 'button[aria-label=\"Отправить\"]']" in content
     assert "'alice.yandex.ru': ['button[data-testid=\"oknyx\"]'" in content
-    assert "function autoSubmitInserted(el, expectedText, onResult)" in content
+    assert "function autoSubmitInserted(el, expectedText, onResult, guard = null)" in content
     assert "readInputText(el) !== expectedText" in content
     assert "setTimeout(submitWhenReady, 180)" in content
     assert "MCP All — prompt is still in the message box; send it manually" in content
     assert "MCP All — setup prompt sent to chat" in content
-    assert "autoSubmitInserted(el, text, onAutoSubmitResult)" in content
+    assert "autoSubmitInserted(el, text, onAutoSubmitResult, guard)" in content
 
 
 def test_zai_custom_mcp_code_blocks_get_inline_execution():
@@ -129,7 +129,7 @@ def test_zai_custom_mcp_code_blocks_get_inline_execution():
 
 def test_mcp_execution_uses_current_facade_and_same_profile_context():
     content = USERSCRIPT.read_text()
-    start = content.index("async function execMcp(cmd, inlineBtn)")
+    start = content.index("async function execMcp(cmd, inlineBtn, scope = null)")
     end = content.index("// ═══════════════════════════════════════════════════════════════\n  //  INLINE PLAY BUTTONS", start)
     execute = content[start:end]
     assert "mcpCall(cmd.tool" in execute
@@ -202,7 +202,7 @@ def test_code_mode_fetches_missing_schemas_and_runs_independent_commands_in_para
 
 def test_schema_and_discovery_calls_have_bounded_setup_timeouts():
     content = USERSCRIPT.read_text()
-    assert "function api(method, path, body, timeoutMs = 40000)" in content
+    assert "function api(method, path, body, timeoutMs = 40000, strictHttp = false)" in content
     assert "['discover', 'schema'].includes(name) ? 15000 : 40000" in content
 
 
@@ -239,7 +239,7 @@ def test_toolbar_defaults_to_clickable_bottom_right_position():
 def test_inserted_prompts_and_results_auto_send_by_default():
     content = USERSCRIPT.read_text()
     assert "GM_getValue('auto_enter', true)" in content
-    start = content.index("function autoSubmitInserted(el, expectedText, onResult)")
+    start = content.index("function composerSendButton(el)")
     end = content.index("// ═══════════════════════════════════════════════════════════════\n  //  REACT-COMPATIBLE INPUT", start)
     auto_submit = content[start:end]
     assert "form?.querySelectorAll('button[type=\"submit\"]')" in auto_submit
@@ -250,10 +250,10 @@ def test_inserted_prompts_and_results_auto_send_by_default():
     assert "el.dispatchEvent(new KeyboardEvent('keydown'" in auto_submit
     assert "readInputText(el) !== expectedText" in auto_submit
     assert "setTimeout(submitWhenReady, 180)" in auto_submit
-    input_start = content.index("function setInputText(text, onAutoSubmitResult)")
+    input_start = content.index("function setInputText(text, onAutoSubmitResult, guard = null)")
     input_end = content.index("// ═══════════════════════════════════════════════════════════════\n  //  CLIPBOARD", input_start)
     input_code = content[input_start:input_end]
-    assert "autoSubmitInserted(el, text, onAutoSubmitResult)" in input_code
+    assert "autoSubmitInserted(el, text, onAutoSubmitResult, guard)" in input_code
     assert "Auto-send inserted prompts and MCP results" in content
 
 
