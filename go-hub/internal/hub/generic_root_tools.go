@@ -71,7 +71,7 @@ func (s *Server) genericRootToolsForRequest(r *http.Request, appPlan appMountPla
 		var definitions []map[string]any
 		switch {
 		case id == "hub":
-			definitions = s.hubTools()
+			definitions = s.hubToolsForRequest(r)
 		case strings.HasPrefix(id, "shell:"):
 			definitions = shellTools()
 		case strings.HasPrefix(id, "file:"):
