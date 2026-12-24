@@ -55,6 +55,33 @@ func TestActivityAuditCanHideNoisyClientBeforePagination(t *testing.T) {
 	}
 }
 
+func TestActivityAuditSeparatesConnectionsOfOneRegistration(t *testing.T) {
+	s := New(Config{CtlToken: "ctl", ConfigDir: t.TempDir()})
+	defer s.Close()
+	work, home := oauthBindingPrefix+"work", oauthBindingPrefix+"home"
+	s.mu.Lock()
+	for _, connection := range []string{work, home, home} {
+		s.addAuditLocked("tool_policy_decision", map[string]any{"client_id": "shared-registration", "connection_id": connection, "tool": "exec"})
+	}
+	// A named token keeps the client name it is already known by.
+	s.addAuditLocked("tool_policy_decision", map[string]any{"client_id": "grepmesh", "connection_id": "token-1", "tool": "exec"})
+	s.mu.Unlock()
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/audit?recent=1&name=tool_policy_decision&exclude_client="+home, nil)
+	req.Header.Set("Authorization", "Bearer ctl")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	var body struct {
+		Total   int            `json:"total"`
+		Clients map[string]int `json:"clients"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Total != 2 || body.Clients[work] != 1 || body.Clients[home] != 2 || body.Clients["grepmesh"] != 1 || body.Clients["shared-registration"] != 0 {
+		t.Fatalf("connections of one registration are merged: total=%d clients=%+v", body.Total, body.Clients)
+	}
+}
+
 func TestActivityAuditRejectsInvalidSince(t *testing.T) {
 	s := New(Config{CtlToken: "ctl", ConfigDir: t.TempDir()})
 	defer s.Close()

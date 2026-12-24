@@ -179,3 +179,15 @@ func callerChatFromRequest(r *http.Request) callerChat {
 	}
 	return parseCallerChat(r.Header.Get(callerChatHeader))
 }
+
+// auditClient names who made an audited call. Several OAuth connections can share one
+// client registration, so a connection of its own wins over the registration id.
+func auditClient(fields map[string]any) string {
+	if connection := firstString(fields, "connection_id"); strings.HasPrefix(connection, oauthBindingPrefix) {
+		return connection
+	}
+	if client := firstString(fields, "client_id", "actor", "subject"); client != "" {
+		return client
+	}
+	return "unattributed"
+}

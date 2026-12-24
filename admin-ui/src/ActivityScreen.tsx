@@ -43,7 +43,10 @@ function textValue(value: unknown): string {
 function field(event: AuditEntry, key: string): string {
   return textValue(event.fields?.[key]);
 }
+// Several OAuth connections can share one registration. The Hub counts and hides clients by the same rule.
 function clientOf(event: AuditEntry): string {
+  const connection = field(event, "connection_id");
+  if (connection.startsWith("oauth-connection-")) return connection;
   return field(event, "client_id") || field(event, "actor") || field(event, "subject") || "unattributed";
 }
 // Connections of one service share a default name, so an unnamed one keeps the end of its id.

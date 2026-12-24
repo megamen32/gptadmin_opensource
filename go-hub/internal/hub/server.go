@@ -8818,10 +8818,7 @@ func (s *Server) adminAudit(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 		}
-		client := firstString(event.Fields, "client_id", "actor", "subject")
-		if client == "" {
-			client = "unattributed"
-		}
+		client := auditClient(event.Fields)
 		clientCounts[client]++
 		if excluded[client] {
 			continue
