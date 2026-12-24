@@ -1,0 +1,230 @@
+package authority
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+)
+
+// ErrNotGranted means that no signed decision is known for this subject.
+var ErrNotGranted = errors.New("no signed rights are known for this subject")
+
+const (
+	// Two clocks may disagree by this much before an expired record is forgotten.
+	connectionRightsSkew = 10 * time.Minute
+	// A loaded disk can hold a neighbour's write for seconds. Waiting is safer
+	// than refusing a permitted command.
+	connectionRightsLockWait = 10 * time.Second
+)
+
+// ConnectionRights keeps the newest signed decision per connection. It shares
+// the record, version order and crash-safe files of V06RightsStore. Commands
+// share the lock and only an update takes it alone, so concurrent commands do
+// not wait for each other's journal writes.
+type ConnectionRights struct {
+	store  *V06RightsStore
+	mu     sync.RWMutex
+	state  v06RightsDisk
+	loaded os.FileInfo
+}
+
+func OpenConnectionRights(dir string, anchor originalenvelope.Anchor) (*ConnectionRights, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, ErrDenied
+	}
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	store, err := OpenV06Rights(dir, anchor, true)
+	if err != nil {
+		return nil, err
+	}
+	return &ConnectionRights{store: store}, nil
+}
+
+// Admit first stores a newer carried decision, so that a revocation survives
+// the refusal of the command that brought it. It then evaluates the newest
+// known decision and runs claim before any later update can be stored. The
+// claim may take only the operation journal lock and must not start an effect.
+func (c *ConnectionRights) Admit(subject originalenvelope.PublicKey, carried *originalenvelope.SignedRights, now time.Time,
+	permits func(originalenvelope.SignedRights) error, claim func() error) error {
+	if c == nil || subject == (originalenvelope.PublicKey{}) || permits == nil || claim == nil ||
+		carried != nil && carried.Record.Subject != subject {
+		return ErrDenied
+	}
+	if carried != nil {
+		if err := c.Store([]originalenvelope.SignedRights{*carried}, now); err != nil {
+			return err
+		}
+	}
+	return c.read(func(state v06RightsDisk) error {
+		installed, known := state.Rights[subjectIndex(subject)]
+		if !known {
+			return ErrNotGranted
+		}
+		if installed.Conflict {
+			return ErrConflict
+		}
+		if err := permits(installed.SignedRights); err != nil {
+			return err
+		}
+		return claim()
+	})
+}
+
+// Store installs decisions without admitting work. A stale record is not an
+// error, and one bad record does not hold back a revocation beside it.
+func (c *ConnectionRights) Store(records []originalenvelope.SignedRights, now time.Time) error {
+	if c == nil {
+		return ErrDenied
+	}
+	fresh := records[:0:0]
+	if err := c.read(func(state v06RightsDisk) error {
+		for _, record := range records {
+			if !installedSame(state.Rights[subjectIndex(record.Record.Subject)], record) {
+				fresh = append(fresh, record)
+			}
+		}
+		return nil
+	}); err != nil || len(fresh) == 0 {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.locked((*flock.Flock).TryLockContext, func() error {
+		state, err := c.store.readLocked()
+		if err != nil {
+			return err
+		}
+		var failed error
+		for _, record := range fresh {
+			if err := c.merge(state, record, now); err != nil && !errors.Is(err, ErrStale) {
+				failed = errors.Join(failed, err)
+			}
+		}
+		if err := c.remember(state); err != nil {
+			return errors.Join(failed, err)
+		}
+		return failed
+	})
+}
+
+func installedSame(installed originalenvelope.InstalledRights, carried originalenvelope.SignedRights) bool {
+	return !installed.Conflict && installed.CurrentVersion != 0 && installed.CurrentVersion == carried.Record.Version &&
+		bytes.Equal(installed.Signature, carried.Signature)
+}
+
+// merge persists each accepted record before it returns.
+func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.SignedRights, now time.Time) error {
+	carried = cloneV06Rights(carried)
+	canonical, err := originalenvelope.AuthenticateRights(c.store.anchor, carried)
+	if err != nil || carried.Record.NotAfter == nil {
+		return ErrDenied
+	}
+	key := subjectIndex(carried.Record.Subject)
+	next, changed, decision := decideV06Rights(state.Rights[key], carried, canonical)
+	if !changed {
+		return decision
+	}
+	// Every earlier decision for a subject ends no later than its successor,
+	// so an expired record can be forgotten without reviving an older one.
+	for other, record := range state.Rights {
+		if until := record.Record.NotAfter; other != key && until != nil && now.After(until.Add(connectionRightsSkew)) {
+			delete(state.Rights, other)
+		}
+	}
+	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects {
+		return ErrDenied
+	}
+	prior, existed := state.Rights[key]
+	state.Rights[key] = next
+	raw, err := json.Marshal(state)
+	if err != nil || len(raw) > maxStateBytes {
+		if delete(state.Rights, key); existed {
+			state.Rights[key] = prior
+		}
+		return ErrDenied
+	}
+	files := c.store.files
+	if err := files.setGuard(dirtyGuard, false); err != nil {
+		return err
+	}
+	if err := writePrivateAuthorityState(files.dir, raw); err != nil {
+		return err
+	}
+	if err := files.setGuard(cleanGuard, false); err != nil {
+		return err
+	}
+	return decision
+}
+
+func (c *ConnectionRights) statePath() string { return filepath.Join(c.store.files.dir, stateName) }
+
+func (c *ConnectionRights) remember(state v06RightsDisk) error {
+	info, err := os.Lstat(c.statePath())
+	if err != nil {
+		return err
+	}
+	c.state, c.loaded = state, info
+	return nil
+}
+
+// current reports whether the verified copy in memory is still the file. A
+// second executor process replaces the file, it never rewrites it in place.
+func (c *ConnectionRights) current() bool {
+	info, err := os.Lstat(c.statePath())
+	return err == nil && c.loaded != nil && os.SameFile(info, c.loaded) &&
+		info.Size() == c.loaded.Size() && info.ModTime().Equal(c.loaded.ModTime())
+}
+
+func (c *ConnectionRights) read(use func(v06RightsDisk) error) error {
+	for {
+		c.mu.RLock()
+		used := false
+		err := c.locked((*flock.Flock).TryRLockContext, func() error {
+			if err := c.store.files.guardReady(); err != nil {
+				return err
+			}
+			if !c.current() {
+				return nil
+			}
+			used = true
+			return use(c.state)
+		})
+		c.mu.RUnlock()
+		if err != nil || used {
+			return err
+		}
+		c.mu.Lock()
+		err = c.locked((*flock.Flock).TryLockContext, func() error {
+			state, err := c.store.readLocked()
+			if err != nil {
+				return err
+			}
+			return c.remember(state)
+		})
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (c *ConnectionRights) locked(take func(*flock.Flock, context.Context, time.Duration) (bool, error), run func() error) error {
+	lock := flock.New(filepath.Join(c.store.files.dir, ".lock"), flock.SetPermissions(0600))
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), connectionRightsLockWait)
+	defer cancel()
+	if held, err := take(lock, ctx, 5*time.Millisecond); err != nil || !held {
+		return errors.New("signed rights are locked by another process")
+	}
+	return run()
+}

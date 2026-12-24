@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/audit"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
@@ -46,6 +47,9 @@ type Config struct {
 	OperationSequenceV1 bool
 	V06AuthorityAnchor  string
 	V06RightsSync       string
+	// ConnectionRightsKey is the pinned public key that signs access decisions
+	// for ordinary queued commands. Empty keeps the previous admission.
+	ConnectionRightsKey string
 	OutputFilter        func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
 	outputLimitInvalid  bool
 	childLimitInvalid   bool
@@ -287,6 +291,7 @@ func normalizeTraceID(value string) string {
 
 type Server struct {
 	nativeRights     *authority.V06RightsStore
+	connectionAccess *connectionAccess
 	displayHostname  string
 	localCatalogSink func([]map[string]any)
 	transfers        binaryTransfers
@@ -357,6 +362,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.V06RightsSync == "" {
 		cfg.V06RightsSync = os.Getenv("SHELLMCP_V06_RIGHTS_SYNC")
+	}
+	if cfg.ConnectionRightsKey == "" {
+		cfg.ConnectionRightsKey = strings.TrimSpace(os.Getenv("SHELLMCP_CONNECTION_RIGHTS_KEY"))
 	}
 	if os.Getenv("SHELLMCP_OPERATION_SEQUENCE_V1") == "1" {
 		cfg.OperationSequenceV1 = true
@@ -518,8 +526,10 @@ func New(cfg Config) *Server {
 			server.nativeRights = store
 		}
 	}
+	server.openConnectionAccess()
 	if server.hub != nil {
 		server.hub.OriginalCommandReady = server.OriginalCommandReady
+		server.hub.ConnectionRights = server.connectionRightsRequired()
 	}
 	server.mcpHealth.Store(map[string]map[string]any{})
 	if auditLog != nil {
@@ -1786,6 +1796,8 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 			execute(context.WithValue(ctx, historyKey{}, q.Record))
 		}
 	}
+	admitted := run
+	run = func(ctx context.Context) { admitted(withConnectionOffer(ctx, q.ConnectionRights)) }
 	for {
 		_, err := s.startOperationDispatch(ctx, q.OperationID, q.ID, true, run)
 		if !errors.Is(err, errDispatchBusy) || q.OperationID == "" {
@@ -2025,6 +2037,7 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	if len(v) == 0 {
 		return
 	}
+	s.applyConnectionRevocations(v[connectionrights.UpdatesField])
 	s.transfers.Lock()
 	limits := transferlimits.Resolve(transferlimits.Settings{ChunkBytes: s.transfers.chunkBytes, Concurrency: s.transfers.concurrency, ExpirySeconds: s.transfers.expirySeconds}, v)
 	s.transfers.chunkBytes, s.transfers.concurrency, s.transfers.expirySeconds = limits.ChunkBytes, limits.Concurrency, limits.ExpirySeconds
