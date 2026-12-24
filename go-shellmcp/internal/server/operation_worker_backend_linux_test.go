@@ -32,3 +32,22 @@ func TestConfinementIgnoresGroupOrderOnly(t *testing.T) {
 		t.Fatal("a lost right went unseen")
 	}
 }
+
+func TestWorkerBackendNeverDiesWithItsService(t *testing.T) {
+	for _, c := range []struct {
+		name                               string
+		systemd, root, service, userSystem bool
+		want                               string
+	}{
+		{"root service", true, true, true, false, workerBackendSystemd},
+		{"service of a user", true, false, true, true, workerBackendSystemdUser},
+		{"service of a user without a manager", true, false, true, false, ""},
+		{"started by hand", true, false, false, false, workerBackendProcess},
+		{"no systemd", false, false, false, false, workerBackendProcess},
+		{"no systemd, root", false, true, false, false, workerBackendProcess},
+	} {
+		if got := workerBackendFor(c.systemd, c.root, c.service, c.userSystem); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

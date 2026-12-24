@@ -76,10 +76,10 @@ CLI	scripts/gptadmin_node_macos_manage.py	full autoupdate status	operator; insta
 CLI	scripts/gptadmin_node_macos_manage.py	full install	operator; installation scoped	--package! --allow-dirty	cmd_install	no verified counterpart
 CLI	scripts/gptadmin_node_macos_manage.py	full status	operator; installation scoped		cmd_status	related: local vs remote status
 CLI	scripts/gptadmin_node_macos_manage.py	full uninstall	operator; installation scoped	--purge	cmd_uninstall	no verified counterpart
-CLI	scripts/gptadmin_node_manage.py	full autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
-CLI	scripts/gptadmin_node_manage.py	full autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
-CLI	scripts/gptadmin_node_manage.py	full autoupdate run	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
-CLI	scripts/gptadmin_node_manage.py	full autoupdate status	operator; installation scoped	<action>=status|enable|disable|run?	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate disable	operator; installation scoped	<action>=status|enable|disable|run? --channel=stable|fleet|dev	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate enable	operator; installation scoped	<action>=status|enable|disable|run? --channel=stable|fleet|dev	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate run	operator; installation scoped	<action>=status|enable|disable|run? --channel=stable|fleet|dev	cmd_autoupdate	operator only: Full updater
+CLI	scripts/gptadmin_node_manage.py	full autoupdate status	operator; installation scoped	<action>=status|enable|disable|run? --channel=stable|fleet|dev	cmd_autoupdate	operator only: Full updater
 CLI	scripts/gptadmin_node_manage.py	full client-access assign	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
 CLI	scripts/gptadmin_node_manage.py	full client-access show	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	pair: read connection access; partial: connection revisions vs bindings
 CLI	scripts/gptadmin_node_manage.py	full client-access undo	operator; installation scoped	<action>=show|assign|undo! --name! --connection! --profile --level=owner|worker|readonly|custom --request-key --operation --yes	cmd_client_access	partial: connection revisions vs bindings
@@ -217,7 +217,7 @@ HTTP	go-hub/internal/hub	GET /connect	s.connectionPage)	connection_page.go:conne
 HTTP	go-hub/internal/hub	GET /connect.json	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup; published: GET /connect.json
 HTTP	go-hub/internal/hub	GET /connect/callback	s.browserOAuthCallback)	browser_oauth.go:browserOAuthCallback	e529d3001f031547	no verified counterpart
 HTTP	go-hub/internal/hub	GET /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
-HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
+HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	b3230b8f540defe2	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/grepmesh	s.requireCtl(s.mcpRelayGrepMeshTopology))	grepmesh_topology.go:mcpRelayGrepMeshTopology	c1353bb425b8d6fd	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/poll/	s.mcpRelayPoll)	server.go:mcpRelayPoll	027a2e611e44f909	no verified counterpart
 HTTP	go-hub/internal/hub	GET /metrics	s.hubMetrics)	hub_metrics.go:hubMetrics	8f2b0ac82dd3416a	no verified counterpart
@@ -241,7 +241,7 @@ HTTP	go-hub/internal/hub	HEAD /bootstrap/	bootstrapNoStore(s.externalBootstrap))
 HTTP	go-hub/internal/hub	OPTIONS /agent/	s.agentMCPEndpoint)	server.go:agentMCPEndpoint	9b81ae6f977bec0f	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /api/browser/grepmesh/	s.browserGrepMeshEndpoint)	browser_grepmesh.go:browserGrepMeshEndpoint	50038d8b42dc03ac	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /connection/	s.connectionMCPEndpoint)	connection_sessions.go:connectionMCPEndpoint	5f89a7050d9ca5f2	no verified counterpart
-HTTP	go-hub/internal/hub	OPTIONS /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
+HTTP	go-hub/internal/hub	OPTIONS /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	b3230b8f540defe2	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/call	s.mcpPromptCall)	server.go:mcpPromptCall	6293a278485f0b44	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /mcp-prompt/prompt	s.mcpPrompt)	server.go:mcpPrompt	5ddd7c688312d028	no verified counterpart
 HTTP	go-hub/internal/hub	OPTIONS /server/	s.serverMCPEndpoint)	server.go:serverMCPEndpoint	b0afc6d938730265	no verified counterpart
@@ -311,7 +311,7 @@ HTTP	go-hub/internal/hub	POST /connection/	s.connectionMCPEndpoint)	connection_s
 HTTP	go-hub/internal/hub	POST /heartbeat	s.requireShell(s.heartbeat))	server.go:heartbeat	2e23883b1877cc08	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/owner/read	s.ownerReadHTTP)	owner_lookup.go:ownerReadHTTP	00e32b5b064e46e2	no verified counterpart
-HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	c34263cfc08d79d0	no verified counterpart
+HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	b3230b8f540defe2	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/call	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call; published: POST /mcp-relay/call
 HTTP	go-hub/internal/hub	POST /mcp-relay/call_mcp_tool	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call
 HTTP	go-hub/internal/hub	POST /mcp-relay/expand	s.requireCtl(s.mcpRelayExpand))	token_output.go:mcpRelayExpand	96305b351bb77678	related: expansion; published: POST /mcp-relay/expand

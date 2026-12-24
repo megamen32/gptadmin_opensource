@@ -24,17 +24,49 @@ const (
 	workerBackendProcess     = "process"
 )
 
-// detachedWorkerBackend picks who keeps the worker alive. A systemd service
-// loses every process of its cgroup when it stops, so the worker needs a unit
-// of its own. Without systemd a new session is enough.
+// detachedWorkerBackend picks who keeps the worker alive, or "" if nobody can.
 func detachedWorkerBackend() string {
-	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
-		return workerBackendProcess
-	}
-	if os.Geteuid() == 0 {
+	info, err := os.Stat("/run/systemd/system")
+	return workerBackendFor(err == nil && info.IsDir(), os.Geteuid() == 0, os.Getenv("INVOCATION_ID") != "", userManagerRuntime() != "")
+}
+
+// workerBackendFor: a systemd service loses every process of its cgroup when it
+// stops, so its worker needs a unit of its own. An ordinary user can start one
+// only through their own manager. Without it the command stays in the service,
+// which at least waits for it. Outside a service a new session is enough.
+func workerBackendFor(systemd, root, service, userManager bool) string {
+	switch {
+	case systemd && root:
 		return workerBackendSystemd
+	case !systemd || !service:
+		return workerBackendProcess
+	case userManager:
+		return workerBackendSystemdUser
 	}
-	return workerBackendSystemdUser
+	return ""
+}
+
+// userManagerRuntime finds the runtime directory of this user's own manager. A
+// system service with User= is not told about it.
+func userManagerRuntime() string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		dir = "/run/user/" + strconv.Itoa(os.Geteuid())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "systemd", "private")); err != nil {
+		return ""
+	}
+	return dir
+}
+
+// systemdCommand addresses the manager that owns the worker units.
+func systemdCommand(ctx context.Context, program string, args ...string) *exec.Cmd {
+	if detachedWorkerBackend() != workerBackendSystemdUser {
+		return exec.CommandContext(ctx, program, args...)
+	}
+	cmd := exec.CommandContext(ctx, program, append([]string{"--user"}, args...)...)
+	cmd.Env = append(os.Environ(), "XDG_RUNTIME_DIR="+userManagerRuntime())
+	return cmd
 }
 
 func currentWorkerBoot() (string, error) {
@@ -46,13 +78,6 @@ func currentWorkerBoot() (string, error) {
 	return boot, nil
 }
 
-func systemdManagerArgs() []string {
-	if detachedWorkerBackend() == workerBackendSystemdUser {
-		return []string{"--user"}
-	}
-	return nil
-}
-
 // detachedWorkerInvocation proves this process is the main process of the unit
 // that the executor launched. The systemd invocation names exactly one start.
 func detachedWorkerInvocation(ctx context.Context, unit string) (string, error) {
@@ -62,7 +87,7 @@ func detachedWorkerInvocation(ctx context.Context, unit string) (string, error) 
 	invocation := os.Getenv("INVOCATION_ID")
 	proofCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(proofCtx, "systemctl", append(systemdManagerArgs(), "show", "--property=MainPID", "--property=InvocationID", unit)...).Output()
+	raw, err := systemdCommand(proofCtx, "systemctl", "show", "--property=MainPID", "--property=InvocationID", unit).Output()
 	if err != nil || len(invocation) != 32 {
 		return "", errors.New("detached worker supervisor proof unavailable")
 	}
@@ -77,7 +102,7 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 	if detachedWorkerBackend() == workerBackendProcess {
 		return startWorkerSession(s.detachedWorkerExecutable, args)
 	}
-	unit := append(systemdManagerArgs(), "--quiet", "--no-block", "--collect", "--unit="+plan.Unit, "--description=Bez Hands command worker")
+	unit := []string{"--quiet", "--no-block", "--collect", "--unit=" + plan.Unit, "--description=Bez Hands command worker"}
 	properties := []string{"KillMode=control-group", "StandardOutput=null", "StandardError=null", "OOMPolicy=continue",
 		// The worker enforces the command timeout itself and still has to publish the result.
 		"RuntimeMaxSec=" + strconv.Itoa(detachedWorkerSeconds(req)+60)}
@@ -87,7 +112,7 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 	if limits := nodebudget.WorkLimits(); limits != (nodebudget.Limits{}) {
 		// The commands of one Node share a budget, inside and outside its unit.
 		slice := append([]string{"set-property", "--runtime", workerSlice}, workerSliceProperties(limits)...)
-		if err := exec.CommandContext(ctx, "systemctl", append(systemdManagerArgs(), slice...)...).Run(); err != nil {
+		if err := systemdCommand(ctx, "systemctl", slice...).Run(); err != nil {
 			return fmt.Errorf("worker budget: %w", err)
 		}
 		unit = append(unit, "--slice="+workerSlice)
@@ -96,7 +121,7 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 		unit = append(unit, "--property="+property)
 	}
 	unit = append(append(unit, "--", s.detachedWorkerExecutable), args...)
-	return exec.CommandContext(ctx, "systemd-run", unit...).Run()
+	return systemdCommand(ctx, "systemd-run", unit...).Run()
 }
 
 const workerSlice = "gptadmin-commands.slice"

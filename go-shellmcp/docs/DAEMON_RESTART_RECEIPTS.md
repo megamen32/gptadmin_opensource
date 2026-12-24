@@ -8,9 +8,9 @@ older name and still works). Remove the line and restart to go back.
 
 | Installation | How the command is separated |
 | --- | --- |
-| Linux service with systemd, root included | a transient unit. If the service has a CPU or memory limit, the units share the same limit in `gptadmin-commands.slice` |
-| Linux user service | a transient unit of the user manager |
-| macOS, or Linux without a reachable systemd | a new session. It survives the death of the executor process. A service manager that kills the whole control group still kills it |
+| Linux service with systemd, run as root | a transient unit. If the service has a CPU or memory limit, the units share the same limit in `gptadmin-commands.slice` |
+| Linux user service, or a system service with `User=` | a transient unit of that user's own manager. A system service needs that manager running: `loginctl enable-linger USER`. Without it commands take the ordinary path |
+| macOS, Linux without systemd, or an executor started by hand | a new session. It survives the death of the executor process. A service manager that kills the whole control group still kills it |
 | SSH executor, Windows | not supported; commands take the ordinary path |
 
 The worker keeps the user, groups, capabilities, `NoNewPrivileges`, seccomp and
