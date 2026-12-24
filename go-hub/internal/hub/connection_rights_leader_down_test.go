@@ -1,11 +1,14 @@
 package hub
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 )
 
 // The leading node is a source of signed decisions, not a party to each call.
@@ -79,5 +82,123 @@ func TestReaderDoesNotAskLeaderPerCall(t *testing.T) {
 	}
 	if n := asked.Load(); n != 0 {
 		t.Fatalf("an ordinary call asked the leader %d times", n)
+	}
+}
+
+// A request holds the shared access gate. Fetching decisions for it must not
+// wait for the exclusive gate, neither directly nor behind a queued writer.
+func TestRequestDoesNotWaitForItsOwnAccessGate(t *testing.T) {
+	writer, member, _, _ := signedConnectionNodes(t)
+	revokeFixtureConnection(t, writer)
+	if _, err := writer.currentWriterControlBundle(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := member.acquireAuthSnapshotAdmission(httptest.NewRequest(http.MethodPost, "https://member.example/mcp", nil), &authAdmissionGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseAuthAdmission(r)
+	queued := make(chan struct{})
+	go func() {
+		member.authMu.Lock()
+		defer member.authMu.Unlock()
+		close(queued)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	done := make(chan struct{})
+	go func() {
+		member.ensureConnectionRights(r, map[string]any{"jti": "not-listed-yet"})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		releaseAuthAdmission(r) // Let the blocked goroutines finish.
+		<-done
+		t.Error("the request waited for the gate that it holds itself")
+	}
+	releaseAuthAdmission(r)
+	<-queued
+}
+
+// Decisions newer than the access state must not admit anyone locally: the
+// profile that belongs to them has not arrived.
+func TestReaderDoesNotAdmitFromAccessStateOlderThanDecisions(t *testing.T) {
+	writer, member, token, _ := signedConnectionNodes(t)
+	var refuse atomic.Bool
+	refuse.Store(true)
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin/api/nodes/control-snapshot" && refuse.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		writer.Handler().ServeHTTP(w, r)
+	}))
+	defer leader.Close()
+	tick := func() {
+		member.mu.Lock()
+		member.nodeIdentity.WriterURL = leader.URL
+		member.mu.Unlock()
+		member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
+	}
+	if _, err := writer.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
+		profile := profiles["fixture"]
+		profile.AllowedTools = []string{"file_read"} // The machines, and so the signed records, stay the same.
+		profile.Version++
+		profiles["fixture"] = profile
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	if _, decision := member.verifySignedConnection(token); decision != admissionUnknown {
+		t.Fatalf("decision %v from an outdated access state", decision)
+	}
+	refuse.Store(false)
+	tick()
+	if _, decision := member.verifySignedConnection(token); decision != admissionGranted {
+		t.Fatalf("decision %v after the access state arrived", decision)
+	}
+}
+
+type drainedOffers struct{ payloads []json.RawMessage }
+
+func (*drainedOffers) ActiveCallbacks() int { return 0 }
+func (*drainedOffers) OutboxPending() int   { return 0 }
+func (d *drainedOffers) StageLocalDrain(_, _ string, data []byte) error {
+	d.payloads = append(d.payloads, data)
+	return nil
+}
+func (*drainedOffers) LocalDrainRoutes(func(string, string, string, []byte)) {}
+func (*drainedOffers) CancelLocalDrain(string) error                         { return nil }
+
+// A command handed to the local executor before a planned stop is checked
+// after the restart like any other, so it must carry its decision.
+func TestPlannedStopKeepsDecisionWithCommand(t *testing.T) {
+	_, member, _, _ := signedConnectionNodes(t)
+	executor := &drainedOffers{}
+	member.mu.Lock()
+	member.localExecutors = map[string]map[string]string{"shell:member-a": {"server_id": "id", "fingerprint": "local-executor", "public_key": "key"}}
+	member.localExecutorTokens = map[string]string{"shell:member-a": "fixture"}
+	owner, err := member.ensureTaskOwnerLocked()
+	if err != nil {
+		member.mu.Unlock()
+		t.Fatal(err)
+	}
+	member.shellJobs["drained"] = &shellJob{ID: "drained", Server: "member-a", ReceiptTarget: "shell:member-a", Status: "queued",
+		ToolName: "shell_exec", RequestKey: "request", ClientOperation: true, OwnerID: owner, Arguments: map[string]any{"cmd": "true"},
+		Caller: &taskCaller{ClientID: "fixture-oauth", CallerOrigin: &executionOrigin{Source: "authenticated_mcp", ConnectionID: "fixture-oauth"}}}
+	member.mu.Unlock()
+	member.stageLocalDrain(executor)
+	if len(executor.payloads) != 1 {
+		t.Fatalf("%d commands handed over", len(executor.payloads))
+	}
+	var offer map[string]json.RawMessage
+	if err := json.Unmarshal(executor.payloads[0], &offer); err != nil {
+		t.Fatal(err)
+	}
+	record, err := connectionrights.Decode(offer[connectionrights.Field])
+	if err != nil || !connectionrights.AllowsMachine(record, "member-a") {
+		t.Fatalf("no usable decision in the offer: %v", err)
 	}
 }

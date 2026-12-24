@@ -446,7 +446,7 @@ func TestReaderStateIsNotOlderThanItsDecisions(t *testing.T) {
 	member.mu.Lock()
 	address := member.nodeIdentity.WriterURL
 	member.mu.Unlock()
-	member.pullConnectionRights(client, address)
+	member.pullConnectionRights(client, address, true)
 	member.mu.Lock()
 	revoked := member.oauthClients["fixture-oauth"].Revoked
 	member.mu.Unlock()

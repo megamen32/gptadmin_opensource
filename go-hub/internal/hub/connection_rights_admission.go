@@ -84,7 +84,7 @@ func (s *Server) verifySignedConnection(token string) (map[string]any, signedAdm
 	if known && connectionrights.Revoked(record) {
 		return nil, admissionRevoked
 	}
-	if !known || connectionrights.Expired(record, now) || !s.connectionSnapshotReady() {
+	if !known || connectionrights.Expired(record, now) || !s.connectionSnapshotReady(bundle.Generation) {
 		return nil, admissionUnknown
 	}
 	if err := s.admitOAuthClient(claims); err != nil {
@@ -97,11 +97,22 @@ func (s *Server) verifySignedConnection(token string) (map[string]any, signedAdm
 }
 
 // connectionSnapshotReady requires an applied access snapshot of the enrolled
-// leader: the profile and the client registration come from it.
-func (s *Server) connectionSnapshotReady() bool {
+// leader, not older than the decisions: the profile and the client registration
+// come from it.
+func (s *Server) connectionSnapshotReady(decisions uint64) bool {
+	applied := s.appliedAccessGeneration()
+	return applied != 0 && applied >= decisions
+}
+
+// appliedAccessGeneration does not take the access gate, because a request that
+// asks already holds it.
+func (s *Server) appliedAccessGeneration() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.authInitialized && !s.authState.Pending && s.authState.Generation != 0
+	if !s.authInitialized || s.authState.Pending {
+		return 0
+	}
+	return s.authState.Generation
 }
 
 var errConnectionUnknown = errors.New("OAuth connection is not known on this node")
@@ -166,16 +177,19 @@ func (s *Server) ensureConnectionRights(r *http.Request, claims map[string]any) 
 	defer client.CloseIdleConnections()
 	client.Timeout = connectionRightsInterval
 	if writer, route := s.memberWriterRoute(client); writer != "" {
-		s.pullConnectionRights(route, writer)
+		s.pullConnectionRights(route, writer, false)
 	}
 }
 
 // attachConnectionRights adds the caller's newest signed decision to an offer
 // for an executor that asks for it. Without one the executor refuses by itself.
 func (s *Server) attachConnectionRights(payload map[string]any, job *shellJob, r *http.Request) {
-	if r == nil || r.URL.Query().Get(connectionrights.Capability) != "1" {
-		return
+	if r != nil && r.URL.Query().Get(connectionrights.Capability) == "1" {
+		s.addConnectionRights(payload, job)
 	}
+}
+
+func (s *Server) addConnectionRights(payload map[string]any, job *shellJob) {
 	if record := s.connectionRights.recordFor(connectionSubject(job.Caller)); record != nil {
 		payload[connectionrights.Field] = slices.Clone(record)
 	}

@@ -36,6 +36,7 @@ func (s *Server) stageLocalDrain(hook NodeRuntimeCounters) {
 		op := sha256Hex([]byte(j.RequestKey))
 		payload := shellQueuePayload(j, s.shellRuntimeSettingsLocked())
 		payload["operation_id"], payload["durable_offer"], payload["history_record"] = op, true, historyRecord(j)
+		s.addConnectionRights(payload, j)
 		if s.protectShellOutput(j) {
 			key, err := s.receiptOutputKey(j.ID)
 			if err != nil {

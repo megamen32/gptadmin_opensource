@@ -2045,7 +2045,7 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 	if heartbeatResponse.AuthGeneration > 0 && s.quorumNode == nil {
 		s.membershipApplyControlSnapshot(client, writer)
 	}
-	s.pullConnectionRights(client, writer)
+	s.pullConnectionRights(client, writer, true)
 }
 
 func (s *Server) membershipReportedState() string {

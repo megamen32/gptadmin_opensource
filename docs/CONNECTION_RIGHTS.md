@@ -17,7 +17,8 @@ commands (`original_command_v1`) keep their own signed rights.
 3. New OAuth access tokens carry the issuer's signature in the token header. A
    node checks the token, the client registration and the signed decision
    locally. It asks the leader only when it cannot decide: a token issued before
-   the update, a connection it has not heard of, or an expired decision.
+   the update, a connection it has not heard of, an expired decision, or an
+   access state older than the decisions.
 4. The Hub puts the caller's decision into the queue offer. An executor with a
    pinned key verifies it immediately before it records the start of the command.
 

@@ -289,6 +289,15 @@ func (s *Server) nodeConnectionRightsHTTP(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusConflict, map[string]any{"detail": "writer required"})
 		return
 	}
+	// A profile can change without changing a signed record. The generation tells
+	// the reader that its access state is older.
+	if s.authContinuityEnabled() {
+		if _, err := s.currentWriterControlBundle(); err != nil {
+			s.connectionRights.report(err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "access state is not ready"})
+			return
+		}
+	}
 	s.updateConnectionRights()
 	bundle, _ := s.connectionRights.current()
 	if bundle.Revision == "" {
@@ -303,7 +312,9 @@ func (s *Server) nodeConnectionRightsHTTP(w http.ResponseWriter, r *http.Request
 
 // pullConnectionRights brings the leader's set to this node. A leader of an
 // older version has none: this node then keeps asking it per connection.
-func (s *Server) pullConnectionRights(client *http.Client, writer string) {
+// Only maintenance may set sync: applying the access state needs the exclusive
+// access gate, and a request already holds the shared one.
+func (s *Server) pullConnectionRights(client *http.Client, writer string, sync bool) {
 	known, _ := s.connectionRights.current()
 	raw, err := getNodeJSON(client, writer+connectionRightsPath+"?known="+url.QueryEscape(known.Revision),
 		"Bearer "+s.memberNodeKey(), connectionRightsLimit)
@@ -319,9 +330,15 @@ func (s *Server) pullConnectionRights(client *http.Client, writer string) {
 	if err == nil && !bundle.Unchanged {
 		// This node may lead next and will then sign from its own access state.
 		// That state must not be older than the decisions it already carries, or
-		// a revocation could be undone by the change of leader.
-		if s.quorumNode == nil && bundle.Generation > s.writerAuthGeneration() {
-			s.membershipApplyControlSnapshot(client, writer)
+		// a revocation could be undone by the change of leader. If it does not
+		// arrive, verifySignedConnection leaves the decision to the leader.
+		if bundle.Generation > s.appliedAccessGeneration() {
+			if !sync {
+				return // The next heartbeat brings both.
+			}
+			if s.quorumNode == nil {
+				s.membershipApplyControlSnapshot(client, writer)
+			}
 		}
 		err = s.acceptConnectionRights(bundle, true)
 	}
