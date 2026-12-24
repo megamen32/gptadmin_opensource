@@ -256,8 +256,9 @@ def run(previous, candidate):
         layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
-        old_slot = layout.versions_root() / "previous"
-        old = node.verify_and_extract(previous, node.host_arch(), old_slot)
+        unpacked = layout.versions_root() / "previous"
+        old = node.verify_and_extract(previous, node.host_arch(), unpacked)
+        old_slot = unpacked.rename(layout.versions_root() / (old["git_commit"] + "-1"))
         accepted = root / "accepted"
         newer = node.verify_and_extract(candidate, node.host_arch(), accepted)
         assert newer["build_version"] == old["build_version"] + 1
@@ -268,6 +269,8 @@ def run(previous, candidate):
         hub = Hub(stack, root, name, old_slot / "bin/gptadmin-node")
         hub.env["GPTADMIN_MESH_MODE"] = "ordered"
         hub.env["MCP_RELAY_AGENT_TOKEN"] = secrets.token_hex(32)
+        # The drain waits for the open queue poll, 55 s by default: end it inside DEADLINE.
+        hub.env.update(QUEUE_LONG_POLL_TIMEOUT_S="3", MCP_RELAY_POLL_MAX_TIMEOUT="5")
         node.write_env_file(layout.env_file(name), hub.env)
         config = layout.config_root / "autoupdate.json"
         config.write_text(json.dumps({"enabled": True, "names": [name],
@@ -408,8 +411,9 @@ def run_primary_deadlines(previous, candidate):
         layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
-        old_slot = layout.versions_root() / "previous"
-        old = node.verify_and_extract(previous, node.host_arch(), old_slot)
+        unpacked = layout.versions_root() / "previous"
+        old = node.verify_and_extract(previous, node.host_arch(), unpacked)
+        old_slot = unpacked.rename(layout.versions_root() / (old["git_commit"] + "-1"))
         accepted = root / "accepted"
         newer = node.verify_and_extract(candidate, node.host_arch(), accepted)
         assert newer["build_version"] == old["build_version"] + 1
@@ -421,6 +425,8 @@ def run_primary_deadlines(previous, candidate):
         hub.origin = "http://127.0.0.1:9001"
         hub.env.update(GPTADMIN_HUB_PORT="9001", PUBLIC_ORIGIN=hub.origin,
                        GPTADMIN_MESH_MODE="ordered", MCP_RELAY_AGENT_TOKEN=secrets.token_hex(32))
+        # The drain waits for the open queue poll, 55 s by default: end it inside DEADLINE.
+        hub.env.update(QUEUE_LONG_POLL_TIMEOUT_S="3", MCP_RELAY_POLL_MAX_TIMEOUT="5")
         node.write_env_file(layout.env_file(name), hub.env)
         node.PRIMARY_ENV_FILE.parent.mkdir(mode=0o700)
         node.write_env_file(node.PRIMARY_ENV_FILE, hub.env)
