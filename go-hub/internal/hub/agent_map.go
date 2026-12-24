@@ -9,7 +9,7 @@ import (
 // Root MCP onboarding is independent of the potentially large, versioned
 // operator document. Only delivery of that document can satisfy its receipt.
 const agentMap = `Start here: discover({query:"name or child ref"}); search({query:"capability",target}); read schema({target,tool}) before calling.
-Follow user instructions first. discover({query:"slots"}) shows machine preferences: browser_use for websites, computer_use for desktop UI, secrets for credentials, memory for the selected memory MCP, publish for expose_service links. Check readiness and permissions; never grant access or assume autofill is a vault API.
+Follow user instructions first. discover({query:"slots"}) shows machine preferences: browser_use for websites, computer_use for desktop UI, secrets for credentials, memory for the selected memory MCP. Check readiness and permissions; never grant access or assume autofill is a vault API.
 ` + secretRequestRule + `
 ro and exec take JavaScript. Use ro for allowed reads. Use authorized exec for child tool calls, including read-like calls: discover, read schema, then return await mcp.call(childTarget,tool,args) with the discovered target and schema-valid arguments. Never use raw mcp_call in ro. shell:<host> runs host tools; mcp:shell:<host>:<child> addresses a child. On control:<host>, mcp_tools({ref}) lists tools; authorized administrative mcp_call({ref,name,arguments}) requires exec. Copy ref from discover. For stdio children, use exec with mcp_manage({action:"restart",ref}) on control when authorized.
 Prefer typed APIs, XERJ for indexed projects, local rg for exact paths, GrepMesh across hosts. Use system_inspect for host skills, read_file on SKILL.md and project AGENTS.md.
