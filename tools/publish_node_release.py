@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Publish accepted public Node artifacts without changing the legacy latest release."""
+import os
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -11,7 +12,8 @@ import struct
 import tarfile
 import time
 
-REPOSITORY = 'megamen32/gptadmin_opensource'
+# A write to a renamed repository is not redirected: use the name of this run.
+REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'megamen32/bezhands'
 EXECUTABLES = ('bin/gptadmin-node', 'bin/gptadmin-mcp-bridge')
 COMMON_FILES = {*EXECUTABLES, 'cli.py', 'public/secret-input/index.html',
                 'scripts/gptadmin_node_manage.py', 'scripts/gptadmin_node_probe.py',

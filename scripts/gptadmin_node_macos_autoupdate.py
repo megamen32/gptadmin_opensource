@@ -208,7 +208,8 @@ def update():
         assets=[a for a in release.get('assets',[]) if a.get('name')==name]
         if len(assets)!=1: raise ValueError('Darwin asset missing or ambiguous')
         asset=assets[0]
-    url=asset.get('browser_download_url','')
+    # The renamed repository answers under both names.
+    url=asset.get('browser_download_url','').replace('/megamen32/bezhands/', f'/{REPO}/', 1)
     if url!=expected or not re.fullmatch(r'sha256:[0-9a-f]{64}',asset.get('digest','')): raise ValueError('release asset provenance invalid')
     with tempfile.TemporaryDirectory(prefix='node-update-',dir=ROOT) as tmp:
         package=Path(tmp)/asset['name']; package.write_bytes(fetch(url,128*1024*1024))

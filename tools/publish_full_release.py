@@ -2,6 +2,7 @@
 """Publish one verified full release from the tested sanitized public commit."""
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import re
@@ -25,7 +26,8 @@ except ImportError:
     from ci_node_acceptance import SUITES as CI_NODE_RUNTIME_SUITES
 
 
-REPOSITORY = 'megamen32/gptadmin_opensource'
+# A write to a renamed repository is not redirected: use the name of this run.
+REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'megamen32/bezhands'
 NODE_TARGETS = tuple((platform, arch) for platform in ('linux', 'darwin')
                      for arch in ('amd64', 'arm64'))
 CI_RELEASE_PAIRS = tuple(f'{platform}_{arch}'

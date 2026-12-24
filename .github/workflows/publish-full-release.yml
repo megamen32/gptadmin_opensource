@@ -167,11 +167,11 @@ jobs:
             --timeout-seconds 30
           python3 - "$public_sha" "$PRIVATE_SOURCE" "$version" "$CI_RUN_ID" "$NODE_RELEASE" "$CI_RUN_ATTEMPT" <<'PY'
           import pathlib, sys
-          from tools.publish_full_release import verify_ci_and_node, verify_ci_release_artifacts
-          state = verify_ci_and_node('megamen32/gptadmin_opensource', sys.argv[1], sys.argv[2],
+          from tools.publish_full_release import REPOSITORY, verify_ci_and_node, verify_ci_release_artifacts
+          state = verify_ci_and_node(REPOSITORY, sys.argv[1], sys.argv[2],
                              int(sys.argv[3]), int(sys.argv[4]), pathlib.Path('.tmp/full-release-node-evidence'),
                              node_release=sys.argv[5])
-          verify_ci_release_artifacts('megamen32/gptadmin_opensource', sys.argv[1],
+          verify_ci_release_artifacts(REPOSITORY, sys.argv[1],
                                       int(sys.argv[4]), int(sys.argv[6]), version=int(sys.argv[3]), _state=state)
           PY
 

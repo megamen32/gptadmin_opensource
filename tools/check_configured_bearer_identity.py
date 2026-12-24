@@ -40,7 +40,7 @@ def events(label):
             if line.startswith('{')]
 
 
-assert os.environ.get('GITHUB_REPOSITORY') == 'megamen32/gptadmin_opensource'
+assert os.environ.get('GITHUB_REPOSITORY_ID') == '1235588595'
 assert os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
 OUT.mkdir(parents=True, exist_ok=True)
 source = ROOT / 'go-hub/internal/hub/server.go'
