@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -33,11 +32,9 @@ func (o *orderedControl) liveElection(ctx context.Context) (orderedElectorate, s
 	if o.mesh == nil || o.id == "" {
 		return orderedElectorate{}, "", "mesh_view_unavailable"
 	}
-	raw, mirrorErr := os.ReadFile(o.statusFile)
-	var mirror, live meshRoleView
-	if mirrorErr == nil {
-		mirrorErr = json.Unmarshal(raw, &mirror)
-	}
+	raw, fresh := o.mirroredView()
+	mirror, mirrorErr := decodeRoleView(raw)
+	var live meshRoleView
 	var liveErr error
 	status, err := o.mesh.Status(ctx)
 	if err != nil || status == nil {
@@ -45,7 +42,7 @@ func (o *orderedControl) liveElection(ctx context.Context) (orderedElectorate, s
 	} else if liveErr = json.Unmarshal(status["owners"], &live.Roles); liveErr == nil {
 		liveErr = json.Unmarshal(status["alive_table"], &live.Candidates)
 	}
-	writer, reason := trustedCoordinator(mirror, live, mirrorErr, liveErr, o.statusFresh(), o.id)
+	writer, reason := trustedCoordinator(mirror, live, mirrorErr, liveErr, fresh, o.id)
 	group, err := electorate(status["roster"], time.Now().Unix())
 	var node string
 	if raw := status["node_id"]; raw != nil && (json.Unmarshal(raw, &node) != nil || node != o.id) {

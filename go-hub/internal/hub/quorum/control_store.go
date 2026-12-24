@@ -2,6 +2,7 @@ package quorum
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,13 +81,37 @@ type OrderedLwwStore struct {
 	clock   HLC
 	records map[string]ControlRecord
 	now     func() time.Time
+	// passed remembers records a peer offered in an executor-local namespace,
+	// so a peer that still advertises them is asked for each only once.
+	passed   map[string]Digest
+	revision uint64
+	summary  struct {
+		revision uint64
+		value    string
+	}
+	changed chan struct{}
+}
+
+// executorLocal names records that only their own Hub and executor act on. The
+// executor claims an operation key in its own journal before any effect, so a
+// copy on another Hub decides nothing.
+func executorLocal(namespace string) bool { return namespace == "idempotency" }
+
+func withoutExpiredLocal(records map[string]ControlRecord, now int64) map[string]ControlRecord {
+	kept := make(map[string]ControlRecord, len(records))
+	for id, r := range records {
+		if !executorLocal(r.Namespace) || r.ExpiresAt == 0 || r.ExpiresAt > now {
+			kept[id] = r
+		}
+	}
+	return kept
 }
 
 func OpenOrderedLwwStore(path, nodeID string) (*OrderedLwwStore, error) {
 	if path == "" || nodeID == "" {
 		return nil, errors.New("ordered store path and node id are required")
 	}
-	s := &OrderedLwwStore{path: path, nodeID: nodeID, records: map[string]ControlRecord{}, now: time.Now}
+	s := &OrderedLwwStore{path: path, nodeID: nodeID, records: map[string]ControlRecord{}, now: time.Now, passed: map[string]Digest{}, revision: 1, changed: make(chan struct{}, 1)}
 	data, err := os.ReadFile(path)
 	s.commit = orderedCommitter(path, data)
 	if errors.Is(err, os.ErrNotExist) {
@@ -99,10 +124,7 @@ func OpenOrderedLwwStore(path, nodeID string) (*OrderedLwwStore, error) {
 	if err := json.Unmarshal(data, &image); err != nil {
 		return nil, fmt.Errorf("ordered store: decode: %w", err)
 	}
-	s.clock, s.records = image.Clock, image.Records
-	if s.records == nil {
-		s.records = map[string]ControlRecord{}
-	}
+	s.clock, s.records = image.Clock, withoutExpiredLocal(image.Records, s.now().UnixMilli())
 	return s, nil
 }
 
@@ -231,12 +253,46 @@ func (s *OrderedLwwStore) Delete(_ context.Context, namespace, key string) (Cont
 	return s.installLocalLocked(r)
 }
 
+// Digests lists the records this replica shares with its peers.
 func (s *OrderedLwwStore) Digests(_ context.Context) ([]Digest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.digestsLocked(), nil
+}
+
+// KnownDigests is what a pull request names: the shared records plus the
+// executor-local ones an older peer already offered and this replica passed on.
+func (s *OrderedLwwStore) KnownDigests() []Digest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.digestsLocked()
+	for _, d := range s.passed {
+		out = append(out, d)
+	}
+	return out
+}
+
+// Fingerprint is equal on two replicas exactly when they share the same
+// records at the same versions.
+func (s *OrderedLwwStore) Fingerprint() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.summary.revision != s.revision {
+		data, _ := json.Marshal(s.digestsLocked())
+		s.summary.revision, s.summary.value = s.revision, fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	return s.summary.value
+}
+
+// Changed signals after shared records changed; bursts collapse into one signal.
+func (s *OrderedLwwStore) Changed() <-chan struct{} { return s.changed }
+
+func (s *OrderedLwwStore) digestsLocked() []Digest {
 	out := make([]Digest, 0, len(s.records))
 	for _, r := range s.records {
-		out = append(out, Digest{r.NodeID, r.Namespace, r.Key, r.HLC})
+		if !executorLocal(r.Namespace) {
+			out = append(out, Digest{r.NodeID, r.Namespace, r.Key, r.HLC})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {
@@ -244,7 +300,7 @@ func (s *OrderedLwwStore) Digests(_ context.Context) ([]Digest, error) {
 		}
 		return out[i].Key < out[j].Key
 	})
-	return out, nil
+	return out
 }
 
 func (s *OrderedLwwStore) Pull(_ context.Context, digests []Digest) ([]ControlRecord, error) {
@@ -252,7 +308,7 @@ func (s *OrderedLwwStore) Pull(_ context.Context, digests []Digest) ([]ControlRe
 	defer s.mu.Unlock()
 	out := make([]ControlRecord, 0, len(digests))
 	for _, d := range digests {
-		if r, ok := s.records[d.Namespace+"\x00"+d.Key]; ok && (r.HLC.Compare(d.HLC) > 0 || r.HLC == d.HLC && r.NodeID > d.NodeID) {
+		if r, ok := s.records[d.Namespace+"\x00"+d.Key]; ok && !executorLocal(r.Namespace) && (r.HLC.Compare(d.HLC) > 0 || r.HLC == d.HLC && r.NodeID > d.NodeID) {
 			out = append(out, r)
 		}
 	}
@@ -270,6 +326,10 @@ func (s *OrderedLwwStore) Merge(_ context.Context, records []ControlRecord) erro
 		}
 		if r.Namespace == "" || r.Key == "" || r.NodeID == "" || (!r.Deleted && !json.Valid(r.Value)) {
 			return errors.New("invalid ordered record")
+		}
+		if executorLocal(r.Namespace) {
+			s.passed[r.identity()] = Digest{r.NodeID, r.Namespace, r.Key, r.HLC}
+			continue
 		}
 		if old, ok := s.records[r.identity()]; !ok || newer(r, old) {
 			s.tick(r.HLC)
@@ -398,18 +458,25 @@ func (s *OrderedLwwStore) ApplyBatch(ctx context.Context, mutations []Mutation) 
 }
 
 func (s *OrderedLwwStore) installLocked(records []ControlRecord) error {
-	before := make(map[string]ControlRecord, len(s.records))
-	for key, record := range s.records {
-		before[key] = record
-	}
+	before := s.records
+	s.records = withoutExpiredLocal(before, s.now().UnixMilli())
+	shared := false
 	for _, r := range records {
 		if old, ok := s.records[r.identity()]; !ok || newer(r, old) {
 			s.records[r.identity()] = r
+			shared = shared || !executorLocal(r.Namespace)
 		}
 	}
 	if err := s.persistLocked(); err != nil {
 		s.records = before
 		return err
+	}
+	if shared {
+		s.revision++
+		select {
+		case s.changed <- struct{}{}:
+		default:
+		}
 	}
 	return nil
 }
