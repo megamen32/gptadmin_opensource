@@ -37,6 +37,7 @@ import (
 	"github.com/megamen32/gptadmin/bezhook/publisher"
 	"github.com/megamen32/gptadmin/go-hub/internal/cloudos"
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
+	"github.com/megamen32/gptadmin/go-hub/internal/meshlink"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
@@ -447,6 +448,7 @@ func intPtr(v int) *int { return &v }
 
 var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "preferred_slots", Type: "object", Category: "mcp_registry", Title: "Preferred providers", Description: "Global defaults and per-shell overrides. Preferences grant no permissions.", Default: map[string]any{}, Order: 3},
+	{Key: meshCommandRoutesKey, Type: "object", Category: "transport", Title: "Команды через meshd", Description: "Соответствие shell:<имя> и mesh-идентификатора узла. Команды такому исполнителю идут через meshd (напрямую или через релей); если поток не открылся, используется прежний маршрут WebSocket или HTTPS. Пустой объект выключает маршрут.", Default: map[string]any{}, Advanced: true, Order: 45},
 	{Key: "public_app_bindings", Type: "object", Category: "mcp_registry", Title: "Public app bindings", Description: "Map public slugs to exact child MCP IDs; edit using the native settings_set API with expected_revision.", Default: map[string]any{}, Advanced: true, ReadOnly: true, Order: 4},
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
@@ -785,6 +787,8 @@ type Server struct {
 	taskQuorumBaselineSeeding     atomic.Bool
 	taskQuorumInitialTaskReplay   atomic.Bool
 	nodePeerClient                *http.Client
+	meshRouter                    *meshlink.Router
+	meshHubSocket                 string
 	nodePeerPinnedClients         map[nodePeerRoute]*http.Client
 	nodeBearerAdmissionClient     *http.Client
 	nodeBearerAdmissionSlots      chan struct{}
@@ -1670,6 +1674,9 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		if key == "preferred_slots" {
 			return validateSlotSettings(value)
 		}
+		if key == meshCommandRoutesKey {
+			return validateMeshCommandRoutes(value)
+		}
 		bindings, ok := value.(map[string]any)
 		if !ok || key != "public_app_bindings" || len(bindings) > 256 {
 			return nil, fmt.Errorf("%s must be an object with at most 256 bindings", key)
@@ -2052,6 +2059,10 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		defer privateSrv.Close()
 		go func() { done <- privateSrv.Serve(privateListener) }()
 	}
+	meshSrv := s.serveMeshPeers(handler)
+	defer meshSrv.Close()
+	originSrv := s.serveOriginTLS(handler)
+	defer originSrv.Close()
 	go func() { done <- srv.Serve(listener) }()
 	if start != nil {
 		stop := start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2078,6 +2089,9 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), grace)
 		defer cancel()
+		if err := errors.Join(meshSrv.Shutdown(shutdownCtx), originSrv.Shutdown(shutdownCtx)); err != nil {
+			return err
+		}
 		if privateSrv != nil {
 			if err := privateSrv.Shutdown(shutdownCtx); err != nil {
 				return err
@@ -2099,6 +2113,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/nodes", s.nodeMembershipHTTP)
 	mux.HandleFunc("/admin/api/nodes/", s.nodeMembershipHTTP)
 	mux.HandleFunc(memberQueuePrefix, s.memberExecutorQueue)
+	mux.HandleFunc(meshCommandsPath, s.requireCtl(s.meshCommandsHTTP))
 	mux.HandleFunc("/admin/api/node/drain", s.requireCtl(s.nodeDrainHTTP))
 	mux.HandleFunc(plannedCapabilityPath, s.plannedCapabilityHTTP)
 	mux.HandleFunc("/admin/api/node/handoff", s.requireCtl(s.nodeHandoffHTTP))

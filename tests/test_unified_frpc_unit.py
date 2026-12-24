@@ -69,3 +69,23 @@ def test_enrolled_frp_group_uses_canonical_origin_and_service_credential(tmp_pat
     assert 'tokenSource.type = "file"' in rendered
     assert str(token) in rendered
     assert token.read_text() not in rendered
+
+
+def test_origin_tls_route_never_falls_back_to_plain_http(tmp_path, monkeypatch):
+    import cli
+
+    config = tmp_path / 'frpc.toml'
+    monkeypatch.setattr(cli, 'FRPC_CONF', config)
+    settings = {'HUB_PORT': '9001', 'FRP_SUBDOMAIN': 'home', 'FRP_SERVER_ENDPOINTS': 'edge=127.0.0.1:27001',
+                'FRP_DOMAIN': 'relay.example.org', 'FRP_TOKEN': 'synthetic-fixture-only'}
+    cli.write_frpc_conf(settings)
+    assert 'type = "http"\nlocalIP = "127.0.0.1"\nlocalPort = 9001' in config.read_text()
+    cli.write_frpc_conf({**settings, 'FRP_ORIGIN_TLS': '1', 'GPTADMIN_ORIGIN_TLS_PORT': '9443'})
+    passthrough = config.read_text()
+    assert 'type = "https"\nlocalIP = "127.0.0.1"\nlocalPort = 9443' in passthrough and 'type = "http"' not in passthrough
+    for broken in ({'FRP_ORIGIN_TLS': '1'}, {'FRP_ORIGIN_TLS': 'yes', 'GPTADMIN_ORIGIN_TLS_PORT': '9443'},
+                   {'FRP_ORIGIN_TLS': '1', 'GPTADMIN_ORIGIN_TLS_PORT': '9443', 'PUBLIC_ORIGIN': 'https://mcp.example.org',
+                    'FRP_SHARED_GROUP_KEY': 'fixture-group'}):
+        with pytest.raises(ValueError, match='FRP_ORIGIN_TLS=1 needs'):
+            cli.write_frpc_conf({**settings, **broken})
+        assert config.read_text() == passthrough

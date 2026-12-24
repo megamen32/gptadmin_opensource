@@ -247,6 +247,7 @@ REGISTERED_READS = {
 
 LINKS = {
     'pair: owner OAuth registration status': link('oauth-registration-status', 'GET /admin/api/oauth/registration-status'),
+    'pair: commands over meshd': link('mesh-commands status;mesh-commands enable;mesh-commands disable', 'GET /admin/api/mesh-commands;POST /admin/api/mesh-commands'),
     **{'related: proxy ' + action: link(http=('GET' if action == 'status' else 'POST') + ' /proxy-control/v1/' + action, mcp='network_proxy_' + action)
        for action in ('request', 'approve', 'issue', 'open', 'status', 'revoke')},
     'related: build identity': link('version', '* /version'),

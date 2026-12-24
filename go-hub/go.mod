@@ -4,8 +4,8 @@ go 1.26.4
 
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
-	github.com/coder/websocket v1.8.15
 	github.com/cloudflare/circl v1.6.5 // indirect
+	github.com/coder/websocket v1.8.15
 	github.com/fastschema/qjs v0.0.6
 	github.com/go-webauthn/webauthn v0.15.0
 	github.com/gofrs/flock v0.13.0
@@ -16,11 +16,14 @@ require (
 	github.com/megamen32/gptadmin/go-shellmcp v0.0.0
 	github.com/megamen32/mesh-core/bindings/go v0.0.0-20261202055148-036c9d22fbff
 	github.com/tetratelabs/wazero v1.9.0
+	golang.org/x/crypto v0.56.0
 	golang.org/x/sync v0.22.0
 	golang.org/x/sys v0.48.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.58.0
 )
+
+require github.com/pelletier/go-toml/v2 v2.4.3
 
 require (
 	github.com/Azure/go-ntlmssp v0.1.1 // indirect
@@ -36,7 +39,6 @@ require (
 	github.com/klauspost/cpuid/v2 v2.2.6 // indirect
 	github.com/klauspost/reedsolomon v1.12.0 // indirect
 	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f // indirect
-	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/pires/go-proxyproto v0.15.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/quic-go/quic-go v0.60.0 // indirect
@@ -92,7 +94,6 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	github.com/x448/float16 v0.8.4 // indirect
 	go.etcd.io/bbolt v1.4.3
-	golang.org/x/crypto v0.56.0 // indirect
 	modernc.org/libc v1.75.6 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect

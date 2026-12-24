@@ -113,9 +113,17 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
         run("openssl","req","-newkey","rsa:2048","-nodes","-subj",f"/CN={name}.test","-keyout",d/"tls.key","-out",d/"req")
         (d/"ext").write_text(f"subjectAltName=DNS:{name}.test\nextendedKeyUsage=serverAuth,clientAuth\n")
         run("openssl","x509","-req","-in",d/"req","-CA",ca,"-CAkey",str(ca)+".key","-CAcreateserial","-days","1","-extfile",d/"ext","-out",d/"tls.crt")
+    relays = []
+    relay_binary = os.environ.get("GPTADMIN_QA_MESH_COMMANDS")
+    if relay_binary:
+        from mesh_commands import RELAY_URL, start_relay
+        start_relay(root, relay_binary, stack, stop)
+        relays = [{"url": RELAY_URL, "class": "own"}]
+        for node in nodes:
+            node["relay_url"] = RELAY_URL
     now = int(time.time())
     draft = dict(domain_id="t11", format="mesh-roster/2", serial=1, issued_at=now,
-                 expires_at=now+86400, max_staleness=86400, revoked_nodes=[], nodes=nodes, relays=[])
+                 expires_at=now+86400, max_staleness=86400, revoked_nodes=[], nodes=nodes, relays=relays)
     (root/"draft").write_text(json.dumps(draft))
     (root/"signed").write_bytes(run(signer,"sign",root/"draft","--key",root/"domain.key"))
     if node_replacement or legacy_transition or legacy_lifecycle:
@@ -149,6 +157,9 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             daemon = dict(cfg, socket_path=str(d/"core.sock"), load_interval_secs=2)
             (d/"meshd.toml").write_text("\n".join(f"{key} = {json.dumps(value)}" for key, value in daemon.items())
                                          + f'\n[services]\ngptadmin-control = "{d}/control.sock"\n')
+            if relay_binary:
+                with (d/'meshd.toml').open('a') as f:
+                    print(f'\n[stream_services]\ngptadmin-hub = "{d}/hub.sock"', file=f)
             if update and i == 1:
                 with (d/'meshd.toml').open('a') as f:
                     print(f'gptadmin-update = "{d}/update.sock"', file=f)
@@ -172,6 +183,9 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
                 from ordered_ws_recovery import child_config
                 env["SHELLMCP_MCP_CONFIG"] = str(child_config(d))
         env.update(GPTADMIN_ROOT=str(d),GPTADMIN_CONFIG_DIR=str(d),GPTADMIN_MESH_MODE="ordered",GPTADMIN_HUB_HOST="127.0.0.1" if third_member and i == 2 else "0.0.0.0",GPTADMIN_HUB_PORT=str(4300+i),GPTADMIN_ENV_FILE=str(d/"absent"),SHELL_NAME=name,CTL_TOKEN=token,SHELL_TOKEN=secrets.token_hex(24),OAUTH_CLIENT_SECRET=token, PUBLIC_ORIGIN="https://qa.test",MCP_RESOURCE="https://qa.test/mcp",GPTADMIN_AUTH_MODE="writer" if i == 0 else "reader",GPTADMIN_READER_OFFLINE_SHARED_SIGNER="1",GPTADMIN_EXPOSE_BASE_DOMAIN="dev.test",SHELLMCP_SELF_REPAIR_DISABLE="1",GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED="0")
+        if relay_binary and i == 1:
+            # A reader learns no route to its writer's executor; this is its HTTPS fallback.
+            env["GPTADMIN_NODE_PEERS"] = json.dumps({"shell:a": {"url": "https://localhost:4444", "connect_to": "192.0.2.1"}})
         if planned_reader and i == 1:
             env.update(GPTADMIN_HUB_HOST="127.0.0.1", GPTADMIN_HUB_PORT="4311")
             if os.environ.get("GPTADMIN_QA_TRACE_ENROLLED_CAPABILITY"):
@@ -603,7 +617,10 @@ http {{
         recovery.receipt(retained, "pre-restart")
         if os.environ.get("GPTADMIN_QA_TRANSPORT_ONLY") == "1":
             from ordered_transport_isolation import exercise
-            return exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained)
+            return exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained, mesh_routes=bool(relay_binary))
+        if relay_binary:
+            from mesh_commands import exercise
+            return exercise(root, namespaces, in_node, run, nodes, processes, launch, stop, configs, mesh, token, admins[0])
         if legacy_lifecycle:
             from planned_legacy_handoff import exercise
             exercise(root, stack, recovery, processes, configs, nodes, binary, previous_binary,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
+	"github.com/megamen32/gptadmin/go-hub/internal/meshlink"
 	meshcore "github.com/megamen32/mesh-core/bindings/go"
 	"golang.org/x/sync/singleflight"
 )
@@ -365,6 +367,12 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	}
+	if cfg.MeshSocket != "" {
+		s.meshRouter, s.meshHubSocket = meshlink.NewRouter(cfg.MeshSocket), meshPeerSocket(cfg)
+	}
+	if err := registerMeshStreamService(cfg); err != nil {
+		log.Printf("mesh command service was not registered: %v", err)
 	}
 	control.mesh, control.observer = meshClient, observer
 	control.configured = control.rosterDomain != ""

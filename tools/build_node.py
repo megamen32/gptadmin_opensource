@@ -35,7 +35,7 @@ PROXY_ROUTE_UNIT_SOURCE = 'scripts/systemd/gptadmin-proxy-route-relay02.service'
 PROXY_ROUTE_UNIT_PACKAGE_PATH = 'systemd/gptadmin-proxy-route-relay02.service'
 SECRET_INPUT_PAGE = 'public/secret-input/index.html'
 MESH_COMMIT = Path(__file__).with_name('mesh_core_commit.txt').read_text().strip()
-MESH_SOURCE_SHA256 = '3a544d778dedf08b05e9ed18de559c28ff217553a9d3f52ae1aad1c8ef1eacde'
+MESH_SOURCE_SHA256 = 'ec00ab85694088c80cde64dd0899d6081936cc72bc48f1acc51742d43b82ad36'
 MESH_TOOLS = ('meshd', 'mesh-node', 'mesh-roster')
 
 
@@ -204,7 +204,7 @@ def ordered_tools(stage: Path) -> dict[str, Path]:
     # mesh-roster embeds the example rosters at compile time.
     subprocess.run(['git', '--no-replace-objects', '-c', 'tar.umask=0002', 'archive',
                     '--format=tar', '-o', archive, MESH_COMMIT, 'Cargo.toml', 'Cargo.lock',
-                    'src', 'examples/rosters'], cwd=objects, check=True)
+                    'src', 'examples/rosters', 'vendor'], cwd=objects, check=True)
     if digest(archive) != MESH_SOURCE_SHA256:
         raise RuntimeError('mesh-core source archive checksum mismatch')
     with tarfile.open(archive, 'r:') as package:
