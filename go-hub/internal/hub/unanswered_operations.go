@@ -19,17 +19,18 @@ import (
 // from the same connection is a repeat only while the client has not received
 // the answer to the first one. The repeat gets the first one's key, so the
 // executor returns the first result instead of a second run. Once the first one
-// is answered, or while both wait at once, equal commands are separate.
+// is answered, or while both wait at once, equal commands are separate. A command
+// started too long ago is never a repeat: the executor may have forgotten its key.
 //
 // An answer written to the socket and lost behind it cannot be seen here.
 const (
 	// unansweredWindow is how long after a lost connection a repeat still counts.
 	unansweredWindow = 5 * time.Minute
-	// unansweredRetention drops notes a stopped Hub left long ago.
-	unansweredRetention = 24 * time.Hour
-	unansweredLimit     = 4096
-	// operationNumberMaxAge stays below the executor's replay window: a client
-	// that repeats an older number could otherwise start its command again.
+	// unansweredLimit bounds the notes in memory and on disk, waiting and lost
+	// together. Past it a command runs as usual, but its repeat is not recognized.
+	unansweredLimit = 4096
+	// operationNumberMaxAge stays below the executor's replay window, which counts
+	// from the end of a command: an older key could start its command again.
 	operationNumberMaxAge = 10 * time.Minute
 )
 
@@ -73,7 +74,7 @@ type unansweredOperation struct {
 type unansweredOperations struct {
 	mu    sync.Mutex
 	dir   string
-	open  int
+	kept  int // notes of waiting and lost commands
 	lost  map[string][]unansweredOperation
 	clock func() time.Time
 }
@@ -99,17 +100,18 @@ func (u *unansweredOperations) load() {
 		raw, err := os.ReadFile(path)
 		var op unansweredOperation
 		if err != nil || json.Unmarshal(raw, &op) != nil || op.Match == "" || op.Key == "" ||
-			now.Sub(time.Unix(op.Started, 0)) > unansweredRetention || len(u.lost) >= unansweredLimit {
+			now.Sub(time.Unix(op.Started, 0)) > operationNumberMaxAge || u.kept >= unansweredLimit {
 			_ = os.Remove(path)
 			continue
 		}
 		op.lost, op.file = now, path
+		u.kept++
 		u.lost[op.Match] = append(u.lost[op.Match], op)
 	}
 }
 
 func unansweredExpired(op unansweredOperation, now time.Time) bool {
-	return now.Sub(op.lost) > unansweredWindow
+	return now.Sub(op.lost) > unansweredWindow || now.Sub(time.Unix(op.Started, 0)) > operationNumberMaxAge
 }
 
 // begin returns the key for a command without a number, and whether it repeats
@@ -124,6 +126,7 @@ func (u *unansweredOperations) begin(request *operationRequest, match string) (s
 		if u.lost[match] = waiting[1:]; len(waiting) == 1 {
 			delete(u.lost, match)
 		}
+		u.kept--
 		// Another Hub process may have answered it meanwhile and removed the note.
 		if first.file != "" && os.Remove(first.file) != nil {
 			continue
@@ -131,9 +134,9 @@ func (u *unansweredOperations) begin(request *operationRequest, match string) (s
 		op.Key, op.Started, repeated = first.Key, first.Started, true
 		break
 	}
-	keep := request != nil && u.open < unansweredLimit
+	keep := request != nil && u.kept < unansweredLimit
 	if keep {
-		u.open++
+		u.kept++
 	}
 	u.mu.Unlock()
 	if !keep {
@@ -187,10 +190,10 @@ func (u *unansweredOperations) settle(request *operationRequest, answered bool) 
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.open -= len(open)
 	now := u.clock()
 	for _, op := range open {
 		if answered {
+			u.kept--
 			if op.file != "" {
 				_ = os.Remove(op.file)
 			}
@@ -208,7 +211,10 @@ func (u *unansweredOperations) pruneLocked(now time.Time) {
 		for _, op := range waiting {
 			if !unansweredExpired(op, now) {
 				kept = append(kept, op)
-			} else if op.file != "" {
+				continue
+			}
+			u.kept--
+			if op.file != "" {
 				_ = os.Remove(op.file)
 			}
 		}

@@ -29,7 +29,9 @@ has not received the answer to the first one:
 
 - the client's connection closed before the Hub answered, or the Hub died: for
   5 minutes the next equal command gets the first one's result, marked
-  `repeated_call`, or joins it while it runs;
+  `repeated_call`, or joins it while it runs. A command that started more than
+  10 minutes ago is never a repeat: the executor may have forgotten its key. The
+  Hub keeps at most 4096 such notes; past that a repeat is not recognized;
 - the first one was answered: an equal command runs again;
 - both wait at once: both run.
 

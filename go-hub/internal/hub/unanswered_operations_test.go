@@ -2,10 +2,12 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -79,6 +81,54 @@ func TestLostAnswerSurvivesHubRestart(t *testing.T) {
 	}
 	if info, err := os.Stat(left[0]); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("note permissions: %v %v", info, err)
+	}
+}
+
+// The executor forgets a finished command 15 minutes after its end, so an older
+// key would run the command again under the name of a repeat.
+func TestRepeatNeverOutlivesTheExecutorsMemory(t *testing.T) {
+	dir := t.TempDir()
+	u, now := testUnanswered(t, dir)
+	long := &operationRequest{}
+	key, _ := u.begin(long, "script")
+	*now = now.Add(operationNumberMaxAge + time.Second)
+	u.settle(long, false)
+	if again, repeated := u.begin(&operationRequest{}, "script"); again == key || repeated {
+		t.Fatal("a command started too long ago was called a repeat")
+	}
+
+	path := filepath.Join(dir, "unanswered-operations", "left-by-a-stopped-hub")
+	raw := fmt.Sprintf(`{"match":"stopped","key":"old","started":%d}`, time.Now().Add(-20*time.Minute).Unix())
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, _ := testUnanswered(t, dir)
+	if again, repeated := next.begin(&operationRequest{}, "stopped"); again == "old" || repeated {
+		t.Fatal("a Hub started 20 minutes later revived an old key")
+	}
+}
+
+func TestLostNotesAreBounded(t *testing.T) {
+	dir := t.TempDir()
+	u, _ := testUnanswered(t, dir)
+	for i := range unansweredLimit + 5 {
+		request := &operationRequest{}
+		u.begin(request, strconv.Itoa(i))
+		u.settle(request, false)
+	}
+	if len(u.lost) > unansweredLimit {
+		t.Fatalf("%d notes kept, limit %d", len(u.lost), unansweredLimit)
+	}
+	retry := &operationRequest{}
+	if _, repeated := u.begin(retry, "0"); !repeated {
+		t.Fatal("a full store forgot an earlier note")
+	}
+	u.settle(retry, true)
+	request := &operationRequest{}
+	key, _ := u.begin(request, "after room")
+	u.settle(request, false)
+	if again, repeated := u.begin(&operationRequest{}, "after room"); again != key || !repeated {
+		t.Fatal("an answered command did not make room")
 	}
 }
 
