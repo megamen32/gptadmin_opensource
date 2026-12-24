@@ -405,3 +405,25 @@ func TestHealthNamesTheSigningKey(t *testing.T) {
 		t.Fatalf("leader %v, reader %v", leader, reader)
 	}
 }
+
+// Decisions and the access state travel separately. The state must follow, so
+// that this node does not undo a revocation when it becomes the leader.
+func TestReaderStateIsNotOlderThanItsDecisions(t *testing.T) {
+	writer, member, _, _ := signedConnectionNodes(t)
+	revokeFixtureConnection(t, writer)
+	client := &http.Client{Timeout: 5 * time.Second}
+	member.mu.Lock()
+	address := member.nodeIdentity.WriterURL
+	member.mu.Unlock()
+	member.pullConnectionRights(client, address)
+	member.mu.Lock()
+	revoked := member.oauthClients["fixture-oauth"].Revoked
+	member.mu.Unlock()
+	bundle, records := member.connectionRights.current()
+	if !connectionrights.Revoked(records[connectionrights.SubjectOf(connectionrights.KindOAuth, "fixture-oauth")]) {
+		t.Fatal("the revocation did not arrive")
+	}
+	if !revoked || member.writerAuthGeneration() < bundle.Generation {
+		t.Fatal("the reader carries a revocation that its own access state does not know")
+	}
+}

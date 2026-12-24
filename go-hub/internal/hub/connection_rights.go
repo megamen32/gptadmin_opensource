@@ -269,14 +269,16 @@ func claimsSubject(claims map[string]any) connectionrights.Subject {
 }
 
 type connectionRightsBundle struct {
-	Schema    int                       `json:"schema"`
-	Revision  string                    `json:"revision"`
-	Unchanged bool                      `json:"unchanged,omitempty"`
-	Key       string                    `json:"key,omitempty"`
-	TokenKID  string                    `json:"token_kid,omitempty"`
-	Issuers   []string                  `json:"issuers,omitempty"`
-	Resources []string                  `json:"resources,omitempty"`
-	Records   []connectionrights.Record `json:"records,omitempty"`
+	Schema   int    `json:"schema"`
+	Revision string `json:"revision"`
+	// Generation is the access state these decisions were made from.
+	Generation uint64                    `json:"generation,omitempty"`
+	Unchanged  bool                      `json:"unchanged,omitempty"`
+	Key        string                    `json:"key,omitempty"`
+	TokenKID   string                    `json:"token_kid,omitempty"`
+	Issuers    []string                  `json:"issuers,omitempty"`
+	Resources  []string                  `json:"resources,omitempty"`
+	Records    []connectionrights.Record `json:"records,omitempty"`
 }
 
 func (b connectionRightsBundle) withRecords(records connectionRecords) connectionRightsBundle {

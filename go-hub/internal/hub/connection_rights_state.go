@@ -199,7 +199,7 @@ func (s *Server) refreshConnectionRights(dry bool) (bool, error) {
 	now := s.now()
 	grants := connectionGrants(clients, tokens, profiles, s.resolveAccessProfileTargets, lifecycle, now)
 	key := signer.Public().(ed25519.PublicKey)
-	bundle := connectionRightsBundle{Key: connectionrights.EncodeKey(key), TokenKID: s.jwtKeyID(),
+	bundle := connectionRightsBundle{Key: connectionrights.EncodeKey(key), TokenKID: s.jwtKeyID(), Generation: generation,
 		Issuers: s.acceptedPublicURLs(s.cfg.PublicOrigin),
 		Resources: normalizePublicURLList(append([]string{s.cfg.MCPResource, s.cfg.PublicOrigin, s.cfg.NodePublicURL},
 			s.cfg.LegacyPublicOrigins...))}
@@ -299,6 +299,12 @@ func (s *Server) pullConnectionRights(client *http.Client, writer string) {
 		err = json.Unmarshal(raw, &bundle)
 	}
 	if err == nil && !bundle.Unchanged {
+		// This node may lead next and will then sign from its own access state.
+		// That state must not be older than the decisions it already carries, or
+		// a revocation could be undone by the change of leader.
+		if s.quorumNode == nil && bundle.Generation > s.writerAuthGeneration() {
+			s.membershipApplyControlSnapshot(client, writer)
+		}
 		err = s.acceptConnectionRights(bundle, true)
 	}
 	s.connectionRights.report(err)

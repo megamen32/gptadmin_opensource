@@ -47,7 +47,7 @@ def stop(proc):
         proc.wait()
 
 
-def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False, expose_recovery=False, fleet=False):
+def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, previous_binary=None, client_access=False, recover_reader=None, routing_writer=None, update=None, reconnect_only=False, writer_crash=False, commit_handoff=False, node_replacement=False, legacy_transition=False, legacy_lifecycle=False, reader_staged=False, third_member=False, expose_recovery=False, fleet=False, connection_rights=False):
     try:
         assert os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino
     except PermissionError:
@@ -186,7 +186,10 @@ def main(root, stack, binary, mesh, member_recovery=False, ws_recovery=False, pr
             env.update(GPTADMIN_NODE_PUBLIC_URL="https://localhost:4443" if ws_recovery and i == 0 else f"https://localhost:{4444+i}",
                        GPTADMIN_NODE_WRITER_CONNECT_TO="192.0.2.1",
                        GPTADMIN_NODE_HEARTBEAT_INTERVAL_S="1")
-        if client_access or expose_recovery:
+        if connection_rights:
+            # The older fallback would admit an OAuth client by itself.
+            env['GPTADMIN_READER_OFFLINE_SHARED_SIGNER'] = '0'
+        if client_access or expose_recovery or connection_rights:
             env.update(ADMIN_PASSWORD=browser_password, GPTADMIN_PUBLIC_DIR=str(binary.parent.parent / 'public'))
         if i:
             env["GPTADMIN_AUTH_SOURCE_ID"] = source
@@ -598,6 +601,11 @@ http {{
             from expose_recovery import exercise
             exercise(root, stack, namespaces, in_node, wait, stop, ingress, context, browser_password)
             return
+        if connection_rights:
+            from connection_rights_ordered import Fleet, exercise
+            exercise(Fleet(root, processes, configs, launch, stop, in_node, wait, context, token, browser_password,
+                           owner, nodes, reader_ready), binary, previous_binary)
+            return
         # Preserve a real accepted TaskID across both upgrades.
         retained = recovery.start("pre-restart-retained")
         recovery.receipt(retained, "pre-restart")
@@ -821,6 +829,7 @@ if __name__ == "__main__":
     scenario.add_argument('--legacy-transition', action='store_true', help='Find the first unsupported 1238 writer transition step')
     scenario.add_argument('--legacy-lifecycle', action='store_true', help='Test full-drain same-host legacy handoff')
     scenario.add_argument('--reader-staged', action='store_true', help='Upgrade and roll back only the reader under native MCP traffic')
+    scenario.add_argument('--connection-rights', action='store_true', help='Leader killed and access revoked with the executor check on; add --upgrade-from for an older version beside')
     parser.add_argument("--upgrade-from", type=Path)
     parser.add_argument("--client-access", action="store_true")
     parser.add_argument("--routing-writer", type=Path, help='Run only shared ingress with this writer binary')
@@ -849,6 +858,8 @@ if __name__ == "__main__":
         parser.error('--writer-crash requires --upgrade-from --member-recovery --ws-recovery')
     if args.reader_staged and (not args.upgrade_from or not args.member_recovery or not args.ws_recovery or args.reconnect_only or args.routing_writer or args.client_access):
         parser.error('--reader-staged requires --upgrade-from --member-recovery --ws-recovery')
+    if args.connection_rights and (not args.member_recovery or not args.ws_recovery or args.client_access or args.routing_writer):
+        parser.error('--connection-rights requires --member-recovery --ws-recovery')
     if args.client_access and (not args.member_recovery or args.upgrade_from):
         parser.error("--client-access requires --member-recovery and both upgraded nodes")
     with TemporaryDirectory(prefix="gptadmin-t11-") as tmp, ExitStack() as resources:
@@ -858,4 +869,4 @@ if __name__ == "__main__":
              client_access=args.client_access, routing_writer=args.routing_writer.resolve(strict=True) if args.routing_writer else None,
              reconnect_only=args.reconnect_only, writer_crash=args.writer_crash, commit_handoff=args.commit_handoff,
              node_replacement=args.node_replacement, legacy_transition=args.legacy_transition, legacy_lifecycle=args.legacy_lifecycle,
-             reader_staged=args.reader_staged, expose_recovery=args.expose_recovery)
+             reader_staged=args.reader_staged, expose_recovery=args.expose_recovery, connection_rights=args.connection_rights)

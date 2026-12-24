@@ -36,6 +36,10 @@ It relies on its Hub to name the calling connection correctly.
 A command that has already started is not stopped. When no node can lead for the
 whole lifetime, decisions expire and commands are refused until a leader returns.
 
+A revocation has to reach one more node before the leader is lost. If the leader
+dies within that heartbeat, the next leader does not know of it, and access stays
+until the former leader returns or the connection is revoked again.
+
 An executor remembers a revocation across restarts. An older grant from a Hub
 that missed the revocation does not restore access.
 
@@ -90,3 +94,10 @@ Every refusal says `executed: false`.
   executors keep the previous admission and must not set the key.
 - While the network is split, two nodes can lead at once. Each side then follows
   the decisions of its own leader until the network is whole.
+
+## Check on a two-node stand
+
+`ordered_mesh.py --member-recovery --ws-recovery --connection-rights` starts two
+real nodes, turns the executor check on, revokes two connections and kills the
+leader. Add `--upgrade-from OLD_NODE` to start from an older version. The other
+requirements are the same as in [Expose service](./EXPOSE_SERVICE.md).

@@ -38,7 +38,7 @@ var (
 	errConnectionMachine     = &connectionRefusal{"access_machine_denied", "this connection has no access to this machine; the command was not started"}
 	errConnectionMissing     = &connectionRefusal{"access_rights_missing", "the command arrived without signed access, probably through a Server that does not send it yet; the command was not started"}
 	errConnectionInvalid     = &connectionRefusal{"access_rights_invalid", "the signed access of this connection does not match the key trusted by this machine; the command was not started"}
-	errConnectionUnavailable = &connectionRefusal{"access_rights_unavailable", "this machine cannot read or save its signed access decisions; the command was not started"}
+	errConnectionUnavailable = &connectionRefusal{"access_rights_unavailable", "this machine cannot use its access key or cannot save signed access decisions; the command was not started"}
 )
 
 func (s *Server) openConnectionAccess() {
