@@ -1,5 +1,10 @@
 # Public CI
 
+> From build 1277 development happens directly in this repository. Releases
+> follow [the release workflow](RELEASE_WORKFLOW.md). Every step below that
+> uses a private checkout, `.gitpublic` or a sanitized snapshot describes builds
+> up to 1276 and no longer applies.
+
 ## Read-only receipt report
 
 `tools/publication_report.py --receipt RECEIPT --private-repo PRIVATE_CHECKOUT

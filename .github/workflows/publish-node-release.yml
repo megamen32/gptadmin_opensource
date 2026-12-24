@@ -116,7 +116,8 @@ jobs:
           done <<< "$release_tags"
         fi
 
-        paths="$(git diff-tree --no-commit-id --name-only -r "$SOURCE_SHA")"
+        # A release commit is a merge: compare it with the previous main.
+        paths="$(git diff-tree --no-commit-id --name-only -r "$SOURCE_SHA^1" "$SOURCE_SHA")"
         source_changed=false
         while IFS= read -r path; do
           case "$path" in
