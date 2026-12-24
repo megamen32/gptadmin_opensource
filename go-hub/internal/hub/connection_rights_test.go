@@ -427,3 +427,16 @@ func TestReaderStateIsNotOlderThanItsDecisions(t *testing.T) {
 		t.Fatal("the reader carries a revocation that its own access state does not know")
 	}
 }
+
+func TestUnlistedConnectionDoesNotCostAPassPerRequest(t *testing.T) {
+	writer, _, _, _ := signedConnectionNodes(t)
+	subject := connectionrights.SubjectOf(connectionrights.KindOAuth, "never-registered")
+	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	writer.ensureConnectionRights(r, map[string]any{"client_id": "never-registered"})
+	if !writer.connectionRights.recentlyTried(subject, []string{"*"}, time.Now()) {
+		t.Fatal("the next request would repeat the whole pass")
+	}
+	if writer.connectionRights.recentlyTried(subject, []string{"*"}, time.Now().Add(connectionRightsInterval+time.Second)) {
+		t.Fatal("a later request is never tried again")
+	}
+}

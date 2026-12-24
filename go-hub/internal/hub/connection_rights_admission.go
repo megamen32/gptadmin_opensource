@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 )
@@ -145,8 +144,14 @@ func (s *Server) ensureConnectionRights(r *http.Request, claims map[string]any) 
 		machines = profileMachines(profile.AllowedTargets)
 	}
 	bundle, records := s.connectionRights.current()
-	record, known := records[claimsSubject(claims)]
+	subject := claimsSubject(claims)
+	record, known := records[subject]
 	if known && !connectionrights.Expired(record, s.now()) && (connectionrights.Grants(record, machines) || !s.signsConnectionRights()) {
+		return
+	}
+	// An identity that the access state does not list, or a profile that cannot
+	// be signed, must not cost a full pass on every request.
+	if s.connectionRights.recentlyTried(subject, machines, s.now()) {
 		return
 	}
 	if s.signsConnectionRights() {
@@ -156,15 +161,6 @@ func (s *Server) ensureConnectionRights(r *http.Request, claims map[string]any) 
 	}
 	if bundle.Revision == "" {
 		return // The leader is older, or nothing was received yet.
-	}
-	s.connectionRights.mu.Lock()
-	recent := time.Since(s.connectionRights.asked) < connectionRightsInterval
-	if !recent {
-		s.connectionRights.asked = time.Now()
-	}
-	s.connectionRights.mu.Unlock()
-	if recent {
-		return
 	}
 	client := newNodeMembershipClient(s.cfg.NodeWriterConnectTo)
 	defer client.CloseIdleConnections()

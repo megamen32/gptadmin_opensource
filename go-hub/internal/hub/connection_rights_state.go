@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,7 +38,7 @@ type connectionRightsState struct {
 	records connectionRecords
 	encoded map[connectionrights.Subject]json.RawMessage
 	updates []string
-	asked   time.Time
+	tried   map[string]time.Time
 	failure string
 }
 
@@ -71,6 +72,22 @@ func (c *connectionRightsState) revocations() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.updates
+}
+
+// recentlyTried remembers for a few seconds what a request already asked for.
+func (c *connectionRightsState) recentlyTried(subject connectionrights.Subject, machines []string, now time.Time) bool {
+	key := string(subject[:]) + strings.Join(machines, "\x00")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.tried, func(_ string, at time.Time) bool { return now.Sub(at) >= connectionRightsInterval })
+	if _, recent := c.tried[key]; recent {
+		return true
+	}
+	if c.tried == nil {
+		c.tried = map[string]time.Time{}
+	}
+	c.tried[key] = now
+	return false
 }
 
 // report logs a lasting problem once instead of every few seconds.
