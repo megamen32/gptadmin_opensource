@@ -340,7 +340,7 @@ func (c *Client) Notify(ctx context.Context, agent supervisor.Agent, method stri
 	}
 	requestParams := params
 	if session.modern {
-		requestParams = modernRequestParams(params)
+		requestParams = modernRequestParams(method, params)
 	}
 	return session.enc.Encode(rpcRequest{JSONRPC: "2.0", Method: method, Params: requestParams})
 }
@@ -406,7 +406,7 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	}()
 	requestParams := params
 	if session.modern {
-		requestParams = modernRequestParams(params)
+		requestParams = modernRequestParams(method, params)
 	}
 	session.nextID++
 	id := session.nextID
@@ -664,7 +664,7 @@ func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent superviso
 	handshakeParams := any(map[string]any{"protocolVersion": protocolVersion, "capabilities": childClientCapabilities(), "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}})
 	if session.modern {
 		handshakeMethod = "server/discover"
-		handshakeParams = modernRequestParams(nil)
+		handshakeParams = modernRequestParams(handshakeMethod, nil)
 	}
 	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: 1, Method: handshakeMethod, Params: handshakeParams}); err != nil {
 		contextErr := ctx.Err()
@@ -703,18 +703,20 @@ func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent superviso
 	return session, nil
 }
 
-func modernRequestParams(params any) map[string]any {
+func modernRequestParams(method string, params any) map[string]any {
 	result := map[string]any{}
 	if input, ok := params.(map[string]any); ok && input != nil {
 		for key, value := range input {
 			result[key] = value
 		}
 	}
-	result["_meta"] = map[string]any{
+	meta := map[string]any{
 		"io.modelcontextprotocol/protocolVersion":    modernProtocolVersion,
 		"io.modelcontextprotocol/clientCapabilities": childClientCapabilities(),
 		"io.modelcontextprotocol/clientInfo":         map[string]any{"name": "shellmcp-go", "version": "1"},
 	}
+	keepRequestMeta(method, params, meta)
+	result["_meta"] = meta
 	return result
 }
 

@@ -547,10 +547,11 @@ type shellJob struct {
 	sequenceAdmissionSelector   string
 	nativeReceiptSealed         json.RawMessage
 	drainOperation              string
-	ClientKey                   string `json:"-"`
-	ClientOperation             bool   `json:"-"`
-	ClientHistory               bool   `json:"-"`
-	CancelPending               bool   `json:"-"`
+	ClientKey                   string         `json:"-"`
+	ClientOperation             bool           `json:"-"`
+	ClientHistory               bool           `json:"-"`
+	ClientMeta                  map[string]any `json:"-"`
+	CancelPending               bool           `json:"-"`
 	historyStreams              map[string][]byte
 	VaultUse                    *vaultUseRecord `json:"-"`
 	receiptRedactionSealed      json.RawMessage
@@ -6847,6 +6848,10 @@ func (s *Server) auditToolDecision(r *http.Request, target, toolName string, arg
 			identityFields["connection_name"] = origin.ConnectionName
 			identityFields["profile_name"] = origin.ProfileName
 			identityFields["native_session_status"] = origin.NativeSessionStatus
+			identityFields["caller_client"] = origin.CallerClient
+			identityFields["caller_session"] = origin.CallerSession
+			identityFields["caller_session_source"] = origin.CallerSessionSource
+			identityFields["caller_account"] = origin.CallerAccount
 			identityFields["subject"] = firstString(claims, "sub")
 			identityFields["jti"] = firstString(claims, "jti")
 			if actor == "" {
@@ -7736,6 +7741,9 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		if job.Caller != nil && job.FilesystemACL.Version == fullInspectionACLVersion {
 			job.Caller.FullInspection = true
 		}
+	}
+	if toolName == "mcp_call" {
+		job.ClientMeta = clientMetaFromRequest(r)
 	}
 	if toolName == "shell_exec" {
 		if err := validateShellExecArguments(args); err != nil {
@@ -11195,7 +11203,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		releaseAuthAdmission(r)
 	}
 	params := mapValue(body["params"])
-	r = requestWithInstructionContext(r, params)
+	r = requestWithCallerChat(requestWithInstructionContext(r, params), params)
 	switch method {
 	case "server/discover":
 		if agent.AgentID == "hub" || strings.HasPrefix(agent.AgentID, "shell:") || strings.HasPrefix(agent.AgentID, "file:") || strings.HasPrefix(agent.AgentID, "control:") || isVirtualMCPAgent(agent) || isChildMCPAgent(agent) {
@@ -12028,7 +12036,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	method := firstString(body, "method")
 	params := mapValue(body["params"])
-	r = requestWithInstructionContext(r, params)
+	r = requestWithCallerChat(requestWithInstructionContext(r, params), params)
 	var result any
 	var rpcErr any
 	switch method {

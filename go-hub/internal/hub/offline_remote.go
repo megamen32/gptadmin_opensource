@@ -106,6 +106,7 @@ func (s *Server) offlineRemoteRPC(r *http.Request, route nodePeerRoute, target, 
 	if token := instructionToken(r); token != "" {
 		req.Header.Set(instructionContextHeader, token)
 	}
+	callerHeaders(r, req.Header.Set)
 	req.GetBody = nil
 	client := s.nodePeerClient
 	if route.private {

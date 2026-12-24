@@ -16,6 +16,7 @@ must update the relevant section here and the [Changelog](../CHANGELOG.md).
 | Node and executor architecture | [Unified Node architecture](./UNIFIED_NODE_ARCHITECTURE.md) and [ShellMCP](./SHELLMCP.md) | The two supported artifacts, roles and executor boundary |
 | Deployment topology | [Topology roadmap](./TOPOLOGY_ROADMAP.md) and [Peer routing](./NODE_PEER_ROUTING.md) | Network links, delegated authority and acceptance status |
 | MCP clients | [Integrations](./INTEGRATIONS.md) | Codex, Claude-compatible clients and MCP connection flow |
+| Calling chat and connection | [Caller context](./CALLER_CONTEXT.md) | Unverified chat id from client metadata: what a child MCP and the call log receive |
 | Browser extension | [Extension SDK](./EXTENSION_SDK.md) and [Integrations](./INTEGRATIONS.md) | OAuth browser handoff and extension-facing MCP contract |
 | ChatGPT Custom GPT | [Integrations](./INTEGRATIONS.md) | Canonical `/actions/openapi.yaml`, `/mcp-relay/*`, OAuth/Bearer and external certification boundary |
 | Integration control contract | [Integration control](./INTEGRATION_CONTROL_CONTRACT.md) | Current discover/schema/execute mapping, policy and retry semantics |

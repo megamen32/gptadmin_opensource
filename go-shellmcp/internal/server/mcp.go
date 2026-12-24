@@ -1193,6 +1193,9 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 			meta[k] = v
 		}
 	}
+	if agent.CallerContext == nil || *agent.CallerContext {
+		meta = withCallerMeta(ctx, meta)
+	}
 	var result map[string]any
 	jobID, _ := ctx.Value(childTaskJobKey{}).(string)
 	if jobID != "" && args["_child_task_poll_only"] == true && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
@@ -1282,6 +1285,7 @@ func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[
 	if params == nil {
 		params = map[string]any{}
 	}
+	params = mcpclient.WithoutCallerContext(params)
 	callCtx, cancel, err := childScopedContext(ctx, args, scope)
 	if err != nil {
 		return nil, err

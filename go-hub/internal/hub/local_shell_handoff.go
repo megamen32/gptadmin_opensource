@@ -239,7 +239,9 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 type clientOperationKey struct{}
 
 func shellQueuePayload(job *shellJob, settings any) map[string]any {
-	return map[string]any{"id": job.ID, "trace_id": job.TraceID, "traceparent": job.TraceParent, "tool_name": job.ToolName, "arguments": job.Arguments, "cmd": job.Cmd, "cwd": job.Cwd, "timeout": job.Timeout, "env": job.Env, "runtime_settings": settings, "execution_origin": executionOriginForCaller(job.Caller)}
+	origin := executionOriginForCaller(job.Caller)
+	origin.ClientMeta = job.ClientMeta
+	return map[string]any{"id": job.ID, "trace_id": job.TraceID, "traceparent": job.TraceParent, "tool_name": job.ToolName, "arguments": job.Arguments, "cmd": job.Cmd, "cwd": job.Cwd, "timeout": job.Timeout, "env": job.Env, "runtime_settings": settings, "execution_origin": origin}
 }
 
 func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]byte, error) {
