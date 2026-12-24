@@ -355,7 +355,7 @@ func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
 	if !inserted {
 		return fail("exposure identifier collision", http.StatusConflict)
 	}
-	if a.Open != nil {
+	if a.Open != nil && g.Adapter != "" {
 		opened, err := a.Open(g)
 		if err == nil {
 			err = a.Update(func(st *State) error {

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -193,6 +194,9 @@ func RunNgrok(ctx context.Context, opts Options, cb func(ProviderState)) error {
 // runProvider starts one provider process, passes every output line to onLine
 // and returns when the process ends or ctx is done.
 func runProvider(ctx context.Context, bin string, args []string, onLine func(string)) error {
+	// Linux ties the child to the thread that started it; see endWithParent.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Cancel = func() error { killTree(cmd.Process); return nil }
 	cmd.WaitDelay = 3 * time.Second

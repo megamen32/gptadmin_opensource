@@ -8,6 +8,9 @@ bezhook 3000 --sub myapp
   URL:      https://myapp.t.became.bezrabotnyi.com
 ```
 
+Ту же публикацию может попросить агент: `bezhook mcp` это MCP-сервер с
+инструментом `expose_service`, см. [ниже](#mcp-сервер).
+
 Ссылка CLI публичная. Если посетители должны входить в систему, используйте
 [инструмент `expose_service`](../docs/EXPOSE_SERVICE.md) в Bez Hands.
 Он встроен в Server и Full (Server + Client) и по умолчанию требует входа.
@@ -36,6 +39,9 @@ bezhook <порт>                     имя от ключа этой уста�
 bezhook 3000 --sub myapp           запросить свободное имя myapp
 bezhook 3000 --sub myapp --ttl 2h  освободить имя через два часа
 bezhook --port 3000                флаг вместо позиционного аргумента
+bezhook list                       открытые ссылки этого компьютера
+bezhook stop <id>                  закрыть одну из них
+bezhook mcp                        MCP-сервер для агентов
 ```
 
 Без настроек флота доступен только локальный адрес loopback. `--sub` не меняет
@@ -45,10 +51,37 @@ bezhook --port 3000                флаг вместо позиционног�
 Затем его может получить другой читатель. Не используйте такую ссылку как
 постоянное подтверждение личности.
 
+### MCP-сервер
+
+Добавьте в настройки MCP-клиента (Claude, Codex, Cursor и другие):
+
+```json
+{"mcpServers": {"bezhook": {"command": "bezhook", "args": ["mcp"]}}}
+```
+
+Инструмент один, `expose_service`, с теми же действиями, что в Bez Hands:
+
+```
+expose_service({action:"create", port:3000, private:false})
+expose_service({action:"list"})
+expose_service({action:"revoke", id:"…"})
+```
+
+- Публикуется только этот компьютер и только адрес loopback. Аккаунт и хаб не нужны.
+- Входа для посетителей здесь нет, поэтому без явного `private:false` ссылка не
+  создаётся. Ссылки со входом делает `expose_service` в Bez Hands.
+- `name` просит имя, как `--sub`. Срок по умолчанию час, не больше суток.
+- Адрес возвращается, когда ссылка уже подключена. Она закрывается по сроку, по
+  `revoke` и вместе с MCP-сервером, то есть обычно вместе с агентом.
+- Команда и MCP-сервер видят ссылки друг друга: `bezhook list` покажет открытое
+  агентом, `bezhook stop <id>` закроет.
+
 ### Другие провайдеры под капотом: cloudflared и ngrok
 
-`--backend` выбирает основной провайдер (по умолчанию `frp` — наш флот),
-`--also` запускает дополнительные одновременно:
+`--backend` выбирает основной провайдер (по умолчанию `frp` — наш флот). Чтобы
+выбрать его и для команды, и для MCP-сервера, запишите `backend = "cloudflared"`
+в `~/.bezhook.toml` или задайте `BEZHOOK_BACKEND`. Инструмент при этом не меняется.
+Флаг `--also` запускает дополнительные одновременно:
 
 ```
 bezhook 3000 --also cloudflared          # frp-флот + quick tunnel Cloudflare
@@ -63,8 +96,8 @@ bezhook 3000 --backend ngrok             # только ngrok (нужен NGROK_
   CF free tier; именованные туннели Cloudflare (как у хаба) работают. На
   «здоровых» к CF сетях провайдер работает как есть.
 - **ngrok** (free for personal use): нужен установленный `ngrok` и
-  `NGROK_AUTHTOKEN` в окружении (бесплатный аккаунт). URL берётся из
-  локального agent API (:4040). У free-тарифа браузерам показывается
+  `NGROK_AUTHTOKEN` в окружении (бесплатный аккаунт). URL берётся из журнала
+  самого ngrok. У free-тарифа браузерам показывается
   warning-страница — для API-запросов добавляй заголовок
   `ngrok-skip-browser-warning`.
 - Случайные URL: `--sub` работает только на `frp`; cloudflared/ngrok выдают
@@ -74,7 +107,7 @@ bezhook 3000 --backend ngrok             # только ngrok (нужен NGROK_
 Флаги: `--sub`, `--port`, `--host`, `--ttl` (напр. `30m`, `72h`, `0`), `--endpoints host:port,...`,
 `--token`, `--domain`, `--config`, `--quiet` (печатает только URL).
 
-Переменные окружения: `BEZHOOK_TOKEN`, `BEZHOOK_ENDPOINTS`, `BEZHOOK_DOMAIN`,
+Переменные окружения: `BEZHOOK_BACKEND`, `BEZHOOK_TOKEN`, `BEZHOOK_ENDPOINTS`, `BEZHOOK_DOMAIN`,
 `BEZHOOK_TLS_SERVER_NAME`. Конфиг-файл `~/.bezhook.toml` (все поля опциональны):
 
 ```toml
@@ -82,6 +115,7 @@ token = "..."
 domain = "t.became.bezrabotnyi.com"
 endpoints = ["became.bezrabotnyi.com:7000", "relay02.bezrabotnyi.com:27000", "relay01.bezrabotnyi.com:27001"]
 default_ttl = "72h"
+backend = "frp"
 ```
 
 Приоритет: флаги > переменные окружения > `~/.bezhook.toml` > встроенные дефолты.
@@ -114,6 +148,8 @@ make dist      # кросс-компиляция в dist/dl + SHA256SUMS
 make deploy    # rsync на relay02:/var/www/bezhook (nginx отдаёт /bezhook/)
 ```
 
-Исходники: `cmd/bezhook/main.go` (CLI, TTL, сигналы), `internal/bezhook/config.go`
-(дефолты/слои конфига), `internal/bezhook/fanout.go` (frp-сервис на каждый шлюз,
-мониторинг фаз прокси).
+Исходники: `publisher/` (правила ссылок, общие с Bez Hands), `internal/standalone`
+(те же правила на одном компьютере), `internal/links` (общий список открытых
+ссылок в `~/.bezhook/links`), `internal/mcpstdio` (протокол MCP),
+`internal/bezhook/plan.go` (слои настроек), `internal/bezhook/run.go` и
+`fanout.go` (транспорты), `edge/` (cloudflared и ngrok для Bez Hands).

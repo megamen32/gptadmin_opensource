@@ -756,6 +756,7 @@ type Server struct {
 	fileShareActive               sync.Map
 	exposures                     exposeStore
 	exposeRuntime                 publisher.Runtime
+	exposeTunnels                 exposeTunnels
 	fleetTransferAllowlistErr     error
 	meshCore                      *meshroute.Verifier
 	meshCoreErr                   error

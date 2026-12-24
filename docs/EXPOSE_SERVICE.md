@@ -4,6 +4,19 @@ Bez Hands embeds BezHook in Server and Full (Server + Client). An authorized cal
 
 The tool is on by default. To turn it off, set `GPTADMIN_BEZHOOK_ENABLED=false` in the Server environment and restart the Server. Catalog, discovery, schema and Code Mode no longer offer it, and direct calls fail. This is not a revoke command: revoke existing grants before disabling the tool if their URLs must stop working.
 
+### Turn it off for one connection
+
+An owner can take the tool away from a single connection and leave every other one, and the shared access profiles, as they are:
+
+    access_clients({action:'list'})                                                          // take id
+    access_clients({action:'set_tool', id:ID, tool:'expose_service', enabled:false})
+
+From the next call that connection no longer sees the tool in `tools/list`, `search`, `schema`, `discover` or Code Mode, and direct calls are refused. The id of a named token covers that token and its rotations. The id of an app registration covers every sign-in of that app; the id of one sign-in covers only that sign-in. The choice is stored with the connection as `disabled_tools`, so it follows access state to other Nodes and survives restarts. Links that are already open keep working until they expire: revoke them first if they must stop. `enabled:true` brings the tool back. This is a convenience switch, not a security boundary against an owner: an owner connection may turn its own tool on again. To forbid the tool for good, use an access profile.
+
+A Server older than 1277 does not know `disabled_tools`. It offers the tool again and drops the choice when it next saves access state.
+
+## Examples
+
     expose_service({action:'create', target:'node-100', port:3000})      // private (default)
     expose_service({action:'create', target:'node-44', port:8080, private:false, ttl_seconds:600})
     expose_service({action:'list'})
@@ -17,6 +30,23 @@ The tool is on by default. To turn it off, set `GPTADMIN_BEZHOOK_ENABLED=false` 
 - No port allowlist: the owner's own authorization is the policy. Tool access is still gated by access profiles (allowed_tools / tool rules), approvals and audit events (expose_service.create, expose_service.revoke).
 - TTL default 3600 s, max 86400 s; expired URLs answer 410, revoked or unknown 404.
 - Revoke is owner-only: another caller's id answers 404 and leaves the grant and its open streams alone. Every new stream re-reads the grant first, so a revoke or expiry that lands after a request passed its check opens no stream.
+
+## Another provider instead of the built-in gateway
+
+The `publish` [slot](components/PREFERRED_SLOTS.md) of a machine chooses who carries its links: `bezhook` (default, the wildcard domain below), `cloudflared` or `ngrok`. The tool and its arguments do not change; the receipt adds `adapter`.
+
+    settings_set({settings:{preferred_slots:{'shell:node-100':{publish:'cloudflared'}}}, expected_revision:N})
+
+| | `bezhook` | `cloudflared` | `ngrok` |
+|---|---|---|---|
+| Needs | wildcard DNS and TLS | the `cloudflared` program, no account | the `ngrok` program and `NGROK_AUTHTOKEN` |
+| Address | yours, fixed for the life of the link | random, new after the provider restarts | assigned by ngrok |
+| Sign-in, `ttl_seconds`, `revoke` | BezHook | BezHook | BezHook |
+| Server restart | the link survives | the link ends; create it again | the link ends; create it again |
+
+The provider runs on the Server machine and forwards to a loopback listener that serves this one link, so a private link asks for the same sign-in and never becomes public because a provider cannot protect it. The Server never installs a provider or opens an account. If the chosen provider is missing or fails, `create` fails with the reason; it does not fall back to another one. ngrok's free plan shows browsers a warning page first. `publish: disabled` refuses new links for a machine.
+
+Sign-in still happens at `HUB_PUBLIC_URL`, so that address must be reachable for visitors of private links. Slot settings belong to one Node: set them on every Node that answers the public address.
 
 ## Operator setup
 For a self-hosted wildcard, route DNS and TLS for `*.<domain>` to the Server. Set `GPTADMIN_EXPOSE_BASE_DOMAIN` or supply `base_domain` on the first successful create. Set `HUB_PUBLIC_URL` to the Server's HTTPS origin. `GPTADMIN_EXPOSE_SCHEME=http` is for local tests only. Ordered deployments replicate grant and signing state; standalone installations use `exposures.json` in the configuration directory. Keep that state during upgrades.

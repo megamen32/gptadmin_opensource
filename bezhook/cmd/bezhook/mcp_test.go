@@ -318,3 +318,31 @@ func TestMissingAdapterIsExplained(t *testing.T) {
 		t.Errorf("want an install hint: %v", result)
 	}
 }
+
+func TestKilledServerLeavesNoTunnelBehind(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("needs the Linux parent-death signal")
+	}
+	home := t.TempDir()
+	fakeAdapter(t, home, "cloudflared", "echo $$ > \"$HOME/pid\"\n"+fakeCloudflared)
+	c := startMCP(t, []string{"HOME=" + home, "PATH=/usr/bin:/bin", "BEZHOOK_BACKEND=cloudflared"})
+	if result, failed := c.expose(map[string]any{"action": "create", "port": 3000, "private": false}); failed {
+		t.Fatalf("create: %v", result)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.cmd.Process.Kill()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		stat, err := os.ReadFile("/proc/" + strings.TrimSpace(string(raw)) + "/stat")
+		if err != nil || strings.Contains(string(stat), ") Z ") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the tunnel outlived its killed owner")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
