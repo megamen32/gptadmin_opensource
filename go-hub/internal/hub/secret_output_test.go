@@ -66,7 +66,7 @@ func TestNativeVaultOutput(t *testing.T) {
 }
 
 func TestNativeVaultChunkBoundaries(t *testing.T) {
-	m := outputMask{patterns: map[byte][]outputPattern{'a': {{"abcdef", "LONG"}, {"abc", "SHORT"}}}}
+	m := outputMask{patterns: map[byte][]outputPattern{'a': {{value: "abcdef", replacement: "LONG"}, {value: "abc", replacement: "SHORT"}}}}
 	for _, tc := range []struct{ input, want string }{{"xxabcdefabc", "xxLONGSHORT"}, {"abcde", "SHORTde"}, {"abcxabcdef", "SHORTxLONG"}, {"a", "a"}} {
 		for i := 0; i <= len(tc.input); i++ {
 			a, n := m.chunk(tc.input[:i], false)
