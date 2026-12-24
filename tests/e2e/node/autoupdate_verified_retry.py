@@ -214,6 +214,17 @@ def cross_boundary_child(candidate, scripts, name, old_sha, downloads, deadline,
         updater.subprocess.run = native_run
 
 
+def own_directory(path, mode):
+    """GitHub's /opt hands group write to everything created below it by a default
+    ACL. The manager refuses such a root, so a fixture directory drops the ACL."""
+    path.mkdir(mode=mode)
+    try:
+        os.removexattr(path, "system.posix_acl_default")
+    except OSError as error:
+        if error.errno not in (errno.ENODATA, errno.EOPNOTSUPP):
+            raise
+
+
 def manager_words(name):
     """The manager's own refusal; request lines and tokens stay in the private log."""
     log = node.Layout().state_root / "autoupdate" / (name + "-last-private.log")
@@ -258,10 +269,9 @@ def run(previous, candidate):
     with tempfile.TemporaryDirectory(prefix="verified-retry-") as work, ExitStack() as stack:
         root = Path(work)
         for directory in owned_dirs:
-            directory.mkdir(mode=0o700 if directory == layout.state_root else 0o755)
+            own_directory(directory, 0o700 if directory == layout.state_root else 0o755)
             stack.callback(shutil.rmtree, directory)
-        # GitHub's /opt hands group write down; the manager refuses such a root.
-        layout.versions_root().mkdir(mode=0o755)
+        layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
         unpacked = layout.versions_root() / "previous"
@@ -416,8 +426,7 @@ def run_primary_deadlines(previous, candidate):
         for directory in owned_dirs:
             directory.mkdir(mode=0o700 if directory in (layout.state_root, env_root) else 0o755)
             stack.callback(shutil.rmtree, directory)
-        # GitHub's /opt hands group write down; the manager refuses such a root.
-        layout.versions_root().mkdir(mode=0o755)
+        layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
         unpacked = layout.versions_root() / "previous"
