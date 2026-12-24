@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name         MCP Bridge
 // @namespace    mcp-bridge
-// @version      2.3.16
+// @version      2.3.18
 // @description  Universal MCP bridge for any chat LLM — ChatGPT, DeepSeek, Qwen, Yandex Alice, Z.ai
 // @author       admin
-// @downloadURL  https://became.bezrabotnyi.com/mcp-bridge.user.js
-// @updateURL    https://became.bezrabotnyi.com/mcp-bridge.user.js
+// @downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js
+// @updateURL    https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js
 // @match        *://chatgpt.com/*
 // @match        *://chat.deepseek.com/*
 // @match        *://chat.z.ai/*
@@ -79,9 +79,24 @@
       : (el.innerText || el.textContent || '');
   }
 
-  function autoSubmitInserted(el, expectedText, onResult) {
-    if (!autoEnter()) return;
-    let attempts = 0;
+  const DEEPSEEK_SEND = 'div[role="button"].ds-button--primary.ds-button--filled.ds-button--circle._52c986b';
+  const BRIDGE_UI = '#mcp-toolbar, #mcp-settings, .mcp-inline-play';
+
+  function visibleAndEnabled(button) {
+    return !button.closest(BRIDGE_UI) && !button.disabled &&
+      button.getAttribute('aria-disabled') !== 'true' &&
+      !button.classList.contains('ds-button--disabled') && button.getClientRects().length > 0;
+  }
+
+  function deepSeekSendButton(el) {
+    const composer = el?.parentElement?.parentElement;
+    if (!composer || location.hostname !== 'chat.deepseek.com') return null;
+    const matches = [...composer.querySelectorAll(DEEPSEEK_SEND)];
+    return matches.length === 1 && visibleAndEnabled(matches[0]) ? matches[0] : null;
+  }
+
+  function composerSendButton(el) {
+    if (location.hostname === 'chat.deepseek.com') return deepSeekSendButton(el);
     const selectors = [
       ...(SITE_SEND_BUTTONS[location.hostname] || []),
       'button[data-testid*="send" i]',
@@ -90,31 +105,64 @@
       'button[title*="send" i]',
       'button[title*="отправить" i]',
     ];
-    const visibleAndEnabled = button =>
-      !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
-      button.getClientRects().length > 0;
+    // Bridge toolbar actions describe sending too: never search globally.
+    const roots = [el.closest('form')];
+    let parent = el.parentElement;
+    for (let i = 0; i < 5 && parent && parent !== document.body; i++, parent = parent.parentElement) roots.push(parent);
+    for (const root of roots.filter(Boolean)) {
+      for (const selector of selectors) {
+        const matches = [...root.querySelectorAll(selector)].filter(visibleAndEnabled);
+        if (matches.length === 1) return matches[0];
+        if (matches.length > 1) return null;
+      }
+    }
+    return null;
+  }
+
+  function autoSubmitInserted(el, expectedText, onResult, guard = null) {
+    if (!autoEnter()) return;
+    let attempts = 0;
     const finish = sent => {
       if (typeof onResult === 'function') onResult(sent);
     };
     const submitWhenReady = () => {
-      // The host editor may debounce its state update after the input event.
-      // Never submit if the user edited the field while we were waiting.
-      if (readInputText(el) !== expectedText) {
+      // Never submit into another conversation or after the draft was edited.
+      if (!autoEnter() || (guard && !guard()) || findInput() !== el ||
+          readInputText(el) !== expectedText) {
         finish(false);
         return;
       }
-      const sendButton = selectors
-        .flatMap(selector => [...document.querySelectorAll(selector)])
-        .find(visibleAndEnabled);
-      if (sendButton) {
+      const sendButton = composerSendButton(el);
+      if (sendButton && (location.hostname !== 'chat.deepseek.com' || deepSeekComposerIdle())) {
+        const nativeDeepSeek = location.hostname === 'chat.deepseek.com';
+        const before = nativeDeepSeek ? deepSeekTurns() : null;
+        const chat = autoChatKey();
+        armAutoTurn(expectedText);
         sendButton.click();
-        setTimeout(() => finish(readInputText(el).trim() === ''), 400);
+        if (nativeDeepSeek && before) {
+          // Editor clearing is necessary but not sufficient: prove a new
+          // matching user row appeared, never click again on uncertainty.
+          const keys = new Set(before.map(row => row.key));
+          let checks = 0;
+          const confirm = () => {
+            if (autoChatKey() !== chat || findInput() !== el) { finish(false); return; }
+            const rows = deepSeekTurns();
+            if (readInputText(el).trim() === '' && rows?.some(row =>
+              row.key < 0 && !keys.has(row.key) && userTurnMatches(row.message, expectedText))) {
+              finish(true);
+              return;
+            }
+            if (++checks < 15) setTimeout(confirm, 180);
+            else finish(false);
+          };
+          setTimeout(confirm, 180);
+        } else setTimeout(() => finish(readInputText(el).trim() === ''), 400);
         return;
       }
       const form = el.closest('form');
       const submitButton = [...(form?.querySelectorAll('button[type="submit"]') || [])]
         .find(visibleAndEnabled);
-      if (submitButton) {
+      if (location.hostname !== 'chat.deepseek.com' && submitButton) {
         submitButton.click();
         setTimeout(() => finish(readInputText(el).trim() === ''), 400);
         return;
@@ -122,6 +170,11 @@
       attempts += 1;
       if (attempts < 10) {
         setTimeout(submitWhenReady, 180);
+        return;
+      }
+      // DeepSeek's native primary circle is not available during generation.
+      if (location.hostname === 'chat.deepseek.com') {
+        finish(false);
         return;
       }
       if (form?.requestSubmit) {
@@ -140,7 +193,7 @@
   // ═══════════════════════════════════════════════════════════════
   //  REACT-COMPATIBLE INPUT
   // ═══════════════════════════════════════════════════════════════
-  function setInputText(text, onAutoSubmitResult) {
+  function setInputText(text, onAutoSubmitResult, guard = null) {
     const el = findInput();
     if (!el) return false;
 
@@ -156,7 +209,7 @@
       el.dispatchEvent(new Event('change', { bubbles: true }));
       el.focus();
 
-      autoSubmitInserted(el, text, onAutoSubmitResult);
+      autoSubmitInserted(el, text, onAutoSubmitResult, guard);
       return true;
     }
 
@@ -165,7 +218,7 @@
       document.execCommand('selectAll', false, null);
       document.execCommand('insertText', false, text);
       el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      autoSubmitInserted(el, text, onAutoSubmitResult);
+      autoSubmitInserted(el, text, onAutoSubmitResult, guard);
       return true;
     }
     return false;
@@ -239,7 +292,7 @@
     return null;
   }
 
-  function api(method, path, body, timeoutMs = 40000) {
+  function api(method, path, body, timeoutMs = 40000, strictHttp = false) {
     return new Promise((resolve, reject) => {
       const url = hubUrl() + path;
       const headers = { 'Content-Type': 'application/json' };
@@ -251,9 +304,14 @@
         data: body ? JSON.stringify(body) : undefined,
         timeout: timeoutMs,
         onload(r) {
-          const ct = r.responseHeaders.match(/content-type:\s*([^\r\n]+)/i);
+          if (strictHttp && !(r.status >= 200 && r.status < 300)) {
+            reject(new Error('Unverified MCP HTTP status: ' + r.status));
+            return;
+          }
+          const ct = (r.responseHeaders || '').match(/content-type:\s*([^\r\n]+)/i);
           const isJson = ct && /json/i.test(ct[1]);
           if (isJson) { try { resolve(JSON.parse(r.responseText)); return; } catch {} }
+          if (strictHttp) { reject(new Error('Unverified MCP JSON response')); return; }
           resolve(r.responseText);
         },
         onerror(error) { reject(new Error(`Hub request failed: ${error?.error || error?.message || 'network or @connect permission denied'}`)); },
@@ -354,13 +412,20 @@
     } catch (error) { toast(`OAuth error: ${error.message}`, 5000); }
   });
 
-  async function mcpCall(name, argumentsValue = {}) {
+  async function mcpCall(name, argumentsValue = {}, strictHttp = false) {
+    const id = Date.now();
     const response = await api('POST', '/mcp', {
-      jsonrpc: '2.0', id: Date.now(), method: 'tools/call',
+      jsonrpc: '2.0', id, method: 'tools/call',
       params: { name, arguments: argumentsValue },
-    }, ['discover', 'schema'].includes(name) ? 15000 : 40000);
+    }, ['discover', 'schema'].includes(name) ? 15000 : 40000, strictHttp);
+    if (strictHttp && (!response || response.jsonrpc !== '2.0' || response.id !== id ||
+        (!Object.hasOwn(response, 'result') && !Object.hasOwn(response, 'error')))) {
+      throw new Error('Unverified MCP JSON-RPC receipt');
+    }
     if (response.error) throw new Error(response.error.message || JSON.stringify(response.error));
-    return response.result?.structuredContent || response.result || response;
+    const payload = response.result?.structuredContent || response.result || response;
+    if (strictHttp && response.result?.isError === true) return {isError:true, result:payload};
+    return payload;
   }
 
   async function promptForTarget(target, compact) {
@@ -380,15 +445,15 @@
     return lines.join('\n');
   }
 
-  const MCP_USAGE_PROMPT = [
+  function MCP_USAGE_PROMPT() { return [
     'Use only the exact target IDs listed below. You cannot run shell, SSH, or other server commands directly. For every requested MCP operation, reply with one fenced `mcp` JSON block using {"target":"...","tool":"...","args":{...}}; never claim a command ran or invent output. Use MCP Tools to load one target’s tool details; in Code Mode, use `mcp.schema` when a tool schema is needed.',
     'For multi-step work or several independent commands, use ONE Bez Hands Code Mode call: target `hub`, tool `exec`, with an async JavaScript body in `args.code`. If needed, load independent schemas together with `await Promise.all([...])`, then start all independent `mcp.call(target, tool, args)` calls together with another `await Promise.all([...])`. Do not wait for one independent command before starting another or split them into separate tool-call rounds. Use sequential `await` only when a later call depends on an earlier result. Separate displayed `mcp` blocks are separate clicks and are not automatically parallel. The Code Mode body must explicitly `return` its final value, for example `return await Promise.all(...)`; bare `await` and `console.log(...)` alone produce no returned result.',
     'Use only exact target IDs present in the current Bez Hands target list or returned by `mcp.discover`; never guess or invent a hostname/target alias. If a requested target is missing, report it as unavailable and do not call it. Run every available requested target once, in the same `Promise.all`, and label any unavailable targets separately.',
     'Before returning, check that there is one distinct call for every available requested target in the same `Promise.all`, and that the returned object is keyed by each exact target ID. Use per-call `.catch(error => ({error:String(error)}))` so one unavailable/failing call does not hide the other parallel results. A one-item `Promise.all` does not satisfy a request for several available targets.',
     "For example, for several available shell hosts, use `const rows = await Promise.all(targets.map(async target => [target, await mcp.call(target, 'shell_exec', {cmd:'uptime'}).catch(error => ({error:String(error)}))])); return rows.reduce((out, [target, result]) => { out[target] = result; return out; }, {});`; set `targets` only to exact IDs from the current target list. Use `hub.ro` for read-only code; `mcp.discover`, `mcp.search`, `mcp.schema`, `mcp.job`, and `mcp.expand` are available in Code Mode.",
     'For shell hosts, use the exact tool `shell_exec` and the argument shape `{cmd:"..."}`. Preserve each result in an object keyed by the exact target ID; do not flatten different hosts into an anonymous array.',
-    'Follow the current profile instructions included with the selected target. Code Mode still follows this connection’s access profile and approval rules; it has no direct filesystem, environment, or network access. The bridge attaches the current same-profile instruction context to the call. The bridge does not run a call until its inline play button is clicked or `Exec clipboard` is used. Wait for the actual Bridge result before reporting completion; if it has not arrived, say the operation is pending.'
-  ].join('\n');
+    'Follow the current profile instructions included with the selected target. Code Mode still follows this connection’s access profile and approval rules; it has no direct filesystem, environment, or network access. The bridge attaches the current same-profile instruction context to the call. ' + (activeAutoScope() ? 'Automatic execution is enabled only for new completed replies in this DeepSeek chat. For a call reply with only one exact fenced mcp JSON block, no examples or prose. ' + (activeAutoScope()?.mode === 'hub-ro' ? 'Automatic mode permits only target hub, tool ro.' : 'Current Hub grants and approval rules still apply.') + '' : 'The bridge does not run a call until its inline play button is clicked or `Exec clipboard` is used.') + ' Wait for the actual Bridge result before reporting completion; if it has not arrived, say the operation is pending.'
+  ].join('\n'); }
   // ═══════════════════════════════════════════════════════════════
   //  MCP JSON PARSING
   // ═══════════════════════════════════════════════════════════════
@@ -433,11 +498,208 @@
   // ═══════════════════════════════════════════════════════════════
   //  EXECUTE MCP CALL
   // ═══════════════════════════════════════════════════════════════
-  async function execMcp(cmd, inlineBtn) {
+  // Autoplay is DeepSeek-only until another site's role/completion contract
+  // is proven. Authorization remains the existing Hub OAuth.
+  let autoScope = null;
+  let executionBusy = false;
+  let autoConfirmTimer = null;
+  const autoClaimed = new Set();
+  const AUTO_RUN_LIMIT = 20;
+
+  function autoChatKey() {
+    return location.hostname === 'chat.deepseek.com' &&
+      /^\/a\/chat\/s\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/?$/.test(location.pathname)
+      ? location.origin + location.pathname.replace(/\/$/, '') : '';
+  }
+  function scopeMatches(scope) {
+    return Boolean(scope && autoScope === scope && autoChatKey() === scope.chat &&
+      accessToken() === scope.token && hubUrl() === scope.hub);
+  }
+  function activeAutoScope() {
+    if (autoScope && !scopeMatches(autoScope)) { autoScope = null; updateAutoIndicator(); }
+    return autoScope && !autoScope.paused ? autoScope : null;
+  }
+
+  function deepSeekTurns() {
+    const lists = document.querySelectorAll('.ds-virtual-list-visible-items');
+    if (lists.length !== 1) return null;
+    const rows = [], keys = new Set();
+    for (const item of lists[0].querySelectorAll('[data-virtual-list-item-key]')) {
+      const raw = item.getAttribute('data-virtual-list-item-key');
+      if (!/^-?[1-9][0-9]*$/.test(raw)) return null;
+      const key = Number(raw);
+      if (!Number.isSafeInteger(key) || keys.has(key)) return null;
+      const messages = item.querySelectorAll('.ds-message');
+      const contents = item.querySelectorAll('.ds-assistant-message-main-content');
+      if (messages.length !== 1 || (key > 0 ? contents.length !== 1 : contents.length !== 0)) return null;
+      const content = contents[0] || null;
+      const footer = content && [...item.querySelectorAll('[role="button"][aria-label="Читать вслух"], [role="button"][aria-label="Read aloud"]')]
+        .filter(el => !content.contains(el) && !el.closest(BRIDGE_UI));
+      rows.push({key,item,message:messages[0],content,completed:Boolean(footer && footer.length === 1)});
+      keys.add(key);
+    }
+    return rows;
+  }
+  function deepSeekComposerIdle() {
+    const rows = deepSeekTurns();
+    if (!rows) return !document.querySelector('.ds-message');
+    const latest = rows[rows.length - 1];
+    return !latest || (latest.key > 0 && latest.completed);
+  }
+  function updateAutoIndicator() {
+    const badge = document.getElementById('mcp-auto-status');
+    if (!badge) return;
+    const text = !autoScope ? '' : autoScope.paused ? 'AUTO paused' : 'AUTO ' + (AUTO_RUN_LIMIT-autoScope.count) + ' left';
+    if (badge.textContent !== text) badge.textContent = text;
+    if (badge.hidden !== !autoScope) badge.hidden = !autoScope;
+  }
+
+  function setAutoExecute(enabled, mode = 'hub-ro') {
+    if (!enabled) { autoScope = null; updateAutoIndicator(); return false; }
+    if (activeAutoScope()?.mode === mode) return true;
+    if (!['hub-ro','granted-tools'].includes(mode)) return false;
+    const chat = autoChatKey(), token = accessToken(), rows = deepSeekTurns();
+    if (!chat || !token || !rows || !deepSeekComposerIdle()) {
+      toast('Auto-execute requires a connected, idle DeepSeek chat with verified message roles.', 5000);
+      return false;
+    }
+    autoScope = {chat,token,hub:hubUrl(),intent:null,paused:false,mode,count:0};
+    updateAutoIndicator();
+    return true;
+  }
+  function pauseAuto(scope, reason) {
+    if (scopeMatches(scope)) {
+      scope.paused = true;
+      scope.intent = null;
+      updateAutoIndicator();
+      toast(reason, 5000);
+    }
+  }
+  function armAutoTurn(text) {
+    const scope = activeAutoScope(), rows = deepSeekTurns();
+    if (!scope || !rows || !deepSeekComposerIdle() || !text.trim()) return;
+    scope.intent = {before:new Set(rows.map(row=>row.key)),
+      high:Math.max(0,...rows.filter(row=>row.key>0).map(row=>row.key)),
+      expected:text,opened:Date.now(),observed:null,confirmation:null};
+  }
+
+  window.addEventListener('pagehide', () => setAutoExecute(false));
+  window.addEventListener('popstate', () => activeAutoScope());
+  if (window.navigation) {
+    window.navigation.addEventListener('navigate', event => {
+      const url = new URL(event.destination.url);
+      if (autoScope && url.origin + url.pathname.replace(/\/$/, '') !== autoScope.chat) setAutoExecute(false);
+    });
+  }
+
+  // A trusted local composer action or Bridge's own scoped send starts a
+  // turn. Merely mounting old/virtualized messages cannot arm it.
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || !activeAutoScope()) return;
+    const input = findInput(), button = deepSeekSendButton(input);
+    if (input && button && button.contains(event.target)) armAutoTurn(readInputText(input));
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (!event.isTrusted || !activeAutoScope() || event.key !== 'Enter' ||
+        event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+    const input = findInput();
+    if (input && event.target === input && deepSeekSendButton(input)) armAutoTurn(readInputText(input));
+  }, true);
+
+  function userTurnMatches(message, expected) {
+    const normalize = text => text.replace(/\s+/g, ' ').trim();
+    const raw = message.innerText || message.textContent || '';
+    if (normalize(raw) === normalize(expected)) return true;
+    const withoutFences = text => normalize(text.replace(/^\s*[\x60]{3}(?:json|mcp)?\s*$/gm, ''));
+    return withoutFences(raw) === withoutFences(expected);
+  }
+
+  function exactAutoCommand(content) {
+    const blocks = content.querySelectorAll('.md-code-block');
+    if (blocks.length !== 1 || blocks[0].parentElement !== content ||
+        [...content.childNodes].some(n => n !== blocks[0] &&
+          (n.nodeType !== Node.TEXT_NODE || n.textContent.trim()))) return null;
+    const block = blocks[0];
+    if (block.closest('blockquote')) return null;
+    const banner = block.querySelector(':scope > .md-code-block-banner-wrap span.d813de27');
+    const pre = block.querySelector(':scope > pre');
+    if (!banner || banner.textContent.trim() !== 'mcp' || !pre) return null;
+    const raw = pre.textContent.trim();
+    if (!raw || raw.length > 65536) return null;
+    try {
+      const cmd = JSON.parse(raw);
+      if (!cmd || Array.isArray(cmd) || typeof cmd !== 'object' ||
+          Object.keys(cmd).sort().join(',') !== 'args,target,tool' ||
+          ![cmd.target,cmd.tool].every(value=>typeof value==='string' && value.length<=160 && /^\S+$/.test(value)) ||
+          !cmd.args || typeof cmd.args !== 'object' || Array.isArray(cmd.args)) return null;
+      return {cmd,raw};
+    } catch { return null; }
+  }
+
+  function scanAutoExecute() {
+    const scope = activeAutoScope(), rows = deepSeekTurns();
+    if (!scope?.intent || !rows) return;
+    const intent = scope.intent;
+    if (Date.now()-intent.opened > 5*60*1000) { scope.intent=null; return; }
+    const latest=rows[rows.length-1], user=rows[rows.length-2];
+    if (!latest || !user || latest.key<=intent.high || latest.key<=0 || user.key>=0 ||
+        intent.before.has(latest.key) || intent.before.has(user.key) ||
+        !userTurnMatches(user.message,intent.expected)) return;
+    if (!latest.completed) {
+      intent.observed={key:latest.key,user:user.key};
+      intent.confirmation=null;
+      return;
+    }
+    if (intent.observed?.key!==latest.key || intent.observed?.user!==user.key) return;
+    const candidate=exactAutoCommand(latest.content);
+    if (!candidate) { scope.intent=null; return; }
+    const claim=scope.chat+'|'+latest.key;
+    if (autoClaimed.has(claim)) { scope.intent=null; return; }
+    // Stable completed fence in two independently scheduled observations.
+    if (!intent.confirmation || intent.confirmation.raw!==candidate.raw) {
+      intent.confirmation={raw:candidate.raw,at:Date.now()};
+      clearTimeout(autoConfirmTimer);
+      autoConfirmTimer=setTimeout(scanAutoExecute,800);
+      return;
+    }
+    if (Date.now()-intent.confirmation.at<650 || executionBusy) return;
+    const input=findInput();
+    if (!input || readInputText(input).trim() || !deepSeekComposerIdle()) {
+      pauseAuto(scope,'Auto-execute paused: editor or completion is ambiguous.');
+      return;
+    }
+    if (scope.mode === 'hub-ro' && (candidate.cmd.target !== 'hub' || candidate.cmd.tool !== 'ro')) {
+      pauseAuto(scope,'Auto-execute paused: this chat is opted in for Hub ro only. Use manual play or choose current Hub grants.');
+      return;
+    }
+    if (autoClaimed.size>=1024 || scope.count>=AUTO_RUN_LIMIT) {
+      pauseAuto(scope,'Auto-execute session limit reached; reload or use manual play.');
+      return;
+    }
+    autoClaimed.add(claim);
+    scope.intent=null;
+    scope.count++;
+    if (scope.count >= AUTO_RUN_LIMIT) pauseAuto(scope,'Auto-execute run limit reached; explicitly re-enable to continue.');
+    else updateAutoIndicator();
+    void execMcp(candidate.cmd,latest.content.querySelector('.mcp-inline-play'),scope);
+  }
+
+  async function execMcp(cmd, inlineBtn, scope = null) {
+    if (executionBusy || (scope && !scopeMatches(scope))) { toast("MCP execution already busy or chat changed"); return; }
+    executionBusy = true;
+    try {
     const token = requireOAuthConnection('MCP execution');
     if (!token) {
       if (inlineBtn) { flashBtn(inlineBtn, 'error'); }
       return;
+    }
+
+    // A deliberate manual play consumes this assistant turn for autoplay,
+    // but remains available for an explicitly requested manual replay.
+    if (!scope && inlineBtn && activeAutoScope()) {
+      const item = inlineBtn.closest('[data-virtual-list-item-key]');
+      const key = Number(item?.getAttribute('data-virtual-list-item-key'));
+      if (key > 0) autoClaimed.add(autoChatKey() + '|' + key);
     }
 
     // Animate inline button if present
@@ -452,23 +714,30 @@
       let result;
       if (cmd.target === 'hub') {
         if (context) args.context = context;
-        result = await mcpCall(cmd.tool, args);
+        result = await mcpCall(cmd.tool, args, Boolean(scope));
       } else {
         result = await api('POST', '/mcp-relay/call', {
           target: cmd.target,
           tool: cmd.tool,
           args,
           ...(context ? { context } : {}),
-          idempotency_key: `browser-extension-${Date.now()}`,
-        });
+          idempotency_key: "browser-extension-" + randomBase64Url(16),
+        }, 40000, Boolean(scope));
       }
 
-      if (result && (result.error || result.status === 'failed' || result.executed === false)) {
+      if (scope && (!result || typeof result !== 'object' || Array.isArray(result))) {
+        pauseAuto(scope, 'Auto-execute paused: uncertain MCP transport response.');
+        isError = true;
+        resultStr = 'Unverified transport response; inspect the Hub before retrying.';
+      } else if (result && (result.error || result.isError === true || result.status === 'failed' || result.executed === false)) {
         isError = true;
         const error = result.error || result;
         resultStr = typeof error === 'string' ? error : JSON.stringify(error, null, 2);
       } else {
-        const payload = result.result || result.response || result;
+        if (scope && result?.status && result.status !== 'completed') {
+          pauseAuto(scope, 'Auto-execute paused: MCP operation has no terminal receipt.');
+        }
+        const payload = result?.result ?? result?.response ?? result;
         resultStr = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
       }
     } catch (err) {
@@ -481,9 +750,29 @@
     const bt = '`'.repeat(3);
     const fullText = `${prefix}\n${bt}json\n${resultStr}\n${bt}`;
 
-    // Copy to clipboard + insert into input
-    const inserted = setInputText(fullText);
-    void copyToClipboard(fullText).catch(() => false);
+    let inserted = false;
+    if (scope) {
+      if (isError) pauseAuto(scope, 'Auto-execute paused after an error; inspect the result before retrying.');
+      const guard = () => scopeMatches(scope) && deepSeekComposerIdle();
+      const input = findInput();
+      if (guard() && input && !readInputText(input).trim()) {
+        if (autoEnter()) {
+          inserted = await new Promise(resolve => {
+            if (!setInputText(fullText, sent => {
+              if (!sent) pauseAuto(scope, 'Auto-execute paused: result send was not confirmed.');
+              resolve(true);
+            }, guard)) resolve(false);
+          });
+        } else inserted = setInputText(fullText, undefined, guard);
+      } else {
+        pauseAuto(scope, 'Auto-execute paused: result not inserted into a changed or occupied chat.');
+      }
+      // Unlike manual play, unsolicited automatic execution never copies data
+      // outside the chat to the system clipboard.
+    } else {
+      inserted = setInputText(fullText);
+      void copyToClipboard(fullText).catch(() => false);
+    }
 
     // Animate inline button
     if (inlineBtn) {
@@ -493,9 +782,13 @@
 
     toast(
       (isError ? 'MCP error' : 'MCP done') + ': ' + label +
-      (inserted ? ' — pasted' : ' — clipboard only'),
+      (inserted ? ' — pasted' : scope ? ' — not inserted' : ' — clipboard only'),
       isError ? 4000 : 2500
     );
+    } finally {
+      executionBusy = false;
+      if (activeAutoScope()?.intent) scanAutoExecute();
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -568,6 +861,7 @@
       btn.innerHTML = '▶';
       btn.title = `Execute: ${cmd.target}/${cmd.tool}`;
       btn.addEventListener('click', async (e) => {
+        if (!e.isTrusted) return;
         e.stopPropagation();
         e.preventDefault();
         const currentCmd = extractMcpJson(textExtractor()) || cmd;
@@ -638,6 +932,7 @@
       btn.innerHTML = '▶';
       btn.title = `Execute: ${cmd.target}/${cmd.tool}`;
       btn.addEventListener('click', async (e) => {
+        if (!e.isTrusted) return;
         e.stopPropagation();
         e.preventDefault();
         const currentCmd = extractMcpJson(textExtractor()) || cmd;
@@ -693,6 +988,7 @@
     btn.innerHTML = '▶';
     btn.title = `Execute: ${cmd.target}/${cmd.tool}`;
     btn.addEventListener('click', async (e) => {
+      if (!e.isTrusted) return;
       e.stopPropagation();
       e.preventDefault();
       // Re-extract in case DOM changed
@@ -783,6 +1079,7 @@
     #mcp-toolbar:not(.mcp-open) .mcp-btn-exec,
     #mcp-toolbar:not(.mcp-open) .mcp-btn-gear,
     #mcp-toolbar.mcp-no-key .mcp-btn-exec { display: none; }
+    #mcp-auto-status[hidden] { display: none !important; }
     .mcp-btn-main { border-color: rgba(137,180,250,.4); background: #181825; }
     .mcp-btn-main .chev { color: #89b4fa; font-size: 10px; transition: transform .15s; }
     #mcp-toolbar.mcp-open .mcp-btn-main .chev { transform: rotate(180deg); }
@@ -946,6 +1243,18 @@
       </label>
 
       <label class="mcp-check">
+        <input type="checkbox" id="mcp-cfg-autoexecute" ${activeAutoScope() ? 'checked' : ''} ${autoChatKey() ? '' : 'disabled'}>
+        <span>Auto-execute new completed MCP commands in this DeepSeek chat (up to 20 calls, until reload/navigation)</span>
+      </label>
+      <div class="mcp-field">
+        <label>Auto-execute scope (Hub approval rules still apply)</label>
+        <select id="mcp-cfg-autoscope">
+          <option value="hub-ro">Hub ro only (read-only)</option>
+          <option value="granted-tools" ${activeAutoScope()?.mode === 'granted-tools' ? 'selected' : ''}>Current Hub grants — may perform writes</option>
+        </select>
+      </div>
+
+      <label class="mcp-check">
         <input type="checkbox" id="mcp-cfg-compact" ${compactMode() ? 'checked' : ''}>
         <span>Compact prompt (fewer tokens)</span>
       </label>
@@ -971,12 +1280,14 @@
       </div>
     `;
 
-    panel.querySelector('#mcp-cfg-save').addEventListener('click', () => {
+    panel.querySelector('#mcp-cfg-save').addEventListener('click', (event) => {
       const url = document.getElementById('mcp-cfg-url').value.trim().replace(/\/+$/, '');
       GM_setValue('hub_url', url || DEFAULT_HUB);
       GM_setValue('auto_enter', document.getElementById('mcp-cfg-autoenter').checked);
       GM_setValue('compact_prompt', document.getElementById('mcp-cfg-compact').checked);
       GM_setValue('toolbar_position', document.getElementById('mcp-cfg-position').value);
+      const requestedAuto = document.getElementById('mcp-cfg-autoexecute').checked;
+      if (!requestedAuto || event.isTrusted) setAutoExecute(requestedAuto, document.getElementById('mcp-cfg-autoscope').value);
       applyToolbarPosition();
       refreshToolbarVisibility();
       panel.classList.remove('open');
@@ -1079,7 +1390,13 @@
       panel.classList.toggle('open');
     });
 
-    toolbar.append(btnMain, btnAll, btnAgent, btnExec, btnGear);
+    const autoBadge = document.createElement('button');
+    autoBadge.className = 'mcp-btn';
+    autoBadge.id = 'mcp-auto-status';
+    autoBadge.hidden = true;
+    autoBadge.title = 'Stop automatic MCP execution in this chat';
+    autoBadge.addEventListener('click', event => { if (event.isTrusted) setAutoExecute(false); });
+    toolbar.append(btnMain, btnAll, btnAgent, btnExec, btnGear, autoBadge);
     document.body.appendChild(toolbar);
     applyToolbarPosition();
     refreshToolbarVisibility();
@@ -1115,7 +1432,7 @@ async function injectAll() {
         promptForTarget('hub', compact),
         mcpCall('discover', {}),
       ]);
-      const parts = [MCP_USAGE_PROMPT];
+      const parts = [MCP_USAGE_PROMPT()];
       const warnings = [];
       if (hubPromptResult.status === 'fulfilled') parts.push(hubPromptResult.value);
       else warnings.push('Hub profile instructions unavailable');
@@ -1221,7 +1538,7 @@ async function injectAll() {
     if (!requireOAuthConnection(`MCP ${agentId}`)) return;
     toast(`Loading ${agentId}...`);
     try {
-      const text = `${MCP_USAGE_PROMPT}\n\n${await promptForTarget(agentId, compactMode())}`;
+      const text = `${MCP_USAGE_PROMPT()}\n\n${await promptForTarget(agentId, compactMode())}`;
       const inserted = setInputText(text, autoEnter() ? sent => {
         toast(sent
           ? `MCP ${agentId} — setup prompt sent to chat`
@@ -1300,6 +1617,7 @@ async function injectAll() {
   // ═══════════════════════════════════════════════════════════════
   let _scanTimer = null;
   const observer = new MutationObserver(() => {
+    if (activeAutoScope()) scanAutoExecute();
     if (_scanTimer) return;
     _scanTimer = setTimeout(() => { scanAndInjectPlayButtons(); _scanTimer = null; }, 500);
   });
@@ -1320,7 +1638,7 @@ async function injectAll() {
   // ═══════════════════════════════════════════════════════════════
   function init() {
     buildToolbar();
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
     scanAndInjectPlayButtons();
     setupMenu();
     if (!accessToken()) {
