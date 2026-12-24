@@ -26,6 +26,14 @@ func (s *Server) localFileStream(target string) bool {
 	return s.fileShareExecutor != nil && s.localExecutors[fileShellTarget(target)] != nil
 }
 
+// fileStreamReachableLocked reports whether this Hub can open a byte stream to
+// the executor. A client that only polls the command queue repeats its own
+// stream capability, yet no route leads back to it.
+func (s *Server) fileStreamReachableLocked(shellTarget string) bool {
+	_, routed := s.nodePeerRouteLocked(shellTarget)
+	return routed || s.nodeConns.get(shellTarget) != nil
+}
+
 func (s *Server) fleetStreamVersion(r *http.Request, target string) (int, error) {
 	if s.localFileStream(target) {
 		return 1, nil
@@ -39,7 +47,11 @@ func (s *Server) fleetStreamVersion(r *http.Request, target string) (int, error)
 		meta = agent.Meta
 	}
 	version := intFromAny(meta["file_stream_version"])
+	reachable := s.fileStreamReachableLocked(shellTarget)
 	s.mu.Unlock()
+	if !reachable {
+		return 0, nil // the relay copies through the command queue instead
+	}
 	if version > 0 || !routed || route.NodeID != "" || r == nil {
 		return version, nil
 	}

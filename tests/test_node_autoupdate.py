@@ -1453,12 +1453,16 @@ class NodeAutoupdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, ExitStack() as stack:
             root=Path(d);layout=manager.Layout(opt_root=root/'opt',config_root=root/'config',state_root=root/'state')
             manager.write_env_file(layout.env_file('one'), {})
-            old=layout.versions_root()/'old-1';old.mkdir(parents=True)
-            (old/'manifest.json').write_text(json.dumps({'git_commit':'1'*40}))
+            old=layout.versions_root()/'v1274';old.mkdir(parents=True)
+            (old/'manifest.json').write_text(json.dumps({'git_commit':'1'*40,'build_version':1274}))
+            data=root/'state'/'one'/'user-data.bin'
+            data.parent.mkdir(parents=True,exist_ok=True)
+            original=b'persisted-user-data\x00\xff'
+            data.write_bytes(original)
             manager.switch_current(layout,old)
             def extract(package,arch,target):
                 target.mkdir()
-                manifest={'git_commit':'2'*40,'build_version':123}
+                manifest={'git_commit':'2'*40,'build_version':1275}
                 (target/'manifest.json').write_text(json.dumps(manifest))
                 return manifest
             for name,value in [('require_root',None),('resolve_instance_name','one'),
@@ -1477,10 +1481,19 @@ class NodeAutoupdateTests(unittest.TestCase):
             stack.enter_context(patch.object(manager,'systemctl',side_effect=restart))
             budget=SimpleNamespace(cleanup=unittest.mock.Mock())
             args=SimpleNamespace(name='one',package='unit.tar.gz',wait_secs=20,require_drain=True)
+            printed=stack.enter_context(patch('builtins.print'))
             with self.assertRaisesRegex(manager.RuntimeFailure,'rolled back'):
                 manager.update_with_budget(args,layout,manager.Runner(),budget)
+            receipts=[json.loads(call.args[0]) for call in printed.call_args_list
+                      if call.args and isinstance(call.args[0],str) and call.args[0].startswith('{')]
+            self.assertIn({'ok':False,'command':'update','name':'one',
+                           'reason':'verified_deadline_rollback','target_commit':'2'*40,
+                           'restored_commit':'1'*40,'version_dir':'v1274',
+                           'rollback_verified':True},receipts)
             self.assertNotEqual(states[0],old);self.assertEqual(states[1],old)
             self.assertEqual(manager.current_target(layout),old)
+            self.assertEqual(data.read_bytes(),original)
+            self.assertEqual(json.loads((old/'manifest.json').read_text())['build_version'],1274)
             budget.cleanup.assert_called_once();cancel.assert_called_once()
 
     def test_drained_node_public_url_update_restores_previous_env_on_rollback(self):

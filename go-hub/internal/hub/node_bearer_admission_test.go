@@ -384,6 +384,7 @@ func assertNodeBearerUnavailableReason(t *testing.T, err error, want string) {
 		t.Fatalf("unavailable reason = %q, present=%t; want %q", got, ok, want)
 	}
 	fields := nodeBearerUnavailableAuditFields(err)
+	delete(fields, "unavailable_cause") // covered by node_bearer_cause_test.go
 	if len(fields) != 1 || fields["unavailable_reason"] != want {
 		t.Fatalf("audit fields = %#v, want unavailable_reason=%q only", fields, want)
 	}

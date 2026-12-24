@@ -201,6 +201,10 @@ func (s *Server) runCodeMode(ctx context.Context, r *http.Request, code string, 
 		return nil, codeModeFailure("unavailable", "code_mode requires an authenticated request")
 	}
 
+	// The caller is admitted. Waiting for a free sandbox or a slow nested call
+	// must not pin the generation gate for everyone else.
+	releaseAuthAdmission(r)
+
 	// Every runtime gets a real deadline. MaxExecutionTime alone does not stop a
 	// tight loop, because the interrupt handler only runs at tick points.
 	// The request context is the parent, so an aborted caller cannot leave a

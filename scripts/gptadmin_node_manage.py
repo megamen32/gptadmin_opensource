@@ -29,6 +29,7 @@ import select
 import signal
 import shutil
 import socket
+import stat
 import string
 import subprocess
 import sys
@@ -229,6 +230,14 @@ class RuntimeFailure(RuntimeError):
     """Operation failed after it started; maps to exit code 4."""
 
 
+class UpdateDeadlineExceeded(RuntimeFailure):
+    """The bounded update expired; retry is safe only after verified rollback."""
+
+
+class UpdateInterrupted(RuntimeFailure):
+    """An explicit cancellation must propagate through advisory probes."""
+
+
 class UpdateBudget:
     """Catchable operation deadline with a separate finite rollback allowance."""
     def __init__(self, seconds):
@@ -249,11 +258,11 @@ class UpdateBudget:
 
     @staticmethod
     def expired(signum, frame):
-        raise RuntimeFailure('native Full update deadline; rollback required')
+        raise UpdateDeadlineExceeded('native Full update deadline; rollback required')
 
     @staticmethod
     def interrupted(signum, frame):
-        raise RuntimeFailure(f'Full update interrupted by {signal.Signals(signum).name}; rollback required')
+        raise UpdateInterrupted(f'Full update interrupted by {signal.Signals(signum).name}; rollback required')
 
     def cleanup(self):
         # Preserve the rollback/cancel attempt if the caller sends the same
@@ -587,7 +596,7 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
 
 
 def verify_and_extract(package: Path, expected_arch: str, dest: Path, *,
-                       layout=None, only=None) -> dict:
+                       layout=None, only=None, staging_owner=None) -> dict:
     """Verify every manifest digest, then extract only the whitelisted tree into dest."""
     try:
         if package.is_symlink() or package.stat().st_size > 128 * 1024**2:
@@ -660,6 +669,13 @@ def verify_and_extract(package: Path, expected_arch: str, dest: Path, *,
                 raise PreflightError('unsafe or occupied release staging path')
             reserve_release(layout, release_identity(manifest))
             dest.mkdir(mode=0o755)
+            if staging_owner is not None:
+                # Set only after our exclusive mkdir succeeds. A signal before
+                # this observation leaves an ambiguous tree, never a retry proof.
+                info = dest.lstat()
+                root_info = dest.parent.lstat()
+                staging_owner.update(identity=(info.st_dev, info.st_ino),
+                                     root_identity=(root_info.st_dev, root_info.st_ino))
         if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
             raise PreflightError('package extraction destination is not a regular directory')
         dest.mkdir(parents=True, exist_ok=True)
@@ -1082,6 +1098,182 @@ def refresh_installed_helpers(verified_root, destination=None):
                 os.close(directory)
         finally:
             temp.unlink(missing_ok=True)
+
+
+def cleanup_deadline_staging(layout, staging, owner):
+    """Remove only the inode created by this extraction under lifecycle_lock."""
+    try:
+        if staging is None:
+            return not owner  # interrupted before assigning the staging path
+        root = layout.versions_root()
+        if (staging.parent != root or root.is_symlink()
+                or not re.fullmatch(r'\.staging-[0-9a-f]{24}', staging.name)):
+            return False
+        if not os.path.lexists(staging):
+            return not owner
+        root_info = root.lstat()
+        info = staging.lstat()
+        if (owner.get('root_identity') != (root_info.st_dev, root_info.st_ino)
+                or not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.geteuid()
+                or root_info.st_mode & 0o022
+                or owner.get('identity') != (info.st_dev, info.st_ino)
+                or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o022 or staging.is_mount()
+                or not shutil.rmtree.avoids_symlink_attacks):
+            return False
+        # Archive extraction creates only bounded regular files/directories.
+        # An unexpected link, mount, foreign owner or inode is ambiguous.
+        def walk_failed(error):
+            raise error
+        seen = 0
+        for directory, dirs, files in os.walk(staging, followlinks=False, onerror=walk_failed):
+            for name in dirs + files:
+                seen += 1
+                if seen > 256:
+                    return False
+                path = Path(directory) / name
+                entry = path.lstat()
+                if (entry.st_dev != info.st_dev or entry.st_uid != os.geteuid()
+                        or entry.st_mode & 0o022
+                        or not (stat.S_ISREG(entry.st_mode) or stat.S_ISDIR(entry.st_mode))
+                        or (stat.S_ISDIR(entry.st_mode) and path.is_mount())):
+                    return False
+        current = staging.lstat()
+        if (current.st_dev, current.st_ino) != owner['identity']:
+            return False
+        shutil.rmtree(staging)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return not os.path.lexists(staging)
+    except (OSError, ValueError, RuntimeFailure, PreflightError):
+        return False
+
+
+def deadline_release_receipt_matches(layout, name, slot, restored, phase, target=None):
+    """Only the protected terminal release journal for the exact slot is proof."""
+    try:
+        path = layout.release_receipt('primary')
+        if path.is_symlink() or not path.is_file():
+            return False
+        info = path.stat()
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_size > 65536:
+            return False
+        receipt = json.loads(path.read_text())
+        if (receipt.get('schema') != RELEASE_RECEIPT_SCHEMA or receipt.get('phase') != phase
+                or receipt.get('instance', 'primary') != name):
+            return False
+        if phase == 'committed':
+            return receipt.get('target_dir') == slot and receipt.get('target_commit') == restored
+        return (phase == 'rolled-back' and receipt.get('previous_dir') == slot
+                and receipt.get('previous_commit') == restored and receipt.get('target_commit') == target)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def deadline_helper_snapshot():
+    """Read only known helper identities; missing or unsafe files are not proof."""
+    try:
+        result = []
+        for name in ('gptadmin_node_manage.py', 'gptadmin_node_probe.py',
+                     'gptadmin_node_autoupdate.py', 'gptadmin_dns_sweb.py'):
+            path = HELPER_INSTALL_DIR / name
+            if not path.exists() and not path.is_symlink():
+                result.append(None)
+                continue
+            if path.is_symlink() or not path.is_file():
+                return None
+            info = path.stat()
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022 or info.st_size > 2 * 1024**2:
+                return None
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            result.append((info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, digest))
+        return tuple(result)
+    except OSError:
+        return None
+
+
+def deadline_package_sha256(package):
+    """Bind the manager's proof to the exact archive already verified by updater."""
+    fd = os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    digest = hashlib.sha256()
+    with os.fdopen(fd, 'rb') as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= 128 * 1024**2:
+            raise PreflightError('unverified deadline package identity')
+        remaining = before.st_size
+        while remaining:
+            block = stream.read(min(remaining, 1024**2))
+            if not block:
+                raise PreflightError('deadline package changed during verification')
+            digest.update(block)
+            remaining -= len(block)
+        after = os.fstat(stream.fileno())
+        if (stream.read(1) or after.st_size != before.st_size
+                or after.st_mtime_ns != before.st_mtime_ns or after.st_ctime_ns != before.st_ctime_ns):
+            raise PreflightError('deadline package changed during verification')
+    return digest.hexdigest()
+
+
+def deadline_preflight_snapshot(layout, runner, name, current, previous):
+    source = previous.get('git_commit')
+    if (not isinstance(source, str) or not re.fullmatch(r'[0-9a-f]{40}', source)
+            or not deadline_release_receipt_matches(layout, name, current.name, source, 'committed')):
+        return None
+    try:
+        identity = service_identity(runner, layout.unit_instance(name))
+        helpers = deadline_helper_snapshot()
+        if (helpers is None or not identity.get('active') or not identity.get('pid')
+                or identity.get('executable') != os.path.realpath(current/'bin/gptadmin-node')):
+            return None
+        return identity, helpers
+    except (UpdateDeadlineExceeded, UpdateInterrupted):
+        # A one-shot signal cannot become a missing advisory snapshot:
+        # continuing would allow unbounded or explicitly cancelled mutation.
+        raise
+    except (OSError, ValueError, RuntimeFailure, PreflightError):
+        return None
+
+
+def emit_deadline_no_replacement(layout, runner, name, origin, token, current, previous, snapshot, package):
+    if snapshot is None:
+        return
+    try:
+        identity, helpers = snapshot
+        source = previous['git_commit']
+        unit = layout.unit_instance(name)
+        if (current_target(layout) != current or _manifest_for_dir(current).get('git_commit') != source
+                or not deadline_release_receipt_matches(layout, name, current.name, source, 'committed')
+                or deadline_helper_snapshot() != helpers or service_identity(runner, unit) != identity):
+            return
+        if wait_managed_healthy(origin, source, runner, unit, current).get('git_commit') != source:
+            return
+        status, drain = http_json('POST', origin+DRAIN_ENDPOINT, token=token, body={'action':'status'})
+        if status != 200 or not isinstance(drain, dict) or drain.get('draining') is not False:
+            return
+        sha = deadline_package_sha256(package)
+        if (service_identity(runner, unit) != identity or current_target(layout) != current
+                or deadline_helper_snapshot() != helpers
+                or not deadline_release_receipt_matches(layout, name, current.name, source, 'committed')):
+            return
+        print(json.dumps({'ok':False,'command':'update','name':name,
+            'reason':'verified_deadline_no_replacement','restored_commit':source,
+            'version_dir':current.name,'package_sha256':sha,'no_replacement_verified':True}, sort_keys=True))
+    except (OSError, ValueError, RuntimeFailure, PreflightError, KeyError, AttributeError):
+        return
+
+
+def emit_socket_deadline_rollback(layout, name, current, restored, target, mode, origin, token):
+    if (current_target(layout) != current or _manifest_for_dir(current).get('git_commit') != restored
+            or not deadline_release_receipt_matches(layout, name, current.name, restored, 'rolled-back', target)):
+        return
+    status, drain = http_json('POST', origin+DRAIN_ENDPOINT, token=token, body={'action':'status'})
+    if status == 200 and isinstance(drain, dict) and drain.get('draining') is False:
+        print(json.dumps({'ok':False,'command':'update','name':name,'mode':mode,
+            'reason':'verified_deadline_rollback','target_commit':target,
+            'restored_commit':restored,'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
 
 
 def switch_current(layout: Layout, target: Path, *, expected_revision: str | None = None) -> None:
@@ -2284,7 +2476,7 @@ def update_planned_process_owned(layout, runner, *, name, staging, manifest, cur
 def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                      manifest: dict, env: dict, token: str,
                                      expected_revision: str | None = None, rollback: bool = False,
-                                     invitation=None) -> dict:
+                                     invitation=None, budget=None) -> dict:
     """Socket-primary release state machine. Caller owns lifecycle_lock."""
     origin = origin_from_env(env)
     if not socket_activation_enabled(runner, origin, token):
@@ -2350,6 +2542,9 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
         return {'ok': True, 'mode': 'socket-primary', 'version_dir': final.name,
                 'previous_dir': current.name, 'git_commit': target_commit}
     except (OSError, RuntimeFailure, PreflightError, urllib.error.URLError) as error:
+        if budget is not None:
+            budget.cleanup()
+        unambiguous = current_target(layout) in (current, final)
         try:
             if switched or current_target(layout) != current:
                 active = current_target(layout)
@@ -2383,20 +2578,27 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                                target_dir=final.name, target_commit=target_commit,
                                error=str(error), rollback_error=str(rollback_error))
             raise RuntimeFailure(f'primary release and rollback failed: {rollback_error}') from None
+        if (unambiguous and isinstance(error, UpdateDeadlineExceeded)
+                and restored.get('handoff', {}).get('state') == 'idle'):
+            try:
+                emit_socket_deadline_rollback(layout, 'primary', current, previous_commit,
+                                              target_commit, 'socket-primary', origin, token)
+            except (OSError, ValueError, RuntimeFailure, PreflightError):
+                pass
         raise RuntimeFailure(f'primary release rolled back: {error}') from None
 
 
 def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path,
                              manifest: dict, env: dict, token: str,
                              expected_revision: str | None = None, rollback: bool = False,
-                             invitation=None) -> dict:
+                             invitation=None, budget=None) -> dict:
     """Release any named node through its systemd-owned listening socket."""
     restore_invitation = None
     if name == 'primary':
         return update_primary_socket_controller(layout, runner, staging=staging,
                                                 manifest=manifest, env=env, token=token,
                                                 expected_revision=expected_revision, rollback=rollback,
-                                                invitation=invitation)
+                                                invitation=invitation, budget=budget)
     origin = origin_from_env(env)
     if not socket_unit_ready_for(runner, name, env):
         raise PreflightError(f'{name} is not running through its canonical socket')
@@ -2419,18 +2621,18 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
     operation_id = f'node-release:{name}:{target_commit}'
     unit = layout.unit_instance(name)
     try:
-        transition_release(layout, 'canary', previous_dir=current.name, previous_commit=previous_commit,
+        transition_release(layout, 'canary', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit)
         canary = canary_candidate(final, target_commit, env)
         handoff = writer_handoff(origin, token, operation_id=operation_id, wait_seconds=30, lease_seconds=120)
-        transition_release(layout, 'handoff', previous_dir=current.name, previous_commit=previous_commit,
+        transition_release(layout, 'handoff', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
         atomic_link(layout.previous_link(), current, versions_root=layout.versions_root())
-        transition_release(layout, 'switching', previous_dir=current.name, previous_commit=previous_commit,
+        transition_release(layout, 'switching', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
         switch_current(layout, final, expected_revision=previous_commit)
         switched = True
-        transition_release(layout, 'starting', previous_dir=current.name, previous_commit=previous_commit,
+        transition_release(layout, 'starting', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit, handoff=handoff, canary=canary)
         sync_cpu_budget(layout, runner, unit, final)
         systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
@@ -2441,12 +2643,15 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
         version = wait_healthy(origin, target_commit)
         inherited = verify_inherited_socket_for(runner, name, env, origin, token, target_commit, final)
         wait_ordered_observer(layout, name, env, final, origin, inherited['pid'])
-        transition_release(layout, 'committed', previous_dir=current.name, previous_commit=previous_commit,
+        transition_release(layout, 'committed', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                            target_dir=final.name, target_commit=target_commit, canary=canary, handoff=handoff,
                            runtime={'version': version, 'inherited': inherited})
         return {'ok': True, 'mode': 'socket', 'name': name, 'version_dir': final.name,
                 'previous_dir': current.name, 'git_commit': target_commit}
     except (OSError, RuntimeFailure, PreflightError, urllib.error.URLError) as error:
+        if budget is not None:
+            budget.cleanup()
+        unambiguous = current_target(layout) in (current, final)
         try:
             if switched or current_target(layout) != current:
                 active = current_target(layout)
@@ -2462,12 +2667,19 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
             restored = verify_inherited_socket_for(runner, name, env, origin, token, previous_commit, current)
             wait_ordered_observer(layout, name, env, current, origin, restored['pid'])
             atomic_link(layout.previous_link(), current, versions_root=layout.versions_root())
-            transition_release(layout, 'rolled-back', previous_dir=current.name, previous_commit=previous_commit,
+            transition_release(layout, 'rolled-back', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                                target_dir=final.name, target_commit=target_commit, error=str(error))
         except (OSError, RuntimeFailure, PreflightError, urllib.error.URLError) as rollback_error:
-            transition_release(layout, 'manual-required', previous_dir=current.name, previous_commit=previous_commit,
+            transition_release(layout, 'manual-required', instance=name, previous_dir=current.name, previous_commit=previous_commit,
                                target_dir=final.name, target_commit=target_commit, error=str(error), rollback_error=str(rollback_error))
             raise RuntimeFailure(f'release and rollback failed: {rollback_error}') from None
+        if (unambiguous and isinstance(error, UpdateDeadlineExceeded)
+                and restored.get('handoff', {}).get('state') == 'idle'):
+            try:
+                emit_socket_deadline_rollback(layout, name, current, previous_commit,
+                                              target_commit, 'socket', origin, token)
+            except (OSError, ValueError, RuntimeFailure, PreflightError):
+                pass
         raise RuntimeFailure(f'release rolled back: {error}') from None
 
 def select_rollback_dir(versions_root: Path, current: Path | None, explicit: str | None) -> Path:
@@ -4697,22 +4909,36 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     arch = host_arch()
     check_disk_floor(layout.opt_root, 'install root')
 
-    # Preflight: full digest + ELF verification into a staging dir (no install mutation yet).
-    versions_root = layout.versions_root()
-    staging = versions_root / f'.staging-{secrets.token_hex(12)}'
-    manifest = verify_and_extract(Path(args.package), arch, staging, layout=layout)
-    verify_elf_binary(staging / 'bin' / 'gptadmin-node')
-    if manifest['build_version'] >= 1271:
-        preflight_ordered_upgrade(staging, config, env, ordered_invitation, supplied_pin,
-                                  archive=layout.state(name) / 'ordered-roster.v1.json')
-        if getattr(args, 'site_reader_pending', False) and env.get('GPTADMIN_AUTH_MODE') == 'reader':
-            env = {**env, '_SITE_READER_PENDING': True}
-    if (previous_manifest.get('build_version') or 0) >= 1271 > manifest['build_version']:
-        raise PreflightError('use managed rollback for a pre-v2 Full version')
-    new_commit = manifest['git_commit']
-    has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
-    if has_admin_ui:
-        verify_ui_payload(staging)
+    snapshot = deadline_preflight_snapshot(layout, runner, name, current, previous_manifest)
+    staging_owner = {}
+    staging = None
+    try:
+        # Preflight: full digest + ELF verification into a staging dir (no install mutation yet).
+        versions_root = layout.versions_root()
+        staging = versions_root / f'.staging-{secrets.token_hex(12)}'
+        if os.path.lexists(staging):
+            raise PreflightError('candidate staging path already exists')
+        extraction = {'staging_owner': staging_owner} if snapshot is not None else {}
+        manifest = verify_and_extract(Path(args.package), arch, staging, layout=layout, **extraction)
+        verify_elf_binary(staging / 'bin' / 'gptadmin-node')
+        if manifest['build_version'] >= 1271:
+            preflight_ordered_upgrade(staging, config, env, ordered_invitation, supplied_pin,
+                                      archive=layout.state(name) / 'ordered-roster.v1.json')
+            if getattr(args, 'site_reader_pending', False) and env.get('GPTADMIN_AUTH_MODE') == 'reader':
+                env = {**env, '_SITE_READER_PENDING': True}
+        if (previous_manifest.get('build_version') or 0) >= 1271 > manifest['build_version']:
+            raise PreflightError('use managed rollback for a pre-v2 Full version')
+        new_commit = manifest['git_commit']
+        has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
+        if has_admin_ui:
+            verify_ui_payload(staging)
+
+    except UpdateDeadlineExceeded:
+        budget.cleanup()
+        if snapshot is not None and cleanup_deadline_staging(layout, staging, staging_owner):
+            emit_deadline_no_replacement(layout, runner, name, origin, token, current,
+                                         previous_manifest, snapshot, args.package)
+        raise
 
     planned_profile = getattr(args, 'planned_profile', None)
     if planned_profile is not None:
@@ -4728,7 +4954,14 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     # The host's helpers must match the package that is about to become
     # current. Refresh them from the verified staging before any live
     # mutation, so a helper that cannot be written fails the update closed.
-    refresh_installed_helpers(staging)
+    try:
+        refresh_installed_helpers(staging)
+    except UpdateDeadlineExceeded:
+        budget.cleanup()
+        if snapshot is not None and cleanup_deadline_staging(layout, staging, staging_owner):
+            emit_deadline_no_replacement(layout, runner, name, origin, token, current,
+                                         previous_manifest, snapshot, args.package)
+        raise
 
     # Never fall back to a stop/start update if the configured listener is down.
     if socket_unit_path(name).is_file():
@@ -4736,7 +4969,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
             raise PreflightError('socket update requires a previously installed ordered domain pin')
         result = update_socket_controller(layout, runner, name=name, staging=staging,
                                            manifest=manifest, env=env, token=token,
-                                           expected_revision=expected_revision, invitation=ordered_invitation)
+                                           expected_revision=expected_revision, invitation=ordered_invitation, budget=budget)
         print(json.dumps(result, sort_keys=True))
         return
 
@@ -4841,6 +5074,13 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 raise RuntimeFailure('rollback drain cancel unverified')
         except (RuntimeFailure, PreflightError, OSError) as rollback_error:
             rollback_note = f' ROLLBACK ALSO FAILED: {rollback_error}'
+        if not rollback_note and isinstance(error, UpdateDeadlineExceeded):
+            # This receipt is emitted only after the previous slot, health,
+            # observer and drain cancellation all passed the rollback above.
+            print(json.dumps({'ok':False,'command':'update','name':name,
+                'reason':'verified_deadline_rollback','target_commit':new_commit,
+                'restored_commit':previous_manifest['git_commit'],
+                'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
         raise RuntimeFailure(
             f'update to {final.name if final else new_commit} failed ({error});{rollback_note} '
             f'{"rolled back to " + current.name if not rollback_note else "manual recovery required"}') from None
@@ -5765,7 +6005,16 @@ def parse_autoupdate_admission(stdout: str):
     reason = event.get('deferred')
     if reason not in ('protected_recovery_hold', 'native_update_busy', 'another_native_updater_active'):
         return None
-    return {'admitted': False, 'deferred': reason}
+    result = {'admitted': False, 'deferred': reason}
+    voters = event.get('blocking_voters')
+    if reason == 'protected_recovery_hold' and isinstance(voters,list) and 1 <= len(voters) <= 8:
+        if all(isinstance(v,dict) and set(v)=={'node','manager_hold','legacy_hold'}
+                and isinstance(v['node'],str) and re.fullmatch(r'[a-zA-Z0-9._-]{1,64}',v['node'])
+                and type(v['manager_hold']) is bool and type(v['legacy_hold']) is bool
+                and (v['manager_hold'] or v['legacy_hold']) for v in voters):
+            if len({v['node'] for v in voters}) == len(voters):
+                result['blocking_voters'] = voters
+    return result
 
 
 def last_autoupdate_admission(runner: Runner):
@@ -5780,6 +6029,53 @@ def last_autoupdate_admission(runner: Runner):
     except (OSError, RuntimeFailure, subprocess.TimeoutExpired):
         return None
     return parse_autoupdate_admission(result.stdout) if result.returncode == 0 else None
+
+
+def read_protected_update_record(path):
+    """Read bounded owner-only status data. Absent is None; invalid is {}."""
+    try:
+        # The updater state directory is private, but do not follow a hostile
+        # symlink or expose the raw durable receipt in status.
+        parent = path.parent.lstat()
+        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
+            return {}
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            st = os.fstat(stream.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_size > 65536:
+                return {}
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return {}
+        result = json.loads(raw)
+        return result if isinstance(result, dict) else {}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {}
+
+
+def retry_status_for_display(record):
+    if record is None:
+        return None
+    if (type(record.get('schema')) is not int or record['schema'] != 1
+            or not isinstance(record.get('source'), str) or not re.fullmatch(r'[0-9a-f]{40}', record['source'])
+            or record.get('reason') not in ('site_upgrade_plan_refused','busy_drain_cancelled_retry_on_next_timer','verified_deadline_rollback','verified_deadline_no_replacement')
+            or type(record.get('attempt')) is not int or not 1 <= record['attempt'] <= 2**31-1
+            or type(record.get('last_attempt_at')) is not int or record['last_attempt_at'] < 0
+            or type(record.get('next_retry_at')) is not int or not 600 <= record['next_retry_at'] - record['last_attempt_at'] <= 21600):
+        return {'reason':'retry_state_unverified','retryable':False}
+    return {k:record[k] for k in ('source','reason','attempt','last_attempt_at','next_retry_at')}
+
+
+def protected_hold_status(record):
+    if record is None:
+        return None
+    reason = record.get('reason')
+    known = ('manager_update_failed_review_required','manager_cleanup_unverified',
+             'manager_in_progress','manager_completed_readback_pending',
+             'verified_runtime_but_helper_refresh_failed','site_upgrade_plan_refused')
+    return {'protected':True,'reason':reason if reason in known else 'unknown'}
 
 
 def autoupdate_config(existing: dict, names: list, live_versions: dict, channel) -> dict:
@@ -5814,7 +6110,9 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
                           'channel': existing.get('channel', 'stable'),
                           'timer_active': active.returncode == 0,
                           'timer_enabled': enabled.returncode == 0,
-                          'last_observed_admission': last_autoupdate_admission(runner)}, sort_keys=True))
+                          'last_observed_admission': last_autoupdate_admission(runner),
+                          'retry_status': retry_status_for_display(read_protected_update_record(layout.state('autoupdate')/'retry.json')),
+                          'protected_hold': protected_hold_status(read_protected_update_record(layout.state('autoupdate')/'hold.json'))}, sort_keys=True))
         return
     if action == 'disable':
         names = existing.get('names', [])
