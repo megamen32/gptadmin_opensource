@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 from tools import publish_full_release as release
+from tools.ci_test_shards import shard_for
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / ".gitpublic/public/.github/workflows"
@@ -74,6 +76,43 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     assert upload["with"]["if-no-files-found"] == "error"
 
 
+# The owner's runner takes these jobs while the variable is set; a pull request never goes there.
+def _own_runner(github_shards=None):
+    shards = f"!contains(fromJSON('{github_shards}'), matrix.shard) && " if github_shards else ""
+    return "${{ github.event_name != 'pull_request' && " + shards + "vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}"
+
+
+GITHUB_GO, GITHUB_PYTHON = [0, 2, 4, 7], [3, 4]
+OWN_RUNNER = {"new-source-size": _own_runner(), "admin-ui-build": _own_runner(),
+              "go-unit-tests-linux": _own_runner("[0,2,4,7]"), "public-python": _own_runner("[3,4]")}
+
+
+def test_only_source_checks_may_leave_github_runners():
+    """Release files, and everything that needs root or Docker, stay on GitHub's machines."""
+    jobs = _workflow("public-ci.yml")["jobs"]
+    assert {name: job["runs-on"] for name, job in jobs.items()
+            if "CI_LINUX_RUNNER" in str(job.get("runs-on"))} == OWN_RUNNER
+    for name in OWN_RUNNER:
+        assert "upload-artifact" not in str(jobs[name]) and "secrets." not in str(jobs[name])
+
+
+def test_tests_that_need_a_namespace_stay_on_github_runners():
+    """The owner's runner forbids user namespaces; some of these tests would only skip there."""
+    needs = re.compile(r'"unshare"|"bwrap"|\'bwrap\'|Cloneflags')
+    go = {name: shard_for(name, 8)
+          for module in ("go-hub", "go-shellmcp", "go-proxyrelay", "bezhook")
+          for path in (ROOT / module).rglob("*_test.go")
+          for name, body in re.findall(r"(?ms)^func (Test\w+)\(t \*testing\.T\) \{\n(.*?)^\}", path.read_text())
+          if needs.search(body)}
+    assert "TestFreshNamedReaderHTTPSLease" in go
+    assert set(go.values()) <= set(GITHUB_GO), go
+    python = {name: shard_for(name, 6) for path in (ROOT / "tests").rglob("test_*.py")
+              if needs.search(path.read_text()) and path.name not in ('test_ci_release_overlap.py', 'test_public_ci_contract.py')
+              for name in [path.relative_to(ROOT).as_posix()]}
+    assert "tests/test_live_acceptance.py" in python
+    assert set(python.values()) <= set(GITHUB_PYTHON), python
+
+
 def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
     jobs = _workflow("public-ci.yml")["jobs"]
     groups = [jobs[name] for name in ("go-unit-tests", "go-unit-tests-linux")]
@@ -88,7 +127,9 @@ def test_shared_go_cache_has_one_writer_per_os_and_keeps_all_shards():
     job = groups[0]
     # Intel runners need a larger bounded deadline; Linux retains its 15m deadline.
     assert [group["timeout-minutes"] for group in groups] == [30, 15]
-    platform_fields = {"needs", "strategy", "if", "timeout-minutes"}
+    platform_fields = {"needs", "strategy", "if", "timeout-minutes", "runs-on"}
+    assert groups[0]["runs-on"] == "${{ matrix.os }}"
+    assert groups[1]["runs-on"] == OWN_RUNNER["go-unit-tests-linux"]
     profile = {key: value for key, value in job.items() if key not in platform_fields}
     for group in groups:
         assert {key: value for key, value in group.items() if key not in platform_fields} == profile
