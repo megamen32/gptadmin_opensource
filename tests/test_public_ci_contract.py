@@ -44,7 +44,7 @@ def test_public_product_gate_requires_all_actual_product_jobs():
                 'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact', 'node-runtime-acceptance', 'desktop-installers',
                 'release-platform-critical', 'release-platform-android', 'release-platform', 'new-source-size'}
     assert set(gate['needs']) == expected
-    assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate'}
+    assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate', 'dev-release'}
     script = gate['steps'][0]['run']
     def admitted(results, full_tier='true'):
         env = dict(os.environ, RESULTS=json.dumps(results), FULL_TIER=full_tier)

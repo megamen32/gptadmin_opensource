@@ -52,12 +52,15 @@ SITE_DRY_RUN_TIMEOUT_SECS = 120
 # release: 'stable' is the historical Node-tag behaviour; 'fleet' is the
 # published stable full release, chosen by the same rule as the website
 # resolver and bound to its source through the release matrix the installer
-# already verifies.
+# already verifies. 'dev' adds the prereleases of the next version,
+# v<N>-dev.<k>-<source12>, to the releases 'fleet' reads.
 RELEASE_RULE_NODE_TAG = 'newest-node-tag'
 RELEASE_RULE_STABLE_FULL_RELEASE = 'newest-stable-full-release'
+RELEASE_RULE_DEV_BUILD = 'newest-dev-or-full-release'
 CHANNELS = {
     'stable': {'repository': REPOSITORY, 'rule': RELEASE_RULE_NODE_TAG},
     'fleet': {'repository': REPOSITORY, 'rule': RELEASE_RULE_STABLE_FULL_RELEASE},
+    'dev': {'repository': REPOSITORY, 'rule': RELEASE_RULE_DEV_BUILD},
 }
 
 
@@ -174,6 +177,20 @@ def full_package_name(platform, arch):
     return f'bezhands-full-{platform}-{arch}.tar.gz'
 
 
+def full_package_asset(release, arch):
+    name = full_package_name('linux', arch)
+    matching = [a for a in release.get('assets', []) if a.get('name') == name]
+    if len(matching) != 1:
+        raise ValueError('accepted Node release lacks exact architecture asset')
+    asset = matching[0]
+    url = asset.get('browser_download_url', '')
+    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
+    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
+        raise ValueError('Node asset URL/digest/size is not authoritative')
+    return asset
+
+
 def select_full_release(releases, arch):
     """'fleet' rule: the newest published stable full release — tag v<N> titled
     'Bez Hands v<N>', neither draft nor prerelease, exactly
@@ -192,17 +209,47 @@ def select_full_release(releases, arch):
     if not candidates:
         raise RuntimeError('no accepted public full release exists')
     _, _, release, version = max(candidates, key=lambda row: row[:2])
-    name = full_package_name('linux', arch)
-    matching = [a for a in release.get('assets', []) if a.get('name') == name]
-    if len(matching) != 1:
-        raise ValueError('accepted Node release lacks exact architecture asset')
-    asset = matching[0]
-    url = asset.get('browser_download_url', '')
-    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
-    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
-        raise ValueError('Node asset URL/digest/size is not authoritative')
-    return release, asset, int(version)
+    return release, full_package_asset(release, arch), int(version)
+
+
+FINAL_BUILD = float('inf')
+DEV_TAG = re.compile(r'v([1-9][0-9]*)-dev\.([1-9][0-9]*)-([0-9a-f]{12})')
+
+
+def dev_build(tag):
+    """(version, number, source12) named by a dev build tag, otherwise None."""
+    match = DEV_TAG.fullmatch(tag) if isinstance(tag, str) else None
+    return (int(match[1]), int(match[2]), match[3]) if match else None
+
+
+def dev_channel_order(row):
+    """Order of a published release; None for a release outside the dev channel.
+    A dev build has the build number of its final release, so the order is the
+    pair (version, dev number) and the final release follows its dev builds."""
+    tag = row.get('tag_name')
+    if not isinstance(tag, str) or row.get('draft') is not False or row.get('name') != 'Bez Hands ' + tag:
+        return None
+    build = dev_build(tag)
+    if build:
+        return build[:2] if row.get('prerelease') is True else None
+    match = re.fullmatch(r'v([1-9][0-9]*)', tag)
+    return (int(match[1]), FINAL_BUILD) if match and row.get('prerelease') is False else None
+
+
+def installed_dev_tag(tags, version, source):
+    """The known dev build tag of the installed source, otherwise None."""
+    return next((tag for tag in tags if (build := dev_build(tag))
+                 and (build[0], build[2]) == (version, source[:12])), None)
+
+
+def select_dev_update(rows, version, installed_tag):
+    """The newest release if it is newer than the installed build. An installed
+    source that is no known dev build counts as final, so a published or local
+    build is never replaced by a dev build of its own number."""
+    build = dev_build(installed_tag)
+    installed = build[:2] if build else (version, FINAL_BUILD)
+    newer = [(order, row) for row in rows if (order := dev_channel_order(row)) and order > installed]
+    return max(newer, key=lambda item: item[0])[1] if newer else None
 
 
 def validate_config(config):
@@ -504,7 +551,8 @@ def full_release_identity(tag, version, arch, deadline, *, platform='linux'):
     release matrix that ships in the release and that install.sh and the CLI
     already verify (schema gptadmin.release-matrix/v2). Node packages live in
     its node_artifacts list and carry no size field."""
-    if (not re.fullmatch(r'v[1-9][0-9]*', tag) or type(version) is not int or version < 1):
+    build = dev_build(tag)
+    if (not (build or re.fullmatch(r'v[1-9][0-9]*', tag)) or type(version) is not int or version < 1):
         raise ValueError('invalid accepted full release')
     url = f'https://github.com/{REPOSITORY}/releases/download/{tag}/bezhands-release-matrix.json'
     matrix = json.loads(get(url, 4 * 1024**2, deadline))
@@ -514,6 +562,8 @@ def full_release_identity(tag, version, arch, deadline, *, platform='linux'):
             or not re.fullmatch(r'[0-9a-f]{40}', str(matrix.get('git_commit', '')))
             or not isinstance(artifacts, list) or not 0 < len(artifacts) <= 16):
         raise ValueError('full release matrix does not bind its release')
+    if build and not matrix['git_commit'].startswith(build[2]):
+        raise ValueError('dev build tag names another source than its matrix')
     package = full_package_name(platform, arch)
     matching = [a for a in artifacts if isinstance(a, dict) and a.get('file') == package]
     size = matching[0].get('size') if len(matching) == 1 else None
@@ -1054,6 +1104,38 @@ def select_release_with_fallback(arch, deadline, minimum_version=None, channel=N
     return release_from_immutable_tag(tag, source, version, arch, deadline)
 
 
+def last_update_tag():
+    """The release tag of the previous receipt; an unreadable receipt names none."""
+    try:
+        receipt = json.loads((STATE/'last-update.json').read_text())
+    except (OSError, ValueError):
+        return None
+    return receipt.get('tag') if isinstance(receipt, dict) else None
+
+
+def dev_channel_release(arch, deadline, channel, version, source, remembered_tag):
+    """(installed dev tag, selected release or None). 'fleet' reaches this only
+    to leave dev, and then waits for a final release."""
+    try:
+        # The newest pages are enough: dev builds are pruned after publication,
+        # and the node remembers the tag of a build that was pruned meanwhile.
+        rows = json.loads(get_release_index(deadline))
+    except urllib.error.HTTPError as error:
+        if _rate_limited(error):
+            raise ReleaseIndexDeferred(error.headers.get('Retry-After') if error.headers else None) from error
+        raise
+    tag = installed_dev_tag([row.get('tag_name') for row in rows] + [remembered_tag], version, source)
+    release = select_dev_update([row for row in rows if channel == 'dev' or not dev_build(row.get('tag_name'))],
+                                version, tag)
+    if release is None:
+        return tag, None
+    asset, selected = full_package_asset(release, arch), dev_channel_order(release)[0]
+    commit, sha, size = full_release_identity(release['tag_name'], selected, arch, deadline)
+    if asset['digest'] != 'sha256:' + sha or size is not None and asset['size'] != size:
+        raise ValueError('release index and release matrix disagree')
+    return tag, ({'tag_name': release['tag_name'], 'build_version': selected}, asset, commit, False)
+
+
 def live_matches(manager, name, source):
     env=manager.read_installed_env(manager.DEFAULT_LAYOUT,name)
     origin=manager.origin_from_env(env)
@@ -1358,11 +1440,24 @@ def main(*, shadow=None, admitted_voter=None):
         installed_version, installed_source = installed.pop()
         if admitted_voter is not None and (len(names) != 1 or admitted_voter != (names[0], installed_source)):
             raise ValueError('cluster admission does not match enrolled voter and revision')
+        channel = config.get('channel', 'stable')
+        remembered_tag = installed_dev_tag([last_update_tag()], installed_version, installed_source)
+        dev_lane = channel == 'dev' or channel == 'fleet' and remembered_tag is not None
         try:
-            release, asset, source, used_fallback = select_release_with_fallback(
-                arch, deadline, minimum_version=baseline_version,
-                channel=config.get('channel', 'stable'), installed_version=installed_version,
-                installed_source=installed_source)
+            if dev_lane:
+                tag, selected = dev_channel_release(arch, deadline, channel, installed_version,
+                                                    installed_source, remembered_tag)
+                if selected is None:
+                    receipt={'updated':False,'complete':True,'reason':'already_current',
+                             'tag':tag,'source':installed_source,'instances':names}
+                    record(STATE/'last-update.json',receipt)
+                    print(json.dumps(receipt));return
+            else:
+                selected = select_release_with_fallback(
+                    arch, deadline, minimum_version=baseline_version,
+                    channel=channel, installed_version=installed_version,
+                    installed_source=installed_source)
+            release, asset, source, used_fallback = selected
         except ReleaseIndexDeferred as error:
             # Leave any prior install receipt/hold alone. The regular timer,
             # not this run, can try again with a fresh complete release index.
@@ -1372,7 +1467,8 @@ def main(*, shadow=None, admitted_voter=None):
         if version is None:
             version = int(release['tag_name'].split('-')[1][1:])
         disposition=public_release_disposition(version, baseline_version, baseline_sources, source)
-        if disposition:
+        # The dev lane has already ordered two builds of one version.
+        if disposition and not (dev_lane and disposition == 'local_build'):
             receipt=ahead_receipt(version, baseline_version, names, disposition)
             record(STATE/'last-update.json',receipt)
             print(json.dumps(receipt));return

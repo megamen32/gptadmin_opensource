@@ -1368,7 +1368,7 @@ class NodeAutoupdateTests(unittest.TestCase):
             installed_manager=root/'lib'/'manager.py';installed_probe=root/'lib'/'probe.py'
             service=root/'systemd'/'service';timer=root/'systemd'/'timer';calls=[]
             order=[]
-            args=manager.build_parser().parse_args(['autoupdate','enable'])
+            args=manager.build_parser().parse_args(['autoupdate','enable','--channel','dev'])
             runner=manager.Runner()
             def record_systemctl(runner,*argv,**kwargs):calls.append(argv)
             def record_prepare(*args,**kwargs):order.append('adopt')
@@ -1395,13 +1395,22 @@ class NodeAutoupdateTests(unittest.TestCase):
                 self.assertIn(f'ReadWritePaths={service.parent}/gptadmin-node@{name}.service.d\n',service.read_text())
             self.assertEqual(json.loads(config.read_text()),{
                 'enabled':True,'names':['node-a','node-b'],'minimum_build_version':124,
-                'minimum_sources':['1'*40,'2'*40],
+                'minimum_sources':['1'*40,'2'*40],'channel':'dev',
             })
             self.assertTrue(script.is_file());self.assertTrue(installed_manager.is_file());self.assertTrue(installed_probe.is_file())
             self.assertTrue(service.is_file());self.assertTrue(timer.is_file())
             self.assertEqual(check.call_args.args[0][1],str(script))
             self.assertEqual(order,['enumerate','versions','check','adopt'])
             self.assertEqual(calls,[('daemon-reload',),('enable','--now',manager.AUTOUPDATE_TIMER)])
+
+    def test_enable_keeps_the_configured_channel_until_another_is_named(self):
+        live={'a':{'git_commit':'1'*40,'build_version':124}}
+        for existing,requested,want in (({},None,None),({'channel':'fleet'},None,'fleet'),
+                                        ({'channel':'dev'},'fleet','fleet'),({},'dev','dev')):
+            with self.subTest(existing=existing,requested=requested):
+                config=manager.autoupdate_config(existing,['a'],live,requested)
+                self.assertEqual(config.get('channel'),want)
+                self.assertEqual(config['minimum_build_version'],124)
 
     def test_enable_failure_restores_opt_in_and_does_not_adopt_or_install_units(self):
         with tempfile.TemporaryDirectory() as d:
