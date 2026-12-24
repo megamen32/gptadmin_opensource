@@ -4334,8 +4334,18 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if origin != "" && local {
-			s.proxyMemberRequest(w, r, origin, true)
-			return
+			// The writer answers for its own queue. Its silence must not stop this
+			// Hub's executor from taking work that is already queued here.
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			answer := httptest.NewRecorder()
+			s.proxyMemberRequest(answer, r.WithContext(ctx), origin, true)
+			if answer.Code < http.StatusInternalServerError {
+				maps.Copy(w.Header(), answer.Header())
+				w.WriteHeader(answer.Code)
+				_, _ = w.Write(answer.Body.Bytes())
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"durable_accept": 1})
 		return
