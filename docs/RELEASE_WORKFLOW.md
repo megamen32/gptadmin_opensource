@@ -4,7 +4,7 @@
 - На следующий релиз есть ровно одна ветка `release/<VERSION>`, где `<VERSION>` — номер сборки из `VERSION` (например, `release/1249`). Перед созданием проверь `git ls-remote origin 'refs/heads/release/*'`. Вторую не создавай.
 - Новая ветка создаётся от свежего `main`. Первым коммитом в `CHANGELOG.md` добавляется раздел `## [<версия>] — не выпущен`.
 - Задача — короткая ветка от `release/<VERSION>`. PR направляй в `release/<VERSION>`.
-- Вливай локально и пушь: `git checkout release/<VERSION> && git pull --ff-only && git merge --no-ff <ветка> && git push origin release/<VERSION>`. До отправки проверь запись в CHANGELOG: `python3 scripts/check_changelog_entry.py --base origin/release/<VERSION> --head HEAD`.
+- Вливай локально и пушь: `git checkout release/<VERSION> && git pull --ff-only && git merge --no-ff <ветка> && git push origin release/<VERSION>`. До отправки проверь запись в CHANGELOG: `python3 scripts/check_changelog_entry.py --base "$(git rev-parse origin/release/<VERSION>)" --head "$(git rev-parse HEAD)"`.
 - Когда релиз собран, влей в него `main` и подготовь коммит выпуска. Обычное слияние не подойдёт: установленные узлы принимают только коммит, который заканчивается строкой `Source-Commit:`.
 
   ```sh
