@@ -111,12 +111,12 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/gptadmin/gptadmin_node_autoupdate.py
 TimeoutStartSec={AUTOUPDATE_SERVICE_TIMEOUT_SECS}
-MemoryHigh=256M
-MemoryMax=384M
+MemoryHigh=512M
+MemoryMax=768M
 MemorySwapMax=0
 CPUQuota=100%
 TasksMax=64
-IOWeight=10
+IOWeight=100
 UMask=0077
 Environment=GOMAXPROCS=1
 Environment=PYTHONDONTWRITEBYTECODE=1
@@ -1493,6 +1493,71 @@ def reconcile_release(layout: Layout, runner, env: dict | None = None,
                                    'reconciled': True,
                                    'reconcile_reason': 'current pointer does not match receipt slots'})
     raise RuntimeFailure('incomplete release current pointer is ambiguous')
+
+
+def running_release(layout: Layout, runner, name: str) -> Path:
+    """The installed slot whose binary the active instance runs right now."""
+    identity = service_identity(runner, layout.unit_instance(name))
+    executable = identity.get('executable') or ''
+    for slot in sorted(layout.versions_root().iterdir()):
+        if (not slot.is_symlink() and re.fullmatch(r'[0-9a-f]{40}-[1-9][0-9]*', slot.name)
+                and executable == os.path.realpath(slot / 'bin' / 'gptadmin-node')):
+            if identity.get('active') and identity.get('pid'):
+                return slot
+    raise PreflightError(f'{name} does not run an installed release')
+
+
+def settle_release(layout: Layout, runner, names: list) -> str:
+    """Prove which release serves after a failed or interrupted update and close
+    what that update left open; return its commit, raise while it is unproven.
+
+    The running processes are the evidence: one installed slot, their own version
+    answers, open drain gates and, for a socket instance, an idle inherited
+    listener. Only then may the pointer and the update journal follow them. No
+    process is started, stopped or replaced here."""
+    with lifecycle_lock(layout):
+        slots = {running_release(layout, runner, name) for name in names}
+        if len(slots) != 1:
+            raise PreflightError('instances run different releases')
+        slot = slots.pop()
+        commit = _manifest_for_dir(slot).get('git_commit')
+        if not isinstance(commit, str) or not slot.name.startswith(commit + '-'):
+            raise PreflightError('running release has no verified identity')
+        for name in names:
+            env = read_installed_env(layout, name)
+            token = read_admin_token(layout, name, env)
+            origin = origin_from_env(env)
+            status, version = http_json('GET', origin + '/version', timeout=HTTP_CALL_TIMEOUT_SECS)
+            if status != 200 or not isinstance(version, dict) or version.get('git_commit') != commit:
+                raise PreflightError(f'{name} does not confirm its version')
+            status, drain = http_json('POST', origin + DRAIN_ENDPOINT, token=token, body={'action': 'status'},
+                                      timeout=DRAIN_HTTP_TIMEOUT_SECS)
+            if status != 200 or not isinstance(drain, dict) or drain.get('draining') is not False:
+                raise PreflightError(f'{name} still drains')
+            if socket_unit_path(name).is_file():
+                inherited = (verify_inherited_socket(runner, origin, token, commit, slot) if name == 'primary'
+                             else verify_inherited_socket_for(runner, name, env, origin, token, commit, slot))
+                if inherited['handoff'].get('state') != 'idle':
+                    raise PreflightError(f'{name} still hands off its listener')
+        journal = layout.release_receipt('primary')
+        receipt = json.loads(journal.read_text()) if journal.is_file() else {}
+        before = (receipt.get('previous_dir'), receipt.get('previous_commit')) == (slot.name, commit)
+        after = (receipt.get('target_dir'), receipt.get('target_commit')) == (slot.name, commit)
+        unfinished = bool(receipt) and receipt.get('phase') not in ('committed', 'rolled-back')
+        if unfinished and not (before or after):
+            raise PreflightError('release journal names other releases')
+        pending = layout.opt_root / 'pending-previous'
+        if current_target(layout) != slot:
+            # An update died between moving the pointer and restarting.
+            if not (pending.is_symlink() and pending.resolve() == slot.resolve() or unfinished and before):
+                raise PreflightError('current pointer names a release this update did not install')
+            switch_current(layout, slot)
+        if pending.is_symlink():
+            pending.unlink()
+        if unfinished:
+            write_release_receipt(layout, {**receipt, 'phase': 'rolled-back' if before else 'committed',
+                                           'settled_from': receipt['phase']})
+        return commit
 
 
 def reconcile_stale_artifacts(layout: Layout, runner=None, env: dict | None = None,
@@ -5223,18 +5288,18 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
                 raise RuntimeFailure('rollback drain cancel unverified')
         except (RuntimeFailure, PreflightError, OSError) as rollback_error:
             rollback_note = f' ROLLBACK ALSO FAILED: {rollback_error}'
-        if not rollback_note and isinstance(error, UpdateDeadlineExceeded):
+        if not rollback_note:
             # Persist the exact failed candidate identity before authorizing
             # another retry; legacy has no terminal socket release journal.
             try:
                 write_deadline_candidate_record(layout, name, current, final, manifest)
             except (OSError, RuntimeFailure, PreflightError):
                 rollback_note = ' verified rollback but candidate reuse proof could not be recorded'
-            else:
-                print(json.dumps({'ok':False,'command':'update','name':name,
-                    'reason':'verified_deadline_rollback','target_commit':new_commit,
-                    'restored_commit':previous_manifest['git_commit'],
-                    'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
+        if not rollback_note and isinstance(error, UpdateDeadlineExceeded):
+            print(json.dumps({'ok':False,'command':'update','name':name,
+                'reason':'verified_deadline_rollback','target_commit':new_commit,
+                'restored_commit':previous_manifest['git_commit'],
+                'version_dir':current.name,'rollback_verified':True}, sort_keys=True))
         raise RuntimeFailure(
             f'update to {final.name if final else new_commit} failed ({error});{rollback_note} '
             f'{"rolled back to " + current.name if not rollback_note else "manual recovery required"}') from None
@@ -6214,10 +6279,10 @@ def retry_status_for_display(record):
         return None
     if (type(record.get('schema')) is not int or record['schema'] != 1
             or not isinstance(record.get('source'), str) or not re.fullmatch(r'[0-9a-f]{40}', record['source'])
-            or record.get('reason') not in ('site_upgrade_plan_refused','busy_drain_cancelled_retry_on_next_timer','verified_deadline_rollback','verified_deadline_no_replacement')
+            or record.get('reason') not in ('site_upgrade_plan_refused','busy_drain_cancelled_retry_on_next_timer','verified_deadline_rollback','verified_deadline_no_replacement','failed_update_restored')
             or type(record.get('attempt')) is not int or not 1 <= record['attempt'] <= 2**31-1
             or type(record.get('last_attempt_at')) is not int or record['last_attempt_at'] < 0
-            or type(record.get('next_retry_at')) is not int or not 600 <= record['next_retry_at'] - record['last_attempt_at'] <= 21600):
+            or type(record.get('next_retry_at')) is not int or not 600 <= record['next_retry_at'] - record['last_attempt_at'] <= 86400):
         return {'reason':'retry_state_unverified','retryable':False}
     return {k:record[k] for k in ('source','reason','attempt','last_attempt_at','next_retry_at')}
 

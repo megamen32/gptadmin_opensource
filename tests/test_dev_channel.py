@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -37,7 +38,13 @@ class Downloaded(Exception):
     pass
 
 
-def run_check(rows, version, source, *, channel='dev', receipt=None, matrix_source=None):
+def feed(rows):
+    entries = ''.join(f'<entry><id>tag:github.com,2008:Repository/1/{r["tag_name"]}</id><title>{r["name"]}</title></entry>'
+                      for r in rows if not r['draft'])
+    return f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
+
+
+def run_check(rows, version, source, *, channel='dev', receipt=None, matrix_source=None, atom=None, index=True):
     """Run the packaged updater entry point; return the release it chose or its receipt."""
     with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
         root = Path(temp)
@@ -63,6 +70,12 @@ def run_check(rows, version, source, *, channel='dev', receipt=None, matrix_sour
         def get(url, maximum, deadline, destination=None):
             if destination is not None:
                 raise Downloaded(url.split('/')[-2])
+            if url == update.ATOM:
+                if atom is None:
+                    raise urllib.error.URLError('feed is down')
+                return feed(atom)
+            if not index and '&page=' in url:
+                raise AssertionError('the rate-limited index was read')
             if '&page=' in url:
                 page = int(url.rsplit('=', 1)[1]) - 1
                 return json.dumps(rows[page * update.RELEASE_PAGE_SIZE:][:update.RELEASE_PAGE_SIZE]).encode()
@@ -128,6 +141,13 @@ class DevNodeTests(unittest.TestCase):
     def test_release_whose_matrix_names_another_source_is_refused(self):
         with self.assertRaisesRegex(ValueError, 'source'):
             run_check([dev(1277, 1, A)], 1276, F, matrix_source=C)
+
+    def test_feed_alone_selects_the_build_without_the_rate_limited_index(self):
+        rows = [dev(1277, 2, B), dev(1277, 1, A), full(1276)]
+        self.assertEqual(run_check([], 1277, A, atom=rows, index=False), rows[0]['tag_name'])
+        self.assertEqual(run_check([], 1277, B, atom=rows, index=False)['reason'], 'already_current')
+        self.assertEqual(run_check([], 1276, F, atom=[dev(1277, 1, A, name='x'), full(1276)],
+                                   index=False)['updated'], False)
 
     def test_drafts_and_foreign_names_are_ignored(self):
         rows = [dev(1277, 1, A, draft=True), dev(1277, 2, B, prerelease=False), dev(1277, 3, C, name='x'),

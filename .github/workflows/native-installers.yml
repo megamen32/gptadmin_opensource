@@ -173,7 +173,7 @@ jobs:
           cache: false
       - name: Prepare an isolated signing keychain for trusted release source
         id: signing
-        if: github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -186,7 +186,7 @@ jobs:
         shell: bash
         env:
           SIGNING_READY: ${{ steps.signing.outputs.ready }}
-          SIGNING_IDENTITY: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+          SIGNING_IDENTITY: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
           NOTARY_PROFILE: ${{ steps.signing.outputs.profile }}
           SIGNING_KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: |

@@ -8,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pure-units:
-    if: github.repository == 'megamen32/gptadmin_opensource'
+    if: github.repository_id == '1235588595'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

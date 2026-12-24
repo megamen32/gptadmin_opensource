@@ -58,7 +58,12 @@ RETRY_MAX_SECONDS = 21600
 SAFE_RETRY_REASONS = frozenset({
     'site_upgrade_plan_refused', 'busy_drain_cancelled_retry_on_next_timer',
     'verified_deadline_rollback', 'verified_deadline_no_replacement',
+    'failed_update_restored',
 })
+# A build that failed three times on a node that works without it is skipped:
+# it gets one more attempt a day, and any newer build is tried at once.
+FAILED_BUILD_ATTEMPTS = 3
+FAILED_BUILD_RETRY_SECONDS = 86400
 # One update-channel table shipped with the build. It lives inside this
 # already-shipped script on purpose: the previously installed manager rejects
 # any new package file when verifying a package (manifest package closure), so
@@ -106,6 +111,71 @@ def record(path, value):
         temp.unlink(missing_ok=True)
 
 
+def write_hold(receipt):
+    """Stop updates over an unproven node; every later timer run proves it again."""
+    record(STATE/'hold.json', {**receipt, 'schema': 2})
+
+
+def installed_helpers():
+    """The updater scripts as they are now, to undo what a failed build replaced."""
+    return {path: path.read_bytes() for name in ('manage', 'probe', 'autoupdate')
+            if (path := HELPER_INSTALL_DIR/('gptadmin_node_'+name+'.py')).is_file()}
+
+
+def restore_helpers(helpers):
+    for path, data in helpers.items():
+        if not path.is_file() or path.read_bytes() != data:
+            temp = path.with_name(path.name+'.new-'+str(os.getpid()))
+            try:
+                temp.write_bytes(data)
+                temp.chmod(0o644)
+                os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
+
+
+def settle_failed_update(manager, names, source, tag=None, helpers=None):
+    """Continue after a failed update as soon as the node proves what it runs.
+    The old release: this build waits for its retry. The new release: it is
+    installed after all. Returns the receipt, or None while nothing is proven."""
+    try:
+        commit = manager.settle_release(manager.DEFAULT_LAYOUT, manager.Runner(), names)
+        if not all(live_matches(manager, name, commit) for name in names):
+            return None
+    except (OSError, ValueError, RuntimeError, KeyError, AttributeError, urllib.error.URLError,
+            http.client.HTTPException):
+        return None
+    if commit == source:
+        receipt = {'updated': True, 'complete': True, 'tag': tag, 'source': source, 'instances': names,
+                   'verified_instances': names, 'recovered': True}
+        try:
+            refresh_installed_helpers(manager.current_target(manager.DEFAULT_LAYOUT))
+        except (OSError, ValueError, RuntimeError):
+            return None
+        record(STATE/'last-update.json', receipt)
+        clear_retry_state()
+    else:
+        restore_helpers(helpers or {})
+        receipt = persist_safe_deferral({'complete': False, 'updated': False, 'deferred': True, 'source': source,
+                                         'reason': 'failed_update_restored', 'restored_commit': commit}, source)
+    if (STATE/'hold.json').exists():
+        clear_hold()
+    print(json.dumps(receipt, sort_keys=True))
+    return receipt
+
+
+def settle_hold(manager, names):
+    """Apply settle_failed_update to the hold of an earlier run of this updater."""
+    try:
+        hold = json.loads((STATE/'hold.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(hold, dict) or hold.get('schema') != 2
+            or not re.fullmatch(r'[0-9a-f]{40}', str(hold.get('source')))):
+        return None
+    return settle_failed_update(manager, names, hold['source'], hold.get('tag'))
+
+
 def clear_hold():
     (STATE/'hold.json').unlink()
     directory=os.open(STATE,os.O_RDONLY|os.O_DIRECTORY)
@@ -123,13 +193,16 @@ def valid_retry_state(value):
             and type(value['attempt']) is int and 1 <= value['attempt'] <= 2**31-1
             and type(value['last_attempt_at']) is int and value['last_attempt_at'] >= 0
             and type(value['next_retry_at']) is int
-            and RETRY_INITIAL_SECONDS <= value['next_retry_at'] - value['last_attempt_at'] <= RETRY_MAX_SECONDS)
+            and RETRY_INITIAL_SECONDS <= value['next_retry_at'] - value['last_attempt_at']
+            <= max(RETRY_MAX_SECONDS, FAILED_BUILD_RETRY_SECONDS))
 
 
 def retry_state_after_deferral(previous, source, reason, now):
     """Pure: progress is source-bound, time is an explicit input, delay is capped."""
     attempt = min(previous['attempt'] + 1, 2**31-1) if previous and previous['source'] == source else 1
     delay = min(RETRY_MAX_SECONDS, RETRY_INITIAL_SECONDS * 2**min(attempt-1, 6))
+    if reason == 'failed_update_restored' and attempt >= FAILED_BUILD_ATTEMPTS:
+        delay = FAILED_BUILD_RETRY_SECONDS
     result = {'schema': 1, 'source': source, 'reason': reason, 'attempt': attempt,
               'last_attempt_at': now, 'next_retry_at': now + delay}
     if not valid_retry_state(result):
@@ -229,6 +302,22 @@ def get(url, maximum, deadline, destination=None):
     return (b''.join(parts) if destination is None else h.hexdigest())
 
 
+# The repository was renamed on 2026-12-24. GitHub redirects the old name, but its
+# release index names every asset with the new one.
+REPOSITORY_NAMES = (REPOSITORY, 'megamen32/bezhands')
+
+
+def published_asset(asset, tag, name):
+    """This repository's own release asset under one stable URL."""
+    path = '/releases/download/' + tag + '/' + name
+    if (asset.get('browser_download_url') not in ['https://github.com/' + repository + path
+                                                  for repository in REPOSITORY_NAMES]
+            or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
+        raise ValueError('Node asset URL/digest/size is not authoritative')
+    return {**asset, 'browser_download_url': 'https://github.com/' + REPOSITORY + path}
+
+
 def select_release(releases, arch):
     if arch not in ('amd64', 'arm64') or not isinstance(releases, list) or len(releases) > MAX_PUBLIC_NODE_RELEASES:
         raise ValueError('invalid public Node release index')
@@ -246,13 +335,7 @@ def select_release(releases, arch):
     matching = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(matching) != 1:
         raise ValueError('accepted Node release lacks exact architecture asset')
-    asset = matching[0]
-    url = asset.get('browser_download_url', '')
-    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
-    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
-        raise ValueError('Node asset URL/digest/size is not authoritative')
-    return release, asset, short
+    return release, published_asset(matching[0], release['tag_name'], name), short
 
 
 def full_package_name(platform, arch):
@@ -264,13 +347,7 @@ def full_package_asset(release, arch):
     matching = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(matching) != 1:
         raise ValueError('accepted Node release lacks exact architecture asset')
-    asset = matching[0]
-    url = asset.get('browser_download_url', '')
-    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
-    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
-        raise ValueError('Node asset URL/digest/size is not authoritative')
-    return asset
+    return published_asset(matching[0], release['tag_name'], name)
 
 
 def select_full_release(releases, arch):
@@ -1198,26 +1275,60 @@ def last_update_tag():
     return receipt.get('tag') if isinstance(receipt, dict) else None
 
 
+def releases_from_atom(deadline):
+    """The newest published releases from the feed, which has no hourly limit.
+    The REST index allows 60 requests an hour per address: two nodes behind one
+    router that read five pages every ten minutes spend them all."""
+    feed = get(ATOM, 2 * 1024**2, deadline)
+    if b'<!DOCTYPE' in feed.upper() or b'<!ENTITY' in feed.upper():
+        raise ValueError('public release feed contains a forbidden declaration')
+    try:
+        root = ET.fromstring(feed)
+    except ET.ParseError as error:
+        raise ValueError('invalid public release feed') from error
+    space = '{http://www.w3.org/2005/Atom}'
+    if root.tag != space + 'feed':
+        raise ValueError('invalid public release feed')
+    rows = []
+    for entry in root.findall(space + 'entry'):
+        match = re.fullmatch(r'tag:github\.com,[0-9]+:Repository/[0-9]+/(\S+)', entry.findtext(space + 'id', ''))
+        if match:
+            rows.append({'tag_name': match[1], 'name': entry.findtext(space + 'title', ''), 'draft': False,
+                         'prerelease': dev_build(match[1]) is not None})
+    if not rows:
+        raise ValueError('public release feed names no release')
+    return rows
+
+
 def dev_channel_release(arch, deadline, channel, version, source, remembered_tag):
     """(installed dev tag, selected release or None). 'fleet' reaches this only
     to leave dev, and then waits for a final release."""
+    # The newest releases are enough: dev builds are pruned after publication,
+    # and the node remembers the tag of a build that was pruned meanwhile.
     try:
-        # The newest pages are enough: dev builds are pruned after publication,
-        # and the node remembers the tag of a build that was pruned meanwhile.
-        rows = json.loads(get_release_index(deadline))
-    except urllib.error.HTTPError as error:
-        if _rate_limited(error):
-            raise ReleaseIndexDeferred(error.headers.get('Retry-After') if error.headers else None) from error
-        raise
+        rows = releases_from_atom(deadline)
+    except (OSError, ValueError, http.client.HTTPException):
+        try:
+            rows = json.loads(get_release_index(deadline))
+        except urllib.error.HTTPError as error:
+            if _rate_limited(error):
+                raise ReleaseIndexDeferred(error.headers.get('Retry-After') if error.headers else None) from error
+            raise
     tag = installed_dev_tag([row.get('tag_name') for row in rows] + [remembered_tag], version, source)
     release = select_dev_update([row for row in rows if channel == 'dev' or not dev_build(row.get('tag_name'))],
                                 version, tag)
     if release is None:
         return tag, None
-    asset, selected = full_package_asset(release, arch), dev_channel_order(release)[0]
+    selected = dev_channel_order(release)[0]
     commit, sha, size = full_release_identity(release['tag_name'], selected, arch, deadline)
-    if asset['digest'] != 'sha256:' + sha or size is not None and asset['size'] != size:
-        raise ValueError('release index and release matrix disagree')
+    if 'assets' in release:
+        asset = full_package_asset(release, arch)
+        if asset['digest'] != 'sha256:' + sha or size is not None and asset['size'] != size:
+            raise ValueError('release index and release matrix disagree')
+    else:
+        name = full_package_name('linux', arch)
+        asset = {'name': name, 'digest': 'sha256:' + sha, 'size': size, 'browser_download_url':
+                 f"https://github.com/{REPOSITORY}/releases/download/{release['tag_name']}/{name}"}
     return tag, ({'tag_name': release['tag_name'], 'build_version': selected}, asset, commit, False)
 
 
@@ -1435,7 +1546,7 @@ def reconcile_native_timer(manager,names):
     """Repair only an explicitly enrolled, already enabled native timer.
     Never unmask or enable a disabled unit, overwrite drop-ins, or start an update.
     """
-    if (STATE/'hold.json').exists() and not reconcile_completed_hold(manager,names):
+    if (STATE/'hold.json').exists() and not (settle_hold(manager,names) or reconcile_completed_hold(manager,names)):
         return {'ok':False,'code':'native_recovery_hold','retryable':False}
     runner=manager.Runner()
     if set(manager.active_node_names(runner))!=set(names):
@@ -1554,7 +1665,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
             if isinstance(prior,dict) and prior.get('reason')=='site_upgrade_plan_refused':
                 # The refused dry-run observed nothing and changed nothing; the next timer run retries it.
                 clear_hold()
-            elif not reconcile_completed_hold(manager,names):
+            elif not (settle_hold(manager,names) or reconcile_completed_hold(manager,names)):
                 if 'primary' in names:
                     env = manager.read_installed_env(manager.DEFAULT_LAYOUT, 'primary')
                     token = manager.read_admin_token(manager.DEFAULT_LAYOUT, 'primary', env)
@@ -1681,6 +1792,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                 receipt = persist_safe_deferral(receipt, source)
                 print(json.dumps(receipt, sort_keys=True))
                 return
+            helpers=installed_helpers()
             if kind=='guarded':
                 try:
                     result=subprocess.run(['python3',str(controller),'site-upgrade',
@@ -1692,16 +1804,20 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                     receipt={'complete':False,'source':source,'verified_instances':[],
                              'reason':'manager_cleanup_unverified','instance':'+'.join(readers)}
                     record(STATE/'partial-update.json',receipt)
-                    record(STATE/'hold.json',receipt)
+                    write_hold({**receipt,'tag':release['tag_name']})
+                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                        return
                     raise RuntimeError('manager cleanup unverified; no further automatic update') from None
                 (STATE/'site-upgrade-last-private.log').write_bytes(result.stdout+result.stderr)
                 if result.returncode:
-                    record(STATE/'hold.json',{'complete':False,'source':source,'verified_instances':[],
+                    write_hold({'complete':False,'source':source,'tag':release['tag_name'],'verified_instances':[],
                         'reason':'manager_update_failed_review_required','instance':','.join(readers)})
+                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                        return
                     raise RuntimeError('native Node site-upgrade failed; manager rollback/disposition retained')
                 terminal=site_upgrade_receipt(result.stdout,source)
                 if terminal is None:
-                    record(STATE/'hold.json',{'complete':False,'source':source,'verified_instances':[],
+                    write_hold({'complete':False,'source':source,'tag':release['tag_name'],'verified_instances':[],
                         'reason':'manager_update_failed_review_required','instance':','.join(readers)})
                     raise RuntimeError('site-upgrade terminal receipt invalid; review required')
                 receipt={'updated':True,'complete':True,'mode':'site-upgrade','source':source,
@@ -1710,7 +1826,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                 try:
                     refresh_installed_helpers(root/'verify')
                 except Exception:
-                    record(STATE/'hold.json',{'complete':False,'source':source,
+                    write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                         'verified_instances':names,
                         'reason':'verified_runtime_but_helper_refresh_failed'})
                     raise RuntimeError('Node runtime is verified but updater helper refresh failed; automatic retry held') from None
@@ -1734,7 +1850,7 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                 # manager raises a catchable deadline and retains 80s to
                 # roll back. Parent timeout includes an additional 15s margin;
                 # never SIGKILL it at the ordinary operation deadline.
-                record(STATE/'hold.json',{'complete':False,'source':source,
+                write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                     'verified_instances':results,'reason':'manager_in_progress','instance':name})
                 try:
                     update_argv=['python3',str(controller),'update','--name',name,'--package',str(package),
@@ -1747,7 +1863,9 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                     receipt={'complete':False,'source':source,'verified_instances':results,
                              'reason':'manager_cleanup_unverified','instance':name}
                     record(STATE/'partial-update.json',receipt)
-                    record(STATE/'hold.json',receipt)
+                    write_hold({**receipt,'tag':release['tag_name']})
+                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                        return
                     raise RuntimeError('manager cleanup unverified; no further automatic update') from None
                 (STATE/(name+'-last-private.log')).write_bytes(result.stdout+result.stderr)
                 if result.returncode:
@@ -1768,16 +1886,19 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                                  'verified_instances':results,'instance':name,
                                  'reason':rollback['reason'],'rollback_receipt':rollback}
                         receipt = persist_safe_deferral(receipt, source)
+                        restore_helpers(helpers)
                         record(STATE/'partial-update.json',receipt)
                         clear_hold()
                         print(json.dumps(receipt));return
-                    record(STATE/'hold.json',{'complete':False,'source':source,
+                    write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                         'verified_instances':results,'reason':'manager_update_failed_review_required','instance':name})
+                    if settle_failed_update(manager,names,source,release['tag_name'],helpers):
+                        return
                     raise RuntimeError('native Node update failed; manager rollback/disposition retained')
                 terminal=completed_manager_receipt(result.stdout,name,source)
                 if terminal is None:
                     raise RuntimeError('manager terminal receipt invalid; hold retained')
-                record(STATE/'hold.json',{'complete':False,'source':source,
+                write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                     'verified_instances':results,'reason':'manager_completed_readback_pending',
                     'instance':name,'manager_receipt':terminal})
                 if not confirm_live_matches(manager,name,source,deadline):
@@ -1787,14 +1908,14 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                 record(STATE/'partial-update.json',{'source':source,'verified_instances':results,'complete':False})
                 clear_hold()
             if not all(confirm_live_matches(manager,n,source,deadline) for n in names):
-                record(STATE/'hold.json',{'complete':False,'source':source,
+                write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                     'verified_instances':results,'reason':'manager_cleanup_unverified'})
                 raise RuntimeError('one managed instance did not load accepted Node source; hold retained')
             receipt={'updated':True,'tag':release['tag_name'],'source':manifest['git_commit'],'instances':results,'sha256':sha}
             try:
                 refresh_installed_helpers(root/'verify')
             except Exception:
-                record(STATE/'hold.json',{'complete':False,'source':source,
+                write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                     'verified_instances':results,'reason':'verified_runtime_but_helper_refresh_failed'})
                 raise RuntimeError('Node runtime is verified but updater helper refresh failed; automatic retry held') from None
             record(STATE/'last-update.json',receipt)
