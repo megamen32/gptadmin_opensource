@@ -1,0 +1,19 @@
+name: Rolling upgrade probe
+on:
+  push:
+    branches: [claude/probe-retry-2604]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir pk old; gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17807076272/zip > pk/a.zip; (cd pk; unzip -q a.zip)
+        curl -fsSL --retry 2 https://github.com/megamen32/gptadmin_opensource/releases/download/v1275/gptadmin-node-linux-amd64.tar.gz -o old/previous.tar.gz; sha256sum old/previous.tar.gz
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_verified_retry.py old/previous.tar.gz pk/bezhands-full-linux-amd64.tar.gz

@@ -318,6 +318,9 @@ def run(previous, candidate):
         first_pid = node.service_identity(runner, unit)["pid"]
         args = (candidate, accepted / "scripts", name, old_sha, downloads)
         first = run_child(*args, deadline=DEADLINE)
+        print("FIRST", json.dumps(first), flush=True)
+        print((state / (name + "-last-private.log")).read_text()[-3000:], flush=True)
+        print(subprocess.run(["journalctl", "-u", unit, "--no-pager", "-o", "cat", "-n", "60"], capture_output=True, text=True).stdout[-5000:], flush=True)
         assert blocked.is_file(), "deadline did not reach candidate service start"
         assert first.get("reason") == "verified_deadline_rollback", first
         assert first.get("rollback_receipt", {}).get("restored_commit") == old_sha, first
