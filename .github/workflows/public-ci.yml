@@ -88,7 +88,7 @@ jobs:
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-0-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
       id: go-cache
     - name: Install and verify bubblewrap
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
       run: |
         sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get -o Acquire::Retries=3 update
@@ -125,7 +125,10 @@ jobs:
     needs: macos-release-packages
     if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.macos-release-packages.result) }}
     name: Go source regressions (${{ matrix.os }}, shard ${{ matrix.shard }})
-    runs-on: ${{ matrix.os }}
+    # The owner's runner (deploy/ci-runner) when it is on; a pull request never
+    # goes there, and neither do the shards whose tests need user namespaces.
+    # Clear the variable to return every job to GitHub.
+    runs-on: ${{ github.event_name != 'pull_request' && !contains(fromJSON('[0,2,4,7]'), matrix.shard) && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -170,7 +173,7 @@ jobs:
           ${{ runner.os }}-${{ runner.arch }}-go-1.27.2-tests-0-${{ hashFiles('go-*/go.sum', 'go-hub/third_party/qjs/go.sum', 'bezhook/go.sum') }}-
       id: go-cache
     - name: Install and verify bubblewrap
-      if: runner.os == 'Linux'
+      if: runner.os == 'Linux' && runner.environment == 'github-hosted'
       run: |
         sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
         sudo apt-get -o Acquire::Retries=3 update
@@ -579,7 +582,7 @@ jobs:
         readelf --wide --dyn-syms "$RUNNER_TEMP/android-shellmcp" | grep -F 'getaddrinfo@LIBC'
   admin-ui-build:
     needs: [release-platform-critical]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
     - name: Checkout
@@ -915,7 +918,8 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   public-python:
     name: Public Python and CLI regressions (shard ${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    # Shards 3 and 4 hold the tests that need user namespaces.
+    runs-on: ${{ github.event_name != 'pull_request' && !contains(fromJSON('[3,4]'), matrix.shard) && vars.CI_LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
     - name: Checkout
@@ -948,6 +952,7 @@ jobs:
         enable-cache: true
         cache-dependency-glob: uv.lock
     - name: Install and verify unprivileged bubblewrap
+      if: runner.environment == 'github-hosted'
       run: |
         # The runner image carries a Microsoft package source that at times answers 403; it is not needed here.
         sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true

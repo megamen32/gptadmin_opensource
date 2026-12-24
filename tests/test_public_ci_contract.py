@@ -170,7 +170,7 @@ def test_go_shard_bubblewrap_prerequisite_fails_closed(tmp_path):
         prerequisites = [step for step in steps if step.get('name') == 'Install and verify bubblewrap']
         assert len(prerequisites) == 1
         step = prerequisites[0]
-        assert step['if'] == "runner.os == 'Linux'"
+        assert step['if'] == "runner.os == 'Linux' && runner.environment == 'github-hosted'"
         assert not step.get('continue-on-error', False)
         assert steps.index(step) < next(i for i, item in enumerate(steps)
                                        if item.get('name') == 'Run every test in its deterministic shard')
