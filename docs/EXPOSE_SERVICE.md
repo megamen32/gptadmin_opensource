@@ -13,7 +13,7 @@ An owner can take the tool away from a single connection and leave every other o
 
 From the next call that connection no longer sees the tool in `tools/list`, `search`, `schema`, `discover` or Code Mode, and direct calls are refused. The id of a named token covers that token and its rotations. The id of an app registration covers every sign-in of that app; the id of one sign-in covers only that sign-in. The choice is stored with the connection as `disabled_tools`, so it follows access state to other Nodes and survives restarts. Links that are already open keep working until they expire: revoke them first if they must stop. `enabled:true` brings the tool back. This is a convenience switch, not a security boundary against an owner: an owner connection may turn its own tool on again. To forbid the tool for good, use an access profile.
 
-A Server older than 1277 does not know `disabled_tools`. It offers the tool again and drops the choice when it next saves access state.
+A Server older than 1277 does not know `disabled_tools`. It offers the tool again and drops the choice when it next saves access state. It keeps accepting access snapshots, revocations included, from a newer Server where the choice is set. The manual auth-snapshot export leaves the choice out.
 
 ## Examples
 
@@ -44,7 +44,7 @@ The `publish` [slot](components/PREFERRED_SLOTS.md) of a machine chooses who car
 | Sign-in, `ttl_seconds`, `revoke` | BezHook | BezHook | BezHook |
 | Server restart | the link survives | the link ends; create it again | the link ends; create it again |
 
-The provider runs on the Server machine and forwards to a loopback listener that serves this one link, so a private link asks for the same sign-in and never becomes public because a provider cannot protect it. The Server never installs a provider or opens an account. If the chosen provider is missing or fails, `create` fails with the reason; it does not fall back to another one. ngrok's free plan shows browsers a warning page first. `publish: disabled` refuses new links for a machine.
+The provider runs on the Server machine and forwards to a loopback listener that serves this one link, so a private link asks for the same sign-in and never becomes public because a provider cannot protect it. The Server never installs a provider or opens an account. With `cloudflared`, `create` returns once the tunnel is connected and its name is in public DNS (asked from `1.1.1.1`; `BEZHOOK_DNS=host:port` or `off` changes that), usually within ten seconds. If the chosen provider is missing or fails, `create` fails with the reason; it does not fall back to another one. ngrok's free plan shows browsers a warning page first. `publish: disabled` refuses new links for a machine.
 
 Sign-in still happens at `HUB_PUBLIC_URL`, so that address must be reachable for visitors of private links. Slot settings belong to one Node: set them on every Node that answers the public address.
 

@@ -135,11 +135,22 @@ func RunCloudflared(ctx context.Context, opts Options, cb func(ProviderState)) e
 	}
 	args := []string{"tunnel", "--no-autoupdate", "--protocol", "http2", "--url", fmt.Sprintf("http://%s:%d", opts.LocalHost, opts.LocalPort)}
 	runProviderLoop(ctx, "cloudflared", func(ctx context.Context, report func(ProviderState)) error {
-		reported := false
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		address, reported := "", false
 		return runProvider(ctx, bin, args, func(line string) {
-			if u := ParseTryCloudflareURL(line); u != "" && !reported {
+			if u := ParseTryCloudflareURL(line); u != "" && address == "" {
+				address = u
+			}
+			// The address comes first, then the connection, then the public name.
+			if address != "" && !reported && strings.Contains(line, "Registered tunnel connection") {
 				reported = true
-				report(ProviderState{Name: "cloudflared", URL: u, Online: true})
+				go func(address string) {
+					awaitPublicName(ctx, Hostname(address))
+					if ctx.Err() == nil {
+						report(ProviderState{Name: "cloudflared", URL: address, Online: true})
+					}
+				}(address)
 			}
 			// Surface cloudflared's own error lines (JSON logs) so 530-style
 			// edge problems are visible in bezhook output.

@@ -25,7 +25,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 		return authSnapshot{}, errors.New("invalid writer auth identity")
 	}
 	bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
-	if authSnapshotDigest(bundle) != s.authState.Digest {
+	if authSnapshotDigest(bundle) != s.authState.Digest || toolSwitchDigest(bundle) != s.authState.ToolSwitchDigest {
 		if bundle.Generation == math.MaxUint64 {
 			return authSnapshot{}, errors.New("auth generation exhausted")
 		}
@@ -33,6 +33,7 @@ func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
 		next := s.authState
 		next.Generation = bundle.Generation
 		next.Digest = authSnapshotDigest(bundle)
+		next.ToolSwitchDigest = toolSwitchDigest(bundle)
 		// Replicate the same sanitized state before publishing its revision.
 		// In non-quorum mode this is a no-op.
 		replica := bundle

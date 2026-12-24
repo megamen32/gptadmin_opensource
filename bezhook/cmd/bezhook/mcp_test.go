@@ -275,7 +275,8 @@ func fakeAdapter(t *testing.T, home, name, script string) {
 	}
 }
 
-const fakeCloudflared = `echo "2026-12-24T00:00:00Z INF |  https://calm-river-one.trycloudflare.com  |" >&2`
+const fakeCloudflared = `echo "2026-12-24T00:00:00Z INF |  https://calm-river-one.trycloudflare.com  |" >&2
+echo "2026-12-24T00:00:01Z INF Registered tunnel connection connIndex=0" >&2`
 const fakeNgrok = `echo '{"addr":"http://localhost:1","lvl":"info","msg":"started tunnel","name":"command_line","obj":"tunnels","url":"https://calm-river.ngrok-free.app"}'`
 
 func TestTheAdapterIsASettingNotAnotherTool(t *testing.T) {
@@ -289,7 +290,7 @@ func TestTheAdapterIsASettingNotAnotherTool(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(home, ".bezhook.toml"), []byte("backend = \""+tc.adapter+"\"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			env := []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			env := []string{"HOME=" + home, "PATH=/usr/bin:/bin", "BEZHOOK_DNS=off"}
 			c := startMCP(t, env)
 			if result, failed := c.expose(map[string]any{"action": "create", "port": 3000}); !failed {
 				t.Errorf("a private link silently became public: %v", result)
@@ -325,7 +326,7 @@ func TestKilledServerLeavesNoTunnelBehind(t *testing.T) {
 	}
 	home := t.TempDir()
 	fakeAdapter(t, home, "cloudflared", "echo $$ > \"$HOME/pid\"\n"+fakeCloudflared)
-	c := startMCP(t, []string{"HOME=" + home, "PATH=/usr/bin:/bin", "BEZHOOK_BACKEND=cloudflared"})
+	c := startMCP(t, []string{"HOME=" + home, "PATH=/usr/bin:/bin", "BEZHOOK_BACKEND=cloudflared", "BEZHOOK_DNS=off"})
 	if result, failed := c.expose(map[string]any{"action": "create", "port": 3000, "private": false}); failed {
 		t.Fatalf("create: %v", result)
 	}

@@ -94,7 +94,9 @@ bezhook 3000 --backend ngrok             # только ngrok (нужен NGROK_
   печатается по мере получения. ПЕРЕД ЗАПУСКОМ quick-туннеля в этой сети
   (домашний провайдер) он у нас стабильно отдаёт 530/1033 — известная беда
   CF free tier; именованные туннели Cloudflare (как у хаба) работают. На
-  «здоровых» к CF сетях провайдер работает как есть.
+  «здоровых» к CF сетях провайдер работает как есть. Адрес выдаётся, когда имя
+  уже видно в публичном DNS: BezHook спрашивает `1.1.1.1` напрямую. Другой
+  сервер задаёт `BEZHOOK_DNS=host:port`, `BEZHOOK_DNS=off` убирает ожидание.
 - **ngrok** (free for personal use): нужен установленный `ngrok` и
   `NGROK_AUTHTOKEN` в окружении (бесплатный аккаунт). URL берётся из журнала
   самого ngrok. У free-тарифа браузерам показывается
@@ -107,7 +109,7 @@ bezhook 3000 --backend ngrok             # только ngrok (нужен NGROK_
 Флаги: `--sub`, `--port`, `--host`, `--ttl` (напр. `30m`, `72h`, `0`), `--endpoints host:port,...`,
 `--token`, `--domain`, `--config`, `--quiet` (печатает только URL).
 
-Переменные окружения: `BEZHOOK_BACKEND`, `BEZHOOK_TOKEN`, `BEZHOOK_ENDPOINTS`, `BEZHOOK_DOMAIN`,
+Переменные окружения: `BEZHOOK_BACKEND`, `BEZHOOK_DNS`, `BEZHOOK_TOKEN`, `BEZHOOK_ENDPOINTS`, `BEZHOOK_DOMAIN`,
 `BEZHOOK_TLS_SERVER_NAME`. Конфиг-файл `~/.bezhook.toml` (все поля опциональны):
 
 ```toml

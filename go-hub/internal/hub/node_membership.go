@@ -1448,8 +1448,7 @@ func (s *Server) nodeMembershipControlSnapshot(w http.ResponseWriter, r *http.Re
 		snapshot.InstructionSets = &instructionSetsState{Sets: cloneInstructionSets(s.instructionSets)}
 	}
 	s.instructionSetsMu.RUnlock()
-	inner, _ := json.Marshal(map[string]any{"bundle": snapshot.Bundle, "instruction_sets": snapshot.InstructionSets})
-	snapshot.SHA256 = hashNodeSecret(string(inner))
+	snapshot.SHA256 = controlSnapshotChecksum(snapshot)
 	writeJSON(w, http.StatusOK, snapshot)
 }
 
@@ -2147,8 +2146,7 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 		log.Printf("control snapshot writer mismatch got=%s want=%s", snapshot.Bundle.WriterID, knownWriter)
 		return
 	}
-	inner, _ := json.Marshal(map[string]any{"bundle": snapshot.Bundle, "instruction_sets": snapshot.InstructionSets})
-	if snapshot.SHA256 == "" || snapshot.SHA256 != hashNodeSecret(string(inner)) {
+	if snapshot.SHA256 == "" || snapshot.SHA256 != controlSnapshotChecksum(snapshot) {
 		log.Printf("control snapshot checksum mismatch writer=%s", writer)
 		return
 	}
@@ -2200,7 +2198,8 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 	// Promotion changes local role/source without changing the generation.
 	// Only a fully applied reader snapshot is an idempotent no-op after return.
 	if snapshot.Revision == s.authState.Generation && !s.authState.Pending &&
-		s.authState.ReadOnly && s.authState.WriterID == snapshot.Bundle.WriterID && bytes.Equal(current, incoming) {
+		s.authState.ReadOnly && s.authState.WriterID == snapshot.Bundle.WriterID && bytes.Equal(current, incoming) &&
+		s.authState.ToolSwitchDigest == toolSwitchDigest(snapshot.Bundle) {
 		s.mu.Unlock()
 		s.authMu.Unlock()
 		return

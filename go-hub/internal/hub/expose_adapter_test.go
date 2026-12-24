@@ -29,12 +29,13 @@ func adapterFixture(t *testing.T, slots map[string]any) (*Server, int, string) {
 	}
 	bin := t.TempDir()
 	record := filepath.Join(bin, "forward")
-	script := "#!/bin/sh\necho \"$$ $*\" > " + record + "\necho 'INF |  https://" + adapterHost + "  |' >&2\nexec sleep 300\n"
+	script := "#!/bin/sh\necho \"$$ $*\" > " + record + "\necho 'INF |  https://" + adapterHost + "  |' >&2\necho 'INF Registered tunnel connection' >&2\nexec sleep 300\n"
 	if err := os.WriteFile(filepath.Join(bin, "cloudflared"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	t.Setenv("HOME", bin)
+	t.Setenv("BEZHOOK_DNS", "off")
 	_, _, port := exposeFixture(t)
 	s := New(Config{ConfigDir: t.TempDir(), AdminPassword: "fixture"})
 	t.Cleanup(func() { _ = s.Close() })

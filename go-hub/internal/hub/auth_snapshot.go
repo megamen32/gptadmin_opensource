@@ -44,6 +44,7 @@ type authSnapshotState struct {
 	ProfilesPresent     bool   `json:"profiles_present"`
 	ClientAccessPresent bool   `json:"client_access_present,omitempty"`
 	ClientAccessDigest  string `json:"client_access_digest,omitempty"`
+	ToolSwitchDigest    string `json:"tool_switch_digest,omitempty"`
 }
 
 func (s *Server) authContinuityEnabled() bool {
@@ -428,7 +429,7 @@ func (s *Server) acquireAuthSnapshotAdmission(r *http.Request, guard *authAdmiss
 func authSnapshotDigest(bundle authSnapshot) string {
 	// Receipts are non-authorizing metadata; old readers ignore this extension.
 	bundle.ClientAccess = nil
-	data, _ := json.Marshal(bundle)
+	data, _ := json.Marshal(withoutToolSwitches(bundle))
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
 }
@@ -636,7 +637,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 			return err
 		}
 	}
-	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: reader, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess)}
+	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: reader, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess), ToolSwitchDigest: toolSwitchDigest(bundle)}
 	if !reader && s.orderedControlSourceID(bundle.WriterID) != bundle.WriterID {
 		bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
 		next.Digest = authSnapshotDigest(bundle)
@@ -707,7 +708,8 @@ func (s *Server) authSnapshotHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
-		respond(200, bundle)
+		// An earlier reader refuses the whole bundle over one unknown field.
+		respond(200, withoutToolSwitches(bundle))
 	case "/admin/api/auth-snapshot/apply":
 		if s.effectiveAuthMode() != "reader" {
 			respond(409, map[string]any{"detail": "only an explicit reader can apply snapshots"})
