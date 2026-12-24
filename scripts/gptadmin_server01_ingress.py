@@ -154,7 +154,7 @@ backend {label}
     http-check expect hdr name content-type value -m beg application/json
     http-check expect rstring '{issuer}'
     http-check set-var(proc.{label}) int(1)
-    server tls {address}:{port} check verify required verifyhost {host} ca-file {ca} inter 4s fall 1 rise 1
+    server tls {address}:{port} check verify required verifyhost {host} ca-file {ca} inter 4s fall 3 rise 1
 """
 
 

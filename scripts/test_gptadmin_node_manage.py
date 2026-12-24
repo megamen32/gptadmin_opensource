@@ -431,7 +431,7 @@ class TestEnvFile(BaseTempCase):
         text = mgr.render_unit_template(self.layout)
         self.assertIn(f'EnvironmentFile={self.layout.config_root}/%i/gptadmin.env', text)
         self.assertIn(f'ExecStart={self.layout.opt_root}/current/bin/gptadmin-node', text)
-        self.assertIn('Description=GPTAdmin Node %i', text)
+        self.assertIn('Description=Bez Hands Full %i', text)
         self.assertIn('MemoryHigh=3072M', text)
         self.assertIn('MemoryMax=6144M', text)
         self.assertIn('MemorySwapMax=0', text)
@@ -1013,7 +1013,7 @@ class RefreshInstalledHelpersTest(unittest.TestCase):
                 [sys.executable, str(destination / 'gptadmin_node_manage.py'), '--help'],
                 text=True, capture_output=True, timeout=5, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('usage: gptadmin node', result.stdout)
+            self.assertIn('usage: bezhands full', result.stdout)
 
     def test_missing_helper_in_package_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

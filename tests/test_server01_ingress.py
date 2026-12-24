@@ -221,6 +221,9 @@ def test_tcp_gateway_health_and_single_post(tmp_path):
                              "baseline_ready": True, "cluster_id": MEMBERS.cluster, "voter_count": 3}
             elif self.path == gateway.DISCOVERY:
                 status = self.server.discovery_status
+                if self.server.failed_checks:
+                    self.server.failed_checks -= 1
+                    status = 503
                 value = {"issuer": gateway.ISSUER}
             raw = json.dumps(value).encode()
             self.send_response(status)
@@ -236,7 +239,7 @@ def test_tcp_gateway_health_and_single_post(tmp_path):
     with ExitStack() as stack:
         def origin(name):
             server = ThreadingHTTPServer(("127.0.0.1", 0), Origin)
-            server.route, server.discovery_status, server.received = name, 503, []
+            server.route, server.discovery_status, server.received, server.failed_checks = name, 503, [], 0
             server.socket = server_tls.wrap_socket(server.socket, server_side=True)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.server_close)
@@ -284,6 +287,12 @@ def test_tcp_gateway_health_and_single_post(tmp_path):
         assert reach(names[0]) is None
         backup.discovery_status = 200
         wait(lambda: reach(names[0]) == "server100")
+        # One missed check is a busy Hub, not a dead one: clients stay connected.
+        backup.failed_checks = 1
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            assert reach(names[0]) == "server100", "one missed check closed the gate"
+        assert backup.failed_checks == 0
         assert reach(names[0], post=True) is None
         assert not primary.received and backup.received == [b"deliver once"]
         # Let this one test client accept the trusted leaf with a mismatched name.

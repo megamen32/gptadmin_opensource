@@ -23,6 +23,8 @@ import (
 
 var errOriginalCommandNotAdmitted = errors.New("original command transport has no executor admission")
 
+const offerEnvBytes = 64 << 10
+
 var errOfferTooLarge = errors.New("offer exceeds existing retry slot budget")
 
 func (s *Server) handoffCipher() (cipher.AEAD, error) {
@@ -156,7 +158,7 @@ func (s *Server) stageFencedOffer(q hub.QueueJob, version uint64) error {
 	if err != nil {
 		return err
 	}
-	// Only the bounded binary payload is outside the normal envelope budget.
+	// Only bounded payloads are outside the normal envelope budget.
 	limit := replayBytes
 	if len(q.OriginalCommand) != 0 {
 		limit += base64.StdEncoding.EncodedLen(len(q.OriginalCommand))
@@ -165,10 +167,21 @@ func (s *Server) stageFencedOffer(q hub.QueueJob, version uint64) error {
 		data, _ := q.Arguments["data_base64"].(string)
 		limit += min(len(data), base64.StdEncoding.EncodedLen(transferChunkLimit))
 	}
+	limit += environmentAllowance(q.Env) + environmentAllowance(q.Arguments["env"])
 	if len(raw) > limit {
 		return errOfferTooLarge
 	}
 	return writeOutboxFile(path, raw)
+}
+
+// environmentAllowance is the encoded size of one env copy up to offerEnvBytes.
+// An offer carries env twice: parsed and inside the original arguments.
+func environmentAllowance(env any) int {
+	raw, err := json.Marshal(env)
+	if err != nil || string(raw) == "null" {
+		return 0
+	}
+	return min(len(raw), offerEnvBytes)
 }
 
 func (s *Server) retryCapacityCount() (int, error) {

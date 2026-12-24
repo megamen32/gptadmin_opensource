@@ -31,6 +31,11 @@ RELEASE_PAGE_SIZE = 20
 MAX_RELEASE_PAGES = 5
 MAX_RELEASE_PAGE_BYTES = 2 * 1024**2
 MAX_RELEASE_INDEX_BYTES = MAX_RELEASE_PAGES * MAX_RELEASE_PAGE_BYTES
+# Installed-node advancement requires the complete unordered history, not the
+# legacy newest-release prefix. Bound requests and aggregate bytes separately:
+# at most 640 rows scanned, with a short terminal page required for completion.
+MAX_COMPLETE_RELEASE_PAGES = 32
+MAX_COMPLETE_RELEASE_INDEX_BYTES = 32 * 1024**2
 API = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=' + str(RELEASE_PAGE_SIZE)
 ATOM = 'https://github.com/' + REPOSITORY + '/releases.atom'
 GIT_REPOSITORY = 'https://github.com/' + REPOSITORY + '.git'
@@ -593,12 +598,15 @@ def refresh_installed_helpers(verified_root):
 
 
 def get_release_index(deadline, *, require_complete=False):
-    # Keep the existing 100-release selection window without requiring all of
-    # its asset metadata to fit in one response. Every read shares the original
-    # deadline; malformed or incomplete later pages never yield a partial index.
+    # Keep the legacy 100-release selection window for fresh/latest selection.
+    # Installed-node selection requires complete unordered history; a lower
+    # successor or overlapping tag can appear on a later page. All pages share
+    # the original deadline and incomplete history still fails closed.
+    page_budget = MAX_COMPLETE_RELEASE_PAGES if require_complete else MAX_RELEASE_PAGES
+    byte_budget = MAX_COMPLETE_RELEASE_INDEX_BYTES if require_complete else MAX_RELEASE_INDEX_BYTES
     releases = []
     total_bytes = 0
-    for page in range(1, MAX_RELEASE_PAGES + 1):
+    for page in range(1, page_budget + 1):
         url = API + '&page=' + str(page)
         try:
             raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
@@ -606,7 +614,7 @@ def get_release_index(deadline, *, require_complete=False):
             # Retry only this page, once, within the same overall deadline.
             raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
         total_bytes += len(raw)
-        if total_bytes > MAX_RELEASE_INDEX_BYTES:
+        if total_bytes > byte_budget:
             raise ValueError('public Node release index exceeds byte budget')
         entries = json.loads(raw)
         if (not isinstance(entries, list) or len(entries) > RELEASE_PAGE_SIZE
