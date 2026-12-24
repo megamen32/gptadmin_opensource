@@ -86,13 +86,7 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 	}
 	if limits := nodebudget.WorkLimits(); limits != (nodebudget.Limits{}) {
 		// The commands of one Node share a budget, inside and outside its unit.
-		slice := []string{"set-property", "--runtime", workerSlice}
-		if limits.CPUPercent > 0 {
-			slice = append(slice, fmt.Sprintf("CPUQuota=%d%%", limits.CPUPercent))
-		}
-		if limits.MemoryBytes > 0 {
-			slice = append(slice, fmt.Sprintf("MemoryMax=%d", limits.MemoryBytes), "MemorySwapMax=0")
-		}
+		slice := append([]string{"set-property", "--runtime", workerSlice}, workerSliceProperties(limits)...)
 		if err := exec.CommandContext(ctx, "systemctl", append(systemdManagerArgs(), slice...)...).Run(); err != nil {
 			return fmt.Errorf("worker budget: %w", err)
 		}
@@ -106,6 +100,19 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 }
 
 const workerSlice = "gptadmin-commands.slice"
+
+// workerSliceProperties names every limit: the slice outlives the Node, and a
+// limit the owner has removed since must not stay behind.
+func workerSliceProperties(limits nodebudget.Limits) []string {
+	cpu, memory, swap := "CPUQuota=", "MemoryMax=infinity", "MemorySwapMax=infinity"
+	if limits.CPUPercent > 0 {
+		cpu = fmt.Sprintf("CPUQuota=%d%%", limits.CPUPercent)
+	}
+	if limits.MemoryBytes > 0 {
+		memory, swap = fmt.Sprintf("MemoryMax=%d", limits.MemoryBytes), "MemorySwapMax=0"
+	}
+	return []string{cpu, memory, swap}
+}
 
 func workerNoNewPrivileges() bool { return workerConfinement()["NoNewPrivs"] == "1" }
 
