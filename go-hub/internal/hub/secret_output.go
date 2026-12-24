@@ -15,8 +15,20 @@ import (
 
 var errOutputUnavailable = errors.New("secret masking unavailable; output withheld")
 var receiptAlias = regexp.MustCompile(`gptmask_[a-f0-9]{64}`)
+var serviceHandle = regexp.MustCompile(`^ot1\.[A-Za-z0-9_.-]+$`)
 
-type outputPattern struct{ value, replacement string }
+func serviceIdentifierKey(k string) bool { return k == "taskId" || k == "task_id" || k == "job_id" }
+
+type outputPattern struct {
+	value, replacement string
+	// standalone patterns are short values (a PIN, "1"): they match only as a
+	// whole token, never inside identifiers, timestamps or longer numbers.
+	standalone bool
+}
+
+// shortLiteralMax is the byte length under which a stored value is only masked
+// as a whole token. Longer values are masked wherever they appear.
+const shortLiteralMax = 6
 
 // Decide at dispatch, including jobs with no attached secret. Do not send
 // references, values or a membership oracle to the polling executor.
@@ -29,9 +41,36 @@ func (s *Server) protectShellOutput(job *shellJob) bool {
 }
 
 type outputMask struct {
-	patterns map[byte][]outputPattern
-	visible  map[string]string
-	internal bool
+	patterns   map[byte][]outputPattern
+	visible    map[string]string
+	internal   bool
+	total      int
+	count      int
+	standalone bool
+}
+
+// addLiteral registers a value and its escaped variants under the global budget.
+func (m *outputMask) addLiteral(value, replacement string) error {
+	return m.add(value, replacement, len(value) < shortLiteralMax)
+}
+
+// addStrictLiteral is for a value the job itself carries: even a short one is
+// masked wherever it appears.
+func (m *outputMask) addStrictLiteral(value, replacement string) error {
+	return m.add(value, replacement, false)
+}
+
+func (m *outputMask) add(value, replacement string, short bool) error {
+	for _, v := range outputVariants(value) {
+		m.total += len(v)
+		m.count++
+		if m.total > 4<<20 || m.count > 8192 {
+			return errOutputUnavailable
+		}
+		m.patterns[v[0]] = append(m.patterns[v[0]], outputPattern{value: v, replacement: replacement, standalone: short})
+		m.standalone = m.standalone || short
+	}
+	return nil
 }
 
 // Match inside the store, without Resolve (which consumes single-use records).
@@ -72,23 +111,12 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 		store.mu.Lock()
 	}
 	defer store.mu.Unlock()
-	total, count := 0, 0
-	add := func(value, replacement string) error {
-		for _, v := range outputVariants(value) {
-			total += len(v)
-			count++
-			if total > 4<<20 || count > 8192 {
-				return errOutputUnavailable
-			}
-			m.patterns[v[0]] = append(m.patterns[v[0]], outputPattern{v, replacement})
-		}
-		return nil
-	}
+	add := m.addLiteral
 	// Resolve retires single-use records before execution. Retain the job's
 	// existing dictionary for capture only; a retired ID is no longer visible.
 	for _, value := range attached {
 		if value != "" {
-			if err := add(value, "<redacted:secret:hidden>"); err != nil {
+			if err := m.addStrictLiteral(value, "<redacted:secret:hidden>"); err != nil {
 				return nil, err
 			}
 		}
@@ -152,8 +180,51 @@ func outputVariants(value string) []string {
 	return variants
 }
 
+func isAlnumByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// identByte reports bytes that can continue an identifier-like token. It is the
+// conservative class used to cut a stream: anything else is a safe boundary.
+func identByte(b byte) bool { return isAlnumByte(b) || b == '_' || b == '-' || b == '.' || b == ':' }
+
+// joinsToken reports whether the byte at i is part of a larger token. A dot or
+// colon joins only between alphanumerics (43.57, 04:25), so "is 43." still ends.
+func joinsToken(input string, i int) bool {
+	b := input[i]
+	if isAlnumByte(b) || b == '_' || b == '-' {
+		return true
+	}
+	if b == '.' || b == ':' {
+		return i > 0 && i+1 < len(input) && isAlnumByte(input[i-1]) && isAlnumByte(input[i+1])
+	}
+	return false
+}
+
+// standaloneAt checks the token boundaries of a short value found at pos. The
+// start of a stream and the end of a final input count as boundaries.
+func standaloneAt(input string, pos, n int, final bool) bool {
+	if pos > 0 && joinsToken(input, pos-1) {
+		return false
+	}
+	end := pos + n
+	if end < len(input) {
+		return !joinsToken(input, end)
+	}
+	return final
+}
+
 // Only consume a prefix whose replacement can no longer change with the next write.
+// With short values present a non-final chunk also stops after the last boundary
+// byte, so the next chunk starts at a token start and tokens are never split.
 func (m *outputMask) chunk(input string, final bool) (string, int) {
+	if !final && m.standalone {
+		cut := len(input)
+		for cut > 0 && identByte(input[cut-1]) {
+			cut--
+		}
+		input = input[:cut]
+	}
 	var b strings.Builder
 	start := 0
 scan:
@@ -164,6 +235,9 @@ scan:
 				return b.String(), pos
 			}
 			if strings.HasPrefix(input[pos:], p.value) {
+				if p.standalone && !standaloneAt(input, pos, len(p.value), final) {
+					continue
+				}
 				b.WriteString(input[start:pos])
 				b.WriteString(p.replacement)
 				pos += len(p.value)
@@ -214,6 +288,10 @@ func (m *outputMask) walk(v any) any {
 					continue
 				}
 				item = base64.StdEncoding.EncodeToString([]byte(m.text(string(raw))))
+			}
+			if text, ok := item.(string); ok && serviceIdentifierKey(k) && serviceHandle.MatchString(text) {
+				out[m.text(k)] = item // node-generated handle the client must read back verbatim
+				continue
 			}
 			out[m.text(k)] = m.walk(item)
 		}
