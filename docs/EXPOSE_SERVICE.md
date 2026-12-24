@@ -51,6 +51,11 @@ Sign-in still happens at `HUB_PUBLIC_URL`, so that address must be reachable for
 ## Operator setup
 For a self-hosted wildcard, route DNS and TLS for `*.<domain>` to the Server. Set `GPTADMIN_EXPOSE_BASE_DOMAIN` or supply `base_domain` on the first successful create. Set `HUB_PUBLIC_URL` to the Server's HTTPS origin. `GPTADMIN_EXPOSE_SCHEME=http` is for local tests only. Ordered deployments replicate grant and signing state; standalone installations use `exposures.json` in the configuration directory. Keep that state during upgrades.
 
+## Check on one Node
+`tests/e2e/node/expose_adapters_run.py` starts one real Node and checks the per-connection switch, both kinds of links, revoke and expiry. With `cloudflared` beside the Node binary and as the last argument it repeats the link checks over the internet:
+
+    python3 -B tests/e2e/node/expose_adapters_run.py "$D/bin" cloudflared
+
 ## Check on a two-Node stand
 `tests/e2e/node/ordered_mesh.py` runs two real Nodes behind nginx in a fresh network namespace and proves public and private exposures for a service on the writer and on a member, with the origin-down recovery. Build the Node into `$D/bin/gptadmin-node`, put `meshd`, `mesh-node` and `mesh-roster` (the verified release archive named in `tools/build_node.py`) and `ingress` (built from `tests/e2e/node/ingress.go`) into `$D/bin`, and link `$D/public` to the checkout's `public/`: the Nodes serve the admin UI from the directory beside `bin/`. Then from the checkout root:
 
