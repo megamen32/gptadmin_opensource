@@ -318,9 +318,6 @@ def run(previous, candidate):
         first_pid = node.service_identity(runner, unit)["pid"]
         args = (candidate, accepted / "scripts", name, old_sha, downloads)
         first = run_child(*args, deadline=DEADLINE)
-        print("FIRST", json.dumps(first), flush=True)
-        print((state / (name + "-last-private.log")).read_text()[-3000:], flush=True)
-        print(subprocess.run(["journalctl", "-u", unit, "--no-pager", "-o", "cat", "-n", "60"], capture_output=True, text=True).stdout[-5000:], flush=True)
         assert blocked.is_file(), "deadline did not reach candidate service start"
         assert first.get("reason") == "verified_deadline_rollback", first
         assert first.get("rollback_receipt", {}).get("restored_commit") == old_sha, first
@@ -552,6 +549,8 @@ if __name__ == "__main__":
         cross_boundary_child(Path(candidate), Path(scripts), name, old_sha, Path(downloads),
                              int(deadline), fault, marker)
     else:
+        # GitHub's images use umask 0002; the manager refuses a group-writable root.
+        os.umask(0o022)
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("previous", type=Path)
         parser.add_argument("candidate", type=Path)

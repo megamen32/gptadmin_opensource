@@ -7,6 +7,7 @@ permissions:
   actions: read
 jobs:
   probe:
+    strategy: {fail-fast: false, matrix: {part: [retry, rest]}}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -16,4 +17,22 @@ jobs:
       run: |
         mkdir pk old; gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17807076272/zip > pk/a.zip; (cd pk; unzip -q a.zip)
         curl -fsSL --retry 2 https://github.com/megamen32/gptadmin_opensource/releases/download/v1275/gptadmin-node-linux-amd64.tar.gz -o old/previous.tar.gz; sha256sum old/previous.tar.gz
+        if [ ${{ matrix.part }} = retry ]; then
         sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_verified_retry.py old/previous.tar.gz pk/bezhands-full-linux-amd64.tar.gz
+        exit; fi
+        fixture="$(mktemp -d)"; old="$PWD/old"; tag=v1275
+        sudo python3 -B tests/e2e/node/update_continuity.py \
+          pk/bezhands-full-linux-amd64.tar.gz "old/previous.tar.gz"
+        # Restore the previous runtime with its own roster verifier and observer.
+        tar -xzf "old/previous.tar.gz" -C "$old" bin/
+        tar -xzf pk/bezhands-full-linux-amd64.tar.gz -C "$fixture"
+        candidate="$(jq -er '.git_commit | select(test("^[0-9a-f]{40}$"))' "$fixture/manifest.json")"
+        candidate_version="$(jq -er '.build_version | tostring | select(test("^[0-9]+$"))' "$fixture/manifest.json")"
+        # The previous executable owns the live input until the successor is
+        # prepared. Exercise both listener modes, original MCP reads and rollback.
+        python3 -B tests/e2e/node/planned_replacement_controller.py \
+          "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
+          --previous-version "${tag##*v}" --candidate-version "$candidate_version"
+        python3 -B tests/e2e/node/planned_replacement_controller.py \
+          "$old/bin/gptadmin-node" "$fixture/bin/gptadmin-node" "$candidate" \
+          --previous-version "${tag##*v}" --candidate-version "$candidate_version" --exercise-rollback

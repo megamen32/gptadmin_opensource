@@ -412,4 +412,6 @@ def run(package, previous=None):
 
 
 if __name__ == '__main__':
+    # GitHub's images use umask 0002; the manager refuses a group-writable root.
+    os.umask(0o022)
     run(*(Path(arg).resolve() for arg in sys.argv[1:]))
