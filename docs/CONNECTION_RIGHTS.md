@@ -1,0 +1,92 @@
+# Signed connection rights
+
+The leading node signs one decision per connection. Other nodes and executors
+check that decision themselves, so an ordinary command needs no request to the
+leader. This page covers ordinary queued commands. Client-signed original
+commands (`original_command_v1`) keep their own signed rights.
+
+## How a command is admitted
+
+1. The leader signs a record for every live connection: a digest of the
+   connection identity, the machines it may use, a version and an end time.
+   The signing key is derived from `OAUTH_CLIENT_SECRET`, which every node that
+   can lead already has. No new secret is created.
+2. Every enrolled node fetches the signed set after its heartbeat, normally
+   every 30 seconds, and saves it in `connection_rights.json` (mode `0600`).
+   The set contains digests and no credentials.
+3. New OAuth access tokens carry the issuer's signature in the token header. A
+   node checks the token, the client registration and the signed decision
+   locally. It asks the leader only when it cannot decide: a token issued before
+   the update, a connection it has not heard of, or an expired decision.
+4. The Hub puts the caller's decision into the queue offer. An executor with a
+   pinned key verifies it immediately before it records the start of the command.
+
+The Hub still decides which tool, folder and action are allowed. The executor
+checks that the connection is live, not expired and allowed on this machine.
+It relies on its Hub to name the calling connection correctly.
+
+## How long revoked access can still work
+
+| Situation | Longest delay |
+|---|---|
+| Node and executor are connected | about one minute: one heartbeat, then the next poll |
+| Node is cut off from the leader, OAuth client (ChatGPT, Claude) | until the access token ends, at most 12 hours |
+| Node is cut off from the leader, permanent token | until the decision ends, 24 hours by default |
+
+A command that has already started is not stopped. When no node can lead for the
+whole lifetime, decisions expire and commands are refused until a leader returns.
+
+An executor remembers a revocation across restarts. An older grant from a Hub
+that missed the revocation does not restore access.
+
+## Settings
+
+| Variable | Where | Default | Purpose |
+|---|---|---|---|
+| `GPTADMIN_CONNECTION_RIGHTS_TTL_HOURS` | every Hub that can lead | `24` | Lifetime of a decision, 1 to 720 hours. The leader renews it about hourly. An invalid value is logged and replaced by 24. |
+| `SHELLMCP_CONNECTION_RIGHTS_KEY` | executor | empty | Public key of the leading nodes. Empty keeps the previous admission. An unusable value refuses queued commands. |
+
+`GET /healthz` returns `connection_rights` with the public `key`, its short
+`key_id`, the number of records and whether this node signs them.
+
+## Turning the executor check on
+
+1. Update every Hub that can lead or queue commands to 1277. An older Hub does
+   not send decisions, and an executor with a key refuses its commands with
+   `access_rights_missing`.
+2. Compare `connection_rights.key_id` in `/healthz` on all these Hubs. The values
+   must be equal. A different value means a different `OAUTH_CLIENT_SECRET`.
+3. Set `SHELLMCP_CONNECTION_RIGHTS_KEY` to `connection_rights.key` on one
+   executor and restart it. Run one command, then continue with the others.
+
+To go back, remove the variable and restart the executor. Changing
+`OAUTH_CLIENT_SECRET` also changes the key, so replace the pinned value then.
+
+## Refusals
+
+Every refusal says `executed: false`.
+
+| Code | Meaning |
+|---|---|
+| `access_revoked` | The connection was revoked. |
+| `access_rights_expired` | No leader has renewed the decision in time. |
+| `access_machine_denied` | The connection has no access to this machine. |
+| `access_rights_missing` | The Hub sent no decision, usually because it is older. |
+| `access_rights_invalid` | The decision does not match the pinned key. |
+| `access_rights_unavailable` | The executor cannot read or save decisions, or its key is unusable. |
+
+## Limits
+
+- A profile can name up to 64 machines. With more, connections of that profile
+  reach no machine through an executor that checks decisions, and the leader
+  logs the reason. Allow every machine or split the profile.
+- A target that does not name a machine, such as a virtual MCP, does not narrow
+  the machine list. The Hub still checks that target.
+- A heartbeat reply names the 32 newest revocations. Others arrive with the
+  commands they concern.
+- An executor remembers up to 128 connections with unexpired decisions.
+- Direct `POST /exec` calls do not use the queue and keep their own admission.
+- The executor check needs a system with POSIX file permissions; Windows
+  executors keep the previous admission and must not set the key.
+- While the network is split, two nodes can lead at once. Each side then follows
+  the decisions of its own leader until the network is whole.

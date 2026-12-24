@@ -17,6 +17,8 @@ import (
 // ErrNotGranted means that no signed decision is known for this subject.
 var ErrNotGranted = errors.New("no signed rights are known for this subject")
 
+var errConnectionCapacity = errors.New("no room to remember another live connection")
+
 const (
 	// Two clocks may disagree by this much before an expired record is forgotten.
 	connectionRightsSkew = 10 * time.Minute
@@ -142,7 +144,7 @@ func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.S
 		}
 	}
 	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects {
-		return ErrDenied
+		return errConnectionCapacity
 	}
 	prior, existed := state.Rights[key]
 	state.Rights[key] = next
