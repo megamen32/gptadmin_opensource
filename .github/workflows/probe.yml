@@ -17,6 +17,7 @@ jobs:
       run: |
         mkdir pk old; gh api repos/$GITHUB_REPOSITORY/actions/artifacts/17807076272/zip > pk/a.zip; (cd pk; unzip -q a.zip)
         curl -fsSL --retry 2 https://github.com/megamen32/gptadmin_opensource/releases/download/v1275/gptadmin-node-linux-amd64.tar.gz -o old/previous.tar.gz; sha256sum old/previous.tar.gz
+        umask; sudo sh -c 'umask'; stat -c '%A %U %n' /opt; getfacl /opt || true; sudo sh -c 'mkdir /opt/t1; stat -c %A /opt/t1; getfacl /opt/t1; mkdir /opt/t1/v; stat -c %A /opt/t1/v; rm -r /opt/t1'
         if [ ${{ matrix.part }} = retry ]; then
         sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_verified_retry.py old/previous.tar.gz pk/bezhands-full-linux-amd64.tar.gz
         exit; fi

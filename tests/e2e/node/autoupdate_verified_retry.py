@@ -260,7 +260,8 @@ def run(previous, candidate):
         for directory in owned_dirs:
             directory.mkdir(mode=0o700 if directory == layout.state_root else 0o755)
             stack.callback(shutil.rmtree, directory)
-        layout.versions_root().mkdir()
+        # GitHub's /opt hands group write down; the manager refuses such a root.
+        layout.versions_root().mkdir(mode=0o755)
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
         unpacked = layout.versions_root() / "previous"
@@ -415,7 +416,8 @@ def run_primary_deadlines(previous, candidate):
         for directory in owned_dirs:
             directory.mkdir(mode=0o700 if directory in (layout.state_root, env_root) else 0o755)
             stack.callback(shutil.rmtree, directory)
-        layout.versions_root().mkdir()
+        # GitHub's /opt hands group write down; the manager refuses such a root.
+        layout.versions_root().mkdir(mode=0o755)
         layout.config(name).mkdir(mode=0o700)
         layout.state(name).mkdir(mode=0o700)
         unpacked = layout.versions_root() / "previous"
@@ -557,8 +559,6 @@ if __name__ == "__main__":
         cross_boundary_child(Path(candidate), Path(scripts), name, old_sha, Path(downloads),
                              int(deadline), fault, marker)
     else:
-        # GitHub's images use umask 0002; the manager refuses a group-writable root.
-        os.umask(0o022)
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("previous", type=Path)
         parser.add_argument("candidate", type=Path)
