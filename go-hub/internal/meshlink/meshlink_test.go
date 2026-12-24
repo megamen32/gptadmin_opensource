@@ -39,7 +39,7 @@ func post(t *testing.T, ctx context.Context, body string) *http.Request {
 }
 
 func TestRequestCrossesTheMeshOnceWithoutLoopbackIdentity(t *testing.T) {
-	dir := t.TempDir()
+	dir := meshlinktest.Dir(t)
 	hub, daemon := filepath.Join(dir, "hub"), filepath.Join(dir, "daemon")
 	var executed atomic.Int64
 	serveHub(t, hub, func(w http.ResponseWriter, r *http.Request) {
@@ -70,7 +70,7 @@ func TestRequestCrossesTheMeshOnceWithoutLoopbackIdentity(t *testing.T) {
 }
 
 func TestUnopenedStreamIsSafeToReroute(t *testing.T) {
-	dir := t.TempDir()
+	dir := meshlinktest.Dir(t)
 	hub, daemon := filepath.Join(dir, "hub"), filepath.Join(dir, "daemon")
 	serveHub(t, hub, func(http.ResponseWriter, *http.Request) { t.Error("refused stream reached the Hub") })
 	refuse := new(atomic.Bool)
@@ -93,7 +93,7 @@ func TestUnopenedStreamIsSafeToReroute(t *testing.T) {
 }
 
 func TestLostAnswerIsNeverReportedAsUnsent(t *testing.T) {
-	dir := t.TempDir()
+	dir := meshlinktest.Dir(t)
 	hub, daemon := filepath.Join(dir, "hub"), filepath.Join(dir, "daemon")
 	var executed atomic.Int64
 	serveHub(t, hub, func(http.ResponseWriter, *http.Request) {
@@ -109,7 +109,7 @@ func TestLostAnswerIsNeverReportedAsUnsent(t *testing.T) {
 }
 
 func TestListenerRejectsUnknownPeersWithoutBlockingOthers(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "hub")
+	socket := filepath.Join(meshlinktest.Dir(t), "hub")
 	serveHub(t, socket, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	send := func(preface string) string {
 		conn, err := net.Dial("unix", socket)

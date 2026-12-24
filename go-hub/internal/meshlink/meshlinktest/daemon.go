@@ -7,9 +7,22 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 )
+
+// Dir is a short private directory: a Unix socket path is limited to about a
+// hundred bytes, which t.TempDir exceeds on a CI runner.
+func Dir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mesh-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
 
 // Daemon answers the local meshd API on socket. Streams reach the Hub socket
 // target as if peer had opened them; while refuse is set the peer cannot be

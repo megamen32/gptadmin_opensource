@@ -35,7 +35,7 @@ func newMeshPair(t *testing.T, enable bool) *meshPair {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "completed", "via": "https"})
 	}))
 	t.Cleanup(https.Close)
-	dir, local, peer := t.TempDir(), strings.Repeat("a", 64), strings.Repeat("b", 64)
+	dir, local, peer := meshlinktest.Dir(t), strings.Repeat("a", 64), strings.Repeat("b", 64)
 	listener, err := meshlink.Listen(filepath.Join(dir, "hub.sock"), func(id string) bool { return id == local })
 	if err != nil {
 		t.Fatal(err)
