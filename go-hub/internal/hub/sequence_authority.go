@@ -45,6 +45,14 @@ func (l SequenceOwnerLease) SigningBytes() []byte {
 
 type sequencePaths struct{ root, registration, lease, marker string }
 
+// The host locations of the deployment proof. Variables so a test can point a
+// Server at an empty tree: a developer account that cannot traverse /etc/gptadmin
+// would otherwise make every New(Config{ConfigDir: ...}) look provisioned.
+var (
+	sequenceRegistrationDir = "/etc/gptadmin/sequence-v1"
+	sequenceLeaseDir        = "/run/gptadmin/sequence-v1"
+)
+
 func sequenceDomainPaths(cfg Config) (sequencePaths, bool, error) {
 	if cfg.ConfigDir == "" {
 		return sequencePaths{}, false, nil
@@ -59,8 +67,8 @@ func sequenceDomainPaths(cfg Config) (sequencePaths, bool, error) {
 		return sequencePaths{}, false, errSequenceProvision
 	}
 	id := sha256Hex([]byte(root))
-	p := sequencePaths{root, filepath.Join("/etc/gptadmin/sequence-v1", id+".json"),
-		filepath.Join("/run/gptadmin/sequence-v1", id+".json"), filepath.Join(root, sequenceMarker)}
+	p := sequencePaths{root, filepath.Join(sequenceRegistrationDir, id+".json"),
+		filepath.Join(sequenceLeaseDir, id+".json"), filepath.Join(root, sequenceMarker)}
 	for _, path := range []string{p.marker, p.registration, p.lease} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			return p, true, nil
