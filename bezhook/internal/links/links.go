@@ -72,6 +72,31 @@ func (d Dir) Put(g publisher.Grant) error {
 	return os.Rename(tmp.Name(), path)
 }
 
+// Update rewrites a link that is still wanted. It writes into the existing file
+// and never creates one, so a link withdrawn at the same moment stays withdrawn.
+// The error is os.ErrNotExist when the link is gone.
+func (d Dir) Update(g publisher.Grant) error {
+	path, ok := d.path(g.ID)
+	if !ok {
+		return errors.New("no catalog for this link")
+	}
+	raw, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if _, err = f.WriteAt(raw, 0); err == nil {
+		err = f.Truncate(int64(len(raw)))
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
 // Remove withdraws a link; its owner notices within one beat and closes it.
 func (d Dir) Remove(id string) bool {
 	path, ok := d.path(id)

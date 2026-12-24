@@ -122,32 +122,49 @@ func (e *Engine) update(change func(*publisher.State) error) error {
 	}
 	for id, g := range state.Grants {
 		if old, known := before[id]; !known || old != g {
-			e.store(g)
+			if err := e.store(g); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-func (e *Engine) store(g publisher.Grant) {
+func (e *Engine) store(g publisher.Grant) error {
 	if g.Revoked {
 		e.Catalog.Remove(g.ID)
 		e.stop(g.ID)
-		return
+		return nil
 	}
-	shared := e.Catalog.Put(g) == nil
+	e.mu.Lock()
+	l := e.links[g.ID]
+	e.mu.Unlock()
+	if l != nil {
+		return e.replace(l, g)
+	}
+	l = &link{grant: g, shared: e.Catalog.Put(g) == nil}
+	l.ctx, l.cancel = context.WithDeadline(context.Background(), time.Unix(g.Expires, 0))
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	l := e.links[g.ID]
-	if l == nil {
-		if e.links == nil {
-			e.links = map[string]*link{}
-		}
-		l = &link{}
-		l.ctx, l.cancel = context.WithDeadline(context.Background(), time.Unix(g.Expires, 0))
-		e.links[g.ID] = l
-		go e.keep(g.ID, l.ctx)
+	if e.links == nil {
+		e.links = map[string]*link{}
 	}
-	l.grant, l.shared = g, shared
+	e.links[g.ID] = l
+	go e.keep(g.ID, l.ctx)
+	return nil
+}
+
+// replace changes a link that is already served. Another process withdraws a
+// link by removing its catalog entry, so a missing entry ends the link here.
+func (e *Engine) replace(l *link, g publisher.Grant) error {
+	if l.shared && errors.Is(e.Catalog.Update(g), os.ErrNotExist) {
+		e.stop(g.ID)
+		return errors.New("it was revoked")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l.grant = g
+	return nil
 }
 
 // keep refreshes the catalog and closes the link once another process withdrew it.
