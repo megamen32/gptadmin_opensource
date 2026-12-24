@@ -5782,10 +5782,24 @@ def last_autoupdate_admission(runner: Runner):
     return parse_autoupdate_admission(result.stdout) if result.returncode == 0 else None
 
 
+def autoupdate_config(existing: dict, names: list, live_versions: dict, channel) -> dict:
+    """The enrolled updater settings; the current channel stays unless one is named."""
+    channel = channel or existing.get('channel')
+    return {
+        'enabled': True,
+        'names': names,
+        'minimum_build_version': max(v['build_version'] for v in live_versions.values()),
+        'minimum_sources': sorted({v['git_commit'] for v in live_versions.values()}),
+        **({'channel': channel} if channel else {}),
+    }
+
+
 def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
     """Manage the explicit opt-in to the verified public Full release channel."""
     require_root()
     action = args.action
+    if getattr(args, 'channel', None) and action != 'enable':
+        raise UsageError('--channel is only used with autoupdate enable')
     if AUTOUPDATE_CONFIG.is_symlink():
         raise PreflightError('automatic update config must not be a symlink')
     try:
@@ -5797,6 +5811,7 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
         enabled = runner.run(['systemctl', 'is-enabled', AUTOUPDATE_TIMER], timeout=5)
         print(json.dumps({'enabled': existing.get('enabled') is True,
                           'names': existing.get('names', []),
+                          'channel': existing.get('channel', 'stable'),
                           'timer_active': active.returncode == 0,
                           'timer_enabled': enabled.returncode == 0,
                           'last_observed_admission': last_autoupdate_admission(runner)}, sort_keys=True))
@@ -5839,12 +5854,7 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
     AUTOUPDATE_SCRIPT.parent.mkdir(parents=True, exist_ok=True)
     for destination, contents in helper_contents.items():
         atomic_write(destination, contents, 0o644)
-    config = {
-        'enabled': True,
-        'names': names,
-        'minimum_build_version': max(v['build_version'] for v in live_versions.values()),
-        'minimum_sources': sorted({v['git_commit'] for v in live_versions.values()}),
-    }
+    config = autoupdate_config(existing, names, live_versions, args.channel)
     atomic_write(AUTOUPDATE_CONFIG, json.dumps(config, sort_keys=True) + '\n', 0o600)
     try:
         check = subprocess.run(['/usr/bin/python3', str(AUTOUPDATE_SCRIPT), '--check'],
@@ -6076,6 +6086,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     autoupdate = sub.add_parser('autoupdate', help='opt in to verified public Full releases')
     autoupdate.add_argument('action', choices=('status', 'enable', 'disable', 'run'), nargs='?', default='status')
+    autoupdate.add_argument('--channel', choices=('stable', 'fleet', 'dev'),
+                            help='channel to enable; omit to keep the current one')
     autoupdate.set_defaults(func=cmd_autoupdate)
     for command in (install, join, update):
         command.add_argument('--ordered-domain-pubkey', metavar='HEX',
