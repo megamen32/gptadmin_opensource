@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,8 @@ type ProviderState struct {
 	Name   string
 	URL    string
 	Online bool
+	// Exited is set when the provider process ended by itself.
+	Exited bool
 	Err    string
 }
 
@@ -117,7 +118,7 @@ func runProviderLoop(ctx context.Context, name string, start func(ctx context.Co
 			cb(ProviderState{Name: name, Online: false, Err: "stopped"})
 			return
 		}
-		cb(ProviderState{Name: name, Online: false, Err: fmt.Sprintf("process exited (%v), restarting in 5s", err)})
+		cb(ProviderState{Name: name, Online: false, Exited: true, Err: fmt.Sprintf("process exited (%v), restarting in 5s", err)})
 		if !sleepCtx(ctx, 5*time.Second) {
 			return
 		}
@@ -131,136 +132,92 @@ func RunCloudflared(ctx context.Context, opts Options, cb func(ProviderState)) e
 	if bin == "" {
 		return fmt.Errorf("cloudflared not found: %s", hint)
 	}
-	run := func(ctx context.Context, report func(ProviderState)) error {
-		cmd := exec.CommandContext(ctx, bin,
-			"tunnel", "--no-autoupdate", "--protocol", "http2",
-			"--url", fmt.Sprintf("http://%s:%d", opts.LocalHost, opts.LocalPort),
-		)
-		cmd.WaitDelay = 3 * time.Second
-		setPgid(cmd)
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			return err
-		}
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
+	args := []string{"tunnel", "--no-autoupdate", "--protocol", "http2", "--url", fmt.Sprintf("http://%s:%d", opts.LocalHost, opts.LocalPort)}
+	runProviderLoop(ctx, "cloudflared", func(ctx context.Context, report func(ProviderState)) error {
 		reported := false
-		go func() {
-			sc := bufio.NewScanner(stderr)
-			sc.Buffer(make([]byte, 64*1024), 64*1024)
-			for sc.Scan() {
-				line := sc.Text()
-				if !reported {
-					if u := ParseTryCloudflareURL(line); u != "" {
-						reported = true
-						report(ProviderState{Name: "cloudflared", URL: u, Online: true})
-					}
-				}
-				// Surface cloudflared's own error lines (JSON logs) so 530-style
-				// edge problems are visible in bezhook output.
-				if strings.Contains(line, `"level":"error"`) {
-					if msg := extractJSONMessage(line); msg != "" {
-						report(ProviderState{Name: "cloudflared", Online: false, Err: msg})
-					}
+		return runProvider(ctx, bin, args, func(line string) {
+			if u := ParseTryCloudflareURL(line); u != "" && !reported {
+				reported = true
+				report(ProviderState{Name: "cloudflared", URL: u, Online: true})
+			}
+			// Surface cloudflared's own error lines (JSON logs) so 530-style
+			// edge problems are visible in bezhook output.
+			if strings.Contains(line, `"level":"error"`) {
+				if msg := extractJSONMessage(line); msg != "" {
+					report(ProviderState{Name: "cloudflared", Online: false, Err: msg})
 				}
 			}
-		}()
-		select {
-		case <-ctx.Done():
-			killTree(cmd.Process)
-			<-done
-			return ctx.Err()
-		case err := <-done:
-			return err
-		}
-	}
-	runProviderLoop(ctx, "cloudflared", run, cb)
+		})
+	}, cb)
 	return nil
 }
 
-// ngrokAPIResponse is the subset of ngrok's local agent API (default
-// http://127.0.0.1:4040/api/tunnels) that bezhook needs.
-type ngrokAPIResponse struct {
-	Tunnels []struct {
-		Name      string `json:"name"`
-		PublicURL string `json:"public_url"`
-	} `json:"tunnels"`
+// ngrokLogURL reads the address from one JSON line of the agent's own log. The
+// local agent API on :4040 is not used: a second agent on the same machine
+// would answer there with an address that belongs to another link.
+func ngrokLogURL(line string) string {
+	var entry struct {
+		Msg string `json:"msg"`
+		URL string `json:"url"`
+	}
+	if json.Unmarshal([]byte(line), &entry) != nil || entry.Msg != "started tunnel" || !strings.HasPrefix(entry.URL, "https://") {
+		return ""
+	}
+	return entry.URL
 }
 
-// ParseNgrokURLs extracts https public URLs from the agent API body.
-func ParseNgrokURLs(body []byte) []string {
-	var r ngrokAPIResponse
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil
-	}
-	var urls []string
-	for _, t := range r.Tunnels {
-		if strings.HasPrefix(t.PublicURL, "https://") {
-			urls = append(urls, t.PublicURL)
-		}
-	}
-	return urls
-}
-
-// RunNgrok runs `ngrok http <port>` (free personal tier; needs
-// NGROK_AUTHTOKEN in the environment or a configured account) until ctx is
-// done, discovering the public URL through the local agent API on :4040.
+// RunNgrok runs `ngrok http <host>:<port>` (free personal tier; needs
+// NGROK_AUTHTOKEN in the environment or a configured account) until ctx is done.
 func RunNgrok(ctx context.Context, opts Options, cb func(ProviderState)) error {
 	bin, hint := FindBin("ngrok", ExtraBinDirs())
 	if bin == "" {
 		return fmt.Errorf("ngrok not found: %s", hint)
 	}
-	run := func(ctx context.Context, report func(ProviderState)) error {
-		cmd := exec.CommandContext(ctx, bin,
-			"http", fmt.Sprintf("%s:%d", opts.LocalHost, opts.LocalPort),
-			"--log", "stdout", "--log-format", "term",
-		)
-		cmd.WaitDelay = 3 * time.Second
-		setPgid(cmd)
-		cmd.Stdout = io.Discard
-		cmd.Stderr = io.Discard
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-
-		tick := time.NewTicker(500 * time.Millisecond)
-		defer tick.Stop()
-		client := &http.Client{Timeout: 2 * time.Second}
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				killTree(cmd.Process)
-				<-done
-				return ctx.Err()
-			case err := <-done:
-				return fmt.Errorf("ngrok exited early (нет authtoken? задай NGROK_AUTHTOKEN): %v", err)
-			case <-tick.C:
-				resp, err := client.Get("http://127.0.0.1:4040/api/tunnels")
-				if err != nil {
-					continue
-				}
-				body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-				resp.Body.Close()
-				if urls := ParseNgrokURLs(body); len(urls) > 0 {
-					report(ProviderState{Name: "ngrok", URL: urls[0], Online: true})
-					select {
-					case <-ctx.Done():
-						killTree(cmd.Process)
-						<-done
-						return ctx.Err()
-					case err := <-done:
-						return err
-					}
-				}
+	args := []string{"http", fmt.Sprintf("%s:%d", opts.LocalHost, opts.LocalPort), "--log", "stdout", "--log-format", "json"}
+	runProviderLoop(ctx, "ngrok", func(ctx context.Context, report func(ProviderState)) error {
+		online := false
+		err := runProvider(ctx, bin, args, func(line string) {
+			if u := ngrokLogURL(line); u != "" {
+				online = true
+				report(ProviderState{Name: "ngrok", URL: u, Online: true})
 			}
+		})
+		if !online && ctx.Err() == nil {
+			return fmt.Errorf("ngrok exited early (нет authtoken? задай NGROK_AUTHTOKEN): %w", err)
 		}
-	}
-	runProviderLoop(ctx, "ngrok", run, cb)
+		return err
+	}, cb)
 	return nil
+}
+
+// runProvider starts one provider process, passes every output line to onLine
+// and returns when the process ends or ctx is done.
+func runProvider(ctx context.Context, bin string, args []string, onLine func(string)) error {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Cancel = func() error { killTree(cmd.Process); return nil }
+	cmd.WaitDelay = 3 * time.Second
+	setPgid(cmd)
+	reader, writer := io.Pipe()
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	scanned := make(chan struct{})
+	go func() {
+		defer close(scanned)
+		sc := bufio.NewScanner(reader)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			onLine(sc.Text())
+		}
+		// Keep draining after an overlong line, or the provider would block.
+		_, _ = io.Copy(io.Discard, reader)
+	}()
+	err := cmd.Wait()
+	_ = writer.Close()
+	<-scanned
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }

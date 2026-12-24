@@ -3,6 +3,7 @@ package publisher
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -34,6 +35,20 @@ func ToolDefinition() map[string]any {
 	}
 }
 
+// StandaloneToolDefinition is the same tool for a BezHook that runs without a
+// Server: it publishes this computer only and cannot sign visitors in.
+func StandaloneToolDefinition() map[string]any {
+	tool := ToolDefinition()
+	tool["description"] = "Get a working public HTTPS URL for a service listening on this computer. create {port:3000, private:false} returns url; anyone with the URL can open it, so ask the user before publishing anything that is not meant for everyone. Links that ask visitors to sign in need Bez Hands. list and revoke {id} manage the links of this computer, including those opened by the bezhook command. A link ends at ttl_seconds (default 3600, max 86400), on revoke, or when this server stops."
+	properties := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	delete(properties, "base_domain")
+	describe := func(name, text string) { properties[name].(map[string]any)["description"] = text }
+	describe("target", "Leave out: always this computer.")
+	describe("private", "Must be false here: this server has no visitor sign-in, and without private:false nothing is published.")
+	describe("name", "Optional free name for the address, for example myapp. Only the built-in gateway honours it.")
+	return tool
+}
+
 type Grant struct {
 	ID      string `json:"id"`
 	Owner   string `json:"owner"`
@@ -45,6 +60,11 @@ type Grant struct {
 	Created int64  `json:"created"`
 	Expires int64  `json:"expires"`
 	Revoked bool   `json:"revoked,omitempty"`
+	// Adapter carries the link through another provider; empty means the
+	// publisher's own gateway. Address is the hostname that provider assigned.
+	Adapter string `json:"adapter,omitempty"`
+	Address string `json:"address,omitempty"`
+	Opener  string `json:"opener,omitempty"`
 }
 
 type State struct {
@@ -114,6 +134,16 @@ func Revoke(st State, id, owner string) (State, bool) {
 	return st, true
 }
 
+// Placed records the address an adapter assigned to a grant that is still there.
+func Placed(st State, g Grant) State {
+	if old, ok := st.Grants[g.ID]; ok && !old.Revoked {
+		st.Grants = maps.Clone(st.Grants)
+		old.Address, old.Opener = g.Address, g.Opener
+		st.Grants[g.ID] = old
+	}
+	return st
+}
+
 func NormalizeDomain(v string) string {
 	return strings.ToLower(strings.Trim(strings.TrimSpace(v), "."))
 }
@@ -136,14 +166,30 @@ func DiscoveryQuery(query string) bool {
 	return false
 }
 
+// Origin is the public origin of a link, without a trailing slash.
+func (g Grant) Origin(scheme, base string) string {
+	if g.Address != "" {
+		return "https://" + g.Address
+	}
+	return scheme + "://" + g.Label() + "." + base
+}
+
 func Receipt(g Grant, scheme, base string) map[string]any {
-	link := scheme + "://" + g.Label() + "." + base + "/"
+	link := g.Origin(scheme, base) + "/"
 	next := "Open the url in a browser."
 	if g.Private {
 		next = "Open the url in a browser; the first visit asks for the Hub admin login, later visits keep a cookie until expiry."
 	}
-	return map[string]any{"id": g.ID, "url": link, "target": g.Target, "host": g.Host, "port": g.Port, "name": g.Name,
+	receipt := map[string]any{"id": g.ID, "url": link, "target": g.Target, "host": g.Host, "port": g.Port, "name": g.Name,
 		"private": g.Private, "expires_at": time.Unix(g.Expires, 0).UTC(), "next_step": next}
+	if g.Adapter != "" {
+		receipt["adapter"] = g.Adapter
+		if g.Address == "" {
+			delete(receipt, "url")
+			receipt["next_step"] = "The adapter has not assigned an address yet. Call list again in a few seconds."
+		}
+	}
+	return receipt
 }
 
 type request struct {
@@ -173,6 +219,17 @@ type Adapters struct {
 	Audit         func(string, map[string]any)
 	Stop          func(string)
 	Failure       func(string, int) (map[string]any, int)
+
+	// The rest is optional. Open starts a link that needs its own transport and
+	// returns the grant with the assigned address; the link is withdrawn when it
+	// fails. Adapter names that transport for one target.
+	Adapter func(target string) string
+	Open    func(Grant) (Grant, error)
+	// PrivateRefusal explains why this publisher cannot sign visitors in. A
+	// private link is then refused, never downgraded to a public one.
+	PrivateRefusal string
+	Destination    func(host string) string
+	MaxTTL         int64
 }
 
 func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
@@ -227,10 +284,14 @@ func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
 	if base == "" {
 		base = a.BaseDomain
 	}
-	if base == "" {
+	node := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(req.Target), "shell:"), "file:")
+	target, adapter := "shell:"+node, ""
+	if a.Adapter != nil {
+		adapter = a.Adapter(target)
+	}
+	if base == "" && adapter == "" {
 		return fail("pass base_domain once (a wildcard-DNS/TLS domain routing *.<domain> to the Hub; it is stored fleet-wide) or set GPTADMIN_EXPOSE_BASE_DOMAIN to a wildcard-DNS/TLS domain that routes *.<domain> to this Hub", http.StatusServiceUnavailable)
 	}
-	node := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(req.Target), "shell:"), "file:")
 	if node == "" || node != a.CanonicalNode(node) || strings.ContainsAny(node, "/\\:") {
 		return fail("target must be a fleet host such as node-100", http.StatusBadRequest)
 	}
@@ -244,16 +305,27 @@ func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
 	if strings.ContainsAny(host, "/\\@? #") {
 		return fail("invalid host", http.StatusBadRequest)
 	}
-	if refusal := DestinationRefusal(host); refusal != "" {
+	refuse := a.Destination
+	if refuse == nil {
+		refuse = DestinationRefusal
+	}
+	if refusal := refuse(host); refusal != "" {
 		return fail(refusal, http.StatusForbidden)
 	}
 	if req.TTL == 0 {
 		req.TTL = 3600
 	}
-	if req.TTL < 1 || req.TTL > maxTTL {
-		return fail("ttl_seconds must be 1-86400", http.StatusBadRequest)
+	limit := a.MaxTTL
+	if limit == 0 {
+		limit = maxTTL
 	}
-	target := "shell:" + node
+	if req.TTL < 1 || req.TTL > limit {
+		return fail(fmt.Sprintf("ttl_seconds must be 1-%d", limit), http.StatusBadRequest)
+	}
+	private := req.Private == nil || *req.Private
+	if private && a.PrivateRefusal != "" {
+		return fail(a.PrivateRefusal, http.StatusForbidden)
+	}
 	callArgs := map[string]any{"action": "create", "port": req.Port, "host": host}
 	if response, status := a.Authorize(target, callArgs); status != 0 {
 		return response, status
@@ -261,11 +333,7 @@ func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
 	if !a.Available(target) {
 		return fail("host "+node+" has no live node connection", http.StatusBadGateway)
 	}
-	private := true
-	if req.Private != nil {
-		private = *req.Private
-	}
-	g := Grant{ID: a.NewID(), Owner: a.Owner, Target: target, Host: host, Port: req.Port, Name: req.Name, Private: private, Created: a.Now.Unix(), Expires: a.Now.Add(time.Duration(req.TTL) * time.Second).Unix()}
+	g := Grant{Adapter: adapter, ID: a.NewID(), Owner: a.Owner, Target: target, Host: host, Port: req.Port, Name: req.Name, Private: private, Created: a.Now.Unix(), Expires: a.Now.Add(time.Duration(req.TTL) * time.Second).Unix()}
 	if len(g.Label()) > 63 {
 		return fail("host name too long for a DNS label", http.StatusBadRequest)
 	}
@@ -286,6 +354,24 @@ func Dispatch(args map[string]any, a Adapters) (map[string]any, int) {
 	}
 	if !inserted {
 		return fail("exposure identifier collision", http.StatusConflict)
+	}
+	if a.Open != nil {
+		opened, err := a.Open(g)
+		if err == nil {
+			err = a.Update(func(st *State) error {
+				if !Live(st.Grants[g.ID], a.Now.Unix()) {
+					return errors.New("it was revoked while it was opening")
+				}
+				*st = Placed(*st, opened)
+				return nil
+			})
+		}
+		if err != nil {
+			a.Stop(g.ID)
+			_ = a.Update(func(st *State) error { *st, _ = Revoke(*st, g.ID, a.Owner); return nil })
+			return fail("the link was not opened: "+err.Error(), http.StatusBadGateway)
+		}
+		g = opened
 	}
 	a.Audit("expose_service.create", map[string]any{"id": g.ID, "owner": a.Owner, "target": target, "host": host, "port": req.Port, "private": private, "expires": g.Expires})
 	return Receipt(g, a.Scheme, base), http.StatusOK
