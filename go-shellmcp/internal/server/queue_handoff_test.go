@@ -229,3 +229,24 @@ func TestUnknownReceiptDoesNotDestroyDurableHandoff(t *testing.T) {
 		t.Fatal("accepted offer lost before receipt", err)
 	}
 }
+
+// Hub repeats env inside the original arguments, so a 10 KB variable used to
+// exceed the whole envelope and the command was refused before it started.
+func TestHandoffKeepsOrdinaryEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	offer := func(id string, size int) hub.QueueJob {
+		value := strings.Repeat("x", size)
+		return hub.QueueJob{ID: id, OperationID: strings.Repeat("a", 64), DurableOffer: true, ToolName: "shell_exec", Cmd: "true",
+			Env: map[string]string{"BIG": value}, Arguments: map[string]any{"cmd": "true", "env": map[string]any{"BIG": value}}}
+	}
+	for id, size := range map[string]int{"ten": 10 << 10, "limit": offerEnvBytes - 64} {
+		if err := s.stageQueueOffer(offer(id, size)); err != nil {
+			t.Fatalf("env of %d bytes refused: %v", size, err)
+		}
+	}
+	if err := s.stageQueueOffer(offer("huge", offerEnvBytes+replayBytes)); !errors.Is(err, errOfferTooLarge) {
+		t.Fatalf("unbounded env accepted: %v", err)
+	}
+}
