@@ -4,7 +4,6 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -20,28 +19,14 @@ import (
 // them, connection_rights_admission.go uses them.
 
 const (
-	connectionRightsDefaultTTL = 24 * time.Hour
-	connectionRightsMaxTTL     = 720 * time.Hour
+	// The one limit on how long a node cut off from every leader keeps
+	// accepting a connection that was revoked meanwhile.
+	connectionRightsTTLSetting = "revoked_access_max_hours"
 	connectionRightsRenewal    = time.Hour
 	// A heartbeat reply names at most this many revocations. The rest travel
 	// with the commands they concern.
 	connectionRightsMaxUpdates = 32
 )
-
-func connectionRightsTTLFromEnv() time.Duration {
-	const name = "GPTADMIN_CONNECTION_RIGHTS_TTL_HOURS"
-	raw := env(name, "")
-	hours := positiveIntEnv(name, 0)
-	ttl := time.Duration(hours) * time.Hour
-	if raw != "" && (hours == 0 || ttl > connectionRightsMaxTTL) {
-		log.Printf("%s must be a whole number from 1 to 720; using 24", name)
-		return connectionRightsDefaultTTL
-	}
-	if hours == 0 {
-		return connectionRightsDefaultTTL
-	}
-	return ttl
-}
 
 // connectionGrant is what the access state gives one live connection now. A
 // connection that is absent has no access.

@@ -30,8 +30,9 @@ It relies on its Hub to name the calling connection correctly.
 | Situation | Longest delay |
 |---|---|
 | Node and executor are connected | about one minute: one heartbeat, then the next poll |
-| Node is cut off from the leader, OAuth client (ChatGPT, Claude) | until the access token ends, at most 12 hours |
-| Node is cut off from the leader, permanent token | until the decision ends, 24 hours by default |
+| Node is cut off from the leader, OAuth client (ChatGPT, Claude) | `revoked_access_max_hours`, but never longer than the access token, 12 hours |
+| Node is cut off from the leader, permanent token, executor with a key | `revoked_access_max_hours`, 24 hours by default |
+| Node is cut off from the leader, permanent token, executor without a key | until the connection to a leader returns, as before |
 
 A command that has already started is not stopped. When no node can lead for the
 whole lifetime, decisions expire and commands are refused until a leader returns.
@@ -45,10 +46,13 @@ that missed the revocation does not restore access.
 
 ## Settings
 
-| Variable | Where | Default | Purpose |
+| Setting | Where | Default | Purpose |
 |---|---|---|---|
-| `GPTADMIN_CONNECTION_RIGHTS_TTL_HOURS` | every Hub that can lead | `24` | Lifetime of a decision, 1 to 720 hours. The leader renews it about hourly. An invalid value is logged and replaced by 24. |
-| `SHELLMCP_CONNECTION_RIGHTS_KEY` | executor | empty | Public key of the leading nodes. Empty keeps the previous admission. An unusable value refuses queued commands. |
+| `revoked_access_max_hours` | Hub settings, on every Hub that can lead | `24` | Longest time a cut off node can accept a connection revoked meanwhile, 1 to 720 hours. Decisions are signed for this long and renewed about hourly, sooner for short values. No restart is needed. |
+| `SHELLMCP_CONNECTION_RIGHTS_KEY` | executor environment | empty | Public key of the leading nodes. Empty keeps the previous admission. An unusable value refuses queued commands. |
+
+A shorter time takes effect as earlier decisions run out. It also shortens the
+time that allowed commands keep working when no node can lead.
 
 `GET /healthz` returns `connection_rights` with the public `key`, its short
 `key_id`, the number of records and whether this node signs them.

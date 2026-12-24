@@ -378,13 +378,28 @@ func TestRevocationIsAnnouncedToIdleExecutors(t *testing.T) {
 	}
 }
 
-func TestConnectionRightsLifetimeSetting(t *testing.T) {
-	for raw, want := range map[string]time.Duration{"": 24 * time.Hour, "6": 6 * time.Hour, "720": 720 * time.Hour,
-		"721": 24 * time.Hour, "0": 24 * time.Hour, "-1": 24 * time.Hour, "day": 24 * time.Hour} {
-		t.Setenv("GPTADMIN_CONNECTION_RIGHTS_TTL_HOURS", raw)
-		if got := FromEnv().ConnectionRightsTTL; got != want {
-			t.Errorf("%q: %v, want %v", raw, got, want)
+// One setting bounds a node cut off from every leader, for an access token too.
+func TestOneSettingLimitsAccessOnCutOffNode(t *testing.T) {
+	writer, member, token, _ := signedConnectionNodes(t)
+	for _, wrong := range []any{0, 721, "day"} {
+		if _, err := validateHubSettingValue(connectionRightsTTLSetting, wrong); err == nil {
+			t.Errorf("accepted %v hours", wrong)
 		}
+	}
+	writer.mu.Lock()
+	writer.settings.Values = map[string]any{connectionRightsTTLSetting: 2}
+	writer.mu.Unlock()
+	writer.connectionRights.install(connectionRightsBundle{}, nil, nil, time.Now())
+	member.connectionRights.install(connectionRightsBundle{}, nil, nil, time.Now())
+	member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
+	stopLeader(member)
+	member.cfg.Now = func() time.Time { return time.Now().Add(110 * time.Minute) }
+	if got := leaderDownAdmission(member, token); got.Code != http.StatusOK {
+		t.Fatalf("within two hours: %d %s", got.Code, got.Body.String())
+	}
+	member.cfg.Now = func() time.Time { return time.Now().Add(121 * time.Minute) }
+	if got := leaderDownAdmission(member, token); got.Code == http.StatusOK {
+		t.Fatal("a cut off node outlived the configured limit")
 	}
 }
 

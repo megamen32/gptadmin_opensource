@@ -209,6 +209,7 @@ func (s *Server) refreshConnectionRights(dry bool) (bool, error) {
 	clients, tokens := cloneAccessRecords(s.oauthClients), cloneAccessRecords(s.managedMCP)
 	profiles := cloneAccessProfiles(s.accessProfiles)
 	generation := s.authState.Generation
+	ttl := time.Duration(s.hubSettingIntLocked(connectionRightsTTLSetting)) * time.Hour
 	s.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -224,7 +225,7 @@ func (s *Server) refreshConnectionRights(dry bool) (bool, error) {
 	if before.Key != bundle.Key {
 		prior = nil
 	}
-	records, partial := signConnectionGrants(signer, prior, grants, connectionRightsClock{generation: generation, now: now, ttl: s.cfg.ConnectionRightsTTL})
+	records, partial := signConnectionGrants(signer, prior, grants, connectionRightsClock{generation: generation, now: now, ttl: ttl})
 	if dry {
 		return !maps.EqualFunc(prior, records, func(a, b connectionrights.Record) bool {
 			return a.Record.Version == b.Record.Version || connectionrights.Revoked(a) == connectionrights.Revoked(b) && sameMachines(a, b)
