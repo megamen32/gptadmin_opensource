@@ -1124,6 +1124,7 @@ jobs:
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
+      DEV_RELEASES_KEEP: ${{ vars.GPTADMIN_DEV_RELEASES_KEEP || '3' }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:
@@ -1138,7 +1139,8 @@ jobs:
       run: |
         version="$(cat VERSION)"
         test "$GITHUB_REF" = "refs/heads/release/$version"
-        python3 tools/publish_dev_release.py --directory .tmp/node-packages --source "$GITHUB_SHA" --version "$version"
+        python3 tools/publish_dev_release.py --directory .tmp/node-packages --source "$GITHUB_SHA" \
+          --version "$version" --keep "$DEV_RELEASES_KEEP"
   release-platform-critical:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})

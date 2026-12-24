@@ -1,7 +1,11 @@
 """Publication of one dev build against a fake GitHub release store."""
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,6 +13,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts import gptadmin_node_autoupdate as update
+from tests.test_node_release_publisher import package
 from tools import publish_dev_release as publisher
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +113,66 @@ class PublishTests(unittest.TestCase):
         github = FakeGitHub([dev(1277, 4, C, draft=True)])
         self.assertEqual(self.publish(github), 'v1277-dev.1-' + C[:12])
         self.assertEqual(len(github.rows), 1)
+
+
+GH_COMMAND = """#!{python}
+import json, pathlib, shutil, sys
+sys.path.insert(0, {root!r})
+from tests.test_publish_dev_release import FakeGitHub
+store = pathlib.Path({store!r})
+github = FakeGitHub(json.loads((store / 'rows.json').read_text()))
+sys.stdout.buffer.write(github(*sys.argv[1:]))
+(store / 'rows.json').write_text(json.dumps(github.rows))
+if '--input' in sys.argv:
+    shutil.copy(sys.argv[sys.argv.index('--input') + 1], store)
+"""
+
+
+class CommandTests(unittest.TestCase):
+    """The command CI runs, as a process, with real packages and a `gh` that keeps a store."""
+
+    def run_command(self, *options):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        packages, store, bin_dir = (Path(temp.name) / name for name in ('packages', 'store', 'bin'))
+        for directory in (packages, store, bin_dir):
+            directory.mkdir()
+        for platform in ('linux', 'darwin'):
+            for arch in ('amd64', 'arm64'):
+                package(packages, arch, platform, git_commit=C, build_version=1277)
+        (store / 'rows.json').write_text(json.dumps([dev(1277, n, A) for n in (4, 3, 2)] + [row('v1276')]))
+        gh = bin_dir / 'gh'
+        gh.write_text(GH_COMMAND.format(python=sys.executable, root=str(ROOT), store=str(store)))
+        gh.chmod(0o755)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'tools/publish_dev_release.py'), '--directory', str(packages),
+             '--source', C, '--version', '1277', *options],
+            env={**os.environ, 'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}'},
+            capture_output=True, text=True, timeout=60, check=False)
+        return result, json.loads((store / 'rows.json').read_text()), store
+
+    def test_published_files_are_a_valid_release_for_the_consumer(self):
+        result, rows, store = self.run_command('--keep', '2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        published = rows[0]
+        self.assertEqual((published['tag_name'], published['draft'], published['prerelease']),
+                         ('v1277-dev.5-' + C[:12], False, True))
+        self.assertEqual([r['tag_name'].split('-')[1] for r in rows if r['prerelease']], ['dev.5', 'dev.4'])
+        matrix = json.loads((store / 'bezhands-release-matrix.json').read_text())
+        self.assertEqual((matrix['git_commit'], matrix['build_version'], len(matrix['node_artifacts'])), (C, 1277, 4))
+        for entry in matrix['node_artifacts']:
+            downloaded = store / entry['file']
+            self.assertEqual(hashlib.sha256(downloaded.read_bytes()).hexdigest(), entry['sha256'])
+            with tarfile.open(downloaded) as archive:
+                self.assertEqual(json.load(archive.extractfile('manifest.json'))['git_commit'], C)
+
+    def test_retention_outside_the_supported_range_changes_nothing(self):
+        for value in ('0', '6', 'all'):
+            with self.subTest(value):
+                result, rows, _ = self.run_command('--keep', value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('1 to 5', result.stderr)
+                self.assertEqual(len(rows), 4)
 
 
 class WorkflowTests(unittest.TestCase):
