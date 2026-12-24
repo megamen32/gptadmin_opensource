@@ -125,6 +125,7 @@ func (s *Server) outboxLoop(ctx context.Context) {
 					log.Printf("executor sequence cleanup: %v", err)
 				}
 			}
+			s.sweepWorkerStorage(now)
 			if err := s.pruneDispatchShard(now); err != nil {
 				log.Printf("executor receipt cleanup: %v", err)
 			}
@@ -487,6 +488,17 @@ func (s *Server) sendOutboxAt(ctx context.Context, dir, id string) bool {
 	_ = json.Unmarshal(entry.Payload, &operation)
 	if operation.OperationID != "" {
 		schedule.Route = transferDigest([]byte(s.cfg.HubURL))
+	}
+	// A Hub that restarted no longer knows the job. The answer itself is safe in
+	// this executor's history, where the client reads it, so the slot may go.
+	if operation.OperationID != "" && outboxKeptAside(schedule) && outboxJobForgotten(err) && s.historyComplete(id) {
+		if s.ackOperation(operation) == nil && os.Remove(path) == nil {
+			s.finishQueueOffer(id)
+			_ = os.Remove(retryPath(path))
+			s.forgetOutbox(path)
+			_ = syncReceiptDirectory(dir)
+			return true
+		}
 	}
 	s.outboxRetryFailures.Add(1)
 	encoded, _ := json.Marshal(schedule)

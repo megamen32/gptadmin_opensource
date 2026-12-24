@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -11,6 +12,11 @@ import (
 )
 
 func main() {
+	// A question about the version must never start a second executor.
+	if server.VersionRequested(os.Args[1:]) {
+		fmt.Println(server.VersionLine("shellmcp-go"))
+		return
+	}
 	// Offline owner decisions must never start the executor.
 	if len(os.Args) > 1 && os.Args[1] == "sign-roster" {
 		if err := signRoster(os.Args[2:]); err != nil {
@@ -44,7 +50,7 @@ func main() {
 	}
 	srv := server.New(cfg)
 	defer srv.Close()
-	if os.Getenv("SHELLMCP_DURABLE_LINUX_WORKER") == "1" {
+	if server.DurableWorkerRequested() {
 		if executable, err := os.Executable(); err == nil {
 			srv.SetDetachedWorkerExecutable(executable)
 		}

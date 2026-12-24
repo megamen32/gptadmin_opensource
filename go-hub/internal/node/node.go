@@ -88,7 +88,7 @@ func RunWithDirect(ctx context.Context, listener net.Listener, activated bool, c
 	defer log.SetOutput(previousLog)
 	executorConfig.OutputFilter = router.LocalOutputFilter
 	executor := shell.New(executorConfig)
-	if executable, err := os.Executable(); err == nil {
+	if executable, err := os.Executable(); err == nil && shell.DurableWorkerRequested() {
 		executor.SetDetachedWorkerExecutable(executable)
 	}
 	defer executor.Close()

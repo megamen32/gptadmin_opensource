@@ -57,17 +57,9 @@ func TestDetachedWorkerBodyRunsOneProtectedEffect(t *testing.T) {
 	if terminal.Receipt.Result != nil || len(terminal.Receipt.SealedOutput) == 0 {
 		t.Fatal("unsealed result or missing result")
 	}
-	a, err := s.handoffCipher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	portable, err := openPortableReceipt(a, terminal.Portable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, ok := portable.Result.(map[string]any)
+	m, ok := terminal.plain().(map[string]any)
 	if !ok || m["returncode"] != float64(7) || m["stdout"] != "***\n" {
-		t.Fatalf("unexpected protected terminal result: %v", portable.Result)
+		t.Fatalf("unexpected protected terminal result: %v", terminal.plain())
 	}
 	data, err := readWorkerFrame(root, "result.sealed")
 	if err != nil || bytes.Contains(data, []byte("must-not-persist")) {
@@ -156,17 +148,9 @@ func TestDetachedWorkerCancellationIsDurable(t *testing.T) {
 					t.Fatal("pre-cancelled worker began the command")
 				}
 			} else {
-				a, err := controller.handoffCipher()
-				if err != nil {
-					t.Fatal(err)
-				}
-				portable, err := openPortableReceipt(a, result.Portable)
-				if err != nil {
-					t.Fatal(err)
-				}
-				m, ok := portable.Result.(map[string]any)
+				m, ok := result.plain().(map[string]any)
 				if !ok || m["error"] != "cancelled" {
-					t.Fatalf("missing cancellation receipt: %v", portable.Result)
+					t.Fatalf("missing cancellation receipt: %v", result.plain())
 				}
 			}
 			if _, err := os.Stat(filepath.Join(d, "effect")); !os.IsNotExist(err) {

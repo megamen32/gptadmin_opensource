@@ -294,6 +294,9 @@ func (s *Server) recoverQueueOffers(ctx context.Context) {
 			}
 			continue
 		}
+		if s.resumeClaimedOffer(q, time.Now()) {
+			continue
+		}
 		if q.LocalDrain && !s.beginQueuePoll() {
 			continue
 		}

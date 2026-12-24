@@ -328,6 +328,10 @@ type Server struct {
 	queuePollsInFlight    int
 
 	detachedWorkerExecutable string
+	detachedWorkerPausedTo   atomic.Int64 // Unix time; set after a launch that never began
+	detachedWorkerFallbacks  atomic.Int64
+	detachedPending          sync.Map      // job IDs whose command runs in a worker of an earlier daemon
+	callbackStopping         chan struct{} // closed once, when callbacks begin to stop
 
 	callbackCancels       map[string]context.CancelFunc
 	operationCallbacks    int
@@ -509,6 +513,7 @@ func New(cfg Config) *Server {
 		connectionInstance: connectionInstance,
 		callbackCancels:    map[string]context.CancelFunc{},
 		callbackCancelled:  map[string]bool{},
+		callbackStopping:   make(chan struct{}),
 	}
 	if cfg.V06AuthorityAnchor != "" && cfg.LocalAuthorityConfig == "" && (cfg.OperationSequenceV1 || cfg.V06RightsSync != "") && !server.usesSSH() {
 		store, err := server.openExplicitV06Rights(cfg.V06AuthorityAnchor)
@@ -1920,6 +1925,7 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 		}, nil, func(plain hub.TaskResult) (hub.TaskResult, error) {
 			return resealShellReceipt(req.OutputKey, jobID, plain)
 		})
+		s.releaseDetachedOperation(op)
 	}
 }
 

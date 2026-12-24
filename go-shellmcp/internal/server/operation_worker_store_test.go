@@ -56,7 +56,7 @@ func TestWorkerFrameImmutableAndBound(t *testing.T) {
 	if _, err := openWorkerFrame(a, workerResultFrame, id, got); err == nil {
 		t.Fatal("accepted damaged receipt")
 	}
-	if _, err := sealWorkerFrame(a, workerResultFrame, id, make([]byte, maxWorkerFrame)); err == nil {
+	if _, err := sealWorkerFrame(a, workerResultFrame, id, make([]byte, maxWorkerResult)); err == nil {
 		t.Fatal("accepted oversized receipt")
 	}
 }

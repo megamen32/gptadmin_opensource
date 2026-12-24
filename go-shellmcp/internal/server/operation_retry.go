@@ -339,11 +339,14 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 					switch state {
 					case workerAwaitRunning:
 						continue
+					case workerNeverStarted:
+						recovered.Receipt = notStartedReceipt(hub.TaskResult{ID: r.Job, OperationID: r.Key})
+						fallthrough
 					case workerReplayTerminal:
-						if err := s.storeProtectedOutbox(recovered.Receipt); err != nil {
+						if err := s.storeRecoveredReceipt(recovered); err != nil {
 							return false, err
 						}
-						b.Slots[i] = completedOperation(r, recovered.Receipt, recovered.Portable, now.Add(s.cfg.ReplayWindow))
+						b.Slots[i] = completedOperation(r, recovered.Receipt, s.recoveredPortable(recovered), now.Add(s.cfg.ReplayWindow))
 						dirty = true
 						continue
 					}
@@ -352,6 +355,7 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
 				var out hub.TaskResult
 				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job && (!location.sequenced || out.OperationID == r.Key) {
+					s.recoverHistory(out, nil)
 					b.Slots[i] = completedOperation(r, out, nil, now.Add(s.cfg.ReplayWindow))
 					dirty = true
 					continue
@@ -363,7 +367,7 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 				}
 				if os.IsNotExist(err) {
 					unknown := operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown")
-					if err := s.storeOutbox(unknown); err != nil {
+					if err := s.storeRecoveredReceipt(workerTerminalPayload{Receipt: s.protectReceipt(unknown)}); err != nil {
 						return false, err
 					}
 					b.Slots[i] = completedOperation(r, unknown, nil, now.Add(s.cfg.ReplayWindow))

@@ -179,7 +179,7 @@ func TestNativeDetachedAuditedWorkerPersistsReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var recovered outboxReceipt
-	if err := readOperationJSON(filepath.Join(cfg(d).OutboxDir, job+".json"), maxWorkerFrame, &recovered); err != nil {
+	if err := readOperationJSON(filepath.Join(cfg(d).OutboxDir, job+".json"), maxWorkerResult, &recovered); err != nil {
 		t.Fatal("original outbox was not restored", err)
 	}
 	var original hub.TaskResult
@@ -205,11 +205,7 @@ func TestNativeDetachedAuditedWorkerPersistsReceipt(t *testing.T) {
 		t.Fatal("terminal receipt did not have the original supervisor-verified claim", err)
 	}
 
-	plain, err := openPortableReceipt(a, receipt.Portable)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, ok := plain.Result.(map[string]any)
+	m, ok := receipt.plain().(map[string]any)
 	if !ok || m["stdout"] != "completed\n" || m["returncode"] != float64(7) || string(await("effect")) != "x\n" {
 		t.Fatal("terminal receipt did not match the one execution")
 	}

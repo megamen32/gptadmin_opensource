@@ -87,6 +87,10 @@ func (s *Server) beginCallbackLocked(id string, acceptedPoll bool) (context.Cont
 // stragglers are cancelled. The legacy behavior (no grace) cancels at once.
 func (s *Server) StopCallbacks() {
 	s.callbackMu.Lock()
+	if !s.callbackClosed {
+		// Commands in a separate worker go on without this process.
+		close(s.callbackStopping)
+	}
 	s.callbackClosed = true
 	grace := s.cfg.ShutdownGrace
 	if grace <= 0 {
