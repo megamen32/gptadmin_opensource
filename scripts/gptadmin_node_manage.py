@@ -6285,7 +6285,7 @@ def retry_status_for_display(record):
         return None
     if (type(record.get('schema')) is not int or record['schema'] != 1
             or not isinstance(record.get('source'), str) or not re.fullmatch(r'[0-9a-f]{40}', record['source'])
-            or record.get('reason') not in ('site_upgrade_plan_refused','busy_drain_cancelled_retry_on_next_timer','verified_deadline_rollback','verified_deadline_no_replacement','failed_update_restored')
+            or record.get('reason') not in ('site_upgrade_plan_refused','busy_drain_cancelled_retry_on_next_timer','verified_deadline_rollback','verified_deadline_no_replacement','failed_update_restored','update_deadline_restored')
             or type(record.get('attempt')) is not int or not 1 <= record['attempt'] <= 2**31-1
             or type(record.get('last_attempt_at')) is not int or record['last_attempt_at'] < 0
             or type(record.get('next_retry_at')) is not int or not 600 <= record['next_retry_at'] - record['last_attempt_at'] <= 86400):

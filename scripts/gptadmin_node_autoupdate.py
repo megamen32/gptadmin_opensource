@@ -58,7 +58,7 @@ RETRY_MAX_SECONDS = 21600
 SAFE_RETRY_REASONS = frozenset({
     'site_upgrade_plan_refused', 'busy_drain_cancelled_retry_on_next_timer',
     'verified_deadline_rollback', 'verified_deadline_no_replacement',
-    'failed_update_restored',
+    'failed_update_restored', 'update_deadline_restored',
 })
 # A build that failed three times on a node that works without it is skipped:
 # it gets one more attempt a day, and any newer build is tried at once.
@@ -145,7 +145,7 @@ def restore_helpers(source):
                 temp.unlink(missing_ok=True)
 
 
-def settle_failed_update(manager, names, source, tag=None):
+def settle_failed_update(manager, names, source, tag=None, reason='failed_update_restored'):
     """Continue after a failed update as soon as the node proves what it runs.
     The old release: this build waits for its retry. The new release: it is
     installed after all. Returns the receipt, or None while nothing is proven."""
@@ -168,7 +168,7 @@ def settle_failed_update(manager, names, source, tag=None):
     else:
         restore_helpers(source)
         receipt = persist_safe_deferral({'complete': False, 'updated': False, 'deferred': True, 'source': source,
-                                         'reason': 'failed_update_restored', 'restored_commit': commit}, source)
+                                         'reason': reason, 'restored_commit': commit}, source)
     if (STATE/'hold.json').exists():
         clear_hold()
     print(json.dumps(receipt, sort_keys=True))
@@ -1904,7 +1904,10 @@ def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
                         print(json.dumps(receipt));return
                     write_hold({'complete':False,'source':source,'tag':release['tag_name'],
                         'verified_instances':results,'reason':'manager_update_failed_review_required','instance':name})
-                    if settle_failed_update(manager,names,source,release['tag_name']):
+                    # A busy node or a slow disk says nothing against the build.
+                    late=b'native Full update deadline' in result.stderr
+                    if settle_failed_update(manager,names,source,release['tag_name'],
+                                            'update_deadline_restored' if late else 'failed_update_restored'):
                         return
                     raise RuntimeError('native Node update failed; manager rollback/disposition retained')
                 terminal=completed_manager_receipt(result.stdout,name,source)

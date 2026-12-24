@@ -169,6 +169,18 @@ def test_bad_build_is_retried_three_times_then_once_a_day(updater):
     assert not (updater.state/'hold.json').exists()
 
 
+def test_slow_node_keeps_the_ordinary_pause_after_a_third_deadline(updater):
+    delays = []
+    now = 1_800_000_000
+    for _ in range(4):
+        with patch.object(update.time, 'time', return_value=now):
+            hold()
+            assert update.settle_failed_update(updater, ['server'], NEW, None, 'update_deadline_restored')
+        delays.append(update.read_retry_state()['next_retry_at'] - now)
+        now += delays[-1]
+    assert delays == [600, 1200, 2400, 4800]
+
+
 def test_unproven_node_keeps_the_hold_and_recovers_on_a_later_timer(updater):
     hold()
     updater.proof = None
