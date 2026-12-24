@@ -403,6 +403,22 @@ func TestOneSettingLimitsAccessOnCutOffNode(t *testing.T) {
 	}
 }
 
+// The Hub itself never locks a permanent token out because leaders are gone.
+// Only an executor that checks decisions applies the limit to it.
+func TestPermanentTokenKeepsWorkingOnCutOffNode(t *testing.T) {
+	writer, member, _, _ := signedConnectionNodes(t)
+	token, _, err := writer.issueManagedMCPToken("fixture-oauth", 0, "https://member.example", "https://member.example/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
+	stopLeader(member)
+	member.cfg.Now = func() time.Time { return time.Now().Add(100 * time.Hour) }
+	if got := leaderDownAdmission(member, token); got.Code != http.StatusOK {
+		t.Fatalf("permanent token: %d %s", got.Code, got.Body.String())
+	}
+}
+
 func TestHealthNamesTheSigningKey(t *testing.T) {
 	writer, member, _, _ := signedConnectionNodes(t)
 	key := func(s *Server) (map[string]any, string) {
