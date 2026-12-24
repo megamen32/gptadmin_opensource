@@ -214,6 +214,13 @@ def cross_boundary_child(candidate, scripts, name, old_sha, downloads, deadline,
         updater.subprocess.run = native_run
 
 
+def manager_words(name):
+    """The manager's own refusal; request lines and tokens stay in the private log."""
+    log = node.Layout().state_root / "autoupdate" / (name + "-last-private.log")
+    lines = log.read_text().splitlines() if log.is_file() else []
+    return [line for line in lines if line.startswith("gptadmin-node-manage: ")]
+
+
 def run_child(candidate, scripts, name, old_sha, downloads, deadline=180, fault="", marker=""):
     result = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--child",
@@ -222,7 +229,7 @@ def run_child(candidate, scripts, name, old_sha, downloads, deadline=180, fault=
     )
     if result.returncode:
         # Logs contain fixture-only identities and requests; do not dump secrets.
-        raise AssertionError(f"real updater exited {result.returncode}: {result.stderr[-1000:]}")
+        raise AssertionError(f"real updater exited {result.returncode}: {result.stderr[-1000:]} {manager_words(name)}")
     return json.loads(result.stdout)
 
 
@@ -318,7 +325,7 @@ def run(previous, candidate):
         first_pid = node.service_identity(runner, unit)["pid"]
         args = (candidate, accepted / "scripts", name, old_sha, downloads)
         first = run_child(*args, deadline=DEADLINE)
-        assert blocked.is_file(), "deadline did not reach candidate service start"
+        assert blocked.is_file(), ("deadline did not reach candidate service start", first, manager_words(name))
         assert first.get("reason") == "verified_deadline_rollback", first
         assert first.get("rollback_receipt", {}).get("restored_commit") == old_sha, first
         failed_slots = list(layout.versions_root().glob(new_sha + "-*"))
@@ -502,7 +509,8 @@ def run_primary_deadlines(previous, candidate):
         wait_retry(retry)
 
         second = run_child(*args, deadline=DEADLINE)
-        assert socket_marker.is_file(), "deadline did not reach real candidate startup latch"
+        assert socket_marker.is_file(), ("deadline did not reach real candidate startup latch", second,
+                                        manager_words(name))
         latch.unlink()
         assert second.get("reason") == "verified_deadline_rollback", second
         proof = second["rollback_receipt"]

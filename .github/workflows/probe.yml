@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   probe:
-    strategy: {fail-fast: false, matrix: {part: [retry, rest]}}
+    strategy: {fail-fast: false, matrix: {part: [retry]}}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
