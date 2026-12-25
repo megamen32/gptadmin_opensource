@@ -7741,12 +7741,15 @@ def _candidate_servers(payload) -> list[dict]:
 
 def _copy_present(source, destination, *, follow_symlinks=True):
     """Copy one file of a running node, or skip it when the node has just removed it."""
-    try:
-        return shutil.copy2(source, destination, follow_symlinks=follow_symlinks)
-    except FileNotFoundError:
-        if os.path.lexists(source):
-            raise
-        return destination
+    for attempt in range(5):
+        try:
+            return shutil.copy2(source, destination, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            if not os.path.lexists(source):
+                return destination
+            # Removed and created again (a SQLite -shm file), or a dangling link.
+            if attempt == 4:
+                raise
 
 
 def _copy_live_config(source: Path, destination: Path, ignore) -> None:
