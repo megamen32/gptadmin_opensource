@@ -85,3 +85,25 @@ func End(text string, limit int) string {
 	}
 	return "…" + text[at:]
 }
+
+// seamBytes is longer than any private key, the longest value worth hiding.
+const seamBytes = 4 << 10
+
+// Seam remembers the end of a stream to notice a secret that is cut between
+// parts, each of which looks harmless alone.
+type Seam struct{ tail string }
+
+// Size is the memory the seam holds.
+func (s *Seam) Size() int { return len(s.tail) }
+
+// Cut reports that this text completes a value that clean would have hidden.
+// The rest of such a stream must not be shown.
+func (s *Seam) Cut(text string, clean func(string) string) bool {
+	joined := clean(s.tail + text)
+	if joined != clean(s.tail)+clean(text) {
+		return true
+	}
+	// A plain slice would keep the whole message alive.
+	s.tail = strings.Clone(joined[max(0, len(joined)-seamBytes):])
+	return false
+}

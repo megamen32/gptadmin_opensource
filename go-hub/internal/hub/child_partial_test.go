@@ -3,6 +3,7 @@ package hub
 import (
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,9 +42,12 @@ func TestPartialHidesSecretAlsoWhenCutInTwo(t *testing.T) {
 	if text := table.text("whole"); strings.Contains(text, "hunter2") || !strings.Contains(text, "here") {
 		t.Fatal(text)
 	}
-	table.add("cut", parts("key hunter2", "-secret here", "more"), 1024, hideWord)
-	if text := table.text("cut"); strings.Contains(text, "secret") || strings.Contains(text, "more") {
-		t.Fatal(text)
+	for name, cut := range map[string][]string{"two": {"key hunter2", "-secret here", "more"}, "many": {"hunter", "2-", "secret here", "more"},
+		"after a whole one": {"hunter2-secret hunt", "er2-secret here", "more"}, "beside a whole one": {"hunter2", "-secret and hunter2-secret here", "more"}} {
+		table.add(name, parts(cut...), 1024, hideWord)
+		if text := table.text(name); strings.Contains(text, "secret") || strings.Contains(text, "more") {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 }
 
@@ -58,6 +62,24 @@ func TestPartialOfAllJobsIsBounded(t *testing.T) {
 	if table.text("A") != "" || table.text(string(rune('A'+39))) == "" {
 		t.Fatal("the oldest job must go first")
 	}
+}
+
+func TestPartialKeepsNoLargeMessageAlive(t *testing.T) {
+	var table partialTable
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before := heap()
+	for i := range 16 {
+		table.add(string(rune('A'+i)), parts(strings.Repeat("z", 2<<20)), 32<<10, func(v any) any { return v })
+	}
+	if held := int64(heap()) - int64(before); held > 4<<20 {
+		t.Fatalf("%d bytes held, %d accounted", held, table.size)
+	}
+	runtime.KeepAlive(&table)
 }
 
 func TestPartialMetaKeepsOnlyTheServersOwnFields(t *testing.T) {

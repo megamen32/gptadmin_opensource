@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"reflect"
 	"strings"
 	"sync"
 
@@ -20,16 +19,17 @@ import (
 const (
 	partialTextShown = 4 << 10 // what one look at a running call repeats
 	partialJobsBytes = 8 << 20 // all running calls together
-	partialSeam      = 512     // text kept to notice a secret cut in two
 )
 
 type jobPartial struct {
 	batch    partialwire.Batch
 	next     int // number of the part that comes next
-	seam     string
+	seam     partialwire.Seam
 	withheld bool
 	touched  uint64
 }
+
+func (p *jobPartial) size() int { return p.batch.Size() + p.seam.Size() }
 
 type partialTable struct {
 	mu    sync.Mutex
@@ -55,24 +55,21 @@ func (t *partialTable) add(job string, incoming partialwire.Batch, limit int, cl
 	}
 	t.clock++
 	entry.touched = t.clock
-	before := entry.batch.Size()
+	before := entry.size()
+	text := func(value string) string { hidden, _ := clean(value).(string); return hidden }
 	entry.batch.Dropped += incoming.Dropped
 	for _, part := range incoming.Parts {
-		if entry.withheld = entry.withheld || splitSecret(entry.seam, part.Message, clean); entry.withheld {
+		if entry.withheld = entry.withheld || entry.seam.Cut(part.Message, text); entry.withheld {
 			break
 		}
-		entry.seam = part.Message
-		if at := len(entry.seam) - partialSeam; at > 0 {
-			entry.seam = entry.seam[at:]
-		}
-		part.Message, _ = clean(part.Message).(string)
+		part.Message = text(part.Message)
 		if part.Meta != nil {
 			part.Meta, _ = clean(publicPartMeta(part.Meta)).(map[string]any)
 		}
 		entry.batch.Add(part, limit)
 		entry.next++
 	}
-	t.size += entry.batch.Size() - before
+	t.size += entry.size() - before
 	for t.size > partialJobsBytes && len(t.jobs) > 1 {
 		oldest := ""
 		for id, other := range t.jobs {
@@ -82,14 +79,6 @@ func (t *partialTable) add(job string, incoming partialwire.Batch, limit int, cl
 		}
 		t.forgetLocked(oldest)
 	}
-}
-
-// splitSecret reports a secret that neither part holds alone. The rest of such
-// a stream is not shown; the final answer is cleaned as a whole.
-func splitSecret(seam, text string, clean func(any) any) bool {
-	joined := seam + text
-	return seam != "" && text != "" && !reflect.DeepEqual(clean(joined), any(joined)) &&
-		reflect.DeepEqual(clean(seam), any(seam)) && reflect.DeepEqual(clean(text), any(text))
 }
 
 // publicPartMeta drops the fields that only this Hub and the protocol may set.
@@ -132,7 +121,7 @@ func (t *partialTable) forget(job string) {
 
 func (t *partialTable) forgetLocked(job string) {
 	if entry := t.jobs[job]; entry != nil {
-		t.size -= entry.batch.Size()
+		t.size -= entry.size()
 		delete(t.jobs, job)
 	}
 }

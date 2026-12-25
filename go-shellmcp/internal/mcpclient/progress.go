@@ -14,8 +14,10 @@ import (
 type progressKey struct{}
 
 type progressListener struct {
-	token string
-	send  func(partialwire.Part)
+	token    string
+	send     func(partialwire.Part)
+	seam     partialwire.Seam
+	withheld bool
 }
 
 var progressTokens atomic.Int64
@@ -72,6 +74,13 @@ func (l *progressListener) notified(method string, params json.RawMessage, hide 
 		return false
 	}
 	if hide != nil {
+		text := func(value string) string {
+			hidden, _ := hide(map[string]any{"message": value})["message"].(string)
+			return hidden
+		}
+		if l.withheld = l.withheld || l.seam.Cut(note.Message, text); l.withheld {
+			return true
+		}
 		hidden := hide(map[string]any{"message": note.Message, "_meta": note.Meta})
 		note.Message, _ = hidden["message"].(string)
 		note.Meta, _ = hidden["_meta"].(map[string]any)

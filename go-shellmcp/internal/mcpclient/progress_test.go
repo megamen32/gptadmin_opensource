@@ -31,6 +31,23 @@ func TestManyPartsDoNotUseUpTheAnswersBudget(t *testing.T) {
 	}
 }
 
+func TestPartsStopWhenTheyCutAProtectedValue(t *testing.T) {
+	var got []string
+	listener := progressFor(WithProgress(context.Background(), func(p partialwire.Part) { got = append(got, p.Message) }), "tools/call")
+	for _, text := range []string{"start ", "hun", "ter", "2 end", "more"} {
+		note := fmt.Sprintf(`{"progressToken":%q,"progress":1,"message":%q}`, listener.token, text)
+		if !listener.notified("notifications/progress", json.RawMessage(note), func(value map[string]any) map[string]any {
+			value, _ = redactRemoteOutput(value, nil, []string{"hunter2"})
+			return value
+		}) {
+			t.Fatal("an own part must be taken, shown or not")
+		}
+	}
+	if strings.Join(got, "") != "start hunter" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestForeignPartsAreIgnoredAndTokenIsOurs(t *testing.T) {
 	listener := progressFor(WithProgress(context.Background(), func(partialwire.Part) { t.Error("a foreign part was accepted") }), "tools/call")
 	if listener.notified("notifications/progress", json.RawMessage(`{"progressToken":"other","progress":1}`), nil) || listener.notified("notifications/message", json.RawMessage(`{}`), nil) {
