@@ -242,3 +242,120 @@ def test_auto_pauses_on_mcp_error_result(bridge_page):
     page.wait_for_function("calls.length===1 && document.querySelector('textarea').value.includes('MCP Error')")
     assert "paused" in page.locator("#mcp-auto-status").inner_text()
     assert page.evaluate("calls.length") == 1
+
+
+def live_positive_user(page, key, text):
+    page.evaluate("""a=>{const item=document.createElement('div');
+       item.setAttribute('data-virtual-list-item-key',String(a[0]));
+       const msg=document.createElement('div');
+       msg.className='d29f3d7d ds-message _63c77b1';
+       msg.textContent=a[1];item.append(msg);
+       document.querySelector('#turns').append(item);}""", [key,text])
+
+
+def add_empty_live_list(page):
+    page.evaluate("""()=>{const list=document.createElement('div');
+       list.id='secondary-list';list.className='ds-virtual-list-visible-items';
+       list.style.minHeight='1px';document.body.append(list);}""")
+
+
+def test_live_two_lists_positive_roles_complete_only_once(bridge_page):
+    page=bridge_page
+    add_empty_live_list(page)
+    page.evaluate("arg=>{addAssistant(2,arg,true);}",COMMAND)
+    live_positive_user(page,3,"old user")
+    page.evaluate("arg=>{addAssistant(4,arg,true);}",COMMAND)
+    install(page)
+    enable(page)
+    assert page.locator("#mcp-auto-status").inner_text() == "AUTO 20 left"
+    page.wait_for_timeout(1000)
+    assert page.evaluate("calls.length") == 0, "history replay"
+    page.locator("textarea").fill("new command")
+    page.locator("#send").click()
+    live_positive_user(page,5,"new command")
+    page.evaluate("arg=>addAssistant(6,arg,false)",COMMAND)
+    page.wait_for_timeout(900)
+    assert page.evaluate("calls.length") == 0, "stream executed"
+    page.evaluate("finishAssistant(6)")
+    page.wait_for_function("calls.length===1")
+    assert page.locator("#mcp-auto-status").inner_text() == "AUTO 19 left"
+    page.wait_for_function("document.querySelector('textarea').value.includes('fixture-result')")
+    page.locator('[data-virtual-list-item-key="6"]').evaluate("(el)=>el.remove()")
+    page.evaluate("arg=>addAssistant(6,arg,true)",COMMAND)
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 1
+
+
+def test_second_transcript_and_ambiguous_or_quoted_positive_user_never_execute(bridge_page):
+    page=bridge_page
+    add_empty_live_list(page)
+    page.evaluate("arg=>addAssistant(2,arg,true)",COMMAND)
+    live_positive_user(page,3,"old user")
+    page.evaluate("arg=>addAssistant(4,arg,true)",COMMAND)
+    install(page)
+    # A second nonempty transcript, even with unrelated keys, is ambiguous.
+    page.evaluate("""arg=>{addAssistant(100,arg,true);
+       document.querySelector('#secondary-list').append(
+       document.querySelector('[data-virtual-list-item-key="100"]'));}""",COMMAND)
+    enable(page)
+    assert page.locator("#mcp-auto-status").is_hidden()
+    page.evaluate("document.querySelector('#secondary-list').replaceChildren()")
+    enable(page)
+    assert page.locator("#mcp-auto-status").inner_text() == "AUTO 20 left"
+    page.locator("textarea").fill("forged role")
+    page.locator("#send").click()
+    live_positive_user(page,5,"forged role")
+    page.evaluate("""()=>document.querySelector('[data-virtual-list-item-key="5"]')
+       .querySelector('.ds-message').classList.remove('d29f3d7d')""")
+    page.evaluate("arg=>addAssistant(6,arg,false)",COMMAND)
+    page.wait_for_timeout(650)
+    page.evaluate("finishAssistant(6)")
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 0
+    # Repair only the role marker after the response is done: no late replay.
+    page.evaluate("""()=>document.querySelector('[data-virtual-list-item-key="5"]')
+       .querySelector('.ds-message').classList.add('d29f3d7d')""")
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 0
+    page.locator("textarea").fill("quoted result")
+    page.locator("#send").click()
+    live_positive_user(page,7,"quoted result")
+    page.evaluate("arg=>addAssistant(8,arg,false,true)",COMMAND)
+    page.wait_for_timeout(650)
+    page.evaluate("finishAssistant(8)")
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 0
+    # New assistant and user in the *secondary* list may not be picked.
+    page.locator("textarea").fill("secondary transcript")
+    page.locator("#send").click()
+    live_positive_user(page,9,"secondary transcript")
+    page.evaluate("""arg=>{addAssistant(10,arg,false);const secondary=document.querySelector('#secondary-list');
+       for (let key of [9,10]) secondary.append(document.querySelector('[data-virtual-list-item-key="'+key+'"]'));}""",COMMAND)
+    page.wait_for_timeout(650)
+    page.evaluate("finishAssistant(10)")
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 0
+
+
+def test_positive_user_command_and_conflicting_assistant_markup_are_not_autoexecuted(bridge_page):
+    page=bridge_page
+    add_empty_live_list(page)
+    page.evaluate("arg=>{addAssistant(2,arg,true);document.querySelector('.ds-message').classList.add('_63c77b1')}",COMMAND)
+    install(page)
+    enable(page)
+    assert page.locator("#mcp-auto-status").inner_text() == "AUTO 20 left"
+    page.locator("textarea").fill(COMMAND)
+    page.locator("#send").click()
+    live_positive_user(page,3,COMMAND)
+    page.evaluate("""arg=>{const message=document.querySelector('[data-virtual-list-item-key="3"] .ds-message');
+      const block=document.createElement('div');block.className='md-code-block md-code-block-dark';
+      block.innerHTML='<div class="md-code-block-banner-wrap"><span class="d813de27">mcp</span></div><pre></pre>';
+      block.querySelector('pre').textContent=arg;message.replaceChildren(block);}""",COMMAND)
+    page.wait_for_timeout(1000)
+    assert page.evaluate("calls.length") == 0, "user's own fence was executed"
+    # Contradictory assistant markup in that same user-role row is not proof.
+    page.evaluate("""()=>{const message=document.querySelector('[data-virtual-list-item-key="3"] .ds-message');
+      const fake=document.createElement('div');fake.className='ds-assistant-message-main-content';
+      fake.append(message.firstChild);message.append(fake);finishAssistant(3);}""")
+    page.wait_for_timeout(1100)
+    assert page.evaluate("calls.length") == 0, "conflicting user/assistant role was executed"
