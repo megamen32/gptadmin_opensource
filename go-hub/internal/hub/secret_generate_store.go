@@ -29,30 +29,35 @@ type promoteOutcome struct {
 }
 
 // generateNamed saves a generated secret as the plan says. Nothing is ever
-// retired here: the existing secret keeps its record and its name.
-func (s *SecretStore) generateNamed(owner string, owners []string, meta SecretRequestMeta, label, envName string, opts generateOptions, random io.Reader) (generatedOutcome, error) {
+// retired here: the existing secret keeps its record and its name. Fields the
+// caller did not give are taken from the current secret of the same name.
+func (s *SecretStore) generateNamed(owner string, owners []string, requested generateRequest, opts generateOptions, random io.Reader) (generatedOutcome, error) {
 	if strings.TrimSpace(owner) == "" {
 		return generatedOutcome{}, ErrSecretInvalidOwner
 	}
-	label = strings.TrimSpace(label)
-	if label == "" {
-		return generatedOutcome{}, ErrSecretInvalidLabel
-	}
-	if !validSecretEnvName.MatchString(envName) {
-		return generatedOutcome{}, ErrSecretInvalidEnvironment
-	}
-	name := strings.TrimSpace(meta.Name)
-	scope := normalizeSecretScopes(meta.Scope)
-	account := strings.TrimSpace(meta.Account)
+	name := strings.TrimSpace(requested.Name)
+	account := strings.TrimSpace(requested.Account)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	plan := planGenerate(s.requests, s.visibleFunc(owners), name, scope, account)
+	plan := planGenerate(s.requests, s.visibleFunc(owners), name, normalizeSecretScopes(requested.Scope), account)
 	switch plan.Action {
 	case generatePlanRefuse:
 		return generatedOutcome{}, errors.New(plan.Refusal)
 	case generatePlanExisting:
 		return generatedOutcome{Ref: plan.Existing, Name: plan.Name, CurrentRef: plan.Current, CurrentName: nameIfCurrent(plan.Current, name)}, nil
+	}
+	var current *persistedSecretRequest
+	if plan.Action == generatePlanReplace {
+		record := s.requests[plan.Current]
+		current = &record
+	}
+	fields := generateFieldsFor(requested, current)
+	if !validSecretEnvName.MatchString(fields.EnvName) {
+		return generatedOutcome{}, ErrSecretInvalidEnvironment
+	}
+	if fields.Label == "" {
+		return generatedOutcome{}, ErrSecretInvalidLabel
 	}
 
 	value, err := generateSecretValue(random, opts)
@@ -71,14 +76,14 @@ func (s *SecretStore) generateNamed(owner string, owners []string, meta SecretRe
 	}
 	persisted := persistedSecretRequest{
 		Name:             plan.Name,
-		Scope:            scope,
-		Account:          account,
+		Scope:            fields.Scope,
+		Account:          fields.Account,
 		Remember:         true,
 		Ref:              ref,
 		TokenHash:        hashSecretToken(unusedToken),
 		OwnerFingerprint: owner,
-		Label:            label,
-		EnvName:          envName,
+		Label:            fields.Label,
+		EnvName:          fields.EnvName,
 		Status:           "ready",
 		CreatedAt:        s.now().UnixNano(),
 		ExpiresAt:        rememberedSecretExpiry,

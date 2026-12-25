@@ -285,3 +285,60 @@ func sortedRefs(requests map[string]persistedSecretRequest) []string {
 	sort.Strings(refs)
 	return refs
 }
+
+// generateRequest is what the caller supplied for a generated secret. Empty
+// fields were not given.
+type generateRequest struct {
+	Name    string
+	Scope   []string
+	Account string
+	Label   string
+	EnvName string
+}
+
+// generateFields are the stored fields of a generated secret.
+type generateFields struct {
+	Label   string
+	EnvName string
+	Account string
+	Scope   []string
+}
+
+// generateFieldsFor chooses the stored fields. A value the caller gave wins;
+// a value it did not give comes from the current secret of the same name, and
+// otherwise from the defaults: the name as label, the host of the scope, and
+// the default environment name.
+func generateFieldsFor(requested generateRequest, current *persistedSecretRequest) generateFields {
+	fields := generateFields{
+		Label:   strings.TrimSpace(requested.Label),
+		EnvName: strings.TrimSpace(requested.EnvName),
+		Account: strings.TrimSpace(requested.Account),
+		Scope:   normalizeSecretScopes(requested.Scope),
+	}
+	if current != nil {
+		fields.Label = firstNonEmptyText(fields.Label, current.Label)
+		fields.EnvName = firstNonEmptyText(fields.EnvName, current.EnvName)
+		fields.Account = firstNonEmptyText(fields.Account, current.Account)
+		if len(fields.Scope) == 0 && len(current.Scope) > 0 {
+			fields.Scope = append([]string(nil), current.Scope...)
+		}
+	}
+	if len(fields.Scope) == 0 {
+		fields.Scope = nil
+	}
+	fields.Label = firstNonEmptyText(fields.Label, strings.TrimSpace(requested.Name))
+	if fields.Label == "" && len(fields.Scope) > 0 {
+		fields.Label = fields.Scope[0]
+	}
+	fields.EnvName = firstNonEmptyText(fields.EnvName, generatedSecretDefaultEnvName)
+	return fields
+}
+
+func firstNonEmptyText(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}

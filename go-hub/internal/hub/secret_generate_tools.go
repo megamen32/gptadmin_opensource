@@ -38,19 +38,9 @@ func (s *Server) generateSecretForOwner(r *http.Request, owner string, args map[
 	if err := generateArgsError(args, meta.Name, meta.Scope); err != nil {
 		return failedSecretResult(err)
 	}
-	label := firstString(args, "label")
-	if label == "" {
-		label = meta.Name
-	}
-	scope := normalizeSecretScopes(meta.Scope)
-	if label == "" && len(scope) > 0 {
-		label = scope[0]
-	}
-	envName := firstString(args, "env_name")
-	if envName == "" {
-		envName = generatedSecretDefaultEnvName
-	}
-	outcome, err := s.secretStore.generateNamed(owner, secretOwners(r, owner), meta, label, envName, opts, rand.Reader)
+	requested := generateRequest{Name: meta.Name, Scope: meta.Scope, Account: meta.Account,
+		Label: firstString(args, "label"), EnvName: firstString(args, "env_name")}
+	outcome, err := s.secretStore.generateNamed(owner, secretOwners(r, owner), requested, opts, rand.Reader)
 	if err != nil {
 		return failedSecretResult(err)
 	}
