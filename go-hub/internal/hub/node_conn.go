@@ -395,6 +395,9 @@ func (s *Server) writeNodePeerFailure(w http.ResponseWriter, target, origin, end
 		payload["executed"], payload["retryable"] = false, true
 	}
 	if endpoint == "/mcp" {
+		if unknown && writeUnconfirmedToolCall(w, body, payload) {
+			return
+		}
 		var envelope map[string]json.RawMessage
 		_ = json.Unmarshal(body, &envelope)
 		writeJSON(w, status, map[string]any{"jsonrpc": "2.0", "id": envelope["id"],

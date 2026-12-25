@@ -9607,9 +9607,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func mcpToolResult(payload any) map[string]any {
 	if m, ok := payload.(map[string]any); ok && firstString(m, "status") == "failed" && m["next_action"] == nil && firstString(mapValue(m["error"]), "code") != "execute_facade_retired" {
-		result := cloneMap(m)
-		result["next_action"] = "Inspect the error and any job receipt. Use discover for the target and schema for exact tool arguments before another call."
-		payload = result
+		payload = failedNextStep(m)
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {

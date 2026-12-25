@@ -15,6 +15,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -285,10 +286,11 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 		return
 	}
 	var delivery proxyDelivery
+	watchDelivery := fallback != nil || !executor && r.Method == http.MethodPost && r.URL.Path == "/mcp"
 	client := s.memberQueuePeerClient(origin, executor)
 	var refusedPoll bool
 	proxy := &httputil.ReverseProxy{Transport: client.Transport, Rewrite: func(p *httputil.ProxyRequest) {
-		if fallback != nil {
+		if watchDelivery {
 			delivery.track(p.Out)
 		}
 		p.SetURL(target)
@@ -321,7 +323,10 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 			fallback(w, r)
 			return
 		}
-		writeJSON(w, http.StatusBadGateway, map[string]any{"detail": "quorum delivery was not confirmed", "outcome": "unknown"})
+		payload := map[string]any{"detail": "quorum delivery was not confirmed", "outcome": "unknown"}
+		if !watchDelivery || !writeUnconfirmedToolCall(w, delivery.sent(), payload) {
+			writeJSON(w, http.StatusBadGateway, payload)
+		}
 	}}
 	proxy.ServeHTTP(w, r)
 	if refusedPoll {
@@ -335,13 +340,27 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 type proxyDelivery struct {
 	gotConn  atomic.Bool
 	readBody atomic.Bool
+
+	mu   sync.Mutex
+	body []byte // the start of the body handed to the transport
+	over bool
+}
+
+// sent returns the call that went out, or nil when it is too large to keep.
+func (d *proxyDelivery) sent() []byte {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.over {
+		return nil
+	}
+	return append([]byte(nil), d.body...)
 }
 
 func (d *proxyDelivery) track(out *http.Request) {
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { d.gotConn.Store(true) }}
 	*out = *out.WithContext(httptrace.WithClientTrace(out.Context(), trace))
 	if out.Body != nil {
-		out.Body = io.NopCloser(trackedProxyBody{Reader: out.Body, read: &d.readBody})
+		out.Body = io.NopCloser(trackedProxyBody{Reader: out.Body, delivery: d})
 	}
 }
 
@@ -352,12 +371,21 @@ func (d *proxyDelivery) failedBeforeSend(ctx context.Context, err error) bool {
 
 type trackedProxyBody struct {
 	io.Reader
-	read *atomic.Bool
+	delivery *proxyDelivery
 }
 
 func (b trackedProxyBody) Read(p []byte) (int, error) {
-	b.read.Store(true)
-	return b.Reader.Read(p)
+	d := b.delivery
+	d.readBody.Store(true)
+	n, err := b.Reader.Read(p)
+	d.mu.Lock()
+	if d.over = d.over || len(d.body)+n > maxTrackedMCPBody; !d.over {
+		d.body = append(d.body, p[:n]...)
+	} else {
+		d.body = nil
+	}
+	d.mu.Unlock()
+	return n, err
 }
 
 func memberQuorumClientPath(path string) bool {

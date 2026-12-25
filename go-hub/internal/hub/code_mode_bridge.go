@@ -1317,8 +1317,8 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		// A refused call is a policy refusal, not a runtime fault: it is
 		// reported as forbidden so the caller can tell the two apart.
 		code := firstString(payload, "status")
-		if offlineShellMCP(b.request) && firstString(mapValue(response["error"]), "code") == "task_outcome_unknown" {
-			code = "task_outcome_unknown"
+		if outcomeUnknown(response, firstString(payload, "detail")) {
+			code = outcomeUnknownCode
 		}
 		if typed := firstString(mapValue(payload["validation"]), "code"); typed == "invalid_arguments" || typed == "invalid_tool_schema" {
 			code = typed
