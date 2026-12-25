@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +81,55 @@ func TestStdioChildThatNeverStartsReportsItsOwnError(t *testing.T) {
 	agent.Command = "/bin/false"
 	if _, err := New().ListTools(context.Background(), agent); err == nil {
 		t.Fatal("a dead child was accepted")
+	}
+}
+
+func TestSilentHTTPChildIsWaitedForOnce(t *testing.T) {
+	var probes, starts, refuse atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "server/discover":
+			probes.Add(1)
+			<-r.Context().Done()
+			return
+		case "initialize":
+			starts.Add(1)
+			if refuse.Load() != 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": "2025-06-18", "tools": []any{}}})
+	}))
+	defer server.Close()
+	agent := supervisor.Agent{Ref: "silent", Transport: "streamable-http", URL: server.URL, Enabled: true}
+	connect := func() error {
+		c := New()
+		defer c.CloseAll()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := c.ListTools(ctx, agent)
+		return err
+	}
+	for range 3 {
+		if err := connect(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if probes.Load() != 1 || starts.Load() != 3 {
+		t.Fatalf("%d probes, %d connections", probes.Load(), starts.Load())
+	}
+	// A server that no longer accepts initialize may have been updated.
+	refuse.Store(1)
+	if connect() == nil {
+		t.Fatal("a refused initialize must fail")
+	}
+	refuse.Store(0)
+	if err := connect(); err != nil || probes.Load() != 2 {
+		t.Fatalf("%d probes, err=%v", probes.Load(), err)
 	}
 }
 
