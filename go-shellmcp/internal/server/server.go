@@ -75,6 +75,7 @@ type Config struct {
 	Mode                     string
 	OutboxDir                string
 	ReplayWindow             time.Duration
+	UnknownRetention         time.Duration // evidence of an unknown outcome
 	DefaultUser              string
 	DefaultHome              string
 	DefaultCwd               string
@@ -375,6 +376,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.ReplayWindow <= 0 {
 		cfg.ReplayWindow = parseSecondsEnvWithDefault("SHELLMCP_REPLAY_WINDOW_SECS", 900)
+	}
+	if cfg.UnknownRetention <= 0 {
+		cfg.UnknownRetention = unknownRetentionFromEnv()
 	}
 	if cfg.OutboxDir == "" && cfg.SpillDir != "" {
 		cfg.OutboxDir = filepath.Join(cfg.SpillDir, "outbox")

@@ -15,10 +15,6 @@ import (
 	"github.com/gofrs/flock"
 )
 
-// workerUnknownRetention keeps the evidence of an unknown outcome for a person
-// to inspect. The journal's own filter refuses that operation forever.
-const workerUnknownRetention = 7 * 24 * time.Hour
-
 const retiredWorkerPrefix = ".retired-"
 
 type workerJournalState uint8
@@ -33,12 +29,12 @@ const (
 // workerStorageDisposable decides from the journal alone. The directory exists to
 // stop a second start while the outcome is open. Once the slot has a terminal
 // receipt, or the filter refuses the key, the slot does that job.
-func workerStorageDisposable(state workerJournalState, age, replayWindow time.Duration) bool {
+func workerStorageDisposable(state workerJournalState, age, replayWindow, unknownRetention time.Duration) bool {
 	switch state {
 	case workerJournalCompleted:
 		return true
 	case workerJournalUnknown:
-		return age > workerUnknownRetention
+		return age > unknownRetention
 	case workerJournalAbsent:
 		// The slot went after delivery and the replay window; an older version
 		// left the directory. Wait well past any offer that is still under way.
@@ -94,7 +90,7 @@ func (s *Server) releaseWorkerStorage(base, op string, now time.Time) bool {
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	if !info.IsDir() || !workerStorageDisposable(state, now.Sub(info.ModTime()), s.cfg.ReplayWindow) {
+	if !info.IsDir() || !workerStorageDisposable(state, now.Sub(info.ModTime()), s.cfg.ReplayWindow, s.cfg.UnknownRetention) {
 		return false
 	}
 	root, err := os.OpenRoot(path)
