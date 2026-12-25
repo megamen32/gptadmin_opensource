@@ -178,7 +178,7 @@ func TestStandaloneOutputProcess(t *testing.T) {
 	default:
 		t.Fatal("missing unavailable-vault probe")
 	}
-	if out["returncode"] != float64(7) || !strings.HasPrefix(fmt.Sprint(out["stdout"]), "safe-<redacted:secret:") || !strings.HasPrefix(fmt.Sprint(out["stderr"]), "warn-<redacted:secret:") {
+	if out["returncode"] != float64(7) || !strings.HasPrefix(fmt.Sprint(out["stdout"]), "safe-<secret:") || !strings.HasPrefix(fmt.Sprint(out["stderr"]), "warn-<secret:") {
 		t.Error("missing masked streams or exit code")
 	}
 	if out := run(`printf '%0200d' 0; printf '\164estViolet\124ulipQ9'; printf intact >&2`); out["stdout"] != "<output withheld>" || out["stderr"] != "intact" || out["truncated"] != true {
@@ -216,7 +216,7 @@ func TestStandaloneOutputProcess(t *testing.T) {
 		status, chunk := read("stdout", "download_chunk", transfer)
 		data, err := base64.StdEncoding.DecodeString(firstString(chunk, "data_base64"))
 		check("download", data)
-		if status != 200 || err != nil || string(data) != strings.Repeat("0", 200)+"<redacted:secret:hidden>" {
+		if status != 200 || err != nil || string(data) != strings.Repeat("0", 200)+"<secret:hidden>" {
 			t.Errorf("masked overflow did not preserve safe prefix: %v (%d bytes)", err, len(data))
 		}
 		if status, _ := read("stderr", "download_chunk", transfer); status != 404 && status != 409 {

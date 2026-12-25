@@ -85,6 +85,9 @@ type persistedSecretRequest struct {
 	Status           string   `json:"status"`
 	CreatedAt        int64    `json:"created_at"`
 	ExpiresAt        int64    `json:"expires_at"`
+	// Digests of the generate call that made this secret, for its retries.
+	GenerateKey     string `json:"generate_key,omitempty"`
+	GenerateRequest string `json:"generate_request,omitempty"`
 }
 
 type persistedSecretState struct {

@@ -80,14 +80,20 @@ func secretScopeArg(raw any) ([]string, bool) {
 
 // lookupBeforeRequest finds remembered secrets that already answer a request:
 // by name when one is given, else by any scope entry, narrowed by account.
+// Without a name, NAME.new and NAME.old do not count when NAME is also found.
 func (s *Server) lookupBeforeRequest(r *http.Request, owner string, meta SecretRequestMeta) []SecretMeta {
 	owners := secretOwners(r, owner)
 	if meta.Name != "" {
 		return s.secretStore.findVisible(owners, SecretQuery{Name: meta.Name, Account: meta.Account})
 	}
 	for _, scope := range meta.Scope {
-		if found := s.secretStore.findVisible(owners, SecretQuery{Scope: scope, Account: meta.Account}); len(found) > 0 {
-			return found
+		records := currentOnlyCandidates(s.secretStore.findVisibleRecords(owners, SecretQuery{Scope: scope, Account: meta.Account}))
+		if len(records) > 0 {
+			out := make([]SecretMeta, 0, len(records))
+			for _, record := range records {
+				out = append(out, secretMetaFromPersisted(record))
+			}
+			return out
 		}
 	}
 	return nil
@@ -98,13 +104,20 @@ func secretUseHint(ref string) map[string]any {
 }
 
 var secretRequestArgs = map[string]bool{"label": true, "name": true, "scope": true, "account": true, "remember": true,
-	"env_name": true, "ttl_seconds": true, "single_use": true}
+	"env_name": true, "ttl_seconds": true, "single_use": true, "generate": true, "promote": true, "idempotency_key": true}
 
 func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
 	for key := range args {
 		if !secretRequestArgs[key] {
-			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds and single_use"}
+			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds, single_use, generate, promote and idempotency_key"}
 		}
+	}
+	mode, generateOpts, err := secretRequestModeOf(args)
+	if err != nil {
+		return failedSecretResult(err)
+	}
+	if mode == requestModePromote {
+		return s.promoteSecretForOwner(r, owner, strings.TrimSpace(firstString(args, "name")))
 	}
 	scope, ok := secretScopeArg(args["scope"])
 	if !ok {
@@ -112,20 +125,24 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	}
 	meta := SecretRequestMeta{Name: strings.TrimSpace(firstString(args, "name")), Scope: scope, Account: strings.TrimSpace(firstString(args, "account"))}
 	meta.Remember = meta.Name != "" || len(normalizeSecretScopes(scope)) > 0
-	if raw, supplied := args["remember"]; supplied {
-		value, valid := raw.(bool)
-		if !valid {
-			return map[string]any{"status": "failed", "error": "remember must be a boolean"}
-		}
-		meta.Remember = value
+	if mode == requestModeGenerate {
+		return s.generateSecretForOwner(r, owner, args, meta, generateOpts)
+	}
+	remember, err := optionalBoolArg(args, "remember")
+	if err != nil {
+		return map[string]any{"status": "failed", "error": "remember must be a boolean"}
+	}
+	if args["remember"] != nil {
+		meta.Remember = remember
 	}
 	if found := s.lookupBeforeRequest(r, owner, meta); len(found) == 1 {
+		mark := secretMarkFor(found[0].Ref, found[0].Name, s.callerSecretNames(r, owner))
 		return map[string]any{"status": "ready", "found": true, "secret_ref": found[0].Ref, "name": found[0].Name,
-			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref),
-			"next_step": "Pass use as the value (e.g. bezbrowser browser_login password) or secret_env for shell_exec. The hub substitutes it; you never see it."}
+			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref), "mark": mark,
+			"next_step": "Write " + mark + " as is in a shell command or a password field. The real value is filled in; you never see it."}
 	} else if len(found) > 1 {
-		return map[string]any{"status": "choose", "found": true, "candidates": found,
-			"next_step": "Several saved secrets match. Pick one by account and pass {\"$secret\":\"<secret_ref>\"}; or call again with account or name."}
+		return map[string]any{"status": "choose", "found": true, "candidates": metasWithMarks(found, s.callerSecretNames(r, owner)),
+			"next_step": "Several saved secrets match. Write the mark of the one you need (see mark) as is; or call again with account or name."}
 	}
 	label := firstString(args, "label")
 	if label == "" {
@@ -142,8 +159,8 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	if seconds := intFromAny(args["ttl_seconds"]); seconds != 0 {
 		ttl = time.Duration(seconds) * time.Second
 	}
-	singleUse, valid := args["single_use"].(bool)
-	if _, supplied := args["single_use"]; supplied && !valid {
+	singleUse, err := optionalBoolArg(args, "single_use")
+	if err != nil {
 		return map[string]any{"status": "failed", "error": "single_use must be a boolean"}
 	}
 	request, token, err := s.secretStore.createNamedRequest(owner, label, envName, ttl, singleUse, meta)
@@ -159,12 +176,13 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 		"file":       filepath.Join(s.cfg.SecretStoreDir, request.Ref+".json"),
 		"expires_at": request.ExpiresAt,
 		"use":        secretUseHint(request.Ref),
-		"next_step":  "Show input_url to the human as a link. After they submit, pass use where the value is needed.",
+		"next_step":  "Nothing is saved for this yet. Show input_url to the human as a link; after they submit, pass use where the value is needed. To only check what is saved, call secret_status.",
+		"found":      false,
 	}
 	if meta.Remember {
 		out["remember"] = true
 	}
-	return out
+	return s.withSavedForSite(r, owner, out, meta, request.Ref)
 }
 
 // secretStatusForOwner reads one secret's status, forgets it (forget:true), or,
@@ -191,7 +209,7 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 	if ref == "" {
 		found := s.secretStore.findVisible(secretOwners(r, owner), SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
 			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
-		return map[string]any{"status": "completed", "secrets": found, "count": len(found)}
+		return map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
 	}
 	secret, err := s.secretStore.Status(ref, s.secretStore.visibleOwner(ref, secretOwners(r, owner)))
 	if err != nil {
@@ -207,6 +225,17 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 }
 
 func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args map[string]any) (map[string]any, []string, error) {
+	marked, err := s.markShellArgs(r, target, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.resolveSecretEnvForMarked(r, target, marked)
+}
+
+// resolveSecretEnvForMarked resolves the secret_env of arguments whose marks
+// were already rewritten by markShellArgs.
+func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marked shellMarkArgs) (map[string]any, []string, error) {
+	args := marked.args
 	cloned := cloneMap(args)
 	raw, present := args["secret_env"]
 	if !present {
@@ -241,6 +270,10 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 		if !ok || strings.TrimSpace(ref) == "" {
 			return nil, nil, ErrSecretNotFound
 		}
+		key, isMark := markReferenceKey(ref)
+		if isMark {
+			ref = key
+		}
 		if value, exists := resolved[ref]; exists {
 			env[envName] = value
 			continue
@@ -248,6 +281,11 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
+		}
+		if _, fromMark := marked.env[envName]; fromMark || isMark {
+			err = markUnknownFor(ref, err)
+		} else {
+			err = explicitReferenceError(err)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -316,16 +354,19 @@ func secretHubTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "secret_request",
-			"description": "Need a password, token or key from the user? " + secretRequestExample + " reuses a saved one or returns input_url. Pass the returned use as a tool argument.",
+			"description": "Need a password, token or key? " + secretRequestExample + " reuses one or returns input_url. generate:true makes a new one; promote:true makes it current.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"label":       map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
-				"name":        map[string]any{"type": "string", "description": "Stable name for reuse"},
-				"scope":       map[string]any{"description": "Site or app; string or array"},
-				"account":     map[string]any{"type": "string", "description": "Login it belongs to"},
-				"remember":    map[string]any{"type": "boolean"},
-				"env_name":    map[string]any{"type": "string"},
-				"single_use":  map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
-				"ttl_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
+				"label":           map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
+				"name":            map[string]any{"type": "string", "description": "Stable name for reuse"},
+				"scope":           map[string]any{"description": "Site or app; string or array"},
+				"account":         map[string]any{"type": "string", "description": "Login it belongs to"},
+				"remember":        map[string]any{"type": "boolean"},
+				"env_name":        map[string]any{"type": "string"},
+				"single_use":      map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
+				"ttl_seconds":     map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
+				"generate":        map[string]any{"description": "true or {length 12-128, symbols}: new random password"},
+				"promote":         map[string]any{"type": "boolean", "description": "With name: NAME.new becomes current"},
+				"idempotency_key": map[string]any{"type": "string", "description": "With generate: repeat the call with the same key after a lost answer to get the same secret"},
 			}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
@@ -372,7 +413,13 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 		return nil, nil, ErrSecretNotFound
 	}
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
-		return s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+		key, isMark := markReferenceKey(ref)
+		if !isMark {
+			value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+			return value, explicitReferenceError(err)
+		}
+		value, err := s.secretStore.resolveVisible(key, secretOwners(r, owner), requestVaultUses(r))
+		return value, markUnknownFor(key, err)
 	})
 	if err != nil {
 		return nil, nil, err

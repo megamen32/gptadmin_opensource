@@ -582,6 +582,8 @@ type shellJob struct {
 	ToolName                    string               `json:"tool_name,omitempty"`
 	Arguments                   map[string]any       `json:"arguments,omitempty"`
 	Cmd                         string               `json:"cmd,omitempty"`
+	DisplayCmd                  string               `json:"display_cmd,omitempty"`
+	DisplayArguments            map[string]any       `json:"display_arguments,omitempty"`
 	Cwd                         string               `json:"cwd,omitempty"`
 	Timeout                     int                  `json:"timeout,omitempty"`
 	Env                         map[string]any       `json:"env,omitempty"`
@@ -6319,7 +6321,11 @@ func (s *Server) mcpRelayCall(w http.ResponseWriter, r *http.Request) {
 	// calls return job_id/task_id and are read through the job endpoint.
 	waitTimeout := s.cfg.ActionSyncWait
 	resp, status := s.executeMCPTool(r, target, toolName, args, truthy(req["background"]), waitTimeout, firstString(req, "idempotency_key"))
-	writeJSON(w, status, s.maskOutput(r, s.presentTokenOutput(r, "execute", req, resp), false))
+	masked := s.maskOutput(r, s.presentTokenOutput(r, "execute", req, resp), false)
+	if status == http.StatusOK {
+		masked = secretMarkHintForPlain(toolName, masked)
+	}
+	writeJSON(w, status, masked)
 }
 
 const (
@@ -6417,9 +6423,17 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		return map[string]any{"status": "failed", "error": "file_transfer action requires an executor advertising file_transfer_version 2"}, http.StatusBadRequest
 	}
 	secretValues := []string(nil)
+	var markNotes []string
 	r = withVaultUses(r, target, toolName)
 	if toolName == "shell_exec" {
-		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForRequest(r, target, args)
+		marked, err := s.markShellArgs(r, target, args)
+		if err != nil {
+			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
+			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
+		}
+		markNotes = marked.notes
+		r = withShellMarkDisplay(r, marked.displayArgs)
+		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForMarked(r, target, marked)
 		if err != nil {
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
@@ -6429,14 +6443,23 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		args = resolvedArgs
 		secretValues = resolvedSecrets
-	} else if target != "hub" && target != "control:hub" && containsSecretPlaceholder(args) {
-		resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
+	} else if target != "hub" && target != "control:hub" {
+		markedArgs, firstKey, err := s.markToolArgs(r, args)
 		if err != nil {
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 		}
-		args = resolvedArgs
-		secretValues = resolvedSecrets
+		args = markedArgs
+		if containsSecretPlaceholder(args) {
+			resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
+			if err != nil {
+				err = markUnknownFor(firstKey, err)
+				s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
+				return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
+			}
+			args = resolvedArgs
+			secretValues = resolvedSecrets
+		}
 	}
 	var attachedValues []string
 	if r != nil {
@@ -6502,7 +6525,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 				// at acceptance. The marker never comes from a request header.
 				r = r.WithContext(context.WithValue(r.Context(), localShellAdmissionKey{}, target))
 			}
-			return s.callShellToolWithFilesystemACLForRequest(r, target, toolName, args, background, timeout, requestTraceID(r), requestTraceParent(r), secretValues, filesystemACL, durableRequestKey), http.StatusOK
+			return withSecretMarkNotes(s.callShellToolWithFilesystemACLForRequest(r, target, toolName, args, background, timeout, requestTraceID(r), requestTraceParent(r), secretValues, filesystemACL, durableRequestKey), markNotes), http.StatusOK
 		}
 		if strings.HasPrefix(target, "file:") {
 			if !fileToolAllowed(toolName) {
@@ -7095,7 +7118,11 @@ func (s *Server) mcpRelayShellExec(w http.ResponseWriter, r *http.Request) {
 	}
 	r = requestWithInstructionContext(r, req)
 	resp, responseStatus := s.executeMCPTool(r, target, "shell_exec", args, truthy(req["background"]), timeoutFromReq(req, s.cfg.DefaultTimeout), firstString(req, "idempotency_key"))
-	writeJSON(w, responseStatus, s.maskOutput(r, resp, false))
+	masked := s.maskOutput(r, resp, false)
+	if responseStatus == http.StatusOK {
+		masked = shellSecretHint("shell_exec", masked)
+	}
+	writeJSON(w, responseStatus, masked)
 }
 
 func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
@@ -7203,7 +7230,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail, "ack": acknowledge}, resp)
-		writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
+		writeJSON(w, http.StatusOK, shellSecretHint(shell.ToolName, s.maskOutput(r, result, false)))
 		return
 	}
 	if clientHistoryID(jobID) && len(s.historySources(r, jobID)) > 0 {
@@ -7813,7 +7840,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			args["_child_task_poll_only"] = true
 		}
 	}
-	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
@@ -10950,7 +10977,7 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
+	writeJSON(w, http.StatusOK, secretMarkHintForRPC(firstString(body, "method"), firstString(mapValue(body["params"]), "name"), s.maskOutput(r, resp, false)))
 }
 
 // agentMCPEndpoint is a deprecated compatibility alias for old pinned MCP URLs.
@@ -12401,7 +12428,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
+	writeJSON(w, http.StatusOK, secretMarkHintForRPC(method, firstString(params, "name"), s.maskOutput(r, resp, false)))
 }
 
 func shellJobOutputResources(job *shellJob) []map[string]any {

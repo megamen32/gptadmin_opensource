@@ -91,7 +91,7 @@ const shellCommand = (target, command, options={}) => {
       stdout:result.stdout ?? '',stderr:result.stderr ?? '',duration_ms:result.duration_ms ?? null,
       truncated:Boolean(result.truncated || result.stdout_truncated || result.stderr_truncated)};
     if (!out.ok) out.error='Shell '+(code===null?'returned no exit code':'exited with code '+code)+'. Inspect stdout and stderr.';
-    for (const key of ['stdout_truncated','stderr_truncated','timed_out','signal','job_id','task_id','output_uri','resource_uri']) if (Object.prototype.hasOwnProperty.call(result,key)) out[key]=result[key];
+    for (const key of ['stdout_truncated','stderr_truncated','timed_out','signal','job_id','task_id','output_uri','resource_uri','secret_notes']) if (Object.prototype.hasOwnProperty.call(result,key)) out[key]=result[key];
     return out;
   });
 };
@@ -1452,6 +1452,10 @@ func codeModeUsableValue(response map[string]any) any {
 }
 
 func codeModeUsableValueForTool(response map[string]any, target, tool string) any {
+	return withCodeModeSecretNotes(response, codeModeUsableBody(response, target, tool))
+}
+
+func codeModeUsableBody(response map[string]any, target, tool string) any {
 	if raw, ok := response["response"]; ok && raw != nil {
 		encoded, err := json.Marshal(raw)
 		if err == nil {
