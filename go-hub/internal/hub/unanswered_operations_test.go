@@ -246,3 +246,30 @@ func TestNumberedScriptRepeatsAsTheSameOperations(t *testing.T) {
 		t.Fatalf("an old number was accepted: %v", err)
 	}
 }
+
+// ChatGPT opens every chat over one connection. The answer lost by one chat must
+// not become the result of an equal call from another, which a child MCP that
+// tells chats apart would then never see.
+func TestLostAnswerIsRepeatedOnlyWithinItsChat(t *testing.T) {
+	s := &Server{unanswered: newUnansweredOperations("")}
+	call := func(chat string) (string, bool, *operationRequest) {
+		request := &operationRequest{}
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r = r.WithContext(context.WithValue(r.Context(), operationRequestKey{}, request))
+		if chat != "" {
+			r = requestWithCallerChat(r, map[string]any{"_meta": map[string]any{"openai/session": chat}})
+		}
+		key, _, repeated := s.keyForOperation(r, "mcp:shell:a:herder", "whoami", map[string]any{})
+		return key, repeated, request
+	}
+	first, _, lost := call("chat-one")
+	s.unanswered.settle(lost, false)
+	for _, other := range []string{"chat-two", ""} {
+		if key, repeated, _ := call(other); key == first || repeated {
+			t.Fatalf("chat %q got the answer of another chat", other)
+		}
+	}
+	if key, repeated, _ := call("chat-one"); key != first || !repeated {
+		t.Fatal("the same chat would run its command a second time")
+	}
+}

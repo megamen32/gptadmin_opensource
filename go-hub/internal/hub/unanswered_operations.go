@@ -16,8 +16,8 @@ import (
 )
 
 // The rule for a command that carries no number of its own: the same command
-// from the same connection is a repeat only while the client has not received
-// the answer to the first one. The repeat gets the first one's key, so the
+// from the same chat of one connection is a repeat only while the client has not
+// received the answer to the first one. The repeat gets the first one's key, so the
 // executor returns the first result instead of a second run. Once the first one
 // is answered, or while both wait at once, equal commands are separate. A command
 // started too long ago is never a repeat: the executor may have forgotten its key.
@@ -259,6 +259,10 @@ func (s *Server) keyForOperation(r *http.Request, target, tool string, args map[
 	}
 	if numbered := request.numberedKey(match); numbered != "" {
 		return numbered, true, false
+	}
+	// Chats of one client share a connection; a client that names none is one chat.
+	if chat := callerChatFromRequest(r); chat.Session != "" {
+		match += " " + chat.Client + " " + chat.Session
 	}
 	key, repeated = s.unanswered.begin(request, match)
 	return key, false, repeated
