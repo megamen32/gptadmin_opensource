@@ -101,7 +101,7 @@ func (s *Server) protectedSnapshot(id, stream, source string) ([]byte, error) {
 	if rows.Err() != nil || int64(b.Len()) != meta.Bytes {
 		return nil, errOutputUnavailable
 	}
-	mask, err := s.buildOutputMask(false, false, false, nil)
+	mask, err := s.buildOutputMask(false, false, false, nil, nil)
 	if err != nil {
 		return nil, err
 	}

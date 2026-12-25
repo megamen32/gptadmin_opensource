@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -85,7 +86,7 @@ func (m *outputMask) add(value, replacement string, short bool) error {
 // Recheck the existing secret_status policy outside the store lock on every read.
 func (s *Server) outputMask(r *http.Request, internal bool) (*outputMask, error) {
 	canInspect := r != nil && !internal && authorizeFacadeCall(r, "secret_status", nil) == nil
-	m, err := s.buildOutputMask(canInspect, internal, false, nil)
+	m, err := s.buildOutputMask(canInspect, internal, false, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +100,7 @@ func (s *Server) outputMask(r *http.Request, internal bool) (*outputMask, error)
 	return m, nil
 }
 
-func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []string) (*outputMask, error) {
+func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []string, echoLabels map[string]string) (*outputMask, error) {
 	if s.secretStoreErr != nil {
 		return nil, errOutputUnavailable
 	}
@@ -124,7 +125,7 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 	// existing dictionary for capture only; a retired ID is no longer visible.
 	for _, value := range attached {
 		if value != "" {
-			if err := m.addStrictLiteral(value, "<secret:hidden>"); err != nil {
+			if err := m.addStrictLiteral(value, attachedEchoMark(echoLabels, value)); err != nil {
 				return nil, err
 			}
 		}
@@ -164,7 +165,28 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 			return a.replacement < b.replacement
 		})
 	}
+	m.hideCollidingEchoMarks(echoLabels)
 	return m, nil
+}
+
+// hideCollidingEchoMarks falls back to hidden for a name that contains a
+// protected value: output is masked more than once, and the next pass would
+// break the mark.
+func (m *outputMask) hideCollidingEchoMarks(echoLabels map[string]string) {
+	hidden := map[string]bool{}
+	for _, key := range echoLabels {
+		mark := secretMarkText(key)
+		if out, _ := m.chunk(mark, true); out != mark {
+			hidden[mark] = true
+		}
+	}
+	for _, group := range m.patterns {
+		for i := range group {
+			if hidden[group[i].replacement] {
+				group[i].replacement = secretMarkText(hiddenMarkKey)
+			}
+		}
+	}
 }
 
 // relabel gives every visible secret its label for this caller, given the
@@ -357,14 +379,16 @@ func (m *outputMask) value(v any) (any, error) {
 // Neither the dictionary nor an endpoint is exposed to shell commands.
 func (s *Server) LocalOutputFilter(jobID string) (func(string, bool) (string, int), func(any) (any, error), error) {
 	var attached []string
+	var echoLabels map[string]string
 	if jobID != "" {
 		s.mu.Lock()
 		if job := s.shellJobs[jobID]; job != nil {
 			attached = slices.Clone(job.SecretValues)
+			echoLabels = maps.Clone(job.echoLabels)
 		}
 		s.mu.Unlock()
 	}
-	m, err := s.buildOutputMask(false, jobID != "", false, attached)
+	m, err := s.buildOutputMask(false, jobID != "", false, attached, echoLabels)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -397,7 +421,7 @@ func (s *Server) ProtectedLog(dst io.Writer) io.Writer { return protectedLog{s, 
 func (w protectedLog) Write(p []byte) (int, error) {
 	// Logging may run inside store mutation. Never wait for a lock held by the writer.
 	safe := "[log withheld: secret masking unavailable]\n"
-	if m, err := w.server.buildOutputMask(false, false, true, nil); err == nil {
+	if m, err := w.server.buildOutputMask(false, false, true, nil, nil); err == nil {
 		safe = m.text(string(p))
 	}
 	if _, err := io.WriteString(w.dst, safe); err != nil {

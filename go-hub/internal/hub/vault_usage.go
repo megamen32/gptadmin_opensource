@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -14,6 +15,9 @@ type vaultUses struct {
 	decoys                              []string // references of decoys whose value was read
 	ids                                 []string
 	actor, destination, command, method string
+	// echoLabels names the values this node received from the writer: value to
+	// the key the caller used. Kept in memory only, never in an audit record.
+	echoLabels map[string]string
 }
 
 var vaultDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -22,6 +26,34 @@ func (u *vaultUses) add(id string) {
 	if u != nil && vaultDigest.MatchString(id) && !containsString(u.ids, id) {
 		u.ids = append(u.ids, id)
 	}
+}
+func (u *vaultUses) nameEcho(value, key string) {
+	if u == nil || value == "" || !visibleMarkPattern.MatchString(secretMarkText(key)) {
+		return
+	}
+	if u.echoLabels == nil {
+		u.echoLabels = map[string]string{}
+	}
+	if old, exists := u.echoLabels[value]; !exists || key < old {
+		u.echoLabels[value] = key
+	}
+}
+
+// requestEchoLabels copies the labels for the job this request creates.
+func requestEchoLabels(r *http.Request) map[string]string {
+	if u := requestVaultUses(r); u != nil {
+		return maps.Clone(u.echoLabels)
+	}
+	return nil
+}
+
+// attachedEchoMark is the text shown for a value the job carries: the key the
+// caller used when this node got the value from the writer, else hidden.
+func attachedEchoMark(labels map[string]string, value string) string {
+	if key := labels[value]; key != "" {
+		return secretMarkText(key)
+	}
+	return secretMarkText(hiddenMarkKey)
 }
 func requestVaultUses(r *http.Request) *vaultUses {
 	if r == nil {

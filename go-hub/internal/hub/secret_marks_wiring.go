@@ -117,12 +117,29 @@ func (s *Server) markShellArgs(r *http.Request, target string, args map[string]a
 	if err != nil || len(rewritten.env) == 0 {
 		return rewritten, err
 	}
-	argv, _ := argvStrings(args["argv"])
-	text := firstString(args, "cmd", "command") + "\n" + firstString(args, "stdin") + "\n" + strings.Join(argv, "\n")
-	if err := s.checkMarkHosts(r, envKeys(rewritten.env), text); err != nil {
+	if err := s.checkMarkHosts(r, envKeys(rewritten.env), shellMarkHostText(args)); err != nil {
 		return shellMarkArgs{}, err
 	}
 	return rewritten, nil
+}
+
+// shellMarkHostText is the part of a shell call that is searched for the site
+// it goes to.
+func shellMarkHostText(args map[string]any) string {
+	argv, _ := argvStrings(args["argv"])
+	return firstString(args, "cmd", "command") + "\n" + firstString(args, "stdin") + "\n" + strings.Join(argv, "\n")
+}
+
+// remoteMarkHostError is the check of checkMarkHosts for a secret that only the
+// writer holds: its sites are known once the writer has answered.
+func remoteMarkHostError(fromMark bool, key string, scopes []string, args map[string]any) error {
+	if !fromMark {
+		return nil
+	}
+	if host := markHostConflict(scopes, shellMarkHostText(args)); host != "" {
+		return markHostError(key, markScopeHost(scopes), host)
+	}
+	return nil
 }
 
 // checkMarkHosts refuses a mark whose secret belongs to a site other than the
