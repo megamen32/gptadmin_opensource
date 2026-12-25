@@ -216,7 +216,7 @@ HTTP	go-hub/internal/hub	GET /bootstrap/	bootstrapNoStore(s.externalBootstrap))	
 HTTP	go-hub/internal/hub	GET /connect	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup
 HTTP	go-hub/internal/hub	GET /connect.json	s.connectionPage)	connection_page.go:connectionPage	530ae826b81c4229	related: connection setup; published: GET /connect.json
 HTTP	go-hub/internal/hub	GET /connect/callback	s.browserOAuthCallback)	browser_oauth.go:browserOAuthCallback	e529d3001f031547	no verified counterpart
-HTTP	go-hub/internal/hub	GET /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
+HTTP	go-hub/internal/hub	GET /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	ba567c1c4c8103d6	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	17767a2771e08e17	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/grepmesh	s.requireCtl(s.mcpRelayGrepMeshTopology))	grepmesh_topology.go:mcpRelayGrepMeshTopology	c1353bb425b8d6fd	no verified counterpart
 HTTP	go-hub/internal/hub	GET /mcp-relay/poll/	s.mcpRelayPoll)	server.go:mcpRelayPoll	027a2e611e44f909	no verified counterpart
@@ -308,8 +308,8 @@ HTTP	go-hub/internal/hub	POST /api/v1/cloud-os/shell/write	s.cloudOSShellWrite)	
 HTTP	go-hub/internal/hub	POST /authorize	s.oauthAuthorize)	server.go:oauthAuthorize	c5126299760b4ee1	alias: authorization
 HTTP	go-hub/internal/hub	POST /bulk/exec	s.requireCtl(s.bulkExec))	server.go:bulkExec	10cb95b0fda59598	related: shell execution
 HTTP	go-hub/internal/hub	POST /connection/	s.connectionMCPEndpoint)	connection_sessions.go:connectionMCPEndpoint	5f89a7050d9ca5f2	no verified counterpart
-HTTP	go-hub/internal/hub	POST /heartbeat	s.requireShell(s.heartbeat))	server.go:heartbeat	2e23883b1877cc08	no verified counterpart
-HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	0ed8ee3e11df395c	no verified counterpart
+HTTP	go-hub/internal/hub	POST /heartbeat	s.requireShell(s.heartbeat))	server.go:heartbeat	8046ffa38faee8d3	no verified counterpart
+HTTP	go-hub/internal/hub	POST /internal/ordered/sync	s.orderedSync)	ordered_control.go:orderedSync	ba567c1c4c8103d6	no verified counterpart
 HTTP	go-hub/internal/hub	POST /internal/owner/read	s.ownerReadHTTP)	owner_lookup.go:ownerReadHTTP	00e32b5b064e46e2	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp	s.mcpEndpoint)	server.go:mcpEndpoint	17767a2771e08e17	no verified counterpart
 HTTP	go-hub/internal/hub	POST /mcp-relay/call	s.requireCtl(s.mcpRelayCall))	server.go:mcpRelayCall	5931c9abb63dca16	related: routed call; published: POST /mcp-relay/call

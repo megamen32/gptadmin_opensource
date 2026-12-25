@@ -1386,7 +1386,12 @@ func (s *Server) loadRegistryState() error {
 	return nil
 }
 
-func (s *Server) saveRegistryStateLocked() error {
+func (s *Server) saveRegistryStateLocked() error { return s.saveRegistryLocked(false) }
+
+// saveObservedRegistryLocked saves what this node heard from its executors.
+func (s *Server) saveObservedRegistryLocked() error { return s.saveRegistryLocked(true) }
+
+func (s *Server) saveRegistryLocked(observed bool) error {
 	path := s.registryStatePath()
 	if path == "" {
 		return nil
@@ -1452,9 +1457,11 @@ func (s *Server) saveRegistryStateLocked() error {
 			return err
 		}
 		if s.ordered != nil {
-			if err := s.saveOrderedEnrollments(path, state); err != nil {
+			ordered, err := s.orderEnrollments(path, state, observed)
+			if err != nil {
 				return err
 			}
+			state = ordered
 		}
 		quorumState := state
 		quorumState.LocalExecutorTokens = nil
@@ -1943,7 +1950,7 @@ func (s *Server) registryCleanupLoop() {
 			s.addAuditLocked("orphan_shell_jobs_expired", map[string]any{"job_ids": expiredJobs, "count": len(expiredJobs)})
 		}
 		if changed > 0 || len(removed) > 0 {
-			if err := s.saveRegistryStateLocked(); err != nil {
+			if err := s.saveObservedRegistryLocked(); err != nil {
 				log.Printf("registry lifecycle save failed: %v", err)
 			}
 		}
@@ -4277,7 +4284,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		auditName = "heartbeat_awaiting_approval"
 	}
 	s.addAuditLocked(auditName, map[string]any{"agent_id": agentID, "transport": transport})
-	if err := s.saveRegistryStateLocked(); err != nil {
+	if err := s.saveObservedRegistryLocked(); err != nil {
 		log.Printf("registry state save failed: %v", err)
 	}
 	if err := s.saveFailoverStateBundleLocked(); err != nil {
@@ -4837,7 +4844,7 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 			// A transition (e.g. standalone auto-trust flipping an awaiting
 			// agent online) must reach disk; otherwise the restored registry
 			// state contradicts the live one until the next unrelated save.
-			if err := s.saveRegistryStateLocked(); err != nil {
+			if err := s.saveObservedRegistryLocked(); err != nil {
 				log.Printf("registry state save failed: %v", err)
 			}
 		}
@@ -4874,7 +4881,7 @@ func (s *Server) touchShellPollLocked(name string, r *http.Request) bool {
 	s.prepareAgentLocked(newAgent)
 	s.agents[agentID] = newAgent
 	s.addAuditLocked(auditName, map[string]any{"agent_id": agentID, "transport": mode, "self_enrolled": enrollToken != ""})
-	if err := s.saveRegistryStateLocked(); err != nil {
+	if err := s.saveObservedRegistryLocked(); err != nil {
 		log.Printf("registry state save failed: %v", err)
 	}
 	if err := s.saveFailoverStateBundleLocked(); err != nil {
