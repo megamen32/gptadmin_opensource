@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MCP Bridge
 // @namespace    mcp-bridge
-// @version      2.3.18
+// @version      2.3.19
 // @description  Universal MCP bridge for any chat LLM — ChatGPT, DeepSeek, Qwen, Yandex Alice, Z.ai
 // @author       admin
 // @downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js
@@ -521,30 +521,50 @@
   }
 
   function deepSeekTurns() {
-    const lists = document.querySelectorAll('.ds-virtual-list-visible-items');
-    if (lists.length !== 1) return null;
-    const rows = [], keys = new Set();
-    for (const item of lists[0].querySelectorAll('[data-virtual-list-item-key]')) {
+    const lists = [...document.querySelectorAll('.ds-virtual-list-visible-items')];
+    // DeepSeek can mount a second empty virtual list beside the transcript.
+    // An additional populated/ambiguous list is never merged or searched.
+    const populated = lists.filter(list => list.querySelector(
+      '[data-virtual-list-item-key], .ds-message, .ds-assistant-message-main-content'));
+    if (populated.length > 1 || !lists.length) return null;
+    if (!populated.length) return [];
+    const list = populated[0], rows = [], keys = new Set();
+    let highestPositive = 0;
+    for (const item of list.querySelectorAll('[data-virtual-list-item-key]')) {
+      if (item.closest('.ds-virtual-list-visible-items') !== list ||
+          item.querySelector('[data-virtual-list-item-key]')) return null;
       const raw = item.getAttribute('data-virtual-list-item-key');
       if (!/^-?[1-9][0-9]*$/.test(raw)) return null;
       const key = Number(raw);
-      if (!Number.isSafeInteger(key) || keys.has(key)) return null;
+      if (!Number.isSafeInteger(key) || keys.has(key) ||
+          (key > 0 && key <= highestPositive)) return null;
       const messages = item.querySelectorAll('.ds-message');
       const contents = item.querySelectorAll('.ds-assistant-message-main-content');
-      if (messages.length !== 1 || (key > 0 ? contents.length !== 1 : contents.length !== 0)) return null;
-      const content = contents[0] || null;
-      const footer = content && [...item.querySelectorAll('[role="button"][aria-label="Читать вслух"], [role="button"][aria-label="Read aloud"]')]
-        .filter(el => !content.contains(el) && !el.closest(BRIDGE_UI));
-      rows.push({key,item,message:messages[0],content,completed:Boolean(footer && footer.length === 1)});
+      if (messages.length !== 1 || contents.length > 1 ||
+          messages[0].closest('[data-virtual-list-item-key]') !== item) return null;
+      const message = messages[0], content = contents[0] || null;
+      // Live DeepSeek uses positive keys for users as well as assistants.
+      // Its user-only class proves a positive user role; the older negative
+      // user key shape remains supported. Contradictory roles fail closed.
+      const userMarker = message.classList.contains('d29f3d7d');
+      if (content && (userMarker || key <= 0 || !message.contains(content))) return null;
+      if (!content && !userMarker && key > 0) return null;
+      const role = content ? 'assistant' : 'user';
+      const footers = [...item.querySelectorAll('[role="button"][aria-label="Читать вслух"], [role="button"][aria-label="Read aloud"]')]
+        .filter(el => !el.closest(BRIDGE_UI) && (!content || !content.contains(el)));
+      if (footers.length > 1 || (role === 'user' && footers.length)) return null;
+      rows.push({key,item,message,content,role,completed:role === 'assistant' && footers.length === 1});
       keys.add(key);
+      if (key > 0) highestPositive = key;
     }
+    if (!rows.length || list.querySelectorAll('.ds-message').length !== rows.length) return null;
     return rows;
   }
   function deepSeekComposerIdle() {
     const rows = deepSeekTurns();
     if (!rows) return !document.querySelector('.ds-message');
     const latest = rows[rows.length - 1];
-    return !latest || (latest.key > 0 && latest.completed);
+    return !latest || (latest.role === 'assistant' && latest.completed);
   }
   function updateAutoIndicator() {
     const badge = document.getElementById('mcp-auto-status');
@@ -642,7 +662,8 @@
     const intent = scope.intent;
     if (Date.now()-intent.opened > 5*60*1000) { scope.intent=null; return; }
     const latest=rows[rows.length-1], user=rows[rows.length-2];
-    if (!latest || !user || latest.key<=intent.high || latest.key<=0 || user.key>=0 ||
+    if (!latest || !user || latest.role !== 'assistant' || user.role !== 'user' ||
+        latest.key<=intent.high || (user.key>0 && (user.key<=intent.high || user.key>=latest.key)) ||
         intent.before.has(latest.key) || intent.before.has(user.key) ||
         !userTurnMatches(user.message,intent.expected)) return;
     if (!latest.completed) {
