@@ -176,21 +176,21 @@ type generatedPlan struct {
 }
 
 // planGenerate decides, from the requests the caller may see, where a new
-// generated secret goes. An existing NAME.new is returned again (retry safe).
+// generated secret goes. An existing NAME.new of the owner is returned again.
 // If NAME exists, the new value is saved as NAME.new and NAME stays current.
 // Without a name, a scope and account that already match a saved secret are
 // refused, because no NAME.new could be chosen safely for them.
-func planGenerate(requests map[string]persistedSecretRequest, visible func(persistedSecretRequest) bool, name string, scope []string, account string) generatedPlan {
+func planGenerate(requests map[string]persistedSecretRequest, visible func(persistedSecretRequest) bool, owner, name string, scope []string, account string) generatedPlan {
 	if name != "" {
 		replacement := name + replacementSecretSuffix
-		if ref, ok := findVisibleNamed(requests, visible, replacement); ok {
+		if ref, ok := findVisibleNamed(requests, ownedBy(owner), owner, replacement); ok {
 			plan := generatedPlan{Action: generatePlanExisting, Name: replacement, Existing: ref}
-			if current, found := findVisibleNamed(requests, visible, name); found {
+			if current, found := findVisibleNamed(requests, visible, owner, name); found {
 				plan.Current = current
 			}
 			return plan
 		}
-		if current, ok := findVisibleNamed(requests, visible, name); ok {
+		if current, ok := findVisibleNamed(requests, visible, owner, name); ok {
 			return generatedPlan{Action: generatePlanReplace, Name: replacement, Current: current}
 		}
 		return generatedPlan{Action: generatePlanCreate, Name: name}
@@ -224,27 +224,23 @@ type promotePlan struct {
 }
 
 // planPromote makes NAME.new current. The previous NAME becomes NAME.old, and an
-// earlier NAME.old is the only secret that is removed. Only the owner may
-// promote: shared and set secrets are refused.
+// earlier NAME.old is the only secret that is removed. All three belong to the
+// owner: shared and set secrets are refused as NAME and otherwise ignored.
 func planPromote(requests map[string]persistedSecretRequest, visible func(persistedSecretRequest) bool, owner, name string) promotePlan {
 	replacement := name + replacementSecretSuffix
 	previousName := name + previousSecretSuffix
-	current, hasCurrent := findVisibleNamed(requests, visible, name)
+	current, hasCurrent := findVisibleNamed(requests, visible, owner, name)
 	if !hasCurrent {
 		return promotePlan{Refusal: "no saved secret named " + name}
 	}
-	next, hasNext := findVisibleNamed(requests, visible, replacement)
+	if requests[current].OwnerFingerprint != owner {
+		return promotePlan{Refusal: "only the owner of this secret can promote it; shared and set secrets cannot be promoted"}
+	}
+	next, hasNext := findVisibleNamed(requests, ownedBy(owner), owner, replacement)
 	if !hasNext {
 		return promotePlan{Refusal: "no " + replacement + " to promote; create it first with secret_request generate"}
 	}
-	previous, hasPrevious := findVisibleNamed(requests, visible, previousName)
-	owned := requests[current].OwnerFingerprint == owner && requests[next].OwnerFingerprint == owner
-	if hasPrevious {
-		owned = owned && requests[previous].OwnerFingerprint == owner
-	}
-	if !owned {
-		return promotePlan{Refusal: "only the owner of this secret can promote it; shared and set secrets cannot be promoted"}
-	}
+	previous, hasPrevious := findVisibleNamed(requests, ownedBy(owner), owner, previousName)
 	out := make(map[string]persistedSecretRequest, len(requests))
 	for ref, request := range requests {
 		out[ref] = request
@@ -263,14 +259,24 @@ func planPromote(requests map[string]persistedSecretRequest, visible func(persis
 	return plan
 }
 
-func findVisibleNamed(requests map[string]persistedSecretRequest, visible func(persistedSecretRequest) bool, name string) (string, bool) {
-	for _, ref := range sortedRefs(requests) {
-		request := requests[ref]
-		if readyRemembered(request) && visible(request) && strings.EqualFold(request.Name, name) {
-			return ref, true
+// findVisibleNamed picks the record that a mark or secret_ref with this name
+// would use, see secretPrecedes.
+func findVisibleNamed(requests map[string]persistedSecretRequest, visible func(persistedSecretRequest) bool, owner, name string) (string, bool) {
+	var best persistedSecretRequest
+	found := false
+	for _, request := range requests {
+		if !readyRemembered(request) || !visible(request) || !strings.EqualFold(request.Name, name) {
+			continue
+		}
+		if !found || secretPrecedes(request, best, owner) {
+			best, found = request, true
 		}
 	}
-	return "", false
+	return best.Ref, found
+}
+
+func ownedBy(owner string) func(persistedSecretRequest) bool {
+	return func(request persistedSecretRequest) bool { return request.OwnerFingerprint == owner }
 }
 
 func readyRemembered(request persistedSecretRequest) bool {

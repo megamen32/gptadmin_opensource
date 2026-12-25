@@ -27,6 +27,7 @@ exactly one mark, or one mark after `Bearer `, `Basic ` or `token `, is replaced
 a mark inside longer text never is. A mark whose secret is scoped to a site is
 refused for a URL on another site unless `secret_env` is used explicitly.
 A secret made by `generate` is used with marks like any other, and `promote` makes `NAME.new` the current `NAME` while keeping the previous value as `NAME.old`, so later marks for `NAME` use the new value.
+Pass `idempotency_key` with `generate` and repeat the call with the same key after a lost answer: it returns the same secret instead of making another one.
 Internal receipts use a digest of a random reference, not a password hash.
 An ID is resolved again at read time; forgetting a record hides its ID.
 

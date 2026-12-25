@@ -49,21 +49,24 @@ func (s *SecretStore) findVisibleRecords(owners []string, q SecretQuery) []persi
 			out = append(out, v)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.OwnerFingerprint != b.OwnerFingerprint {
-			if a.OwnerFingerprint == owners[0] || b.OwnerFingerprint == sharedVault {
-				return true
-			}
-			if b.OwnerFingerprint == owners[0] || a.OwnerFingerprint == sharedVault {
-				return false
-			}
-			return a.OwnerFingerprint < b.OwnerFingerprint
-		}
-		if a.CreatedAt != b.CreatedAt {
-			return a.CreatedAt > b.CreatedAt
-		}
-		return a.Ref < b.Ref
-	})
+	sort.Slice(out, func(i, j int) bool { return secretPrecedes(out[i], out[j], owners[0]) })
 	return out
+}
+
+// secretPrecedes orders records of the same name: the caller's own first, then
+// set and profile secrets, then shared ones; newer first within one namespace.
+func secretPrecedes(a, b persistedSecretRequest, owner string) bool {
+	if a.OwnerFingerprint != b.OwnerFingerprint {
+		if a.OwnerFingerprint == owner || b.OwnerFingerprint == sharedVault {
+			return true
+		}
+		if b.OwnerFingerprint == owner || a.OwnerFingerprint == sharedVault {
+			return false
+		}
+		return a.OwnerFingerprint < b.OwnerFingerprint
+	}
+	if a.CreatedAt != b.CreatedAt {
+		return a.CreatedAt > b.CreatedAt
+	}
+	return a.Ref < b.Ref
 }

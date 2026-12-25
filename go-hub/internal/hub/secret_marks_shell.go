@@ -226,7 +226,12 @@ func (sc *markScanner) code() {
 		}
 	case c == '#' && wordStart(src, i):
 		sc.push(markCtxComment)
-	case c == '<' && top != 'a' && has("<<") && !has("<<<"):
+	case c == '<' && top != 'a' && has("<<<"):
+		// A here-string: its word is ordinary code, not a heredoc delimiter.
+		sc.write("<<<")
+		sc.i += 3
+		return
+	case c == '<' && top != 'a' && has("<<"):
 		if end, h, ok := heredocStart(src, i); ok {
 			sc.write(src[i:end])
 			sc.pending = append(sc.pending, h)

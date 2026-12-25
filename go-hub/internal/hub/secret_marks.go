@@ -20,9 +20,11 @@ const hiddenMarkKey = "hidden"
 const markEnvPrefix = "GPTADMIN_MARK_"
 
 var markLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-var markTokenPattern = regexp.MustCompile(`^<(?:redacted:)?secret:([A-Za-z0-9][A-Za-z0-9._-]{0,127})>`)
-var markFindPattern = regexp.MustCompile(`<(?:redacted:)?secret:([A-Za-z0-9][A-Za-z0-9._-]{0,127})>`)
-var visibleMarkPattern = regexp.MustCompile(`<secret:([A-Za-z0-9][A-Za-z0-9._-]{0,127})>`)
+
+// A key is a name or a ref; refs are base64url and may begin with "-" or "_".
+var markTokenPattern = regexp.MustCompile(`^<(?:redacted:)?secret:([A-Za-z0-9_-][A-Za-z0-9._-]{0,127})>`)
+var markFindPattern = regexp.MustCompile(`<(?:redacted:)?secret:([A-Za-z0-9_-][A-Za-z0-9._-]{0,127})>`)
+var visibleMarkPattern = regexp.MustCompile(`<secret:([A-Za-z0-9_-][A-Za-z0-9._-]{0,127})>`)
 var urlFindPattern = regexp.MustCompile("https?://[^\\s\"'<>`]+")
 var hostScopePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*\.[a-z0-9.-]*[a-z0-9]$`)
 

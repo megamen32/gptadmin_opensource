@@ -42,7 +42,15 @@ func (s *Server) generateSecretForOwner(r *http.Request, owner string, args map[
 	}
 	requested := generateRequest{Name: meta.Name, Scope: meta.Scope, Account: meta.Account,
 		Label: firstString(args, "label"), EnvName: firstString(args, "env_name")}
-	outcome, err := s.secretStore.generateNamed(owner, secretOwners(r, owner), requested, opts, rand.Reader)
+	key, err := parseGenerateKey(args["idempotency_key"])
+	if err != nil {
+		return failedSecretResult(err)
+	}
+	operation, err := generateOperationOf(key, requested, opts)
+	if err != nil {
+		return failedSecretResult(err)
+	}
+	outcome, err := s.secretStore.generateNamed(owner, secretOwners(r, owner), requested, opts, operation, rand.Reader)
 	if err != nil {
 		return failedSecretResult(err)
 	}

@@ -198,7 +198,7 @@ func TestPlanGenerate(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := planGenerate(tc.requests, ownerOnly(owner), tc.target, tc.scope, tc.account)
+			got := planGenerate(tc.requests, ownerOnly(owner), owner, tc.target, tc.scope, tc.account)
 			if tc.want.Action == generatePlanRefuse && tc.want.Refusal == "" {
 				if got.Action != generatePlanRefuse || got.Current != tc.want.Current || got.Refusal == "" {
 					t.Fatalf("got %+v", got)
@@ -209,6 +209,23 @@ func TestPlanGenerate(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPlanGeneratePrefersOwnSecrets(t *testing.T) {
+	const owner = "owner-a"
+	all := func(persistedSecretRequest) bool { return true }
+	requests := map[string]persistedSecretRequest{
+		"a-shared":     generatedRequest("a-shared", "vault:shared", "router", nil, "", "ready", true),
+		"a-shared-new": generatedRequest("a-shared-new", "vault:shared", "router.new", nil, "", "ready", true),
+		"r-own":        generatedRequest("r-own", owner, "router", nil, "", "ready", true),
+	}
+	if got, want := planGenerate(requests, all, owner, "router", nil, ""), (generatedPlan{Action: generatePlanReplace, Name: "router.new", Current: "r-own"}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	delete(requests, "r-own")
+	if got := planGenerate(requests, all, owner, "router", nil, ""); got.Current != "a-shared" {
+		t.Fatalf("a shared secret is current when there is no own one: %+v", got)
 	}
 }
 
@@ -273,7 +290,6 @@ func TestPlanPromote(t *testing.T) {
 		{name: "replacement is a set secret", requests: map[string]persistedSecretRequest{
 			"r-old": generatedRequest("r-old", owner, "router", nil, "", "ready", true),
 			"r-new": generatedRequest("r-new", "vault:sets:a", "router.new", nil, "", "ready", true)}, target: "router"},
-		{name: "earlier NAME.old is shared", requests: withPair(generatedRequest("r-prev", "vault:shared", "router.old", nil, "", "ready", true)), target: "router"},
 	}
 	for _, tc := range refusals {
 		t.Run("refuses when "+tc.name, func(t *testing.T) {
@@ -284,6 +300,16 @@ func TestPlanPromote(t *testing.T) {
 			}
 		})
 	}
+	t.Run("shared secrets of the same names stay untouched", func(t *testing.T) {
+		requests := withPair(
+			generatedRequest("a-shared", "vault:shared", "router", nil, "", "ready", true),
+			generatedRequest("a-shared-new", "vault:shared", "router.new", nil, "", "ready", true),
+			generatedRequest("a-shared-old", "vault:shared", "router.old", nil, "", "ready", true))
+		plan := planPromote(requests, func(persistedSecretRequest) bool { return true }, owner, "router")
+		if plan.Refusal != "" || plan.Current != "r-old" || plan.Next != "r-new" || plan.Previous != "" || len(plan.Requests) != 5 {
+			t.Fatalf("got %+v", plan)
+		}
+	})
 	t.Run("ignores unready and invisible secrets", func(t *testing.T) {
 		requests := map[string]persistedSecretRequest{
 			"r-old": generatedRequest("r-old", owner, "router", nil, "", "ready", true),

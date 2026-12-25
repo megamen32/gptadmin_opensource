@@ -114,6 +114,8 @@ func TestRewriteShellMarksRoundTripWithBash(t *testing.T) {
 		{"substitution", `printf '%s' "$(printf %s <secret:k>)"`, func(v string) string { return v }},
 		{"inside dq substitution", `printf '%s' "$(printf %s '<secret:k>')"`, func(v string) string { return v }},
 		{"backquote", "printf '%s' \"`printf %s <secret:k>`\"", func(v string) string { return v }},
+		{"here-string", `cat <<< "<secret:k>"`, func(v string) string { return v + "\n" }},
+		{"tight here-string", `cat <<<'<secret:k>'; printf '%s' <secret:k>`, func(v string) string { return v + "\n" + v }},
 		{"two keys", `printf '%s|%s' <secret:k> <secret:j>`, func(v string) string { return v + "|" + v + "-two" }},
 	}
 	for _, sc := range scripts {
@@ -324,6 +326,19 @@ func TestHasVisibleMark(t *testing.T) {
 	for text, want := range tests {
 		if got := hasVisibleMark(text); got != want {
 			t.Fatalf("hasVisibleMark(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
+
+// Refs are base64url, so they may begin with "-" or "_".
+func TestMarksAcceptEveryRefStart(t *testing.T) {
+	for _, ref := range []string{"_AAAAAAAAAAAAAAAAAAAAAAA", "-AAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAAA"} {
+		mark := secretMarkText(ref)
+		if _, env, _ := rewriteShellMarks("echo " + mark); env["GPTADMIN_MARK_1"] != ref {
+			t.Errorf("shell mark %s not recognised: %v", mark, env)
+		}
+		if !markFindPattern.MatchString(mark) || !visibleMarkPattern.MatchString(mark) {
+			t.Errorf("mark %s not found in text", mark)
 		}
 	}
 }

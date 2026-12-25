@@ -31,7 +31,7 @@ type promoteOutcome struct {
 // generateNamed saves a generated secret as the plan says. Nothing is ever
 // retired here: the existing secret keeps its record and its name. Fields the
 // caller did not give are taken from the current secret of the same name.
-func (s *SecretStore) generateNamed(owner string, owners []string, requested generateRequest, opts generateOptions, random io.Reader) (generatedOutcome, error) {
+func (s *SecretStore) generateNamed(owner string, owners []string, requested generateRequest, opts generateOptions, operation generateOperation, random io.Reader) (generatedOutcome, error) {
 	if strings.TrimSpace(owner) == "" {
 		return generatedOutcome{}, ErrSecretInvalidOwner
 	}
@@ -40,7 +40,10 @@ func (s *SecretStore) generateNamed(owner string, owners []string, requested gen
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	plan := planGenerate(s.requests, s.visibleFunc(owners), name, normalizeSecretScopes(requested.Scope), account)
+	plan, replayed := planGenerateReplay(s.requests, owner, operation)
+	if !replayed {
+		plan = planGenerate(s.requests, s.visibleFunc(owners), owner, name, normalizeSecretScopes(requested.Scope), account)
+	}
 	switch plan.Action {
 	case generatePlanRefuse:
 		return generatedOutcome{}, errors.New(plan.Refusal)
@@ -87,6 +90,8 @@ func (s *SecretStore) generateNamed(owner string, owners []string, requested gen
 		Status:           "ready",
 		CreatedAt:        s.now().UnixNano(),
 		ExpiresAt:        rememberedSecretExpiry,
+		GenerateKey:      operation.Key,
+		GenerateRequest:  operation.Request,
 	}
 	if err := s.writeEncryptedRecord(ref, []byte(value)); err != nil {
 		return generatedOutcome{}, err

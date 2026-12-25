@@ -104,12 +104,12 @@ func secretUseHint(ref string) map[string]any {
 }
 
 var secretRequestArgs = map[string]bool{"label": true, "name": true, "scope": true, "account": true, "remember": true,
-	"env_name": true, "ttl_seconds": true, "single_use": true, "generate": true, "promote": true}
+	"env_name": true, "ttl_seconds": true, "single_use": true, "generate": true, "promote": true, "idempotency_key": true}
 
 func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
 	for key := range args {
 		if !secretRequestArgs[key] {
-			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds, single_use, generate and promote"}
+			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds, single_use, generate, promote and idempotency_key"}
 		}
 	}
 	mode, generateOpts, err := secretRequestModeOf(args)
@@ -356,16 +356,17 @@ func secretHubTools() []map[string]any {
 			"name":        "secret_request",
 			"description": "Need a password, token or key? " + secretRequestExample + " reuses one or returns input_url. generate:true makes a new one; promote:true makes it current.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"label":       map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
-				"name":        map[string]any{"type": "string", "description": "Stable name for reuse"},
-				"scope":       map[string]any{"description": "Site or app; string or array"},
-				"account":     map[string]any{"type": "string", "description": "Login it belongs to"},
-				"remember":    map[string]any{"type": "boolean"},
-				"env_name":    map[string]any{"type": "string"},
-				"single_use":  map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
-				"ttl_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
-				"generate":    map[string]any{"description": "true or {length 12-128, symbols}: new random password"},
-				"promote":     map[string]any{"type": "boolean", "description": "With name: NAME.new becomes current"},
+				"label":           map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
+				"name":            map[string]any{"type": "string", "description": "Stable name for reuse"},
+				"scope":           map[string]any{"description": "Site or app; string or array"},
+				"account":         map[string]any{"type": "string", "description": "Login it belongs to"},
+				"remember":        map[string]any{"type": "boolean"},
+				"env_name":        map[string]any{"type": "string"},
+				"single_use":      map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
+				"ttl_seconds":     map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
+				"generate":        map[string]any{"description": "true or {length 12-128, symbols}: new random password"},
+				"promote":         map[string]any{"type": "boolean", "description": "With name: NAME.new becomes current"},
+				"idempotency_key": map[string]any{"type": "string", "description": "With generate: repeat the call with the same key after a lost answer to get the same secret"},
 			}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
