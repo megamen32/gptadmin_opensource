@@ -43,6 +43,7 @@ func (s *Server) saveChildTaskCheckpoint(ctx context.Context, job, ref, tool, sc
 		ref == "" || tool == "" || profile == "" || mcpclient.ValidateScope(scope) != nil {
 		return errors.New("invalid bound child task checkpoint")
 	}
+	waitHistoryStart(ctx)
 	history, _ := ctx.Value(historyKey{}).(*hub.HistoryRow)
 	if history != nil && history.ID != job {
 		return errors.New("child task checkpoint does not match local history admission")

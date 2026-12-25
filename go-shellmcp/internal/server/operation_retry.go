@@ -452,6 +452,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
 			completed := *row
 			completed.Cancelled = ctx.Err() == context.Canceled
+			waitHistoryStart(ctx)
 			if err := s.saveHistory(completed, out); err != nil {
 				log.Printf("executor history unavailable: %v", err)
 			}
@@ -697,13 +698,15 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	if native {
 		return
 	}
-	if err == nil {
-		s.finishQueueOffer(out.ID)
-	}
 	if err == nil && s.hub != nil {
 		ctx, cancel := s.callbackResultContext()
 		defer cancel()
 		s.sendOutbox(ctx, to.ID)
+	}
+	if err == nil {
+		// The answer does not wait for this. The journal already marks the
+		// command finished, so an offer left by a crash is only removed again.
+		s.finishQueueOffer(out.ID)
 	}
 }
 
@@ -758,5 +761,6 @@ func (s *Server) claimOperationDispatch(ctx context.Context, id string) error {
 	if seen {
 		return errors.New("dispatch already claimed")
 	}
+	waitHistoryStart(ctx)
 	return nil
 }

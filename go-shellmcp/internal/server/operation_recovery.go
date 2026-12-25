@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,8 +39,8 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 	if s.cfg.OutboxDir == "" || !safeReceiptID(receipt.ID) {
 		return
 	}
-	var row hub.HistoryRow
-	if err := s.readHistoryFile(receipt.ID+".meta", &row); err != nil || row.ID != receipt.ID || row.Done != 0 {
+	row, err := s.historyRecord(receipt.ID)
+	if err != nil || row.ID != receipt.ID || row.Done != 0 && s.historyComplete(receipt.ID) {
 		return
 	}
 	receipt.Portable = plain
@@ -51,6 +52,24 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 	if err := s.saveHistory(row, receipt); err != nil {
 		log.Printf("executor history unavailable: %v", err)
 	}
+}
+
+// historyRecord reads the record of a command. A crash beside the claims leaves
+// none; the offer is still there then and holds the same record.
+func (s *Server) historyRecord(id string) (hub.HistoryRow, error) {
+	var row hub.HistoryRow
+	err := s.readHistoryFile(id+".meta", &row)
+	if !errors.Is(err, os.ErrNotExist) {
+		return row, err
+	}
+	offer, offerErr := s.readOffer(filepath.Join(s.cfg.OutboxDir, ".handoff", id+".json"), id)
+	if offerErr != nil || offer.Record == nil {
+		return row, err
+	}
+	if err := s.startHistory(id, *offer.Record); err != nil {
+		return row, err
+	}
+	return *offer.Record, nil
 }
 
 func receiptCancelled(receipt hub.TaskResult) bool {
