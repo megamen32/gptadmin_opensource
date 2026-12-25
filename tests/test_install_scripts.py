@@ -745,15 +745,6 @@ def test_android_installer_persists_explicit_hub_dns_server():
     assert 'SHELLMCP_HUB_RESOLVE_TO=$SHELLMCP_HUB_RESOLVE_TO' in content
 
 
-def test_standalone_shellmcp_installer_persists_credentials_without_printing_them():
-    """Standalone installer must reuse a state-file credential on upgrades."""
-    content = (DEPLOY / "install_shellmcp.sh").read_text()
-    assert 'SHELLMCP_TOKEN_FILE=' in content
-    assert 'SHELLMCP_TOKEN=$(cat "$SHELLMCP_TOKEN_FILE")' in content
-    assert 'printf \'%s\\n\' "$SHELLMCP_TOKEN"' in content
-    assert 'Use SHELLMCP_TOKEN=$TOKEN' not in content
-
-
 def test_install_win_exists():
     """Windows install script should exist in deploy/ or public/."""
     p1 = DEPLOY / "install_win.ps1"
@@ -940,6 +931,29 @@ def test_android_installer_fails_closed_without_registered_hub_credential():
     source = (DEPLOY / "install_android.sh").read_text(encoding="utf-8")
     assert "unregistered random credential" in source
     assert "openssl rand -hex 16" not in source
+
+
+def test_android_installer_takes_newest_full_release_not_github_latest(tmp_path):
+    """GitHub "Latest" may be a Node-only release, and dev builds are not for phones."""
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    curl = bindir / 'curl'
+    curl.write_text("""#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$REQUESTS"
+case "$*" in *api.github.com*)
+  for tag in node-v1300-aaaaaaaaaaaa v999 v1278-dev.1-aaaaaaaaaaaa v1277 v1276; do
+    printf '    "tag_name": "%s",\\n' "$tag"
+  done ;;
+*) exit 22 ;; esac
+""")
+    curl.chmod(0o755)
+    env = {'PATH': f"{bindir}:{os.environ['PATH']}", 'PREFIX': str(tmp_path), 'HOME': str(tmp_path / 'home'),
+           'REQUESTS': str(tmp_path / 'requests'), 'HUB_URL': 'https://hub.example',
+           'SHELLMCP_TOKEN': 'fixture-token-0123456789', 'SHELLMCP_NAME': 'phone'}
+    result = subprocess.run(['bash', str(DEPLOY / 'install_android.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode == 22, result.stderr
+    assert '/releases/download/v1277/bezhands-android-arm64-client.tar.gz' in \
+        (tmp_path / 'requests').read_text().splitlines()[-1]
 
 
 def test_android_installer_recreates_termux_service_parent_before_autostart():

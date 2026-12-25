@@ -1789,17 +1789,19 @@ WantedBy=timers.target
         if report:
             return result.returncode == 0
 
+    def _systemctl_value(*args: str) -> str:
+        """One answer of systemctl, empty when it gives none."""
+        result = subprocess.run(_systemctl_cmd(*args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        return (result.stdout or '').strip()
+
     def svc_status_multi(names_and_paths):
         names = [n for n, p in names_and_paths if p.exists()]
         if not names:
             return
         for name in names:
-            is_active = run(_systemctl_cmd('is-active', name), check=False)
-            active = is_active.stdout.strip() if is_active.stdout else 'unknown'
-            is_enabled = run(_systemctl_cmd('is-enabled', name), check=False)
-            enabled = is_enabled.stdout.strip() if is_enabled.stdout else 'unknown'
-            pid_out = run(_systemctl_cmd('show', name, '--property=MainPID', '--value'), check=False)
-            pid = pid_out.stdout.strip() if pid_out.stdout else '0'
+            active = _systemctl_value('is-active', name) or 'unknown'
+            enabled = _systemctl_value('is-enabled', name) or 'unknown'
+            pid = _systemctl_value('show', name, '--property=MainPID', '--value') or '0'
             if active == 'active':
                 status_str = c_green('● active')
             elif active in ('inactive', 'deactivating'):
@@ -1963,12 +1965,9 @@ esac
         if not timer_path.exists():
             print(f'  Timer {timer_unit} not found on disk')
             return
-        is_active = run(_systemctl_cmd('is-active', timer_unit), check=False)
-        active = is_active.stdout.strip() if is_active.stdout else 'unknown'
-        is_enabled = run(_systemctl_cmd('is-enabled', timer_unit), check=False)
-        enabled = is_enabled.stdout.strip() if is_enabled.stdout else 'unknown'
-        next_run = run(_systemctl_cmd('show', timer_unit, '--property=NextElapseUSecMonotonic', '--value'), check=False)
-        next_str = next_run.stdout.strip() if next_run.stdout else 'N/A'
+        active = _systemctl_value('is-active', timer_unit) or 'unknown'
+        enabled = _systemctl_value('is-enabled', timer_unit) or 'unknown'
+        next_str = _systemctl_value('show', timer_unit, '--property=NextElapseUSecMonotonic', '--value') or 'N/A'
         if active == 'active':
             status_str = c_green('● active')
         elif active in ('inactive', 'deactivating'):
