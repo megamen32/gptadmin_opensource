@@ -11,6 +11,7 @@ import (
 
 type vaultUsesKey struct{}
 type vaultUses struct {
+	decoys                              []string // references of decoys whose value was read
 	ids                                 []string
 	actor, destination, command, method string
 }
@@ -49,6 +50,9 @@ func (s *SecretStore) resolveUsed(ref, owner string, u *vaultUses) (string, erro
 	value, err := s.Resolve(ref, owner)
 	if err == nil && adminSecretOwner(owner) {
 		u.add(sha256Hex([]byte(ref)))
+		if owner == decoyVault && u != nil {
+			u.decoys = append(u.decoys, ref)
+		}
 	}
 	return value, err
 }

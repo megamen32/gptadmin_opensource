@@ -38,6 +38,9 @@ func secretOwners(r *http.Request, legacy string) []string {
 // Set IDs are generated, immutable and never recycled. A deleted set loses
 // even shared access. Owner matches managed namespaces only, never legacy IDs.
 func visibleNamespace(owners []string, sets map[string]string, ns string) bool {
+	if ns == decoyVault {
+		return decoyVisible(owners, sets)
+	}
 	if len(owners) != 2 || owners[1] == sharedVault {
 		return containsString(owners, ns)
 	}
@@ -102,7 +105,7 @@ type adminSecretMeta struct {
 }
 
 func adminSecretOwner(owner string) bool {
-	return owner == sharedVault || strings.HasPrefix(owner, profileVault) && len(owner) > len(profileVault) || strings.HasPrefix(owner, setVault)
+	return owner == sharedVault || owner == decoyVault || strings.HasPrefix(owner, profileVault) && len(owner) > len(profileVault) || strings.HasPrefix(owner, setVault)
 }
 
 func (s *SecretStore) adminSecretList() []adminSecretMeta {
@@ -117,6 +120,8 @@ func (s *SecretStore) adminSecretList() []adminSecretMeta {
 		if strings.HasPrefix(record.OwnerFingerprint, setVault) {
 			item.Visibility = "sets"
 			item.Sets = strings.Split(strings.TrimPrefix(record.OwnerFingerprint, setVault), ",")
+		} else if record.OwnerFingerprint == decoyVault {
+			item.Visibility = "decoy"
 		} else if record.OwnerFingerprint != sharedVault {
 			item.Visibility = "profile"
 			item.ProfileID = strings.TrimPrefix(record.OwnerFingerprint, profileVault)
@@ -228,6 +233,8 @@ func (s *SecretStore) changeRemembered(in vaultAction, profiles map[string]Acces
 			return 400
 		case in.Visibility == "shared" && in.ProfileID == "":
 			owner = sharedVault
+		case in.Visibility == "decoy" && in.ProfileID == "":
+			owner = decoyVault
 		case in.Visibility == "profile" && in.ProfileID != "" && profiles[in.ProfileID].ID == in.ProfileID:
 			owner = profileVault + in.ProfileID
 		default:
