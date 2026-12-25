@@ -150,8 +150,8 @@ HTTP	go-hub/internal/hub	* /cloudos/	s.cloudOSUI)	server.go:cloudOSUI	ca78e23420
 HTTP	go-hub/internal/hub	* /healthz	s.healthz)	server.go:healthz	f4be8c5b3f256b5c	no verified counterpart
 HTTP	go-hub/internal/hub	* /livez	s.livez)	server.go:livez	c801233c7127a1f3	no verified counterpart
 HTTP	go-hub/internal/hub	* /mcp-relay/agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
-HTTP	go-hub/internal/hub	* /mcp-relay/get_mcp_job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	4eea5e3ae17a9439	related: job receipt
-HTTP	go-hub/internal/hub	* /mcp-relay/job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	4eea5e3ae17a9439	related: job receipt; published: GET /mcp-relay/job/{job_id}
+HTTP	go-hub/internal/hub	* /mcp-relay/get_mcp_job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	feab8372f10e2c80	related: job receipt
+HTTP	go-hub/internal/hub	* /mcp-relay/job/	s.requireCtl(s.mcpRelayJob))	server.go:mcpRelayJob	feab8372f10e2c80	related: job receipt; published: GET /mcp-relay/job/{job_id}
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_agents	s.requireCtl(s.mcpRelayAgents))	server.go:mcpRelayAgents	fde98b5b3c55d3e1	related: relay agents
 HTTP	go-hub/internal/hub	* /mcp-relay/list_mcp_servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery
 HTTP	go-hub/internal/hub	* /mcp-relay/servers	s.requireCtl(s.mcpRelayServers))	server.go:mcpRelayServers	923a7dd5f66cd7b1	related: local vs relay discovery; published: GET /mcp-relay/servers
