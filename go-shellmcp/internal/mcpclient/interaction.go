@@ -72,6 +72,24 @@ func ChildRefused(err error) bool {
 	return errors.As(err, &application)
 }
 
+const codeMethodMissing = -32601
+
+// MethodMissing reports that the child has no such method, so that there is
+// nothing to list, as opposed to a child that failed or cannot be reached.
+func MethodMissing(err error) bool {
+	var application *rpcApplicationError
+	return errors.As(err, &application) && application.code == codeMethodMissing
+}
+
+// lacksFeature spares a stdio child a request that it never declared: some
+// answer an unknown method with silence and would hold their pipe.
+func lacksFeature(greeting map[string]any, method string) bool {
+	feature := map[string]string{"prompts/list": "prompts", "prompts/get": "prompts", "completion/complete": "completions", "resources/templates/list": "resources"}[method]
+	declared, known := greeting["capabilities"].(map[string]any)
+	_, offered := declared[feature]
+	return feature != "" && known && !offered
+}
+
 // DefinitionFingerprint identifies the exact server definition of a child.
 func DefinitionFingerprint(agent supervisor.Agent) string {
 	_, _, fingerprint := effectiveDefinition(agent)

@@ -410,6 +410,9 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	if session.modern {
 		requestParams = withInteraction(ctx, method, modernRequestParams(method, params))
 	}
+	if lacksFeature(session.initializeResult, method) {
+		return nil, &rpcApplicationError{fmt.Errorf("mcp child %q does not offer %s", agent.Ref, method), codeMethodMissing}
+	}
 	session.nextID++
 	id := session.nextID
 	if method == "initialize" && session.initializeResult != nil {
@@ -430,7 +433,7 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		return nil, stdioTransportError(fmt.Errorf("mcp child %q decode: %w (%s)", agent.Ref, err, strings.TrimSpace(session.stderr.String())), contextErr)
 	}
 	if res.Error != nil {
-		return nil, &rpcApplicationError{fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message)}
+		return nil, &rpcApplicationError{fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message), res.Error.Code}
 	}
 	return res.Result, nil
 }

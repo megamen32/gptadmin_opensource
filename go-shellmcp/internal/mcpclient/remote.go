@@ -63,7 +63,10 @@ type streamableCallError struct {
 func (e *streamableCallError) Error() string { return e.err.Error() }
 func (e *streamableCallError) Unwrap() error { return e.err }
 
-type rpcApplicationError struct{ err error }
+type rpcApplicationError struct {
+	err  error
+	code int
+}
 
 func (e *rpcApplicationError) Error() string { return e.err.Error() }
 func (e *rpcApplicationError) Unwrap() error { return e.err }
@@ -383,7 +386,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 		if state.agent.ProtocolVersion == modernProtocolVersion && resp.StatusCode != http.StatusUnauthorized && json.Unmarshal(data, &refusal) == nil &&
 			responseIDMatches(refusal.ID, payload.ID) && refusal.Error != nil && validateRemoteRPCResponse(data, refusal) == nil {
 			_, err := responseResult(s.agent.Ref, refusal)
-			return nil, sessionID, &rpcApplicationError{err: err}
+			return nil, sessionID, &rpcApplicationError{err, refusal.Error.Code}
 		}
 		err := fmt.Errorf("mcp child %q HTTP %d: %s", s.agent.Ref, resp.StatusCode, strings.TrimSpace(string(data)))
 		return nil, sessionID, &httpStatusError{status: resp.StatusCode, err: err}
@@ -402,7 +405,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	}
 	result, err := responseResult(s.agent.Ref, decoded)
 	if decoded.Error != nil && err != nil {
-		err = &rpcApplicationError{err: err}
+		err = &rpcApplicationError{err, decoded.Error.Code}
 	}
 	return result, sessionID, err
 }
