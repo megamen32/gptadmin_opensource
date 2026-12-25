@@ -29,7 +29,12 @@ const (
 const stdioProbeWait = 500 * time.Millisecond
 
 // httpProbeLimit bounds a server that accepts the probe and never answers it.
+// The probe takes at most half of the caller's time: initialize needs the rest.
 const httpProbeLimit = 10 * time.Second
+
+// httpSilenceKept is how long such a server is not asked again. Nobody restarts
+// a remote server here, so an updated one has to be noticed in time.
+const httpSilenceKept = time.Hour
 
 // probeID never meets the numbered requests that follow it.
 const probeID = "server-discover"
@@ -58,13 +63,13 @@ func (w childWire) apply(agent supervisor.Agent) supervisor.Agent {
 	return agent
 }
 
-// legacyChildren remembers the children whose probe costs a process, so that
-// their next start goes straight to initialize. It lives in memory only: an
-// updated server is asked again after a restart by hand or of the node.
+// legacyChildren remembers the children whose probe costs a process or a wait,
+// so that their next start goes straight to initialize. It lives in memory only:
+// an updated server is asked again after a restart by hand or of the node.
 var legacyChildren = struct {
 	sync.Mutex
-	seen map[string]struct{}
-}{seen: map[string]struct{}{}}
+	seen map[string]time.Time
+}{seen: map[string]time.Time{}}
 
 func rememberLegacyChild(agent supervisor.Agent) {
 	_, _, key := effectiveDefinition(agent)
@@ -73,7 +78,7 @@ func rememberLegacyChild(agent supervisor.Agent) {
 	if len(legacyChildren.seen) >= 1024 {
 		clear(legacyChildren.seen)
 	}
-	legacyChildren.seen[key] = struct{}{}
+	legacyChildren.seen[key] = time.Now()
 }
 
 func forgetLegacyChild(agent supervisor.Agent) {
@@ -90,8 +95,8 @@ func knownLegacyChild(agent supervisor.Agent) bool {
 		return false
 	}
 	_, _, key := effectiveDefinition(agent)
-	_, known := legacyChildren.seen[key]
-	return known
+	since, known := legacyChildren.seen[key]
+	return known && (agent.Transport == "stdio" || time.Since(since) < httpSilenceKept)
 }
 
 // isModernDiscovery is the only positive proof of a 2026-07-28 server. Any
@@ -228,7 +233,14 @@ func (s *streamableSession) wire() childWire {
 // that says nothing about the protocol is an error; every other answer leaves
 // the decision to initialize, which then reports the server's own words.
 func (s *streamableSession) probeModern(ctx context.Context) (bool, error) {
-	probe, cancel := context.WithTimeout(ctx, httpProbeLimit)
+	if knownLegacyChild(s.agent) {
+		return false, nil
+	}
+	limit := httpProbeLimit
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline)/2)
+	}
+	probe, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	state := s.requestStateLocked()
 	state.agent.ProtocolVersion, state.protocolVersion = modernProtocolVersion, modernProtocolVersion
@@ -245,6 +257,8 @@ func (s *streamableSession) probeModern(ctx context.Context) (bool, error) {
 	case IsAuthorizationRequired(err):
 		return false, err
 	case probe.Err() != nil:
+		// Forgotten again if initialize fails too.
+		rememberLegacyChild(s.agent)
 		return false, nil
 	}
 	var transport interface{ Timeout() bool }

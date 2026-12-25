@@ -307,6 +307,7 @@ func (s *streamableSession) ensureInitialized(ctx context.Context) (streamableRe
 		if err := s.initialize(ctx); err != nil {
 			// The next session decides again: the server may be starting up.
 			s.decided = wireAuto
+			forgetLegacyChild(s.agent)
 			return s.requestStateLocked(), err
 		}
 	}
