@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 
 try:
+    from .ci_newest_artifacts import newest
     from .publish_node_release import digest, verify_package
 except ImportError:
+    from ci_newest_artifacts import newest
     from publish_node_release import digest, verify_package
 
 SUITES = ('general', 'ordered', 'restart-upgrade')
@@ -55,15 +57,14 @@ def read_receipt(path: Path) -> dict:
 
 def require_receipts(directory: Path, source: str, run_id: int, attempt: int,
                      version: int, archive_sha256: str) -> None:
-    artifact_names = {suite: f'node-acceptance-{suite}-{source}-{attempt}' for suite in SUITES}
-    if directory.is_symlink() or {p.name for p in directory.iterdir()} != set(artifact_names.values()):
-        raise ValueError('missing or unexpected Node acceptance artifact')
-    for suite, artifact_name in artifact_names.items():
-        artifact = directory / artifact_name
-        if artifact.is_symlink() or not artifact.is_dir() or {p.name for p in artifact.iterdir()} != {f'{suite}.json'}:
+    """Each suite ran in some attempt of this run, on exactly this archive."""
+    artifacts = newest(directory, [f'node-acceptance-{suite}' for suite in SUITES], source, attempt)
+    for suite in SUITES:
+        made_in, artifact = artifacts[f'node-acceptance-{suite}']
+        if {p.name for p in artifact.iterdir()} != {f'{suite}.json'}:
             raise ValueError('unexpected Node acceptance artifact contents')
         if read_receipt(artifact / f'{suite}.json') != expected_receipt(
-                source, run_id, attempt, version, suite, archive_sha256):
+                source, run_id, made_in, version, suite, archive_sha256):
             raise ValueError(f'Node acceptance receipt differs from exact archive: {suite}')
 
 

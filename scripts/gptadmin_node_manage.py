@@ -573,11 +573,9 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     if any(not isinstance(name, str) for name in names):
         raise PreflightError('manifest package path is not a string')
     route_names = names & PROXY_ROUTE_PACKAGE_VARIANTS.keys()
-    if build_version >= 1271 and (expected_arch == 'amd64' or names & ORDERED_PACKAGE_FILES):
+    if expected_arch == 'amd64' or names & ORDERED_PACKAGE_FILES:
         if not ORDERED_PACKAGE_FILES <= names or not re.fullmatch('[0-9a-f]{40}', str(manifest.get('mesh_core_commit', ''))):
             raise PreflightError('Full package requires pinned meshd, mesh-node and mesh-roster together')
-    elif names & ORDERED_PACKAGE_FILES and not {'bin/mesh-node', 'bin/mesh-roster'} <= names:
-        raise PreflightError('ordered package requires both mesh-node and mesh-roster')
     ui_names = names - FIXED_PACKAGE_FILES - route_names - ORDERED_PACKAGE_FILES
     if (len(route_names) != 1 or not FIXED_PACKAGE_FILES <= names or ADMIN_UI_INDEX not in ui_names
             or len(ui_names) < 2
@@ -1438,8 +1436,6 @@ def _rollback_incomplete_release(layout: Layout, runner, receipt: dict,
             _manifest_for_dir(current).get('git_commit') if current else None))
     sync_cpu_budget(layout, runner, PRIMARY_SERVICE, previous)
     systemctl(runner, 'stop', PRIMARY_SERVICE, check=False, timeout=SOCKET_STOP_TIMEOUT_SECS)
-    if current and current != previous:
-        restore_ordered_legacy(layout, 'primary', env, current, previous)
     systemctl(runner, 'start', PRIMARY_SERVICE, timeout=SOCKET_START_TIMEOUT_SECS)
     wait_healthy(origin_from_env(env), previous_commit)
     verify_inherited_socket(runner, origin_from_env(env), token,
@@ -2606,7 +2602,6 @@ def update_planned_process_owned(layout, runner, *, name, staging, manifest, cur
     def activate(candidate):
         if not candidate.alive():
             return False
-        restore_ordered_legacy(layout, name, env, current, final)
         switch_current(layout, final, expected_revision=previous)
         return candidate.activate()
 
@@ -2632,7 +2627,6 @@ def update_planned_process_owned(layout, runner, *, name, staging, manifest, cur
         nonlocal origin, restored_slot
         now = current_target(layout)
         if now == final:
-            restore_ordered_legacy(layout, name, env, final, current)
             switch_current(layout, current, expected_revision=target)
         elif now != current:
             return False
@@ -2734,7 +2728,6 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
         systemctl(runner, 'stop', PRIMARY_SERVICE, timeout=SOCKET_STOP_TIMEOUT_SECS)
         if invitation:
             restore_invitation = stage_socket_invitation(layout, 'primary', env, invitation)
-        restore_ordered_legacy(layout, 'primary', env, current, final)
         systemctl(runner, 'start', PRIMARY_SERVICE, timeout=SOCKET_START_TIMEOUT_SECS)
         version = wait_healthy(origin, target_commit)
         inherited = verify_inherited_socket(runner, origin, token,
@@ -2764,8 +2757,6 @@ def update_primary_socket_controller(layout: Layout, runner, *, staging: Path,
                       timeout=SOCKET_STOP_TIMEOUT_SECS)
             if restore_invitation:
                 restore_invitation()
-            if switched:
-                restore_ordered_legacy(layout, 'primary', env, final, current)
             systemctl(runner, 'start', PRIMARY_SERVICE,
                       timeout=SOCKET_START_TIMEOUT_SECS)
             wait_healthy(origin, previous_commit)
@@ -2845,7 +2836,6 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
         systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
         if invitation:
             restore_invitation = stage_socket_invitation(layout, name, env, invitation)
-        restore_ordered_legacy(layout, name, env, current, final)
         systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
         version = wait_healthy(origin, target_commit)
         inherited = verify_inherited_socket_for(runner, name, env, origin, token, target_commit, final)
@@ -2867,8 +2857,6 @@ def update_socket_controller(layout: Layout, runner, *, name: str, staging: Path
             systemctl(runner, 'stop', unit, check=False, timeout=SOCKET_STOP_TIMEOUT_SECS)
             if restore_invitation:
                 restore_invitation()
-            if switched:
-                restore_ordered_legacy(layout, name, env, final, current)
             systemctl(runner, 'start', unit, timeout=SOCKET_START_TIMEOUT_SECS)
             wait_healthy(origin, previous_commit)
             restored = verify_inherited_socket_for(runner, name, env, origin, token, previous_commit, current)
@@ -3244,7 +3232,6 @@ def wait_ordered_observer(layout, name, env, slot, origin, pid):
     if not installed or not installed[0].get('observer_config'):
         raise RuntimeFailure('missing managed ordered observer configuration')
     observer = 'meshd' if installed[0].get('mesh_socket') else 'mesh-node'
-    legacy = (_manifest_for_dir(slot).get('build_version') or 0) < 1271
     if not isinstance(installed[2].get('roster_file'), str):
         raise RuntimeFailure('ordered observer has no signed roster path')
     roster = Path(installed[2]['roster_file'])
@@ -3255,9 +3242,8 @@ def wait_ordered_observer(layout, name, env, slot, origin, pid):
         if (status == 200 and is_ordered_health(health) and isinstance(detail, dict)
                 and health.get('node_id') == node_id and detail.get('observer') == observer
                 and detail.get('status_fresh') is True and ordered_observer_running(pid, slot, observer)):
-            if detail.get('roster_member') is True and (legacy or (
-                    detail.get('roster_limited') is False and type(detail.get('roster_serial')) is int
-                    and detail['roster_serial'] > 0)):
+            if (detail.get('roster_member') is True and detail.get('roster_limited') is False
+                    and type(detail.get('roster_serial')) is int and detail['roster_serial'] > 0):
                 return
             # A guarded site switches its readers before the signing writer. They
             # may only wait in limited mode; the site verifies v2 after its writer.
@@ -3556,7 +3542,7 @@ def verified_membership(tool, path, pin):
         raise PreflightError('invalid verified ordered roster') from exc
 
 
-def preflight_ordered_upgrade(slot, config, env, invitation=None, supplied_pin=None, *, archive=None):
+def preflight_ordered_upgrade(slot, config, env, invitation=None, supplied_pin=None):
     if env.get('GPTADMIN_MESH_MODE', 'ordered') != 'ordered':
         if invitation is not None:
             raise PreflightError('ordered invitation requires ordered mode')
@@ -3602,21 +3588,6 @@ def preflight_ordered_upgrade(slot, config, env, invitation=None, supplied_pin=N
         signer = path.with_name('domain.key')
         if 'version' in old and os.path.lexists(signer) and installed_public_key(tool, signer) != pin:
             raise PreflightError('legacy ordered signer differs from independently pinned domain')
-        if archive is not None and 'version' in old:
-            backup = archive
-            if backup.is_symlink() or backup.resolve() in {p.resolve() for p in (path, cache, floor, key, signer)}:
-                raise PreflightError('unsafe legacy ordered roster archive')
-            raw = path.read_bytes()
-            if os.path.lexists(backup):
-                prior = verified_membership(tool, backup, pin)
-                if prior != old and (prior.get('domain_id') != old['domain_id'] or prior.get('version', 0) >= old['version'] or 'serial' in prior):
-                    raise PreflightError('legacy ordered roster archive conflicts with installed membership')
-            with tempfile.TemporaryDirectory(prefix='node-archive-') as tmp:
-                snapshot = Path(tmp) / 'signed.json'
-                snapshot.write_bytes(raw)
-                if verified_membership(tool, snapshot, pin) != old:
-                    raise PreflightError('signed ordered membership changed during archival')
-            atomic_write(backup, raw, 0o600)
     if invitation is not None:
         try:
             invite = json.loads(invitation)
@@ -3631,75 +3602,6 @@ def preflight_ordered_upgrade(slot, config, env, invitation=None, supplied_pin=N
         if (new.get('format') != 'mesh-roster/2' or (old and old['domain_id'] != new['domain_id'])
                 or (node_id and not any(row['node_id'] == node_id for row in new['nodes']))):
             raise PreflightError('expected a signed v2 invitation for this domain and identity')
-
-
-def legacy_policy(payload):
-    revision = {'format', 'version', 'issued_at_hlc', 'serial', 'issued_at', 'expires_at',
-                'max_staleness', 'revoked_nodes', 'successor_root_pk', 'successor_sig'}
-    return json.dumps({k: v for k, v in payload.items() if k not in revision}, sort_keys=True)
-
-
-def restore_ordered_legacy(layout, name, env, newer, target, *, dry_run=False):
-    """1270 cannot decode v2. Restore only equivalent signed bytes, never erase the v2 floor."""
-    if (env.get('GPTADMIN_MESH_MODE', 'ordered') != 'ordered' or not newer
-            or (_manifest_for_dir(newer).get('build_version') or 0) < 1271
-            or (_manifest_for_dir(target).get('build_version') or 0) >= 1271):
-        return
-    config = Path(env.get('GPTADMIN_CONFIG_DIR') or layout.config(name))
-    pin, _, node_id, installed = ordered_installation(config, None, env)
-    if not installed:
-        return
-    _, source, observer = installed
-    tool = newer / 'bin/mesh-roster'
-    if not all(isinstance(observer.get(k), str) and observer[k] for k in ('roster_file', 'roster_cache')):
-        raise PreflightError('rollback requires installed signed roster and cache paths')
-    path, cache = Path(observer['roster_file']), Path(observer['roster_cache'])
-    floor = source.with_name('roster.confirmed.json')
-    current = verified_membership(tool, path, pin)
-    backup = layout.state(name) / 'ordered-roster.v1.json'
-    if 'version' in current:
-        backup = path
-    elif not backup.exists():
-        backup = path.with_name(path.name + '.v1')
-    if not backup.exists() and env.get('GPTADMIN_ORDERED_INVITATION'):
-        # An original 1270 reader retains its signed invitation even when its
-        # older updater did not yet archive the roster before the first switch.
-        try:
-            invite = json.loads(Path(env['GPTADMIN_ORDERED_INVITATION']).read_bytes())
-            raw = json.dumps(invite['envelope']).encode()
-        except (KeyError, TypeError, ValueError) as exc:
-            raise PreflightError('cannot recover original signed v1 invitation') from exc
-    else:
-        if backup.is_symlink() or not backup.is_file():
-            raise PreflightError('cannot roll back without the original signed v1 roster')
-        raw = backup.read_bytes()
-    with tempfile.TemporaryDirectory(prefix='node-rollback-') as tmp:
-        snapshot = Path(tmp) / 'signed.json'
-        snapshot.write_bytes(raw)
-        legacy = verified_membership(tool, snapshot, pin)
-        for entry in ORDERED_PACKAGE_FILES:
-            verify_elf_binary(target / entry)
-        # 1270 prints a text receipt on success, not the verified JSON payload.
-        ordered_tool(target / 'bin/mesh-roster', 'verify', snapshot, '--pubkey', pin)
-    if 'version' not in legacy or not any(row['node_id'] == node_id for row in legacy['nodes']):
-        raise PreflightError('rollback needs the original signed v1 roster containing this identity')
-    for evidence in (path, cache, floor):
-        if not os.path.lexists(evidence):
-            continue
-        seen = verified_membership(tool, evidence, pin)
-        if 'version' in seen and seen['version'] < legacy['version'] and seen['domain_id'] == legacy['domain_id']:
-            continue
-        if (seen.get('revoked_nodes') or seen.get('successor_root_pk') or legacy_policy(seen) != legacy_policy(legacy)
-                or ('version' in seen and seen != legacy) or ('serial' in seen and seen['serial'] <= legacy['version'])):
-            raise PreflightError('rollback to v1 would discard signed membership, revocations or root rotation')
-        if 'serial' in seen and not seen['issued_at'] <= time.time() < min(
-                seen['expires_at'], seen['issued_at'] + seen['max_staleness']):
-            raise PreflightError('rollback cannot restore grants from a limited ordered roster')
-    if not dry_run:
-        if cache.exists() and 'serial' in verified_membership(tool, cache, pin):
-            atomic_write(cache, raw, 0o600)
-        if path != backup:
-            atomic_write(path, raw, 0o600)
 
 
 def save_ordered_pin(config: Path, pin: str) -> bool:
@@ -4121,9 +4023,8 @@ def install_locked(args, layout: Layout, runner: Runner) -> None:
     verify_elf_binary(staging / 'bin' / 'gptadmin-node')
 
     installed = read_installed_env(layout, args.name) if existing_env else None
-    if installed and manifest['build_version'] >= 1271:
-        preflight_ordered_upgrade(staging, Path(installed.get('GPTADMIN_CONFIG_DIR') or layout.config(args.name)),
-                                  installed, archive=layout.state(args.name) / 'ordered-roster.v1.json')
+    if installed:
+        preflight_ordered_upgrade(staging, Path(installed.get('GPTADMIN_CONFIG_DIR') or layout.config(args.name)), installed)
     refresh_installed_helpers(staging)
     if not confirm(args.yes, f'Install Bez Hands Full {args.name!r} (commit {manifest.get("git_commit")})? [y/N] '):
         shutil.rmtree(staging, ignore_errors=True)
@@ -4218,8 +4119,6 @@ def install_locked(args, layout: Layout, runner: Runner) -> None:
         systemctl(runner, 'disable', unit, check=False)
         if prior_target is not None and prior_target.is_dir():
             try:
-                if installed:
-                    restore_ordered_legacy(layout, args.name, installed, final, prior_target)
                 switch_current(layout, prior_target)
                 pending.unlink(missing_ok=True)
                 systemctl(runner, 'restart', unit, check=False)
@@ -5154,13 +5053,9 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
         extraction = {'staging_owner': staging_owner} if snapshot is not None else {}
         manifest = verify_and_extract(Path(args.package), arch, staging, layout=layout, **extraction)
         verify_elf_binary(staging / 'bin' / 'gptadmin-node')
-        if manifest['build_version'] >= 1271:
-            preflight_ordered_upgrade(staging, config, env, ordered_invitation, supplied_pin,
-                                      archive=layout.state(name) / 'ordered-roster.v1.json')
-            if getattr(args, 'site_reader_pending', False) and env.get('GPTADMIN_AUTH_MODE') == 'reader':
-                env = {**env, '_SITE_READER_PENDING': True}
-        if (previous_manifest.get('build_version') or 0) >= 1271 > manifest['build_version']:
-            raise PreflightError('use managed rollback for a pre-v2 Full version')
+        preflight_ordered_upgrade(staging, config, env, ordered_invitation, supplied_pin)
+        if getattr(args, 'site_reader_pending', False) and env.get('GPTADMIN_AUTH_MODE') == 'reader':
+            env = {**env, '_SITE_READER_PENDING': True}
         new_commit = manifest['git_commit']
         has_admin_ui = any(name.startswith('public/admin/') for name in manifest.get('files', {}))
         if has_admin_ui:
@@ -5324,9 +5219,6 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
             switch_current(layout, current, expected_revision=new_commit)
             pending.unlink(missing_ok=True)
             sync_cpu_budget(layout, runner, unit, current)
-            if (previous_manifest.get('build_version') or 0) < 1271 <= manifest['build_version']:
-                systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
-                restore_ordered_legacy(layout, name, env, final, current)
             systemctl(runner, 'restart', unit)
             wait_managed_healthy(origin, previous_manifest.get('git_commit') or '', runner, unit, current)
             wait_ordered_observer(layout, name, env, current, origin, service_identity(runner, unit)['pid'])
@@ -5400,9 +5292,7 @@ def rollback_locked(args, layout, runner):
     if target_manifest.get('schema') != PACKAGE_SCHEMA or not parse_build_version(target_manifest.get('build_version')):
         raise PreflightError('invalid rollback release identity')
     config = Path(env.get('GPTADMIN_CONFIG_DIR') or layout.config(name))
-    if (target_manifest.get('build_version') or 0) >= 1271:
-        preflight_ordered_upgrade(target, config, env, archive=layout.state(name) / 'ordered-roster.v1.json')
-    restore_ordered_legacy(layout, name, env, current, target, dry_run=True)
+    preflight_ordered_upgrade(target, config, env)
     planned_profile = getattr(args, 'planned_profile', None)
     if planned_profile is not None:
         result = update_planned_process_owned(
@@ -5426,9 +5316,6 @@ def rollback_locked(args, layout, runner):
     switch_current(layout, target, expected_revision=getattr(args, 'expected_revision', None))
     try:
         sync_cpu_budget(layout, runner, unit, target)
-        if (target_manifest.get('build_version') or 0) < 1271 <= (_manifest_for_dir(current).get('build_version') or 0):
-            systemctl(runner, 'stop', unit, timeout=SOCKET_STOP_TIMEOUT_SECS)
-            restore_ordered_legacy(layout, name, env, current, target)
         systemctl(runner, 'restart', unit)
         wait_managed_healthy(origin, target_manifest.get('git_commit') or '', runner, unit, target)
         wait_ordered_observer(layout, name, env, target, origin, service_identity(runner, unit)['pid'])
@@ -5702,14 +5589,13 @@ def cmd_site_upgrade(args, layout: Layout, runner: Runner) -> None:
         if not isinstance(expected, str):
             raise PreflightError('no current version installed; run install first')
         update_site_node(args, layout, runner, writer, expected)
-    if manifest['build_version'] >= 1271:
-        for reader in plan['readers']:
-            env = read_installed_env(layout, reader)
-            identity = service_identity(runner, layout.unit_instance(reader))
-            slot = Path(identity['executable']).parent.parent
-            if _manifest_for_dir(slot).get('git_commit') != args.target_revision:
-                raise RuntimeFailure('reader no longer runs the target release')
-            wait_ordered_observer(layout, reader, env, slot, origin_from_env(env), identity['pid'])
+    for reader in plan['readers']:
+        env = read_installed_env(layout, reader)
+        identity = service_identity(runner, layout.unit_instance(reader))
+        slot = Path(identity['executable']).parent.parent
+        if _manifest_for_dir(slot).get('git_commit') != args.target_revision:
+            raise RuntimeFailure('reader no longer runs the target release')
+        wait_ordered_observer(layout, reader, env, slot, origin_from_env(env), identity['pid'])
     print(json.dumps({'ok': True, 'dry_run': False, **summary}, sort_keys=True), flush=True)
 
 

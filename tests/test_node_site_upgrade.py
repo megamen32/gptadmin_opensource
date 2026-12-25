@@ -100,7 +100,7 @@ class SiteUpgradeBase(unittest.TestCase):
                              config_root=self.root / 'etc')
         layout.versions_root().mkdir(parents=True)
         old = layout.versions_root() / 'old'
-        release_fixture(old, OLD, 1270)
+        release_fixture(old, OLD, 1277)
         node.switch_current(layout, old)
         hub = _Hub()
         hub.nodes = [{'name': 'shell:' + readers[0], 'outbound_ws': True, 'routing_ready': True}]
@@ -142,7 +142,7 @@ class SiteUpgradeBase(unittest.TestCase):
         self.addCleanup(stack.close)
 
         def extract(package, arch, target):
-            return release_fixture(target, extract_commit, 1271)
+            return release_fixture(target, extract_commit, 1278)
 
         stack.enter_context(staged_update_package(extract))
         absent = self.root / 'absent.socket'

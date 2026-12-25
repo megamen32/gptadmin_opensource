@@ -47,12 +47,18 @@ def build_fixture_package(root, commit, version):
         binary.write_bytes(b'\x7fELF' + argv[-1].encode())
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
+    tools = {}
+    for name in sorted(manager.ORDERED_PACKAGE_FILES):
+        tools[name] = root / 'mesh-fixture' / Path(name).name
+        tools[name].parent.mkdir(exist_ok=True)
+        tools[name].write_bytes(b'\x7fELF' + name.encode())
+
     with patch.object(node_builder, 'ROOT', root), \
          patch.object(node_builder, 'build_admin_ui', return_value={
              'public/admin/index.html': ui / 'index.html', 'public/admin/assets/a.js': ui / 'assets/a.js'}), \
          patch.object(node_builder, 'probe_node_binary', return_value={
              'git_commit': commit, 'build_version': str(version), 'handoff_capable': True}), \
-         patch.object(node_builder, 'ordered_tools', return_value={}), \
+         patch.object(node_builder, 'ordered_tools', return_value=tools), \
          patch.object(node_builder.subprocess, 'run', side_effect=fake_go_build) as go_build:
         archive = node_builder.build('amd64', root / '.tmp/packages', commit, version, False)
     return Path(archive['path']), go_build.call_args_list
@@ -484,7 +490,8 @@ class NodeAutoupdateTests(unittest.TestCase):
                 manifest=json.load(package.extractfile('manifest.json'))
                 expected={'bin/gptadmin-node','bin/shellmcp',node_builder.BRIDGE_PACKAGE_FILE,
                           node_builder.PROXY_ROUTE_UNIT_PACKAGE_PATH,node_builder.SECRET_INPUT_PAGE,
-                          'public/admin/index.html','public/admin/assets/a.js',*node_builder.LINUX_PAYLOAD}
+                          'public/admin/index.html','public/admin/assets/a.js',*node_builder.LINUX_PAYLOAD,
+                          *manager.ORDERED_PACKAGE_FILES}
                 self.assertEqual(set(manifest['files']),expected)
                 self.assertEqual(manifest['git_commit'],'a'*40)
                 self.assertFalse(manifest['source_dirty'])
