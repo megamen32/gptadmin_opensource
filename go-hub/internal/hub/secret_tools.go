@@ -112,28 +112,28 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds, single_use, generate and promote"}
 		}
 	}
+	mode, generateOpts, err := secretRequestModeOf(args)
+	if err != nil {
+		return failedSecretResult(err)
+	}
+	if mode == requestModePromote {
+		return s.promoteSecretForOwner(r, owner, strings.TrimSpace(firstString(args, "name")))
+	}
 	scope, ok := secretScopeArg(args["scope"])
 	if !ok {
 		return map[string]any{"status": "failed", "error": "scope must be a string or a list of at most 16 strings"}
 	}
 	meta := SecretRequestMeta{Name: strings.TrimSpace(firstString(args, "name")), Scope: scope, Account: strings.TrimSpace(firstString(args, "account"))}
 	meta.Remember = meta.Name != "" || len(normalizeSecretScopes(scope)) > 0
-	if _, supplied := args["promote"]; supplied {
-		return s.promoteSecretForOwner(r, owner, args, meta.Name)
-	}
-	generateOpts, wantGenerate, err := parseGenerateArg(args["generate"])
-	if err != nil {
-		return failedSecretResult(err)
-	}
-	if wantGenerate {
+	if mode == requestModeGenerate {
 		return s.generateSecretForOwner(r, owner, args, meta, generateOpts)
 	}
-	if raw, supplied := args["remember"]; supplied {
-		value, valid := raw.(bool)
-		if !valid {
-			return map[string]any{"status": "failed", "error": "remember must be a boolean"}
-		}
-		meta.Remember = value
+	remember, err := optionalBoolArg(args, "remember")
+	if err != nil {
+		return map[string]any{"status": "failed", "error": "remember must be a boolean"}
+	}
+	if args["remember"] != nil {
+		meta.Remember = remember
 	}
 	if found := s.lookupBeforeRequest(r, owner, meta); len(found) == 1 {
 		return map[string]any{"status": "ready", "found": true, "secret_ref": found[0].Ref, "name": found[0].Name,
@@ -158,8 +158,8 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	if seconds := intFromAny(args["ttl_seconds"]); seconds != 0 {
 		ttl = time.Duration(seconds) * time.Second
 	}
-	singleUse, valid := args["single_use"].(bool)
-	if _, supplied := args["single_use"]; supplied && !valid {
+	singleUse, err := optionalBoolArg(args, "single_use")
+	if err != nil {
 		return map[string]any{"status": "failed", "error": "single_use must be a boolean"}
 	}
 	request, token, err := s.secretStore.createNamedRequest(owner, label, envName, ttl, singleUse, meta)

@@ -95,15 +95,11 @@ func wholeNumber(value any) (int, bool) {
 }
 
 // generateArgsError rejects generate requests that cannot be honoured. A
-// generated secret always needs a name or a scope and is always remembered.
+// generated secret always needs a name or a scope; remember is ignored, since
+// it is always remembered.
 func generateArgsError(args map[string]any, name string, scope []string) error {
 	if singleUse, _ := args["single_use"].(bool); singleUse {
 		return errors.New("generate cannot be combined with single_use")
-	}
-	if raw, supplied := args["remember"]; supplied {
-		if remember, ok := raw.(bool); !ok || !remember {
-			return errors.New("generated secrets are always remembered")
-		}
 	}
 	if name == "" && len(scope) == 0 {
 		return errors.New("generate needs name or scope")

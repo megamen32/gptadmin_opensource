@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"net/http"
-	"strings"
 )
 
 const generatedSecretDefaultEnvName = "GPTADMIN_SECRET"
@@ -47,17 +46,9 @@ func (s *Server) generateSecretForOwner(r *http.Request, owner string, args map[
 	return generatedSecretAnswer(outcome)
 }
 
-// promoteSecretForOwner makes NAME.new current. Its only inputs are name and promote.
-func (s *Server) promoteSecretForOwner(r *http.Request, owner string, args map[string]any, name string) map[string]any {
-	for key := range args {
-		if key != "name" && key != "promote" {
-			return failedSecretResult(errors.New("promote accepts only name"))
-		}
-	}
-	if promote, ok := args["promote"].(bool); !ok || !promote {
-		return failedSecretResult(errors.New("promote must be true"))
-	}
-	if strings.TrimSpace(name) == "" {
+// promoteSecretForOwner makes NAME.new current. Other arguments are ignored.
+func (s *Server) promoteSecretForOwner(r *http.Request, owner string, name string) map[string]any {
+	if name == "" {
 		return failedSecretResult(errors.New("promote needs name"))
 	}
 	outcome, err := s.secretStore.promoteNamed(owner, secretOwners(r, owner), name)
