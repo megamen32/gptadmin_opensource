@@ -192,7 +192,8 @@ func exportAuthFiles(configDir, writerID, output string, budget int, ctlToken st
 	if err := validateAuthSnapshotValues(bundle, budget, ctlToken, func(string) bool { return true }); err != nil {
 		return err
 	}
-	raw, err := json.Marshal(bundle)
+	// An earlier reader refuses the whole bundle over one unknown field.
+	raw, err := json.Marshal(withoutToolSwitches(bundle))
 	if err != nil {
 		return err
 	}

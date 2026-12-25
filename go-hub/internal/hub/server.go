@@ -650,6 +650,7 @@ type managedMCPToken struct {
 	OwnerConsent        string   `json:"owner_consent,omitempty"`
 	SecretSet           string   `json:"secret_set,omitempty"`
 	InstructionOverride string   `json:"instruction_override,omitempty"`
+	DisabledTools       []string `json:"disabled_tools,omitempty"`
 	OAuthBindingID      string   `json:"oauth_binding_id,omitempty"`
 	ConnectionID        string   `json:"connection_id,omitempty"`
 	TokenValue          string   `json:"-"`
@@ -763,6 +764,7 @@ type Server struct {
 	fileShareActive               sync.Map
 	exposures                     exposeStore
 	exposeRuntime                 publisher.Runtime
+	exposeTunnels                 exposeTunnels
 	fleetTransferAllowlistErr     error
 	meshCore                      *meshroute.Verifier
 	meshCoreErr                   error
@@ -2250,6 +2252,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/access-profiles/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfile)))
 	mux.HandleFunc("/admin/api/access-profile-trees/", s.requireCtl(s.trackAccessOperation(s.adminAccessProfileTree)))
 	mux.HandleFunc("/admin/api/client-bindings/", s.requireCtl(s.trackAccessOperation(s.adminClientBinding)))
+	mux.HandleFunc("/admin/api/client-tools/", s.requireCtl(s.trackAccessOperation(s.adminClientTool)))
 	mux.HandleFunc("/admin/api/client-access/", s.requireCtl(s.adminClientAccess))
 	mux.HandleFunc("/admin/api/mcp/resources/list", s.requireCtl(s.adminMCPResourcesList))
 	mux.HandleFunc("/admin/api/mcp/resources/read", s.requireCtl(s.adminMCPResourceRead))
@@ -6131,7 +6134,7 @@ func (s *Server) mcpRelayTools(w http.ResponseWriter, r *http.Request) {
 	}
 	target = selectedTarget
 	if target == "hub" {
-		s.writeTokenSchema(w, r, req, withActionToolHints(s.withSchemaContractMetadata(map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": toolsForRequest(r, target, s.hubTools())}}), target))
+		s.writeTokenSchema(w, r, req, withActionToolHints(s.withSchemaContractMetadata(map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": toolsForRequest(r, target, s.hubToolsForRequest(r))}}), target))
 		return
 	}
 	if virtual, ok := virtualMCPDefinitions[target]; ok {
@@ -7399,8 +7402,8 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		return s.fileShareForRequest(r, args)
 	}
 	if name == exposeToolName {
-		if !bezhookEnabled(s.cfg.BezHookEnabled) {
-			return map[string]any{"status": "failed", "error": "tool unavailable"}, http.StatusNotFound
+		if !s.exposeOffered(r) {
+			return s.exposeRefusal(r)
 		}
 		if !s.requestHasAdminRole(r) {
 			return map[string]any{"status": "failed", "error": "expose_service requires an administrator or owner"}, http.StatusForbidden
@@ -8782,6 +8785,7 @@ func (s *Server) adminMCPTokenAction(w http.ResponseWriter, r *http.Request) {
 		replacement.ProfileVersion = record.ProfileVersion
 		replacement.OwnerDelegate, replacement.OwnerConsent = record.OwnerDelegate, record.OwnerConsent
 		replacement.SecretSet, replacement.InstructionOverride = record.SecretSet, record.InstructionOverride
+		replacement.DisabledTools = record.DisabledTools
 		record.RevokedAt = s.now().Unix()
 		s.managedMCP[id] = record
 		s.managedMCP[replacement.ID] = replacement
@@ -13143,7 +13147,7 @@ func (s *Server) appsSDKCallRawForRequest(r *http.Request, name string, args map
 		return response
 	}
 	if name == "discover" || name == "list_mcp_servers" || name == "listMcpServers" {
-		exposeAllowed := name == "discover" && bezhookEnabled(s.cfg.BezHookEnabled) && exposeDiscoveryQuery(firstString(args, "query")) && s.requestHasAdminRole(r) && profileAllowsTool(r, exposeToolName)
+		exposeAllowed := name == "discover" && s.exposeOffered(r) && exposeDiscoveryQuery(firstString(args, "query")) && s.requestHasAdminRole(r) && profileAllowsTool(r, exposeToolName)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		result := map[string]any{"servers": s.publicServersLockedWithDetail(r, true)}
@@ -13263,7 +13267,7 @@ func (s *Server) appsSDKSchemaForRequest(r *http.Request, args map[string]any) a
 	target = selectedTarget
 	var result map[string]any
 	if target == "hub" {
-		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": s.hubTools()}}
+		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": s.hubToolsForRequest(r)}}
 	} else if virtual, ok := virtualMCPDefinitions[target]; ok {
 		result = map[string]any{"server_id": target, "status": "completed", "response": map[string]any{"tools": s.virtualMCPToolsForRequest(r, virtual)}}
 	} else if strings.HasPrefix(target, "shell:") {

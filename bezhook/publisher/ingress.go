@@ -112,6 +112,13 @@ func (rt *Runtime) Ingress(next http.Handler, a IngressAdapters) http.Handler {
 	})
 }
 
+// GrantHandler serves exactly one link whose hostname belongs to another
+// provider. The caller mounts it where only that provider's tunnel arrives, so
+// sign-in, expiry and revocation are the same as on the own gateway.
+func (rt *Runtime) GrantHandler(g Grant, a IngressAdapters) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.serve(w, r, g.ID, g.Label(), a) })
+}
+
 func (rt *Runtime) serve(w http.ResponseWriter, r *http.Request, id, label string, a IngressAdapters) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	state, err := a.View()
@@ -211,7 +218,7 @@ func (rt *Runtime) AuthHTTP(w http.ResponseWriter, r *http.Request, a IngressAda
 	}
 	payload := g.ID + "." + strconv.FormatInt(a.Now().Add(60*time.Second).Unix(), 10) + "." + a.Nonce()
 	code := payload + "." + mac(state, "code", payload)
-	dest := a.Scheme() + "://" + g.Label() + "." + a.BaseDomain() + LoginPath + "?code=" + url.QueryEscape(code) + "&next=" + url.QueryEscape(safeNext(r.URL.Query().Get("next")))
+	dest := g.Origin(a.Scheme(), a.BaseDomain()) + LoginPath + "?code=" + url.QueryEscape(code) + "&next=" + url.QueryEscape(safeNext(r.URL.Query().Get("next")))
 	http.Redirect(w, r, dest, http.StatusFound)
 }
 

@@ -213,7 +213,7 @@ snapshot, not a guarantee about another identity, Node, child or revision:
 * `access_profiles` actions `list`, `get`, `create`, `update`, `plan_tree`,
   `apply_tree`, `tool_tree`; `instruction_sets` actions `list`, `get`, `update`;
   `access_clients` actions `list`, `issue`, `bind`, `unbind`, `revoke`, `token`,
-  `set_role`, `whoami`; plus `operations`, `secret_request`, `secret_status`.
+  `set_role`, `set_tool`, `whoami`; plus `operations`, `secret_request`, `secret_status`.
 * `ro`, `exec`, `job`, `expand`. These are composition or result facades,
   not blanket grants to the operations reachable through them.
 

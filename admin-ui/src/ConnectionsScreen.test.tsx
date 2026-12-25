@@ -119,6 +119,14 @@ beforeEach(() => { localStorage.clear(); window.history.replaceState(null, "", "
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.history.replaceState(null, "", "#overview"); });
 
 describe("ConnectionsScreen atomic access workflows", () => {
+  it.each([["owner", 1], ["client", 0]])("offers the link publishing switch only to a role that can publish: %s", async (role, count) => {
+    fixture({ selected: { role, disabled_tools: ["expose_service"] } });
+    await ready();
+    const boxes = screen.queryAllByRole("checkbox", { name: "Может публиковать ссылки" });
+    expect(boxes).toHaveLength(count);
+    if (count) expect(boxes[0]).not.toBeChecked();
+  });
+
   it("renames one OAuth connection without changing its identity or access", async () => {
     const { writes } = fixture({ selected: { bootstrap_label: "Work", capabilities: { ...caps, can_rename_connection: true } } });
     render(<ConnectionsScreen />);

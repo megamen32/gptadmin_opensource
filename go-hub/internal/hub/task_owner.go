@@ -73,6 +73,7 @@ func (s *Server) taskOwnerAlive(owner string) (bool, error) {
 // Close releases task ownership after HTTP serving and in-flight operations
 // have stopped. It is idempotent; a closed runtime cannot create new tasks.
 func (s *Server) Close() error {
+	s.exposeTunnels.close()
 	s.stopMembershipLoops()
 	if v, ok := childSearchCaches.Load(s); ok {
 		v.(*childSearchSchemaCache).close()
