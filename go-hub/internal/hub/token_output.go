@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"reflect"
 	"sort"
@@ -250,7 +251,7 @@ func (s *Server) expandOperation(r *http.Request, args map[string]any) map[strin
 		return fail(e.Error())
 	}
 	limit, e := pageInteger(args, "limit", 4000)
-	if e != nil || limit < 1 || limit > 16000 {
+	if e != nil || limit < 1 || limit > maxExpandPageBytes {
 		return fail("limit must be 1..16000 bytes")
 	}
 	s.operationMu.Lock()
@@ -314,6 +315,7 @@ func (s *Server) expandOperation(r *http.Request, args map[string]any) map[strin
 		out["offset"] = offset
 		if end < len(data) {
 			out["next_offset"] = end
+			out["next_call"] = expandCall(id, pointer, end, limit)
 		}
 	}
 	return out
@@ -493,7 +495,10 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			out = compactToolOutput(payload, tool)
 			if strings.HasPrefix(target, "mcp:") {
 				out = compactChildOutput(out, target, tool)
-				out, readableGrepMesh = compactGrepMeshOutput(out, target, tool)
+				out, readableGrepMesh = grepMeshView(out, target, tool, math.MaxInt)
+			}
+			if cut, ok := s.presentJobOutput(r, originFacade, args, out); ok {
+				return cut
 			}
 		}
 	}
@@ -510,7 +515,8 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 	if execution {
 		previewLimit = rawExecutionResultBytes
 	}
-	preview := name != "search" && name != "exec" && !disclosure && !readableGrepMesh && len(encoded) > previewLimit && name != "discover" && name != "list_mcp_servers" && name != "listMcpServers" && name != "schema" && name != "list_mcp_tools" && name != "listMcpTools" && name != "ui" && name != "render_gptadmin_dashboard" && name != "renderGptadminDashboard" && !hasMediaOrFailure(out)
+	// A job has its own budget, applied above.
+	preview := !nodePeerJobTool(name) && name != "search" && name != "exec" && !disclosure && !readableGrepMesh && len(encoded) > previewLimit && name != "discover" && name != "list_mcp_servers" && name != "listMcpServers" && name != "schema" && name != "list_mcp_tools" && name != "listMcpTools" && name != "ui" && name != "render_gptadmin_dashboard" && name != "renderGptadminDashboard" && !hasMediaOrFailure(out)
 	changed := !reflect.DeepEqual(payload, out)
 	if (execution || nodePeerJobTool(name)) && !preview && !readableGrepMesh && firstString(out, "job_id") != "" {
 		return out
@@ -535,6 +541,11 @@ func (s *Server) presentTokenOutput(r *http.Request, name string, args map[strin
 			if v, exists := payload[key]; exists {
 				kept[key] = v
 			}
+		}
+		// Clients call tools, not content handles: name the call that works.
+		if r == nil || authorizeToolCall(r, "hub", "expand") == nil {
+			kept["next_call"] = expandCall(id, "", 0, maxExpandPageBytes)
+			kept["next_action"] = "Output is cut and saved, nothing needs to run again. To read it from the start, make next_call."
 		}
 		out = kept
 	} else {
@@ -562,6 +573,10 @@ func (s *Server) tokenJobRoute(id string) (string, string) {
 // GrepMesh text-only JSON is protocol data, not another business text block.
 // Decode only this known child, keeping the original receipt for disclosure.
 func compactGrepMeshOutput(raw map[string]any, target, tool string) (map[string]any, bool) {
+	return grepMeshView(raw, target, tool, compactResultBytes)
+}
+
+func grepMeshView(raw map[string]any, target, tool string, limit int) (map[string]any, bool) {
 	if !strings.Contains(strings.ToLower(target), "grepmesh") {
 		return raw, false
 	}
@@ -647,8 +662,8 @@ func compactGrepMeshOutput(raw map[string]any, target, tool string) (map[string]
 			view[key] = value
 		}
 	}
-	if len(text) > compactResultBytes {
-		prefix := utf8Prefix([]byte(text), compactResultBytes)
+	if len(text) > limit {
+		prefix := utf8Prefix([]byte(text), limit)
 		if index := strings.LastIndex(prefix, "\n"); index > 0 {
 			prefix = prefix[:index]
 		}

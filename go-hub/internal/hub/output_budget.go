@@ -39,7 +39,7 @@ func (s *Server) aiOutputBudget(r *http.Request, value any, budget int, query, n
 		"source":      source.ID,
 		"bytes":       source.Bytes,
 		"truncated":   true,
-		"next_action": "Use mcp.content.search to find a relevant part, mcp.content.readAll to read the full value, or expand the content handle.",
+		"next_action": "Inside exec or ro, use mcp.content.search to find a relevant part or mcp.content.readAll to read the full value.",
 	}
 	s.addBudgetPreview(store, principal, source, query, descriptor, budget)
 	return descriptor, nil
