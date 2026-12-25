@@ -80,14 +80,20 @@ func secretScopeArg(raw any) ([]string, bool) {
 
 // lookupBeforeRequest finds remembered secrets that already answer a request:
 // by name when one is given, else by any scope entry, narrowed by account.
+// Without a name, NAME.new and NAME.old do not count when NAME is also found.
 func (s *Server) lookupBeforeRequest(r *http.Request, owner string, meta SecretRequestMeta) []SecretMeta {
 	owners := secretOwners(r, owner)
 	if meta.Name != "" {
 		return s.secretStore.findVisible(owners, SecretQuery{Name: meta.Name, Account: meta.Account})
 	}
 	for _, scope := range meta.Scope {
-		if found := s.secretStore.findVisible(owners, SecretQuery{Scope: scope, Account: meta.Account}); len(found) > 0 {
-			return found
+		records := currentOnlyCandidates(s.secretStore.findVisibleRecords(owners, SecretQuery{Scope: scope, Account: meta.Account}))
+		if len(records) > 0 {
+			out := make([]SecretMeta, 0, len(records))
+			for _, record := range records {
+				out = append(out, secretMetaFromPersisted(record))
+			}
+			return out
 		}
 	}
 	return nil

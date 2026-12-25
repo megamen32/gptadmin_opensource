@@ -49,31 +49,11 @@ func visibleNamespace(owners []string, sets map[string]string, ns string) bool {
 }
 
 func (s *SecretStore) findVisible(owners []string, q SecretQuery) []SecretMeta {
-	out := []SecretMeta{}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, v := range s.requests {
-		if v.Remember && v.Status == "ready" && visibleNamespace(owners, s.sets, v.OwnerFingerprint) && secretMatches(v, q) {
-			out = append(out, secretMetaFromPersisted(v))
-		}
+	records := s.findVisibleRecords(owners, q)
+	out := make([]SecretMeta, 0, len(records))
+	for _, record := range records {
+		out = append(out, secretMetaFromPersisted(record))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		x, y := s.requests[a.Ref].OwnerFingerprint, s.requests[b.Ref].OwnerFingerprint
-		if x != y {
-			if x == owners[0] || y == sharedVault {
-				return true
-			}
-			if y == owners[0] || x == sharedVault {
-				return false
-			}
-			return x < y
-		}
-		if !a.CreatedAt.Equal(b.CreatedAt) {
-			return a.CreatedAt.After(b.CreatedAt)
-		}
-		return a.Ref < b.Ref
-	})
 	return out
 }
 
