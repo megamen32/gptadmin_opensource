@@ -82,9 +82,18 @@ func presentConnectionTools(tools []map[string]any, names []string) []map[string
 	return kept
 }
 
+// selectConnectionToolList prefers the list of the exact connection. Every
+// sign-in of an app creates a new connection id, so the list of the app's own
+// registration applies when that id has none.
+func selectConnectionToolList(lists map[string]any, connection, registration string) []string {
+	if names := stringSlice(lists[connection]); len(names) > 0 {
+		return names
+	}
+	return stringSlice(lists[registration])
+}
+
 // connectionToolList reads the list of the authenticated connection, whose id
-// the execution journal shows. Every sign-in of an app creates a new id, so
-// the list of the app's own registration applies when that id has none.
+// the execution journal shows.
 func (s *Server) connectionToolList(r *http.Request) []string {
 	if r == nil {
 		return nil
@@ -94,26 +103,32 @@ func (s *Server) connectionToolList(r *http.Request) []string {
 		return nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	lists := mapValue(s.settings.Values[connectionToolListsSetting])
-	if names := stringSlice(lists[origin.ConnectionID]); len(names) > 0 {
-		return names
-	}
-	return stringSlice(lists[s.oauthClients[origin.ConnectionID].RegistrationID])
+	registration := s.oauthClients[origin.ConnectionID].RegistrationID
+	s.mu.Unlock()
+	return selectConnectionToolList(lists, origin.ConnectionID, registration)
 }
 
-// unknownListedConnectionLocked returns a newly listed id that no connection
-// would ever present, such as a refresh-token row or the shared client id of
-// named tokens. Ids that are already stored stay writable after their
-// connection is gone, so a stale entry cannot block other changes.
-func (s *Server) unknownListedConnectionLocked(lists map[string]any) (string, bool) {
-	stored := mapValue(s.settings.Values[connectionToolListsSetting])
-	for _, id := range slices.Sorted(maps.Keys(lists)) {
-		token, named := s.managedMCP[id]
-		_, registered := s.oauthClients[id]
-		if _, known := stored[id]; !known && !registered && (!named || token.TokenKind == "oauth_refresh") {
+// firstUnknownConnection returns a newly listed id that is neither stored nor
+// usable by a connection. Stored ids stay writable after their connection is
+// gone, so a stale entry cannot block other changes.
+func firstUnknownConnection(requested, stored map[string]any, usable map[string]bool) (string, bool) {
+	for _, id := range slices.Sorted(maps.Keys(requested)) {
+		if _, known := stored[id]; !known && !usable[id] {
 			return id, true
 		}
 	}
 	return "", false
+}
+
+// unknownListedConnectionLocked observes which requested ids a connection can
+// present. A refresh-token row and the shared client id of named tokens cannot.
+func (s *Server) unknownListedConnectionLocked(requested map[string]any) (string, bool) {
+	usable := make(map[string]bool, len(requested))
+	for id := range requested {
+		token, named := s.managedMCP[id]
+		_, registered := s.oauthClients[id]
+		usable[id] = registered || (named && token.TokenKind != "oauth_refresh")
+	}
+	return firstUnknownConnection(requested, mapValue(s.settings.Values[connectionToolListsSetting]), usable)
 }

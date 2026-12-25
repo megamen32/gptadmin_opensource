@@ -257,3 +257,49 @@ func TestConnectionToolListOfAnAppSurvivesANewSignIn(t *testing.T) {
 		t.Errorf("the list of one connection must win: %v", got)
 	}
 }
+
+func TestSelectConnectionToolList(t *testing.T) {
+	lists := map[string]any{"sign-in": []any{"exec"}, "app": []any{"ro", "job"}, "empty": []any{}}
+	for name, test := range map[string]struct {
+		lists                    map[string]any
+		connection, registration string
+		want                     []string
+	}{
+		"the connection wins over its app": {lists, "sign-in", "app", []string{"exec"}},
+		"the app covers a new sign-in":     {lists, "new", "app", []string{"ro", "job"}},
+		"an empty list falls back":         {lists, "empty", "app", []string{"ro", "job"}},
+		"neither is listed":                {lists, "new", "other", nil},
+		"no registration":                  {lists, "new", "", nil},
+		"no setting":                       {nil, "sign-in", "app", nil},
+	} {
+		if got := selectConnectionToolList(test.lists, test.connection, test.registration); !slices.Equal(got, test.want) {
+			t.Errorf("%s: got %v, want %v", name, got, test.want)
+		}
+	}
+}
+
+func TestFirstUnknownConnection(t *testing.T) {
+	entry := func(ids ...string) map[string]any {
+		lists := map[string]any{}
+		for _, id := range ids {
+			lists[id] = []any{"exec"}
+		}
+		return lists
+	}
+	for name, test := range map[string]struct {
+		requested, stored map[string]any
+		usable            map[string]bool
+		want              string
+		unknown           bool
+	}{
+		"nothing requested":          {entry(), entry(), nil, "", false},
+		"usable id":                  {entry("a"), entry(), map[string]bool{"a": true}, "", false},
+		"stored id stays writable":   {entry("gone"), entry("gone"), map[string]bool{"gone": false}, "", false},
+		"first unknown in id order":  {entry("c", "b", "a"), entry(), map[string]bool{"a": true}, "b", true},
+		"missing observation counts": {entry("a"), nil, nil, "a", true},
+	} {
+		if got, unknown := firstUnknownConnection(test.requested, test.stored, test.usable); got != test.want || unknown != test.unknown {
+			t.Errorf("%s: got %q %v, want %q %v", name, got, unknown, test.want, test.unknown)
+		}
+	}
+}
