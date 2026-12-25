@@ -319,11 +319,16 @@ jobs:
     steps:
     - name: Checkout exact source
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-    - name: Download this attempt's immutable Linux Node package
+    - name: Download this run's immutable Linux Node package
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
-        name: gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
-        path: .tmp/node-packages
+        pattern: gptadmin-node-linux-amd64-${{ github.sha }}-*
+        path: .tmp/node-attempts
+        merge-multiple: false
+    - name: Take the package of the newest attempt that built it
+      run: |
+        python3 tools/ci_newest_artifacts.py gptadmin-node-linux-amd64 --directory .tmp/node-attempts \
+          --source "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output .tmp/node-packages
     - name: Verify the exact Node package before runtime acceptance
       run: |
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -884,6 +889,16 @@ jobs:
     - name: Run the exact native release package on macOS
       run: python3 tools/smoke_macos_release.py --build-dir .tmp/macos-release --version "$(tr -d '[:space:]' < VERSION)"
         --commit "$GITHUB_SHA"
+    - name: Fetch Go modules
+      id: modules
+      # The same stall as in Setup Go, seen with an empty module cache.
+      continue-on-error: true
+      timeout-minutes: 4
+      run: cd go-hub && go mod download
+    - name: Fetch Go modules again after a stalled download
+      if: steps.modules.outcome != 'success'
+      timeout-minutes: 6
+      run: cd go-hub && go mod download
     - name: Cross-compile Linux artifacts from Mac
       run: |
         cd go-hub
@@ -1136,19 +1151,22 @@ jobs:
       if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
-        name: gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}
-        path: .tmp/node-packages
-    - name: Download every exact-attempt Linux Node acceptance receipt
+        pattern: gptadmin-node-linux-amd64-${{ github.sha }}-*
+        path: .tmp/node-attempts
+        merge-multiple: false
+    - name: Download every Linux Node acceptance receipt of this run
       if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
-        pattern: node-acceptance-*-${{ github.sha }}-${{ github.run_attempt }}
+        pattern: node-acceptance-*-${{ github.sha }}-*
         path: .tmp/node-acceptance-receipts
         merge-multiple: false
     - name: Verify all Linux Node gates exercised the exact immutable archive
       if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
       run: |
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        python3 tools/ci_newest_artifacts.py gptadmin-node-linux-amd64 --directory .tmp/node-attempts \
+          --source "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output .tmp/node-packages
         python3 tools/ci_node_acceptance.py all --archive .tmp/node-packages/bezhands-full-linux-amd64.tar.gz \
           --source "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
           --version "$(cat VERSION)" --receipts .tmp/node-acceptance-receipts
@@ -1171,16 +1189,19 @@ jobs:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       with:
         persist-credentials: false
-    - name: Download the four Full packages of this exact attempt
+    - name: Download the four Full packages of this run
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
-        pattern: gptadmin-node-*-${{ github.sha }}-${{ github.run_attempt }}
-        path: .tmp/node-packages
-        merge-multiple: true
+        pattern: gptadmin-node-*-${{ github.sha }}-*
+        path: .tmp/node-attempts
+        merge-multiple: false
     - name: Publish the prerelease and remove old dev builds
       run: |
         version="$(cat VERSION)"
         test "$GITHUB_REF" = "refs/heads/release/$version"
+        python3 tools/ci_newest_artifacts.py gptadmin-node-linux-amd64 gptadmin-node-linux-arm64 \
+          gptadmin-node-darwin-amd64 gptadmin-node-darwin-arm64 --directory .tmp/node-attempts \
+          --source "$GITHUB_SHA" --attempt "$GITHUB_RUN_ATTEMPT" --output .tmp/node-packages
         python3 tools/publish_dev_release.py --directory .tmp/node-packages --source "$GITHUB_SHA" \
           --version "$version" --keep "$DEV_RELEASES_KEEP"
   release-platform-critical:
