@@ -6303,6 +6303,10 @@ def protected_hold_status(record):
     return {'protected':True,'reason':reason if reason in known else 'unknown'}
 
 
+# Every step towards an older release would bring an updater without channel dev.
+DEV_CHANNEL_MIN_BUILD = 1276
+
+
 def autoupdate_config(existing: dict, names: list, live_versions: dict, channel) -> dict:
     """The enrolled updater settings; the current channel stays unless one is named."""
     channel = channel or existing.get('channel')
@@ -6355,6 +6359,9 @@ def cmd_autoupdate(args, layout: Layout, runner: Runner) -> None:
         raise UsageError('autoupdate action must be status, enable, disable or run')
     names = active_node_names(runner)
     live_versions = active_node_versions(layout, names)
+    if (args.channel or existing.get('channel')) == 'dev' and any(
+            entry['build_version'] < DEV_CHANNEL_MIN_BUILD for entry in live_versions.values()):
+        raise PreflightError(f'channel dev starts at v{DEV_CHANNEL_MIN_BUILD}: update this Node to it first')
     source_dir = Path(__file__).resolve().parent
     helpers = (
         (AUTOUPDATE_MANAGER, source_dir / 'gptadmin_node_manage.py'),

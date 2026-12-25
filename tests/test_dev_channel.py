@@ -134,6 +134,17 @@ class DevNodeTests(unittest.TestCase):
     def test_no_dev_build_yet_is_a_normal_state(self):
         self.assertEqual(run_check([full(1275)], 1276, F)['updated'], False)
 
+    def test_node_stops_at_every_final_release_on_the_way(self):
+        rows = [dev(1279, 1, C), full(1278), full(1277), full(1276)]
+        self.assertEqual(run_check(rows, 1276, F), 'v1277')
+        self.assertEqual(run_check(rows, 1277, F), 'v1278')
+        self.assertEqual(run_check(rows, 1278, F), dev(1279, 1, C)['tag_name'])
+        self.assertEqual(run_check([dev(1278, 1, C), full(1277), dev(1277, 2, B)], 1277, B), 'v1277')
+
+    def test_node_that_was_off_for_long_reads_the_whole_history(self):
+        rows = [dev(1290, 1, C), full(1289), full(1288), full(1278), full(1277), full(1276)]
+        self.assertEqual(run_check(rows, 1276, F, atom=rows[:3]), 'v1277')
+
     def test_long_release_history_does_not_stop_the_channel(self):
         rows = [dev(1277, 1, A)] + [full(n) for n in range(1276, 1100, -1)]
         self.assertEqual(run_check(rows, 1276, F), rows[0]['tag_name'])

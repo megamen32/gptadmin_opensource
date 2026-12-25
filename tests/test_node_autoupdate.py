@@ -1373,8 +1373,8 @@ class NodeAutoupdateTests(unittest.TestCase):
             def record_systemctl(runner,*argv,**kwargs):calls.append(argv)
             def record_prepare(*args,**kwargs):order.append('adopt')
             def record_names(*args,**kwargs):order.append('enumerate');return ['node-a','node-b']
-            live={'node-a':{'git_commit':'1'*40,'build_version':123},
-                  'node-b':{'git_commit':'2'*40,'build_version':124}}
+            live={'node-a':{'git_commit':'1'*40,'build_version':1276},
+                  'node-b':{'git_commit':'2'*40,'build_version':1277}}
             layout=manager.Layout(unit_path=service.parent/'gptadmin-node@.service',config_root=root/'nodes')
             for name in live:
                 manager.write_env_file(layout.env_file(name), {'GPTADMIN_MESH_MODE':'ordered'})
@@ -1394,7 +1394,7 @@ class NodeAutoupdateTests(unittest.TestCase):
                 self.assertIn(f'ReadWritePaths=-{layout.config(name)}/ordered-mesh\n',service.read_text())
                 self.assertIn(f'ReadWritePaths={service.parent}/gptadmin-node@{name}.service.d\n',service.read_text())
             self.assertEqual(json.loads(config.read_text()),{
-                'enabled':True,'names':['node-a','node-b'],'minimum_build_version':124,
+                'enabled':True,'names':['node-a','node-b'],'minimum_build_version':1277,
                 'minimum_sources':['1'*40,'2'*40],'channel':'dev',
             })
             self.assertTrue(script.is_file());self.assertTrue(installed_manager.is_file());self.assertTrue(installed_probe.is_file())
@@ -1402,6 +1402,19 @@ class NodeAutoupdateTests(unittest.TestCase):
             self.assertEqual(check.call_args.args[0][1],str(script))
             self.assertEqual(order,['enumerate','versions','check','adopt'])
             self.assertEqual(calls,[('daemon-reload',),('enable','--now',manager.AUTOUPDATE_TIMER)])
+
+    def test_channel_dev_needs_the_release_right_before_its_builds(self):
+        with tempfile.TemporaryDirectory() as d:
+            config=Path(d)/'autoupdate.json'
+            args=manager.build_parser().parse_args(['autoupdate','enable','--channel','dev'])
+            with patch.object(manager,'require_root'),patch.object(manager,'AUTOUPDATE_CONFIG',config), \
+                 patch.object(manager,'active_node_names',return_value=['node-a']), \
+                 patch.object(manager,'active_node_versions',
+                              return_value={'node-a':{'git_commit':'1'*40,'build_version':1275}}), \
+                 patch.object(manager,'atomic_write') as write:
+                with self.assertRaisesRegex(manager.PreflightError,'starts at v1276'):
+                    manager.cmd_autoupdate(args,manager.Layout(),manager.Runner())
+            write.assert_not_called();self.assertFalse(config.exists())
 
     def test_enable_keeps_the_configured_channel_until_another_is_named(self):
         live={'a':{'git_commit':'1'*40,'build_version':124}}

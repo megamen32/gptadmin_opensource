@@ -413,13 +413,23 @@ def installed_dev_tag(tags, version, source):
 
 
 def select_dev_update(rows, version, installed_tag):
-    """The newest release if it is newer than the installed build. An installed
-    source that is no known dev build counts as final, so a published or local
-    build is never replaced by a dev build of its own number."""
+    """The next build towards the newest release, or None. A version is compatible
+    only with the one before it, so a node stops at every final release on its
+    way. An installed source that is no known dev build counts as final: a
+    published or local build is never replaced by a dev build of its number."""
     build = dev_build(installed_tag)
     installed = build[:2] if build else (version, FINAL_BUILD)
     newer = [(order, row) for row in rows if (order := dev_channel_order(row)) and order > installed]
-    return max(newer, key=lambda item: item[0])[1] if newer else None
+    if not newer:
+        return None
+    target = max(newer, key=lambda item: item[0])
+    steps = [item for item in newer if item[0][1] == FINAL_BUILD and item[0][0] < target[0][0]]
+    return min(steps or [target], key=lambda item: item[0])[1]
+
+
+def reaches_installed(rows, version):
+    """The list goes back to the installed version, so no release is missing between."""
+    return any(order[1] == FINAL_BUILD and order[0] <= version for row in rows if (order := dev_channel_order(row)))
 
 
 def validate_config(config):
@@ -1331,6 +1341,19 @@ def dev_channel_release(arch, deadline, channel, version, source, remembered_tag
     if release is None:
         return tag, None
     selected = dev_channel_order(release)[0]
+    if selected > version + 1 and not reaches_installed(rows, version):
+        # A node that was off for long: the feed no longer shows its next step.
+        try:
+            rows = json.loads(get_release_index(deadline, require_complete=True))
+        except urllib.error.HTTPError as error:
+            if _rate_limited(error):
+                raise ReleaseIndexDeferred(error.headers.get('Retry-After') if error.headers else None) from error
+            raise
+        release = select_dev_update([row for row in rows if channel == 'dev' or not dev_build(row.get('tag_name'))],
+                                    version, tag)
+        if release is None:
+            raise ValueError('public release feed and index disagree')
+        selected = dev_channel_order(release)[0]
     commit, sha, size = full_release_identity(release['tag_name'], selected, arch, deadline)
     if 'assets' in release:
         asset = full_package_asset(release, arch)
