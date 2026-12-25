@@ -530,6 +530,7 @@ func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputRe
 	job.Arguments = cloneMap(resolvedArgs)
 	job.SecretValues = append([]string(nil), secretValues...)
 	job.VaultUse = s.snapshotVaultUse(r)
+	job.echoLabels = requestEchoLabels(r)
 	if toolName == "shell_exec" {
 		job.DisplayCmd = displayCmd
 		job.DisplayArguments = displayArguments

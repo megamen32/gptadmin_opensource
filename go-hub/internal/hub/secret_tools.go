@@ -262,6 +262,7 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 	env := cloneMap(mapValue(args["env"]))
 	values := make([]string, 0, len(secretEnv))
 	resolved := make(map[string]string, len(secretEnv))
+	remoteScopes := map[string][]string{} // sites of secrets only the writer holds
 	for envName, rawRef := range secretEnv {
 		if !validSecretEnvName.MatchString(envName) {
 			return nil, nil, ErrSecretInvalidEnvironment
@@ -274,15 +275,24 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		if isMark {
 			ref = key
 		}
+		_, fromMark := marked.env[envName]
 		if value, exists := resolved[ref]; exists {
+			if err := remoteMarkHostError(fromMark, ref, remoteScopes[ref], args); err != nil {
+				return nil, nil, err
+			}
 			env[envName] = value
 			continue
 		}
 		value, err := s.resolveCallerSecret(r, ref, owner, requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
-			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
+			// The vault is on the writer, so this node cannot name the value
+			// from its own store when the command prints it.
+			if value, remoteScopes[ref], err = s.resolveNodeWriterSecret(r, target, ref, args); err == nil {
+				requestVaultUses(r).nameEcho(value, ref)
+				err = remoteMarkHostError(fromMark, ref, remoteScopes[ref], args)
+			}
 		}
-		if _, fromMark := marked.env[envName]; fromMark || isMark {
+		if fromMark || isMark {
 			err = markUnknownFor(ref, err)
 		} else {
 			err = explicitReferenceError(err)
