@@ -753,6 +753,7 @@ type Server struct {
 	shellQueues                   map[string][]string
 	localExecutors                map[string]map[string]string
 	memberPollRemoteNext          map[string]bool
+	memberParkedPolls             map[string]*parkedPoll
 	localExecutorTokens           map[string]string
 	shellExecutorRebinds          map[string]shellExecutorRebind
 	nodePeers                     map[string]nodePeerRoute
@@ -4539,6 +4540,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		localWindow, remoteSeconds = memberFallbackPollWindows(timeout)
 	}
 	deadline := time.Now().Add(localWindow)
+	var fairUntil time.Time
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 		return
@@ -4607,34 +4609,19 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			})
 			return
 		}
-		if memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
+		if s.takeParkedPollLocked(w, name, fallbackOrigin != "") {
+			return
+		}
+		if s.memberParkedPolls[name] == nil && memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), remoteSeconds > 0) {
+			// Work that the writer already has goes first now. An idle writer
+			// keeps the poll and does not hold the local queue.
 			s.memberPollRemoteNext[name] = false
-			s.mu.Unlock()
-			// The writer's answer reaches the client without s.mu held; a 5xx
-			// falls through to the local queue instead of failing the poll.
-			served := func() bool {
-				defer s.mu.Lock()
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				remote := r.Clone(ctx)
-				query := remote.URL.Query()
-				query.Set("timeout", "1")
-				remote.URL.RawQuery = query.Encode()
-				result := httptest.NewRecorder()
-				s.proxyMemberRequest(result, remote, fallbackOrigin, true)
-				if result.Code >= http.StatusInternalServerError {
-					return false
-				}
-				for key, values := range result.Header() {
-					w.Header()[key] = values
-				}
-				w.WriteHeader(result.Code)
-				_, _ = w.Write(result.Body.Bytes())
-				return true
-			}()
-			if served {
-				return
-			}
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			fairUntil = time.Now().Add(memberFairWait)
+		}
+		if wait := time.Until(fairUntil); wait > 0 && s.memberParkedPolls[name] != nil {
+			waitCond(s.cond, wait)
+			continue
 		}
 		if q := s.shellQueues[name]; len(q) > 0 {
 			var readError error
@@ -4766,24 +4753,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		// The role can change while this poll waits on its local queue. A
 		// newly elected coordinator must not use the former writer snapshot.
 		if remaining <= 0 && fallbackOrigin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
-			// The local queue stayed empty for the whole local window: hand
-			// the idle poll to the writer's member queue, where remotely
-			// submitted work for this executor is queued.
-			s.mu.Unlock()
-			func() {
-				defer func() {
-					if recover() != nil {
-						s.mu.Lock()
-					}
-				}()
-				remote := r.Clone(r.Context())
-				query := remote.URL.Query()
-				query.Set("timeout", strconv.Itoa(remoteSeconds))
-				remote.URL.RawQuery = query.Encode()
-				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
-				s.mu.Lock()
-			}()
-			return
+			// The local queue stayed empty for the whole local window: wait at
+			// the writer's member queue too, where remotely submitted work for
+			// this executor is queued. Local work still ends this wait.
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			waitCond(s.cond, time.Second)
+			continue
 		}
 		if remaining <= 0 {
 			// A successful idle poll can otherwise pin a standalone client to
