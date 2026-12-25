@@ -16,6 +16,8 @@ import (
 type taskOwner struct {
 	id   string
 	lock *flock.Flock
+	// writer ends with the lock, also in a runtime that is dropped unclosed.
+	writer *taskWriter
 }
 
 func (s *Server) ensureTaskOwnerLocked() (string, error) {
@@ -32,7 +34,7 @@ func (s *Server) ensureTaskOwnerLocked() (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	owner := &taskOwner{id: newID()}
+	owner := &taskOwner{id: newID(), writer: newTaskWriter()}
 	owner.lock = flock.New(filepath.Join(dir, owner.id+".lock"))
 	held, err := owner.lock.TryLock()
 	if err != nil {
@@ -41,8 +43,12 @@ func (s *Server) ensureTaskOwnerLocked() (string, error) {
 	if !held {
 		return "", fmt.Errorf("task owner identity collision")
 	}
-	runtime.SetFinalizer(owner, func(o *taskOwner) { _ = o.lock.Close() })
+	runtime.SetFinalizer(owner, func(o *taskOwner) {
+		_ = o.writer.close()
+		_ = o.lock.Close()
+	})
 	s.taskOwner = owner
+	s.taskWriter.Store(owner.writer)
 	return owner.id, nil
 }
 
@@ -112,6 +118,10 @@ func (s *Server) Close() error {
 	}
 	if s.taskOwner != nil {
 		runtime.SetFinalizer(s.taskOwner, nil)
+		s.taskWriter.Store(nil)
+		if err := s.taskOwner.writer.close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
 		if err := s.taskOwner.lock.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
