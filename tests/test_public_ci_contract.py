@@ -76,7 +76,8 @@ def test_oauth_browser_contract_blocks_node_publication():
     download = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/download-artifact@'))
     verify = next(i for i, step in enumerate(steps) if step.get('name') == 'Verify the exact Node package before runtime acceptance')
     assert download < verify
-    assert steps[download]['with']['name'] == 'gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}'
+    assert steps[download]['with']['pattern'] == 'gptadmin-node-linux-amd64-${{ github.sha }}-*'
+    assert 'ci_newest_artifacts.py gptadmin-node-linux-amd64 ' in steps[download + 1]['run']
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
     for script, required in [('ordered_mesh.py', '--client-access'),
                              ('oauth_onboarding_run.py', 'run_consent\n'),

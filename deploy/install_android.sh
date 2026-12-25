@@ -14,7 +14,7 @@ set -euo pipefail
 #   SHELLMCP_ANDROID_PRIVILEGE=auto|none|shizuku|shizuku-all, SHELLMCP_SHIZUKU_RISH=/path/to/rish,
 #   SHELLMCP_UPDATE_INTERVAL_S
 
-PACKAGE_URL=${PACKAGE_URL:-https://github.com/megamen32/gptadmin_opensource/releases/latest/download/bezhands-android-arm64-client.tar.gz}
+PACKAGE_URL=${PACKAGE_URL:-}
 GPTADMIN_DIR=${GPTADMIN_DIR:-$HOME/.local/share/gptadmin}
 CONFIG_DIR=${GPTADMIN_CONFIG_DIR:-$HOME/.config/gptadmin}
 BIN_DIR=${BIN_DIR:-$PREFIX/bin}
@@ -115,6 +115,20 @@ mkdir -p "$GPTADMIN_DIR" "$CONFIG_DIR" "$BIN_DIR" "$LOG_DIR" "$SPOOL_DIR" "$IDEN
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+if [[ -z "$PACKAGE_URL" ]]; then
+  # GitHub "Latest" may be a release without phone packages: take the highest vN that has one.
+  asset=bezhands-android-arm64-client.tar.gz
+  version=$(curl -fsSL "https://api.github.com/repos/megamen32/bezhands/releases?per_page=30" \
+    | awk -F'"' -v asset="$asset" '
+        $2 == "tag_name" { tag = $4 }
+        $2 == "name" && $4 == asset && tag ~ /^v[1-9][0-9]*$/ { print substr(tag, 2) }' \
+    | sort -rn | sed -n 1p)
+  if [[ -z "$version" ]]; then
+    echo "ERROR: cannot find a Bez Hands release with the Android package on GitHub; set PACKAGE_URL and rerun." >&2
+    exit 1
+  fi
+  PACKAGE_URL=https://github.com/megamen32/bezhands/releases/download/v$version/$asset
+fi
 echo "Downloading $PACKAGE_URL"
 curl -fsSL "$PACKAGE_URL" -o "$TMP_DIR/bezhands-android-arm64-client.tar.gz"
 tar -xzf "$TMP_DIR/bezhands-android-arm64-client.tar.gz" -C "$TMP_DIR"

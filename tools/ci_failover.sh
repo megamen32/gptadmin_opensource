@@ -65,8 +65,21 @@ esac
 scenario_status=$?
 if [[ "$scenario_status" -ne 0 ]]; then exit "$scenario_status"; fi
 if [[ -n "$cache_pid" ]]; then
-  wait "$cache_pid"
-  cache_status=$?
+  # The exporter's own 90 s limit does not cover every stall: an upload once
+  # held a passed scenario until the whole job was cancelled.
+  grace="${CI_CACHE_GRACE_SECONDS:-120}"
+  for ((i = 0; i < grace; i++)); do
+    kill -0 "$cache_pid" 2>/dev/null || break
+    sleep 1
+  done
+  if kill -0 "$cache_pid" 2>/dev/null; then
+    echo "::warning::Optional Docker cache refresh stalled; stopped after ${grace}s"
+    kill -KILL "$cache_pid" 2>/dev/null || true
+    cache_status=0
+  else
+    wait "$cache_pid"
+    cache_status=$?
+  fi
   cache_pid=""
   if [[ "$cache_status" -ne 0 ]]; then
     echo "::warning::Optional Docker cache refresh failed ($cache_status)"

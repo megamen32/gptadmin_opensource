@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -78,6 +79,10 @@ func TestQuorumFollowerExecutorAuthenticatedForwarding(t *testing.T) {
 		if r.URL.Path == "/queue/haos" && r.Method == http.MethodGet && blockPoll.Load() {
 			close(pollEntered)
 			<-pollRelease
+		}
+		if r.Header.Get("X-Fixture-Hang-Up") != "" {
+			_, _ = io.ReadAll(r.Body)
+			panic(http.ErrAbortHandler)
 		}
 		if r.URL.Path == "/mcp-relay/call" {
 			leaderHub.forwardNodePeerCall(w, r, "shell:haos", []byte(`{"target":"shell:haos","tool":"shell_exec"}`))
@@ -224,6 +229,25 @@ func TestQuorumFollowerExecutorAuthenticatedForwarding(t *testing.T) {
 			t.Fatalf("authorized %s: got %d", tc.path, got)
 		}
 	}
+	t.Run("leader hangs up on a tool call", func(t *testing.T) {
+		send := func(body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+			req.Header.Set("X-Fixture-Hang-Up", "1")
+			rec := httptest.NewRecorder()
+			follower.withQuorumAdmission(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })).ServeHTTP(rec, req)
+			return rec
+		}
+		called, listed := send(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"exec"}}`), send(`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`)
+		if called.Code != http.StatusOK || !strings.Contains(called.Body.String(), `"id":7`) || !strings.Contains(called.Body.String(), "mcp.tasks.list") ||
+			listed.Code != http.StatusBadGateway || !strings.Contains(listed.Body.String(), "quorum_delivery_unknown") {
+			t.Fatalf("%d %s\n%d %s", called.Code, called.Body, listed.Code, listed.Body)
+		}
+		for _, rec := range []*httptest.ResponseRecorder{called, listed} {
+			if strings.Contains(rec.Body.String(), `"executed"`) {
+				t.Fatalf("an unknown outcome claims to know: %s", rec.Body)
+			}
+		}
+	})
 	blockPoll.Store(true)
 	finishedPoll := make(chan int, 1)
 	go func() { finishedPoll <- check(http.MethodGet, "/queue/haos?timeout=0", "", localToken, "") }()

@@ -7,7 +7,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,9 +22,12 @@ import (
 
 var errOriginalCommandNotAdmitted = errors.New("original command transport has no executor admission")
 
-const offerEnvBytes = 64 << 10
+// maxOfferBytes bounds one command with all its input, which stays in memory
+// while it runs. The Hub admits 1 MiB of stdin, and JSON can escape that to six
+// times its size. Larger data goes through file_share, which streams it.
+const maxOfferBytes = 8 << 20
 
-var errOfferTooLarge = errors.New("offer exceeds existing retry slot budget")
+var errOfferTooLarge = errors.New("offer exceeds the executor's input limit")
 
 func (s *Server) handoffCipher() (cipher.AEAD, error) {
 	if s.identity == nil || len(s.identity.PrivateKey) == 0 {
@@ -158,30 +160,10 @@ func (s *Server) stageFencedOffer(q hub.QueueJob, version uint64) error {
 	if err != nil {
 		return err
 	}
-	// Only bounded payloads are outside the normal envelope budget.
-	limit := replayBytes
-	if len(q.OriginalCommand) != 0 {
-		limit += base64.StdEncoding.EncodedLen(len(q.OriginalCommand))
-	}
-	if q.ToolName == "file_transfer" && q.Arguments["action"] == "upload_chunk" {
-		data, _ := q.Arguments["data_base64"].(string)
-		limit += min(len(data), base64.StdEncoding.EncodedLen(transferChunkLimit))
-	}
-	limit += environmentAllowance(q.Env) + environmentAllowance(q.Arguments["env"])
-	if len(raw) > limit {
+	if len(raw) > maxOfferBytes {
 		return errOfferTooLarge
 	}
 	return writeOutboxFile(path, raw)
-}
-
-// environmentAllowance is the encoded size of one env copy up to offerEnvBytes.
-// An offer carries env twice: parsed and inside the original arguments.
-func environmentAllowance(env any) int {
-	raw, err := json.Marshal(env)
-	if err != nil || string(raw) == "null" {
-		return 0
-	}
-	return min(len(raw), offerEnvBytes)
 }
 
 func (s *Server) retryCapacityCount() (int, error) {
@@ -294,6 +276,11 @@ func (s *Server) recoverQueueOffers(ctx context.Context) {
 		}
 		if _, err := os.Stat(filepath.Join(s.cfg.OutboxDir, ".replay", id+".json")); err == nil {
 			s.finishQueueOffer(id)
+			continue
+		}
+		// This loop runs every second: do not decrypt megabytes of input again
+		// while the command is still running. Native offers are never this large.
+		if info, err := entry.Info(); err == nil && info.Size() > 2*replayBytes && s.callbackActive(id) {
 			continue
 		}
 		offer, err := s.readStagedOffer(path, id)

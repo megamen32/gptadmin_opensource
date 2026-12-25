@@ -563,7 +563,8 @@ type shellJob struct {
 	ClientMeta                  map[string]any `json:"-"`
 	CancelPending               bool           `json:"-"`
 	historyStreams              map[string][]byte
-	VaultUse                    *vaultUseRecord `json:"-"`
+	echoLabels                  map[string]string // see vaultUses.echoLabels
+	VaultUse                    *vaultUseRecord   `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
 	offlineShell                bool
@@ -758,6 +759,7 @@ type Server struct {
 	shellQueues                   map[string][]string
 	localExecutors                map[string]map[string]string
 	memberPollRemoteNext          map[string]bool
+	memberParkedPolls             map[string]*parkedPoll
 	localExecutorTokens           map[string]string
 	shellExecutorRebinds          map[string]shellExecutorRebind
 	nodePeers                     map[string]nodePeerRoute
@@ -840,6 +842,7 @@ type Server struct {
 	taskRuntimeStop               chan struct{}
 	idempotency                   map[string]*idempotencyEntry
 	oauthCodes                    map[string]oauthCode
+	oauthSubmissions              map[string]*oauthSubmission
 	oauthReconnectUsed            map[string]int64
 	oauthGrantMu                  sync.Mutex
 	managedMCP                    map[string]managedMCPToken
@@ -983,6 +986,7 @@ func New(cfg Config) *Server {
 		shellJobs:         map[string]*shellJob{},
 		idempotency:       map[string]*idempotencyEntry{},
 		oauthCodes:        map[string]oauthCode{},
+		oauthSubmissions:  map[string]*oauthSubmission{},
 		managedMCP:        map[string]managedMCPToken{},
 		oauthClients:      map[string]oauthClientMetadata{},
 		accessProfiles:    map[string]AccessProfile{},
@@ -4544,6 +4548,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		localWindow, remoteSeconds = memberFallbackPollWindows(timeout)
 	}
 	deadline := time.Now().Add(localWindow)
+	var fairUntil time.Time
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 		return
@@ -4612,34 +4617,19 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			})
 			return
 		}
-		if memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
+		if s.takeParkedPollLocked(w, name, fallbackOrigin != "") {
+			return
+		}
+		if s.memberParkedPolls[name] == nil && memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), remoteSeconds > 0) {
+			// Work that the writer already has goes first now. An idle writer
+			// keeps the poll and does not hold the local queue.
 			s.memberPollRemoteNext[name] = false
-			s.mu.Unlock()
-			// The writer's answer reaches the client without s.mu held; a 5xx
-			// falls through to the local queue instead of failing the poll.
-			served := func() bool {
-				defer s.mu.Lock()
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				remote := r.Clone(ctx)
-				query := remote.URL.Query()
-				query.Set("timeout", "1")
-				remote.URL.RawQuery = query.Encode()
-				result := httptest.NewRecorder()
-				s.proxyMemberRequest(result, remote, fallbackOrigin, true)
-				if result.Code >= http.StatusInternalServerError {
-					return false
-				}
-				for key, values := range result.Header() {
-					w.Header()[key] = values
-				}
-				w.WriteHeader(result.Code)
-				_, _ = w.Write(result.Body.Bytes())
-				return true
-			}()
-			if served {
-				return
-			}
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			fairUntil = time.Now().Add(memberFairWait)
+		}
+		if wait := time.Until(fairUntil); wait > 0 && s.memberParkedPolls[name] != nil {
+			waitCond(s.cond, wait)
+			continue
 		}
 		if q := s.shellQueues[name]; len(q) > 0 {
 			var readError error
@@ -4771,24 +4761,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		// The role can change while this poll waits on its local queue. A
 		// newly elected coordinator must not use the former writer snapshot.
 		if remaining <= 0 && fallbackOrigin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
-			// The local queue stayed empty for the whole local window: hand
-			// the idle poll to the writer's member queue, where remotely
-			// submitted work for this executor is queued.
-			s.mu.Unlock()
-			func() {
-				defer func() {
-					if recover() != nil {
-						s.mu.Lock()
-					}
-				}()
-				remote := r.Clone(r.Context())
-				query := remote.URL.Query()
-				query.Set("timeout", strconv.Itoa(remoteSeconds))
-				remote.URL.RawQuery = query.Encode()
-				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
-				s.mu.Lock()
-			}()
-			return
+			// The local queue stayed empty for the whole local window: wait at
+			// the writer's member queue too, where remotely submitted work for
+			// this executor is queued. Local work still ends this wait.
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			waitCond(s.cond, time.Second)
+			continue
 		}
 		if remaining <= 0 {
 			// A successful idle poll can otherwise pin a standalone client to
@@ -5094,7 +5072,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			change := s.beginTaskMutationLocked(job.ID)
 			job.Status = "failed"
 			job.DoneAt = nowFloat()
-			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "command and arguments exceed 16 KB or env exceeds 64 KB; nothing ran. Send large data through stdin or file_share", "executed": false}
+			job.Error = map[string]any{"code": "durable_offer_too_large", "message": oversizedOfferMessage, "executed": false}
 			job.ClientHistory = false // Refused before the executor accepted the offer.
 			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
 			if err := change.commit(); err != nil {
@@ -7853,7 +7831,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			args["_child_task_poll_only"] = true
 		}
 	}
-	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), echoLabels: requestEchoLabels(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
@@ -8117,7 +8095,7 @@ func hubTools() []map[string]any {
 
 func shellTools() []map[string]any {
 	return append([]map[string]any{
-		{"name": "shell_exec", "description": "Run exactly one of cmd (shell source) or argv (direct executable and literal arguments, without Bash parsing) on this ShellMCP host. Use run_as_user=root only when intentionally privileged; the paired file:<host> target handles file operations.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string", "description": "Legacy shell source"}, "command": map[string]any{"type": "string", "description": "Legacy Hub queue alias for cmd"}, "argv": map[string]any{"type": "array", "minItems": 1, "maxItems": 256, "items": map[string]any{"type": "string"}, "description": "Direct program and literal arguments, no Bash expansion; only on native local ShellMCP agents"}, "stdin": map[string]any{"type": "string", "description": "Multiline source/data sent as process stdin, not placed in shell command; max 1048576 UTF-8 bytes, requires ShellMCP build 1074+. Prefer argv=[python3,-], stdin=<source>; for Docker use exec -i. No nested quoting, heredoc or base64."}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}, "description": "Command timeout in seconds; pass 15 for a 15-second timeout. Omit or use null for the executor default."}, "run_as_user": map[string]any{"type": []string{"string", "null"}, "description": "Use root only when intentional"}, "secret_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Map environment names to opaque secret_ref values"}}, "oneOf": []any{map[string]any{"required": []string{"cmd"}}, map[string]any{"required": []string{"argv"}}, map[string]any{"required": []string{"command"}}}}},
+		{"name": "shell_exec", "description": "Run exactly one of cmd (shell source) or argv (direct executable and literal arguments, without Bash parsing) on this ShellMCP host. Use run_as_user=root only when intentionally privileged; the paired file:<host> target handles file operations.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string", "description": "Legacy shell source"}, "command": map[string]any{"type": "string", "description": "Legacy Hub queue alias for cmd"}, "argv": map[string]any{"type": "array", "minItems": 1, "maxItems": 256, "items": map[string]any{"type": "string"}, "description": "Direct program and literal arguments, no Bash expansion; only on native local ShellMCP agents"}, "stdin": map[string]any{"type": "string", "description": "Multiline source/data sent as process stdin, not placed in shell command; max 1048576 UTF-8 bytes, requires ShellMCP build 1074+; send larger data with file_share. Prefer argv=[python3,-], stdin=<source>; for Docker use exec -i. No nested quoting, heredoc or base64."}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}, "description": "Command timeout in seconds; pass 15 for a 15-second timeout. Omit or use null for the executor default."}, "run_as_user": map[string]any{"type": []string{"string", "null"}, "description": "Use root only when intentional"}, "secret_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Map environment names to opaque secret_ref values"}}, "oneOf": []any{map[string]any{"required": []string{"cmd"}}, map[string]any{"required": []string{"argv"}}, map[string]any{"required": []string{"command"}}}}},
 	}, childMCPToolDefinitions()...)
 }
 
@@ -9629,9 +9607,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func mcpToolResult(payload any) map[string]any {
 	if m, ok := payload.(map[string]any); ok && firstString(m, "status") == "failed" && m["next_action"] == nil && firstString(mapValue(m["error"]), "code") != "execute_facade_retired" {
-		result := cloneMap(m)
-		result["next_action"] = "Inspect the error and any job receipt. Use discover for the target and schema for exact tool arguments before another call."
-		payload = result
+		payload = failedNextStep(m)
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -10247,6 +10223,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	page = strings.Replace(page, `<p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
 	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
 	page = strings.Replace(page, `</style>`, `.profile-select{display:block;width:100%;box-sizing:border-box;margin-top:6px}.choice small{display:block;margin-left:22px;color:#94a3b8;font-size:13px}p.muted{margin:6px 0;font-size:14px;overflow-wrap:anywhere}@media(max-width:480px){.card{padding:22px 20px}fieldset{padding:10px}.sub{margin-left:14px}h1{overflow-wrap:anywhere}}</style>`, 1)
+	page = strings.Replace(page, `</body>`, oauthSubmitOnce+`</body>`, 1)
 	setOAuthConsentHeaders(w)
 	_, _ = w.Write([]byte(page))
 }
@@ -10322,6 +10299,13 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
 	}
+	sent := &oauthSubmission{}
+	if key := oauthSubmissionKey(r.Form); key != "" {
+		if sent = s.claimOAuthSubmission(w, r, key); sent == nil {
+			return
+		}
+		defer s.settleOAuthSubmission(key, sent)
+	}
 	code := newID()
 	scope := r.Form.Get("scope")
 	if scope == "" {
@@ -10369,15 +10353,16 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: alias, RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
-	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
-	s.mu.Unlock()
-	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	loc := redirectURI
 	sep := "?"
 	if strings.Contains(loc, "?") {
 		sep = "&"
 	}
 	loc += sep + url.Values{"code": {code}, "state": {r.Form.Get("state")}}.Encode()
+	sent.code, sent.location, sent.issued = code, loc, time.Now()
+	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
+	s.mu.Unlock()
+	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	http.Redirect(w, r, loc, http.StatusFound)
 }
 
@@ -10420,15 +10405,14 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		return
 	}
 	code := r.Form.Get("code")
-	s.mu.Lock()
-	data, ok := s.oauthCodes[code]
-	delete(s.oauthCodes, code)
-	s.mu.Unlock()
+	data, ok, endExchange := s.takeOAuthCode(code)
+	connected := false
+	defer func() { endExchange(connected) }()
 	resource := strings.TrimRight(r.Form.Get("resource"), "/")
 	if resource == "" {
 		resource = data.Resource
 	}
-	if !ok || time.Since(data.Created) > 5*time.Minute || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
+	if !ok || time.Since(data.Created) > oauthCodeLifetime || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "code not found, expired, or resource mismatch", "resource": resource, "stored_resource": data.Resource, "code_found": ok, "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
 		return
@@ -10482,6 +10466,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
+	connected = true
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
 	s.mu.Unlock()

@@ -13,6 +13,7 @@ import (
 
 const nodeSecretResolvePath = "/admin/api/nodes/secret-resolve"
 const nodeSecretResolveLimit = 1 << 20
+const nodeSecretScopesHeader = "X-GPTAdmin-Secret-Scopes"
 
 type nodeSecretResolveRequest struct {
 	Token  string         `json:"token"`
@@ -99,8 +100,9 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden)
 		return
 	}
+	scopes := s.markSecretScopes(caller, input.Ref)
 	uses := &vaultUses{}
-	value, err := s.secretStore.resolveVisible(input.Ref, secretOwners(caller, owner), uses)
+	value, err := s.resolveCallerSecret(caller, input.Ref, owner, uses)
 	if err != nil {
 		deny(http.StatusForbidden)
 		return
@@ -111,10 +113,16 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-GPTAdmin-Vault-IDs") == "1" {
 		response["vault_ids"] = uses.ids
 	}
+	// Only a reader that asks gets them: an older one refuses unknown fields.
+	if r.Header.Get(nodeSecretScopesHeader) == "1" {
+		response["scopes"] = scopes
+	}
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, args map[string]any) (string, error) {
+// resolveNodeWriterSecret returns the value and the sites it belongs to. An
+// older writer does not send the sites.
+func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, args map[string]any) (string, []string, error) {
 	s.mu.Lock()
 	var identity nodeIdentity
 	if s.nodeIdentity != nil {
@@ -125,48 +133,50 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 	initialized := s.authInitialized
 	s.mu.Unlock()
 	if !local || s.effectiveAuthMode() != "reader" || !initialized || !state.ReadOnly || state.Pending || state.Generation == 0 || identity.NodeKey == "" || identity.WriterID == "" || identity.WriterID != s.cfg.AuthSourceID || identity.WriterID != state.WriterID {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	u, err := url.Parse(identity.WriterURL)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || u.Hostname() == "localhost"))) {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	token := strings.TrimSpace(auth[7:])
 	if !validNodeAdmissionToken(token) {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	body, err := json.Marshal(nodeSecretResolveRequest{Token: token, Target: target, Ref: ref, Args: args})
 	if err != nil || len(body) > nodeSecretResolveLimit {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(identity.WriterURL, "/")+nodeSecretResolvePath, bytes.NewReader(body))
 	if err != nil {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	req.Header.Set("Authorization", "Bearer "+identity.NodeKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GPTAdmin-Vault-IDs", "1")
+	req.Header.Set(nodeSecretScopesHeader, "1")
 	req.GetBody = nil
 	resp, err := s.nodeBearerAdmissionClient.Do(req)
 	if err != nil {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, nodeSecretResolveLimit+1))
 	if err != nil || len(data) > nodeSecretResolveLimit {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	var output struct {
 		IDs             []string `json:"vault_ids"`
+		Scopes          []string `json:"scopes"`
 		Value           *string  `json:"value"`
 		WriterID        string   `json:"writer_id"`
 		Generation      uint64   `json:"generation"`
@@ -176,10 +186,10 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&output) != nil || dec.Decode(&struct{}{}) != io.EOF || output.Value == nil || output.WriterID != identity.WriterID || output.Generation != state.Generation || output.AuthorityDigest != state.Digest || output.TokenDigest != hashNodeSecret(token) {
-		return "", ErrSecretNotFound
+		return "", nil, ErrSecretNotFound
 	}
 	for _, id := range output.IDs {
 		requestVaultUses(r).add(id)
 	}
-	return *output.Value, nil
+	return *output.Value, output.Scopes, nil
 }

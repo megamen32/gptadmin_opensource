@@ -1,5 +1,4 @@
 """Contract: a candidate consumes one of five distinct complete releases."""
-import tarfile
 from pathlib import Path
 
 import pytest
@@ -232,16 +231,6 @@ def test_alias_group_is_never_partly_pruned_when_pinned(monkeypatch):
     assert node.plan_release_retention(versions, {'b-1', 'c-1'}, 'd') == ('a-1', 'a-2')
 
 
-def full_package(directory, commit, version):
-    """A package with the network tools that builds from 1271 must carry."""
-    base = make_package(directory, commit=commit)
-    with tarfile.open(base) as tar:
-        payload = {m.name: tar.extractfile(m).read() for m in tar if m.name != 'manifest.json'}
-    payload.update({name: node.ELF_MAGIC + b'tool' for name in node.ORDERED_PACKAGE_FILES})
-    return make_package(directory, commit=commit, version=version, payload=payload,
-                        manifest_mutator=lambda manifest: manifest.update(mesh_core_commit='c' * 40))
-
-
 PREVIOUS = int((Path(__file__).resolve().parents[1] / 'VERSION').read_text()) - 1
 NEXT = PREVIOUS + 1
 
@@ -260,11 +249,11 @@ def test_update_from_before_the_previous_release_is_refused_untouched(tmp_path, 
     if installed is not None:
         current = root / ('a' * 40 + '-1')
         with node.lifecycle_lock(layout):
-            node.verify_and_extract(full_package(tmp_path, 'a' * 40, installed), 'amd64', current)
+            node.verify_and_extract(make_package(tmp_path, commit='a' * 40, version=installed), 'amd64', current)
         node.atomic_link(layout.current_link(), current)
     before = sorted(root.iterdir())
     staging = root / ('.staging-' + '0' * 24)
-    package = full_package(tmp_path, 'b' * 40, candidate)
+    package = make_package(tmp_path, commit='b' * 40, version=candidate)
     with node.lifecycle_lock(layout):
         if refused:
             with pytest.raises(node.PreflightError, match=f'install v{PREVIOUS} first'):

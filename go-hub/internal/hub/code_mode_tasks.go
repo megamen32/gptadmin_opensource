@@ -180,7 +180,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		select {
 		case <-b.ctx.Done():
 			timer.Stop()
-			return b.jsonValue(this, task), nil
+			return b.jsonValue(this, waitedTaskView(task, lookupHint(args))), nil
 		case <-timer.C:
 		}
 		task, readErr = read()
@@ -189,7 +189,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		}
 	}
 	b.recordToolCall("hub", "tasks/get", firstString(task, "status"))
-	return b.jsonValue(this, scriptTaskView(task)), nil
+	return b.jsonValue(this, waitedTaskView(task, lookupHint(args))), nil
 }
 
 // scriptTaskView gives a script the same value mcp.call would have returned

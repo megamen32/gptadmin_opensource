@@ -441,7 +441,8 @@ func TestHistoryAfterAcknowledgedOversizeRefusal(t *testing.T) {
 	startOpExecutor(t, route, dir)
 	task := opStart(t, h, "printf operation-done", "completed-before-refusal")
 	opReceipt(t, h, task)
-	opStart(t, h, "printf refused; #"+strings.Repeat("x", 17000), "too-large")
+	// JSON escapes "<" to six bytes, and an offer carries cmd twice.
+	opStart(t, h, "printf refused; #"+strings.Repeat("<", 1000<<10), "too-large")
 	select {
 	case <-route.rejected:
 	case <-time.After(5 * time.Second):

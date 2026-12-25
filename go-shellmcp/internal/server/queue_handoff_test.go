@@ -161,7 +161,7 @@ func TestHandoffRejectsOfferBeyondExistingReceiptBudget(t *testing.T) {
 	dir := t.TempDir()
 	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
 	defer s.Close()
-	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: strings.Repeat("x", replayBytes*2)}
+	q := hub.QueueJob{ID: "job", OperationID: strings.Repeat("a", 64), DurableOffer: true, Cmd: strings.Repeat("x", maxOfferBytes)}
 	if err := s.stageQueueOffer(q); err == nil {
 		t.Fatal("oversized offer consumed an unbounded retry slot")
 	}
@@ -176,19 +176,19 @@ func TestHandoffOfferByteBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q.Cmd = strings.Repeat("x", replayBytes-len(raw))
+	q.Cmd = strings.Repeat("x", maxOfferBytes-len(raw))
 	raw, err = s.sealOffer(q)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for len(raw) > replayBytes {
+	for len(raw) > maxOfferBytes {
 		q.Cmd = q.Cmd[:len(q.Cmd)-1]
 		raw, err = s.sealOffer(q)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	for len(raw) < replayBytes {
+	for len(raw) < maxOfferBytes {
 		q.Cmd += "x"
 		raw, err = s.sealOffer(q)
 		if err != nil {
@@ -241,12 +241,30 @@ func TestHandoffKeepsOrdinaryEnvironment(t *testing.T) {
 		return hub.QueueJob{ID: id, OperationID: strings.Repeat("a", 64), DurableOffer: true, ToolName: "shell_exec", Cmd: "true",
 			Env: map[string]string{"BIG": value}, Arguments: map[string]any{"cmd": "true", "env": map[string]any{"BIG": value}}}
 	}
-	for id, size := range map[string]int{"ten": 10 << 10, "limit": offerEnvBytes - 64} {
+	for id, size := range map[string]int{"ten": 10 << 10, "large": 200 << 10} {
 		if err := s.stageQueueOffer(offer(id, size)); err != nil {
 			t.Fatalf("env of %d bytes refused: %v", size, err)
 		}
 	}
-	if err := s.stageQueueOffer(offer("huge", offerEnvBytes+replayBytes)); !errors.Is(err, errOfferTooLarge) {
+	if err := s.stageQueueOffer(offer("huge", maxOfferBytes)); !errors.Is(err, errOfferTooLarge) {
 		t.Fatalf("unbounded env accepted: %v", err)
+	}
+}
+
+// The Hub admits 1 MiB of stdin; JSON escaping makes it six times larger.
+func TestHandoffKeepsAdmittedInput(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out")})
+	defer s.Close()
+	for id, stdin := range map[string]string{"plain": strings.Repeat("x", 1<<20), "escaped": strings.Repeat("<", 1<<20)} {
+		q := hub.QueueJob{ID: id, OperationID: strings.Repeat("a", 64), DurableOffer: true, ToolName: "shell_exec",
+			Arguments: map[string]any{"argv": []any{"cat"}, "stdin": stdin}}
+		if err := s.stageQueueOffer(q); err != nil {
+			t.Fatalf("%s stdin refused: %v", id, err)
+		}
+		stored, err := s.readOffer(filepath.Join(s.cfg.OutboxDir, ".handoff", id+".json"), id)
+		if err != nil || stored.Arguments["stdin"] != stdin {
+			t.Fatalf("%s stdin changed in storage: %v", id, err)
+		}
 	}
 }

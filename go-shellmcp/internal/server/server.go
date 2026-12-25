@@ -82,6 +82,7 @@ type Config struct {
 	PartialInterval          time.Duration
 	PartialBytes             int
 	ReplayWindow             time.Duration
+	UnknownRetention         time.Duration // evidence of an unknown outcome
 	DefaultUser              string
 	DefaultHome              string
 	DefaultCwd               string
@@ -351,6 +352,7 @@ type Server struct {
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
 	queuePollCount        atomic.Int64
+	dispatchJournalSynced atomic.Bool
 	queueLoopBeat         atomic.Int64 // unix seconds of the last queue loop progress
 	queuePollErrors       atomic.Int64
 	queuePollLatencyMS    atomic.Int64
@@ -383,6 +385,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.ReplayWindow <= 0 {
 		cfg.ReplayWindow = parseSecondsEnvWithDefault("SHELLMCP_REPLAY_WINDOW_SECS", 900)
+	}
+	if cfg.UnknownRetention <= 0 {
+		cfg.UnknownRetention = unknownRetentionFromEnv()
 	}
 	if cfg.OutboxDir == "" && cfg.SpillDir != "" {
 		cfg.OutboxDir = filepath.Join(cfg.SpillDir, "outbox")
@@ -1803,10 +1808,20 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 	if q.Record != nil {
 		execute := run
 		run = func(ctx context.Context) {
-			if err := s.startHistory(q.ID, *q.Record); err != nil {
-				log.Printf("executor active history unavailable: %v", err)
+			// Written beside the claims. The effect waits for all of them, see
+			// claimOperationDispatch; without an operation nothing else waits.
+			recorded := make(historyStart)
+			go func() {
+				defer close(recorded)
+				if err := s.startHistory(q.ID, *q.Record); err != nil {
+					log.Printf("executor active history unavailable: %v", err)
+				}
+			}()
+			defer func() { <-recorded }()
+			if q.OperationID == "" {
+				<-recorded
 			}
-			execute(context.WithValue(ctx, historyKey{}, q.Record))
+			execute(context.WithValue(context.WithValue(ctx, historyKey{}, q.Record), historyStartKey{}, recorded))
 		}
 	}
 	admitted := run
@@ -2108,32 +2123,6 @@ func (s *Server) cleanupSpoolByAge() {
 	// Age is not proof of receipt delivery or expiry. Retain all spills until a
 	// reference-aware reclamation policy exists; still reclaim disposable roots.
 	_ = s.enforceStorage(nil)
-}
-
-// Atomic replacement keeps the previous pending payload intact if retry metadata
-// cannot be written (e.g. disk full). Only a successful acknowledgement removes it.
-func writeOutboxFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".outbox-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err = f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncReceiptDirectory(filepath.Dir(path))
 }
 
 // computeOutboxBackoff returns the wait time for the given attempt number
