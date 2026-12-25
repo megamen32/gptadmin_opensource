@@ -312,8 +312,11 @@ func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[stri
 		return claims, nil
 	}
 	// Fail open: a token verified minutes ago stays valid while the writer is
-	// unreachable. A rejection or a proof/source conflict is never overridden.
-	if staleServableFailure(err) {
+	// unreachable. A rejection or a proof/source conflict is never overridden,
+	// and a rejection also ends what was verified before it.
+	if !nodeBearerUnavailable(err) {
+		s.nodeBearerCache.forget(key)
+	} else if staleServableFailure(err) {
 		if cached, ok := s.nodeBearerCache.lookupStale(s.now(), key, state.Generation, state.Digest); ok {
 			log.Printf("writer bearer admission unavailable; serving a recent verification (reason=%s)", staleFailureReason(err))
 			return cached, nil
@@ -330,7 +333,14 @@ func staleServableFailure(err error) bool {
 		return false
 	}
 	switch failure.reason {
-	case nodeBearerReasonTransport, nodeBearerReasonTimeout, nodeBearerReasonCapacity, nodeBearerReasonWriterStatus:
+	case nodeBearerReasonTransport:
+		// Only a connection that was not made or was cut is an outage. A TLS or
+		// protocol failure may be another host answering in the writer's place.
+		switch failure.cause {
+		case "", "refused", "dial", "reset", "closed":
+			return true
+		}
+	case nodeBearerReasonTimeout, nodeBearerReasonCapacity, nodeBearerReasonWriterStatus:
 		return true
 	}
 	return false
