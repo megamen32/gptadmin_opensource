@@ -1,5 +1,10 @@
 # Managed child Task to owner Job
 
+Since 1278 a Task of a modern child works without this switch: the executor
+offers Tasks itself and any client gets the result or a ready next call, see
+[servers for older clients](../MCP_SERVERS_FOR_OLD_CLIENTS.md). This page is
+about the older bridge from an upstream Task to a Hub Job.
+
 This is an opt-in poll-only bridge for a managed child registered with
 `task_bridge: true`, one owner profile, HTTPS Streamable HTTP, and
 `protocol_version: 2026-07-28`. It is disabled by default. Only an authorized
@@ -10,8 +15,8 @@ The legacy response and receipt lookup use the existing owner-bound Hub Job.
 The private upstream identifier is not sent to the legacy client.
 
 Ordinary successful responses remain synchronous; long-running work can
-return the ordinary Job receipt at the existing wait deadline. Unsolicited
-Tasks on a non-negotiated path remain rejected. Invalid or foreign task
+return the ordinary Job receipt at the existing wait deadline. Outside
+the bridge the executor follows the Task itself. Invalid or foreign task
 states, disconnect from upstream without a known result, and unsupported
 interactive inputs fail closed and never resubmit tools/call.
 
