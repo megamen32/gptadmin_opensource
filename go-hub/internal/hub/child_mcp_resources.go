@@ -55,8 +55,9 @@ func (s *Server) childFeatureRequest(r *http.Request, agent Agent, method string
 	}
 	result, rpcErr := s.childMCPResourceRequest(r, agent, method, childForwardedParams(method, params))
 	if rpcErr != nil {
+		// An unreachable or failing child must not look like one with nothing to offer.
 		empty := childOptionalList(method)
-		if empty == nil {
+		if empty == nil || intFromAny(mapValue(rpcErr)["code"]) != -32601 {
 			return nil, rpcErr
 		}
 		result = empty
@@ -117,6 +118,9 @@ func (s *Server) childMCPResourceRequest(r *http.Request, agent Agent, method st
 	}
 	result, ok := childResourceResult(raw)
 	if !ok {
+		if truthyAny(childMCPResponse(raw)["unsupported"]) {
+			return nil, map[string]any{"code": -32601, "message": "this MCP server does not offer " + method}
+		}
 		if failure := childFailureText(childMCPResponse(raw)); failure != "" {
 			return nil, map[string]any{"code": -32000, "message": failure}
 		}

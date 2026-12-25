@@ -51,6 +51,7 @@ class Lab:
         for name, exits in (("silent", False), ("exits", True)):
             (root / f"{name}.py").write_text(OLD_SERVER % exits)
             agents.append({"ref": name, "transport": "stdio", "command": sys.executable, "args": [str(root / f"{name}.py")]})
+        agents.append({"ref": "gone", "transport": "streamable-http", "url": f"http://127.0.0.1:{free_port()}/mcp"})
         (root / "agents.json").write_text(json.dumps(agents))
         base = str(root)
         self.env = {"PATH": os.environ["PATH"], "HOME": base, "TMPDIR": base, "GPTADMIN_ROOT": base, "GPTADMIN_CONFIG_DIR": base,
@@ -253,6 +254,12 @@ def old_servers(lab, _ref):
         assert lab.direct(ref, "prompts/list")["result"]["prompts"] == []
 
 
+def broken_server(lab, _ref):
+    for method in ("prompts/list", "resources/templates/list"):
+        answer = lab.direct("gone", method)
+        assert "error" in answer, f"{method} of a stopped server looks empty: {answer}"
+
+
 def foreign_question(lab, ref):
     asked = lab.child(ref, "order", {"item": "bowl"})
     code = follow(asked, colour="red")
@@ -290,6 +297,7 @@ def main(binary):
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 list(pool.map(lambda ref: [one(check, ref) for check in CHECKS], ("stdio", "http")))
             one(old_servers, "")
+            one(broken_server, "")
             for ref in ("stdio", "http"):
                 one(survives_restart, ref)
         finally:

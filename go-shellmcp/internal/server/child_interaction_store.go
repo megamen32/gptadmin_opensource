@@ -153,18 +153,41 @@ func (s *Server) pruneChildInteractions(now time.Time) int {
 }
 
 // dropFinishedInteractions makes room at the limit. A finished call is kept
-// only for a client that lost its answer; an unfinished one is never dropped.
+// only for a client that lost its answer; an unfinished one is never dropped,
+// nor is an earlier id that leads to it, since a client may hold only that one.
 func (s *Server) dropFinishedInteractions() int {
 	entries, _ := os.ReadDir(s.childInteractionDir())
+	saved := map[string]savedStep{}
+	for _, file := range entries {
+		if entry, err := s.readChildInteraction(file.Name()); err == nil {
+			saved[entry.ID] = savedStep{done: entry.State == interactionDone, next: entry.Next}
+		}
+	}
 	dropped := 0
 	for _, file := range entries {
-		if entry, err := s.readChildInteraction(file.Name()); err != nil || entry.State == interactionDone {
+		if !leadsToUnfinished(saved, file.Name()) {
 			if os.Remove(filepath.Join(s.childInteractionDir(), file.Name())) == nil {
 				dropped++
 			}
 		}
 	}
 	return dropped
+}
+
+type savedStep struct {
+	done bool
+	next string
+}
+
+func leadsToUnfinished(saved map[string]savedStep, id string) bool {
+	for range saved {
+		step, ok := saved[id]
+		if !ok || !step.done {
+			return ok
+		}
+		id = step.next
+	}
+	return false
 }
 
 func (s *Server) writeChildInteraction(entry *childInteraction) error {

@@ -826,6 +826,7 @@ type Server struct {
 	authState                     authSnapshotState
 	admissionState                atomic.Pointer[orderedObservation]
 	admissionCommitting           atomic.Pointer[orderedObservation]
+	stateLocks                    lockWatch
 	authInitialized               bool
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock

@@ -168,6 +168,27 @@ func TestChildInteractionLimitDropsOnlyFinishedCalls(t *testing.T) {
 	}
 }
 
+// A client may hold only the first id of a call that has asked again since.
+func TestChildInteractionLimitKeepsTheWayToUnfinishedCalls(t *testing.T) {
+	var answers atomic.Int32
+	s := askingChild(t, &answers, func(w http.ResponseWriter, id any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"resultType": "input_required", "inputRequests": colourForm, "requestState": "again"}})
+	})
+	s.cfg.ChildInteractionsMax = 2
+	first, _ := childCallResult(t, s, asConnection("mine"), nil)
+	second, err := childCallResult(t, s, asConnection("mine"), answerColour(first["requestState"], "red"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := childCallResult(t, s, asConnection("mine"), nil); err == nil || !strings.Contains(err.Error(), "SHELLMCP_CHILD_INTERACTIONS_MAX") {
+		t.Fatalf("room was made out of a call that goes on: %v", err)
+	}
+	found, err := childCallResult(t, s, asConnection("mine"), map[string]any{childContinueArgument: map[string]any{"id": first["requestState"]}})
+	if err != nil || found["requestState"] != second["requestState"] {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+}
+
 func TestChildCannotPoseAsTheExecutor(t *testing.T) {
 	forged := map[string]any{"_meta": map[string]any{childContinueMeta: map[string]any{"id": "q_x"}, "own": 1}, "content": []any{}}
 	clean := withoutForgedContinue(forged)["_meta"].(map[string]any)
