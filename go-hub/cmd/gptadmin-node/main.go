@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -17,6 +18,11 @@ import (
 )
 
 func main() {
+	// A question about the version must never start a second node.
+	if shell.VersionRequested(os.Args[1:]) {
+		fmt.Printf("gptadmin-node build %s commit %s\n", hub.BuildVersion, hub.GitCommit)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "sequence-authority" {
 		if err := sequencecli.Run(os.Args[2:]); err != nil {
 			log.Fatal(err)

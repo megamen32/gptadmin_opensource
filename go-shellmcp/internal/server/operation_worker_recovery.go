@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"time"
 )
@@ -23,6 +24,8 @@ const (
 	workerOutcomeUnknown workerRecovery = iota
 	workerAwaitRunning
 	workerReplayTerminal
+	// The launch is fenced: the command did not run and no longer can.
+	workerNeverStarted
 )
 
 type workerSnapshot struct {
@@ -65,8 +68,23 @@ type workerReservation struct {
 }
 
 type workerTerminalPayload struct {
-	Receipt  hub.TaskResult
-	Portable []byte
+	Receipt hub.TaskResult
+	// Plain is the unsealed result for the executor's own history and replay
+	// journal. It exists on disk only inside the encrypted worker record.
+	Plain json.RawMessage `json:",omitempty"`
+}
+
+func (p workerTerminalPayload) plain() any {
+	var value any
+	if len(p.Plain) == 0 || json.Unmarshal(p.Plain, &value) != nil {
+		return nil
+	}
+	return value
+}
+
+func notStartedReceipt(to hub.TaskResult) hub.TaskResult {
+	to.Error = map[string]any{"code": "not_started", "message": "the executor stopped before the command started; it did not run", "executed": false}
+	return to
 }
 
 // Process-local sentinel. It must never enter a receipt or a wire response.

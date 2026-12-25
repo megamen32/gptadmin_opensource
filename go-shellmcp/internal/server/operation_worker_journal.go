@@ -1,12 +1,12 @@
+//go:build linux || darwin
+
 package server
 
 import (
 	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -39,10 +39,11 @@ func (s *Server) openWorkerOperationStorage(op string, create bool) (*os.Root, e
 	return root, nil
 }
 
-// Until acknowledged-worker compaction is integrated, the opt-in adds at most
-// this many operation directories. Fail closed instead of silently forgetting
-// old claims and making an already executed operation launchable again.
+// Finished operations release their directory, so only commands in progress and
+// recent unknown outcomes count. At the limit new commands run without a worker.
 const maxWorkerOperationDirectories = 128
+
+const workerCapacityLock = ".capacity.lock"
 
 func reserveWorkerOperationStorage(base, op string) error {
 	if err := os.MkdirAll(base, 0700); err != nil {
@@ -57,7 +58,7 @@ func reserveWorkerOperationStorage(base, op string) error {
 	if err != nil || info.Mode().Perm() != 0700 {
 		return errors.New("worker journal is not private")
 	}
-	guard, err := root.OpenFile(".capacity.lock", os.O_CREATE|os.O_RDWR, 0600)
+	guard, err := root.OpenFile(workerCapacityLock, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
@@ -78,11 +79,11 @@ func reserveWorkerOperationStorage(base, op string) error {
 		return err
 	}
 	defer dir.Close()
-	items, err := dir.ReadDir(maxWorkerOperationDirectories + 2)
-	if err != nil && err != io.EOF {
+	items, err := dir.ReadDir(-1)
+	if err != nil {
 		return err
 	}
-	if len(items) > maxWorkerOperationDirectories {
+	if live := len(workerOperationNames(items)); live >= maxWorkerOperationDirectories {
 		return errors.New("detached worker capacity exhausted")
 	}
 	if err = root.Mkdir(op, 0700); err != nil {
@@ -153,6 +154,29 @@ func (s *Server) bindDetachedOperation(planned workerRunIdentity, deadline time.
 	return err
 }
 
+// unbindDetachedOperation returns a fenced, never started operation to the
+// ordinary path. The caller still holds the original execution lease.
+func (s *Server) unbindDetachedOperation(planned workerRunIdentity) error {
+	location, _, valid := operationAddress(planned.Operation)
+	if !valid {
+		return errors.New("invalid worker operation identity")
+	}
+	released := false
+	err := s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
+		for i, r := range b.Slots {
+			if r.Key == planned.Operation && r.Job == planned.Job && r.Expires == 0 && r.Worker != nil && r.Worker.PreparedUnit == planned {
+				b.Slots[i].Worker, released = nil, true
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err == nil && !released {
+		err = errors.New("worker reservation not found")
+	}
+	return err
+}
+
 func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Time) (workerTerminalPayload, workerRecovery, error) {
 	var empty workerTerminalPayload
 	plan := record.Worker.PreparedUnit
@@ -170,7 +194,7 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 	}
 	claim, err := readDetachedLaunchClaim(root, a, plan)
 	if err == nil && claim.Abandoned {
-		return empty, workerOutcomeUnknown, nil
+		return empty, workerNeverStarted, nil
 	}
 	if err != nil && !os.IsNotExist(err) {
 		return empty, workerOutcomeUnknown, err
@@ -186,8 +210,7 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 	}
 	f, lockErr := tryLockDetachedWorker(root)
 	if errors.Is(lockErr, syscall.EWOULDBLOCK) {
-		boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-		if err != nil || strings.TrimSpace(string(boot)) != plan.Boot {
+		if boot, err := currentWorkerBoot(); err != nil || boot != plan.Boot {
 			return empty, workerOutcomeUnknown, errors.New("worker boot identity unavailable")
 		}
 		return empty, workerAwaitRunning, nil
@@ -212,10 +235,20 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 	if os.IsNotExist(err) && now.UnixNano() < record.Worker.StartDeadline {
 		return empty, workerAwaitRunning, nil
 	}
-	if os.IsNotExist(err) {
-		err = fenceDetachedWorkerLaunch(root, a, plan)
+	if err == nil {
+		return empty, workerNeverStarted, nil // abandoned while this check ran
 	}
-	return empty, workerOutcomeUnknown, err
+	if !os.IsNotExist(err) {
+		return empty, workerOutcomeUnknown, err
+	}
+	// A failure here means that another writer won: read its claim next time.
+	if err = fenceDetachedWorkerLaunch(root, a, plan); err != nil {
+		if os.IsExist(err) {
+			return empty, workerAwaitRunning, nil
+		}
+		return empty, workerOutcomeUnknown, err
+	}
+	return empty, workerNeverStarted, nil
 }
 
 func (s *Server) findBoundDetachedOperation(op, job string) (workerRunIdentity, error) {

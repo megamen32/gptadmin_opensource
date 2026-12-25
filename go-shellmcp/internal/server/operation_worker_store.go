@@ -8,12 +8,20 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 )
 
-// These limits bound a single terminal receipt; the operating journal supplies
-// the aggregate slot cap. The encrypted disk record must not contain command
+// These limits bound a single record; the operating journal supplies the
+// aggregate slot cap. The encrypted disk record must not contain command
 // stdout, environment values or bearer material in the clear.
-const maxWorkerFrame = 64 << 10
+const (
+	maxWorkerFrame = 64 << 10
+	// An accepted offer plus the daemon's own environment.
+	maxWorkerIntent = 4 << 20
+	// Two sealed streams at their ceiling, encoded twice, plus the plain copy
+	// for the executor's own history.
+	maxWorkerResult = 80 << 20
+)
 
 type workerFrameKind string
 
@@ -22,16 +30,43 @@ const (
 	workerCancelFrame workerFrameKind = "cancel"
 	workerLaunchFrame workerFrameKind = "launch"
 	workerResultFrame workerFrameKind = "result"
+	workerStartFrame  workerFrameKind = "start"
 )
+
+// file names the one immutable record of this kind.
+func (kind workerFrameKind) file() string { return string(kind) + ".sealed" }
+
+// limit is the largest record of this kind; zero means the kind is unknown.
+func (kind workerFrameKind) limit() int {
+	switch kind {
+	case workerIntentFrame:
+		return maxWorkerIntent
+	case workerResultFrame:
+		return maxWorkerResult
+	case workerCancelFrame, workerLaunchFrame, workerStartFrame:
+		return maxWorkerFrame
+	}
+	return 0
+}
+
+// planned reports whether the record exists before the invocation is known.
+func (kind workerFrameKind) planned() bool {
+	return kind != workerResultFrame
+}
+
+func workerFrameOf(name string) workerFrameKind {
+	kind, _ := strings.CutSuffix(name, ".sealed")
+	return workerFrameKind(kind)
+}
 
 func workerFrameAAD(kind workerFrameKind, id workerRunIdentity) ([]byte, error) {
 	validRun := id.complete()
-	if kind == workerIntentFrame || kind == workerCancelFrame || kind == workerLaunchFrame {
+	if kind.planned() {
 		validRun = id.Operation != "" && id.Job != "" && id.Unit != "" && id.Boot != "" && id.Invocation == ""
 	}
 	location, _, validOperation := operationAddress(id.Operation)
 	validLength := len(id.Operation) <= 64 || validOperation && location.sequenced
-	if (kind != workerIntentFrame && kind != workerCancelFrame && kind != workerLaunchFrame && kind != workerResultFrame) ||
+	if kind.limit() == 0 ||
 		!validRun || !safeReceiptID(id.Job) || !validLength || len(id.Unit) > 255 ||
 		len(id.Boot) > 128 || len(id.Invocation) > 128 {
 		return nil, errors.New("invalid detached worker identity")
@@ -44,7 +79,7 @@ func sealWorkerFrame(aead cipher.AEAD, kind workerFrameKind, id workerRunIdentit
 	if err != nil {
 		return nil, err
 	}
-	if len(payload) == 0 || len(payload) > maxWorkerFrame-aead.NonceSize()-aead.Overhead() {
+	if len(payload) == 0 || len(payload) > kind.limit()-aead.NonceSize()-aead.Overhead() {
 		return nil, errors.New("detached worker frame exceeds its budget")
 	}
 	nonce := make([]byte, aead.NonceSize())
@@ -60,7 +95,7 @@ func openWorkerFrame(aead cipher.AEAD, kind workerFrameKind, id workerRunIdentit
 		return nil, err
 	}
 	n := aead.NonceSize()
-	if len(frame) > maxWorkerFrame || len(frame) <= n+aead.Overhead() {
+	if len(frame) > kind.limit() || len(frame) <= n+aead.Overhead() {
 		return nil, errors.New("invalid detached worker frame size")
 	}
 	return aead.Open(nil, frame[:n], frame[n:], aad)
@@ -70,7 +105,7 @@ func openWorkerFrame(aead cipher.AEAD, kind workerFrameKind, id workerRunIdentit
 // operation directory. No reader can observe a partially written frame. A
 // preexisting final name MUST be reconciled, never overwritten or retried.
 func commitWorkerFrame(root *os.Root, name string, frame []byte) error {
-	if (name != "intent.sealed" && name != "cancel.sealed" && name != "launch.sealed" && name != "result.sealed") || len(frame) == 0 || len(frame) > maxWorkerFrame {
+	if limit := workerFrameOf(name).limit(); name != workerFrameOf(name).file() || len(frame) == 0 || len(frame) > limit {
 		return errors.New("invalid detached worker record")
 	}
 	var suffix [16]byte
@@ -104,7 +139,8 @@ func commitWorkerFrame(root *os.Root, name string, frame []byte) error {
 }
 
 func readWorkerFrame(root *os.Root, name string) ([]byte, error) {
-	if name != "intent.sealed" && name != "cancel.sealed" && name != "launch.sealed" && name != "result.sealed" {
+	limit := int64(workerFrameOf(name).limit())
+	if limit == 0 || name != workerFrameOf(name).file() {
 		return nil, errors.New("invalid detached worker record")
 	}
 	f, err := root.Open(name)
@@ -116,10 +152,10 @@ func readWorkerFrame(root *os.Root, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() < 1 || info.Size() > maxWorkerFrame {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() < 1 || info.Size() > limit {
 		return nil, errors.New("invalid detached worker file mode or size")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxWorkerFrame+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}

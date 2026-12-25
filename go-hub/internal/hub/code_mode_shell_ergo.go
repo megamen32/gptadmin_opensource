@@ -16,6 +16,14 @@ func shellWaitReceipt(response map[string]any) map[string]any {
 }
 
 func codeModeRunningReceipt(response map[string]any, target, tool string) map[string]any {
+	receipt := codeModeRunningHandle(response, target)
+	if note, ok := response["repeated_call"]; ok {
+		receipt["repeated_call"] = note
+	}
+	return receipt
+}
+
+func codeModeRunningHandle(response map[string]any, target string) map[string]any {
 	id := firstString(response, "job_id", "task_id")
 	if id == "" {
 		return map[string]any{"status": "running", "next_action": "Read the returned job or task handle."}

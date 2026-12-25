@@ -26,6 +26,9 @@ func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
 	return server.DetachedWorkerCLI(ctx, args)
 }
 
+func DurableWorkerRequested() bool        { return server.DurableWorkerRequested() }
+func VersionRequested(args []string) bool { return server.VersionRequested(args) }
+
 type Config = server.Config
 type OriginalTransportConfig = server.OriginalTransportConfig
 type Server = server.Server

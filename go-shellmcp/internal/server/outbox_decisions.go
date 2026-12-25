@@ -124,6 +124,12 @@ func outboxFinallyRefused(err error) bool {
 	return false
 }
 
+// outboxJobForgotten reports that the Hub has no record of the job at all.
+func outboxJobForgotten(err error) bool {
+	var httpErr *hub.HTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound
+}
+
 // outboxRetryAfter is the schedule after one failed delivery. Every failure is
 // an attempt; only a final refusal is a refusal, and any other failure starts
 // that count over.
