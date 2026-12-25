@@ -90,6 +90,7 @@ func (s *Server) Close() error {
 	}
 	s.admissionState.Store(nil)
 	s.taskRuntimeClosed = true
+	s.cancelParkedPollsLocked()
 	var closeErr error
 	if s.quorumNode != nil {
 		if err := s.quorumNode.Close(); err != nil {
