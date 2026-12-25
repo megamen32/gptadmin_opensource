@@ -145,8 +145,8 @@ func (s *Server) adminJobsDataLocked(page ...int) map[string]any {
 				item["error_preview"] = adminPreview(j.Error)
 			}
 			if j := s.shellJobs[id]; j != nil {
-				item["command"] = adminPreview(redactSecretValues(j.Cmd, j.SecretValues))
-				item["arguments_preview"] = shellArgumentsPreview(j.Arguments, j.SecretValues)
+				item["command"] = adminPreview(redactSecretValues(shellDisplayCmd(j), j.SecretValues))
+				item["arguments_preview"] = shellArgumentsPreview(shellArgumentsForView(j), j.SecretValues)
 				item["result_preview"] = adminPreview(redactSecretValues(j.Result, j.SecretValues))
 				item["error_preview"] = adminPreview(redactSecretValues(j.Error, j.SecretValues))
 			}
@@ -245,8 +245,8 @@ func (s *Server) adminJobsForServerLocked(serverID string, offset, limit int) ma
 			item["error_preview"] = adminPreview(job.Error)
 		}
 		if job := s.shellJobs[id]; job != nil {
-			item["command"] = adminPreview(redactSecretValues(job.Cmd, job.SecretValues))
-			item["arguments_preview"] = shellArgumentsPreview(job.Arguments, job.SecretValues)
+			item["command"] = adminPreview(redactSecretValues(shellDisplayCmd(job), job.SecretValues))
+			item["arguments_preview"] = shellArgumentsPreview(shellArgumentsForView(job), job.SecretValues)
 			item["result_preview"] = adminPreview(redactSecretValues(job.Result, job.SecretValues))
 			item["error_preview"] = adminPreview(redactSecretValues(job.Error, job.SecretValues))
 		}

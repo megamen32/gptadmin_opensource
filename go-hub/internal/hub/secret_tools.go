@@ -207,6 +207,12 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 }
 
 func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args map[string]any) (map[string]any, []string, error) {
+	// Marks become secret_env entries first, so everything below is the existing path.
+	marked, err := s.markShellArgs(r, target, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	args = marked.args
 	cloned := cloneMap(args)
 	raw, present := args["secret_env"]
 	if !present {
@@ -248,6 +254,9 @@ func (s *Server) resolveSecretEnvForRequest(r *http.Request, target string, args
 		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
+		}
+		if _, isMark := marked.env[envName]; isMark {
+			err = markUnknownFor(ref, err)
 		}
 		if err != nil {
 			return nil, nil, err

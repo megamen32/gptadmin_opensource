@@ -524,6 +524,7 @@ func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputRe
 	job.SecretValues = append([]string(nil), secretValues...)
 	job.VaultUse = s.snapshotVaultUse(r)
 	if toolName == "shell_exec" {
+		_, job.DisplayCmd = s.shellMarkNotesAndDisplay("shell:"+server, originalArgs)
 		job.Cmd = firstString(resolvedArgs, "cmd", "command")
 		job.Cwd = firstString(resolvedArgs, "cwd")
 		job.Timeout = intFromAny(resolvedArgs["timeout"])

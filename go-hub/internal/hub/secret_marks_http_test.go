@@ -38,6 +38,11 @@ func markShellAgentForTest(s *Server, windows bool) {
 	s.agents["shell:test"] = agent
 }
 
+// unescapeMarks undoes the JSON escaping of < and > that the hub writes.
+func unescapeMarks(raw string) string {
+	return strings.NewReplacer(`\u003c`, "<", `\u003e`, ">", `\u0026`, "&").Replace(raw)
+}
+
 // postMarkRelay sends a relay request and returns the status, the decoded body and the raw body.
 func postMarkRelay(t *testing.T, s *Server, path string, body map[string]any) (int, map[string]any, string) {
 	t.Helper()
@@ -78,7 +83,7 @@ func TestSecretMarkOutputShowsLabel(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer ctl")
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	body := rec.Body.String()
+	body := unescapeMarks(rec.Body.String())
 	if strings.Contains(body, markTestValue) || strings.Contains(body, "redacted:") || !strings.Contains(body, "<secret:router-admin>") {
 		t.Fatalf("expected label in readback, got HTTP %d: %s", rec.Code, body)
 	}
@@ -103,11 +108,14 @@ func TestSecretMarkShellCommandUsesEnvironment(t *testing.T) {
 	if strings.Contains(job.Cmd, markTestValue) {
 		t.Fatal("value placed in command text")
 	}
+	// The admin inventory builds "command" and "arguments_preview" from these two
+	// helpers. The test store does not list queued jobs, so the helpers are checked directly.
 	s.mu.Lock()
-	inventory := s.adminJobsDataLocked()
+	command := adminPreview(redactSecretValues(shellDisplayCmd(job), job.SecretValues))
+	preview := shellArgumentsPreview(shellArgumentsForView(job), job.SecretValues)
 	s.mu.Unlock()
-	if encoded, _ := json.Marshal(inventory); !strings.Contains(string(encoded), "<secret:router-admin>") || strings.Contains(string(encoded), markTestValue) {
-		t.Fatalf("job inventory must show the mark only: %s", encoded)
+	if !strings.Contains(command, "<secret:router-admin>") || strings.Contains(command, markTestValue) || strings.Contains(preview, markTestValue) || !strings.Contains(unescapeMarks(preview), "<secret:router-admin>") {
+		t.Fatalf("job views must show the mark only: command=%q preview=%q", command, preview)
 	}
 }
 
@@ -121,11 +129,11 @@ func TestSecretMarkUnknownIsRefusedWithoutLeakingForeignSecret(t *testing.T) {
 	codeMissing, _, rawMissing := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": missing, "background": true})
 	codeForeign, _, rawForeign := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": foreign, "background": true})
 	want := "<secret:nope> is not a saved secret you can use. List yours with secret_status."
-	if codeMissing != http.StatusForbidden || !strings.Contains(rawMissing, want) {
+	if codeMissing != http.StatusForbidden || !strings.Contains(unescapeMarks(rawMissing), want) {
 		t.Fatalf("missing mark: %d %s", codeMissing, rawMissing)
 	}
 	wantForeign := strings.Replace(want, "nope", "foreign-box", 1)
-	if codeForeign != http.StatusForbidden || !strings.Contains(rawForeign, wantForeign) || strings.Contains(rawForeign, "belongs") {
+	if codeForeign != http.StatusForbidden || !strings.Contains(unescapeMarks(rawForeign), wantForeign) || strings.Contains(rawForeign, "belongs") {
 		t.Fatalf("foreign mark: %d %s", codeForeign, rawForeign)
 	}
 }
@@ -137,7 +145,7 @@ func TestSecretMarkHostBindingRefusesOtherSite(t *testing.T) {
 	ref := createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "site-token", []string{"a.example"}, markTestValue)
 	code, _, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": `curl -H "Authorization: <secret:site-token>" https://b.example/x`, "background": true})
 	want := "<secret:site-token> belongs to a.example, but this goes to b.example. If that is intended, pass it explicitly with secret_env."
-	if code != http.StatusForbidden || !strings.Contains(raw, want) || strings.Contains(raw, markTestValue) {
+	if code != http.StatusForbidden || !strings.Contains(unescapeMarks(raw), want) || strings.Contains(raw, markTestValue) {
 		t.Fatalf("host binding not enforced: %d %s", code, raw)
 	}
 	code, _, raw = postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": `curl https://a.example/x <secret:site-token>`, "background": true})
@@ -163,7 +171,7 @@ func TestSecretMarkNotesReportLeftAsText(t *testing.T) {
 	if len(notes) != 1 || !strings.Contains(notes[0].(string), "inside a here-document was left as text") {
 		t.Fatalf("secret_notes = %v", decoded["secret_notes"])
 	}
-	if job := queuedMarkJob(t, s, decoded); job.Env["GPTADMIN_MARK_1"] != "" {
+	if job := queuedMarkJob(t, s, decoded); len(job.Env) != 0 {
 		t.Fatal("a mark left as text must not reach the environment")
 	}
 }
@@ -209,12 +217,14 @@ func TestSecretMarkToolArgumentWholeStringOnly(t *testing.T) {
 func TestSecretMarkHintOnVisibleShellOutput(t *testing.T) {
 	s := newSecretTestServer(t)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
+	const foreignValue = "fixture-foreign-value"
+	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("claim:someone-else"), "foreign-box", nil, foreignValue)
 	now := float64(time.Now().Unix())
 	s.mu.Lock()
 	s.shellJobs["hint-job"] = &shellJob{ID: "hint-job", Server: "test", ToolName: "shell_exec", Status: "completed", CreatedAt: now, DoneAt: now,
 		Result: map[string]any{"stdout": markTestValue}}
 	s.shellJobs["hidden-job"] = &shellJob{ID: "hidden-job", Server: "test", ToolName: "shell_exec", Status: "completed", CreatedAt: now, DoneAt: now,
-		Result: map[string]any{"stdout": "x " + markTestValue + " y", "stderr": ""}, SecretValues: []string{"unknown-" + markTestValue}}
+		Result: map[string]any{"stdout": "x " + foreignValue + " y", "stderr": ""}}
 	s.mu.Unlock()
 	for id, want := range map[string]bool{"hint-job": true, "hidden-job": false} {
 		req := httptest.NewRequest(http.MethodGet, "/mcp-relay/job/"+id, nil)
@@ -222,7 +232,7 @@ func TestSecretMarkHintOnVisibleShellOutput(t *testing.T) {
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		body := rec.Body.String()
-		if strings.Contains(body, markTestValue) || strings.Contains(body, "unknown-") {
+		if strings.Contains(body, markTestValue) || strings.Contains(body, foreignValue) {
 			t.Fatalf("%s leaked: %s", id, body)
 		}
 		if got := strings.Contains(body, "secret_hint"); got != want {

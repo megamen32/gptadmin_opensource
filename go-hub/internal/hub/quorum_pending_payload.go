@@ -27,6 +27,7 @@ type quorumPendingShellInput struct {
 	OriginalCommand []byte               `json:"original_command,omitempty"`
 	Arguments       map[string]any       `json:"arguments,omitempty"`
 	Cmd             string               `json:"cmd,omitempty"`
+	DisplayCmd      string               `json:"display_cmd,omitempty"`
 	Cwd             string               `json:"cwd,omitempty"`
 	Env             map[string]any       `json:"env,omitempty"`
 	SecretValues    []string             `json:"secret_values,omitempty"`
@@ -50,7 +51,7 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 		return append(json.RawMessage(nil), job.quorumPendingSealed...), nil
 	}
 
-	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
+	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, DisplayCmd: job.DisplayCmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
 	payload.OriginalPush = job.originalPush
 	plain, err := json.Marshal(payload)
 	if err != nil {
@@ -171,6 +172,7 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		}
 		job.Arguments = input.Arguments
 		job.Cmd = input.Cmd
+		job.DisplayCmd = input.DisplayCmd
 		job.Cwd = input.Cwd
 		job.Env = input.Env
 		job.SecretValues = input.SecretValues
