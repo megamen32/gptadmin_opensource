@@ -280,7 +280,11 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		}
 		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
-			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
+			// The vault is on the writer, so this node cannot name the value
+			// from its own store when the command prints it.
+			if value, err = s.resolveNodeWriterSecret(r, target, ref, args); err == nil {
+				requestVaultUses(r).nameEcho(value, ref)
+			}
 		}
 		if _, fromMark := marked.env[envName]; fromMark || isMark {
 			err = markUnknownFor(ref, err)

@@ -39,7 +39,7 @@ func (s *Server) openReceiptOutput(id string, ciphertext []byte, attached []stri
 	if json.Unmarshal(plain, &output) != nil || output == nil {
 		return nil, errOutputUnavailable
 	}
-	mask, err := s.buildOutputMask(false, true, false, attached)
+	mask, err := s.buildOutputMask(false, true, false, attached, nil)
 	if err != nil {
 		return nil, err
 	}
