@@ -136,12 +136,13 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 		meta.Remember = remember
 	}
 	if found := s.lookupBeforeRequest(r, owner, meta); len(found) == 1 {
+		mark := secretMarkFor(found[0].Ref, found[0].Name, s.callerSecretNames(r, owner))
 		return map[string]any{"status": "ready", "found": true, "secret_ref": found[0].Ref, "name": found[0].Name,
-			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref),
-			"next_step": "Pass use as the value (e.g. bezbrowser browser_login password) or secret_env for shell_exec. The hub substitutes it; you never see it."}
+			"account": found[0].Account, "scope": found[0].Scope, "use": secretUseHint(found[0].Ref), "mark": mark,
+			"next_step": "Write " + mark + " as is in a shell command or a password field. The real value is filled in; you never see it."}
 	} else if len(found) > 1 {
-		return map[string]any{"status": "choose", "found": true, "candidates": found,
-			"next_step": "Several saved secrets match. Pick one by account and pass {\"$secret\":\"<secret_ref>\"}; or call again with account or name."}
+		return map[string]any{"status": "choose", "found": true, "candidates": metasWithMarks(found, s.callerSecretNames(r, owner)),
+			"next_step": "Several saved secrets match. Write the mark of the one you need (see mark) as is; or call again with account or name."}
 	}
 	label := firstString(args, "label")
 	if label == "" {
@@ -207,7 +208,7 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 	if ref == "" {
 		found := s.secretStore.findVisible(secretOwners(r, owner), SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
 			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
-		return map[string]any{"status": "completed", "secrets": found, "count": len(found)}
+		return map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
 	}
 	secret, err := s.secretStore.Status(ref, s.secretStore.visibleOwner(ref, secretOwners(r, owner)))
 	if err != nil {

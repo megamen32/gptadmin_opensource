@@ -15,19 +15,22 @@ func failedSecretResult(err error) map[string]any {
 // generatedSecretAnswer describes the outcome without any value. When a
 // current secret exists, both names are listed and the next step explains
 // how to make the new one current.
-func generatedSecretAnswer(outcome generatedOutcome) map[string]any {
+func generatedSecretAnswer(outcome generatedOutcome, visibleNames []string) map[string]any {
 	out := map[string]any{"status": "ready", "created": outcome.Created}
+	newMark := secretMarkFor(outcome.Ref, outcome.Name, visibleNames)
 	if outcome.CurrentRef == "" {
 		out["secret_ref"] = outcome.Ref
 		out["name"] = outcome.Name
 		out["use"] = secretUseHint(outcome.Ref)
-		out["next_step"] = "Pass use where the value is needed; the hub fills it in and you never see it."
+		out["mark"] = newMark
+		out["next_step"] = "Write " + newMark + " as is in a shell command or a password field. The real value is filled in; you never see it."
 		return out
 	}
-	out["new"] = map[string]any{"secret_ref": outcome.Ref, "name": outcome.Name}
-	out["current"] = map[string]any{"secret_ref": outcome.CurrentRef, "name": outcome.CurrentName}
-	out["next_step"] = "Enter current and new on the site, sign in with the new one, then call secret_request({name:\"" +
-		outcome.CurrentName + "\", promote:true})."
+	currentMark := secretMarkFor(outcome.CurrentRef, outcome.CurrentName, visibleNames)
+	out["new"] = map[string]any{"secret_ref": outcome.Ref, "name": outcome.Name, "mark": newMark}
+	out["current"] = map[string]any{"secret_ref": outcome.CurrentRef, "name": outcome.CurrentName, "mark": currentMark}
+	out["next_step"] = "On the site enter " + currentMark + " as the current password and " + newMark + " as the new one. Sign in with " +
+		newMark + ". Then call secret_request({\"name\":\"" + outcome.CurrentName + "\",\"promote\":true})."
 	return out
 }
 
@@ -43,7 +46,7 @@ func (s *Server) generateSecretForOwner(r *http.Request, owner string, args map[
 	if err != nil {
 		return failedSecretResult(err)
 	}
-	return generatedSecretAnswer(outcome)
+	return generatedSecretAnswer(outcome, s.callerSecretNames(r, owner))
 }
 
 // promoteSecretForOwner makes NAME.new current. Other arguments are ignored.
@@ -55,12 +58,15 @@ func (s *Server) promoteSecretForOwner(r *http.Request, owner string, name strin
 	if err != nil {
 		return failedSecretResult(err)
 	}
+	names := s.callerSecretNames(r, owner)
+	previousName := outcome.Name + previousSecretSuffix
+	currentMark := secretMarkFor(outcome.Ref, outcome.Name, names)
+	previousMark := secretMarkFor(outcome.PreviousRef, previousName, names)
 	return map[string]any{
-		"status":   "ready",
-		"promoted": true,
-		"current":  map[string]any{"secret_ref": outcome.Ref, "name": outcome.Name},
-		"previous": map[string]any{"secret_ref": outcome.PreviousRef, "name": outcome.Name + previousSecretSuffix},
-		"next_step": "The new value is now " + outcome.Name + ". The old one stays as " + outcome.Name + previousSecretSuffix +
-			" for rollback.",
+		"status":    "ready",
+		"promoted":  true,
+		"current":   map[string]any{"secret_ref": outcome.Ref, "name": outcome.Name, "mark": currentMark},
+		"previous":  map[string]any{"secret_ref": outcome.PreviousRef, "name": previousName, "mark": previousMark},
+		"next_step": "The new value is now " + currentMark + ". The old one stays as " + previousMark + " for rollback.",
 	}
 }
