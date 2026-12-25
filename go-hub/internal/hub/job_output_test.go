@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -329,6 +330,36 @@ func TestJobExecHintFitsExecAtAnyBudget(t *testing.T) {
 			got, _ := mapValue(page["result"])["text"].(string)
 			full, _ := next["text"].(string)
 			if got == "" || !strings.HasPrefix(full, got) {
+				t.Fatalf("exec form %.200q returned %.300v", code, page)
+			}
+		})
+	}
+}
+
+// The exec form must fit whatever exec budget the owner set. Below a useful
+// page it must not be offered at all.
+func TestJobExecHintFollowsExecBudget(t *testing.T) {
+	want := strings.Repeat("\"a\\\n\"", 30000)
+	for _, budget := range []int{256, 1000, 4096, 16384} {
+		t.Run(strconv.Itoa(budget), func(t *testing.T) {
+			s, j := compactOutputFixture(t)
+			defer s.Close()
+			if _, err := s.applyHubSettingsLocked(map[string]any{"exec_output_default_bytes": budget}); err != nil {
+				t.Fatal(err)
+			}
+			j.Result = map[string]any{"stdout": want, "returncode": 0}
+			out, _ := jobOutputTool(t, s, "job", map[string]any{"id": j.ID})
+			hint := firstString(out, "next_action")
+			_, code, offered := strings.Cut(hint, "code: ")
+			if !offered {
+				if budget > 1000 || !strings.Contains(hint, `"detail":"full"`) {
+					t.Fatalf("no way on without expand: %s", hint)
+				}
+				return
+			}
+			page, _ := jobOutputTool(t, s, "exec", map[string]any{"code": code})
+			result := mapValue(page["result"])
+			if text, _ := result["text"].(string); text == "" || mapValue(result["next_call"])["name"] != "expand" {
 				t.Fatalf("exec form %.200q returned %.300v", code, page)
 			}
 		})

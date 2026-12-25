@@ -14,9 +14,10 @@ const (
 	minJobOutputBytes     = 1000
 	maxJobOutputBytes     = 64 << 10
 	maxExpandPageBytes    = 16000
-	// A page read inside exec is escaped once more, at worst to twice its
-	// size, and has to fit the default exec answer with its envelope.
-	execExpandPageBytes = 7500
+	// The fields around the text of an expand page, without its path.
+	expandPageEnvelopeBytes = 400
+	// A smaller page is not worth a call of its own.
+	minExpandPageBytes = 256
 )
 
 // jobContinuation is how the reader of a cut result gets the rest: a call that
@@ -37,18 +38,34 @@ func expandCall(id, path string, offset, limit int) map[string]any {
 	return map[string]any{"name": "expand", "arguments": args}
 }
 
+// execPageBytes is the largest page that exec can return within its budget.
+// The page is escaped once more there, at worst to twice its size. Zero means
+// that no useful page fits.
+func execPageBytes(limit, execBudget, pathBytes int) int {
+	page := min(limit, (execBudget-expandPageEnvelopeBytes-2*pathBytes)/2)
+	if page < minExpandPageBytes {
+		return 0
+	}
+	return page
+}
+
 // expandContinuation reads on from the saved view. Offsets are those of
 // expand: bytes of the JSON encoding of the value at path. Clients with a
-// short tool list have no expand, so the hint carries the same page for exec.
-func expandContinuation(id string, limit int) func(path string, shown, total int) jobContinuation {
+// short tool list have no expand, so the hint also carries the same page for
+// exec, or the whole result from job when exec has no room for a page.
+func expandContinuation(id string, limit, execBudget int) func(path string, shown, total int) jobContinuation {
 	return func(path string, shown, total int) jobContinuation {
 		// JSON strings are valid JavaScript; Go's %q is not for every key.
 		quotedID, _ := json.Marshal(id)
 		quotedPath, _ := json.Marshal(path)
+		without := `repeat this job call with "detail":"full"`
+		if page := execPageBytes(limit, execBudget, len(quotedPath)); page > 0 {
+			without = fmt.Sprintf("use exec with code: return await mcp.expand(%s,%s,%d,%d)", quotedID, quotedPath, shown, page)
+		}
 		return jobContinuation{
 			Operation: id,
 			Call:      expandCall(id, path, shown, limit),
-			Hint:      fmt.Sprintf("Output is cut: first %d of %d bytes shown. The command has finished, do not run it again. To read on, make next_call. Without the expand tool, use exec with code: return await mcp.expand(%s,%s,%d,%d)", shown, total, quotedID, quotedPath, shown, min(limit, execExpandPageBytes)),
+			Hint:      fmt.Sprintf("Output is cut: first %d of %d bytes shown. The command has finished, do not run it again. To read on, make next_call. Without the expand tool, %s", shown, total, without),
 		}
 	}
 }
@@ -183,7 +200,7 @@ func cutJobOutput(view map[string]any, budget int, next func(path string, shown,
 // that cannot be saved: it is the only copy left.
 func (s *Server) presentJobOutput(r *http.Request, name string, args, view map[string]any) (map[string]any, bool) {
 	s.mu.Lock()
-	budget := s.hubSettingIntLocked("job_output_default_bytes")
+	budget, execBudget := s.hubSettingIntLocked("job_output_default_bytes"), s.hubSettingIntLocked("exec_output_default_bytes")
 	s.mu.Unlock()
 	if jsonBytes(view) <= budget || hasMediaOrFailure(view) {
 		return view, false
@@ -200,7 +217,7 @@ func (s *Server) presentJobOutput(r *http.Request, name string, args, view map[s
 		id = s.rememberOperation(r, name, "", view)
 	}
 	if id != "" {
-		next = expandContinuation(id, min(budget, maxExpandPageBytes))
+		next = expandContinuation(id, min(budget, maxExpandPageBytes), execBudget)
 	} else if truthy(args["ack"]) {
 		return view, false
 	}
