@@ -99,7 +99,7 @@ func (s *Server) shellTaskPageLocked(server string, offset, limit int) (map[stri
 		if job != nil {
 			row := shellJobResponse(job)
 			row["server"] = job.Server
-			row["cmd"] = redactSecretValues(job.Cmd, job.SecretValues)
+			row["cmd"] = redactSecretValues(shellDisplayCmd(job), job.SecretValues)
 			items = append(items, row)
 		}
 	}

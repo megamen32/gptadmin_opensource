@@ -23,14 +23,16 @@ const pendingShellRecoveryIndex = "INDEXED BY task_records_status"
 const pendingShellRecoveryWhere = "kind IN ('shell','relay') AND kind='shell' AND json_extract(payload,'$.server')=? AND json_extract(payload,'$.status')='queued' AND COALESCE(json_extract(payload,'$.started_at'),0)=0 AND json_type(payload,'$.sealed_pending')='object' AND COALESCE(json_extract(payload,'$.owner_id'),'')<>? ORDER BY json_extract(payload,'$.created_at'),key LIMIT 100"
 
 type quorumPendingShellInput struct {
-	OriginalPush    bool                 `json:"original_push,omitempty"`
-	OriginalCommand []byte               `json:"original_command,omitempty"`
-	Arguments       map[string]any       `json:"arguments,omitempty"`
-	Cmd             string               `json:"cmd,omitempty"`
-	Cwd             string               `json:"cwd,omitempty"`
-	Env             map[string]any       `json:"env,omitempty"`
-	SecretValues    []string             `json:"secret_values,omitempty"`
-	FilesystemACL   *filesystemACLPolicy `json:"filesystem_acl,omitempty"`
+	OriginalPush     bool                 `json:"original_push,omitempty"`
+	OriginalCommand  []byte               `json:"original_command,omitempty"`
+	Arguments        map[string]any       `json:"arguments,omitempty"`
+	Cmd              string               `json:"cmd,omitempty"`
+	DisplayCmd       string               `json:"display_cmd,omitempty"`
+	DisplayArguments map[string]any       `json:"display_arguments,omitempty"`
+	Cwd              string               `json:"cwd,omitempty"`
+	Env              map[string]any       `json:"env,omitempty"`
+	SecretValues     []string             `json:"secret_values,omitempty"`
+	FilesystemACL    *filesystemACLPolicy `json:"filesystem_acl,omitempty"`
 }
 
 func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
@@ -50,6 +52,10 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 		return append(json.RawMessage(nil), job.quorumPendingSealed...), nil
 	}
 
+	// DisplayCmd and DisplayArguments are read but not written: 1277 refuses
+	// unknown fields, and one such command blocks the server's whole queue. After
+	// a recovery the job shows the rewritten command, which names no value.
+	// Write them once 1277 is no longer a version to return to.
 	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
 	payload.OriginalPush = job.originalPush
 	plain, err := json.Marshal(payload)
@@ -171,6 +177,8 @@ func (s *Server) recoverQuorumPendingShellLocked(ctx context.Context, name strin
 		}
 		job.Arguments = input.Arguments
 		job.Cmd = input.Cmd
+		job.DisplayCmd = input.DisplayCmd
+		job.DisplayArguments = input.DisplayArguments
 		job.Cwd = input.Cwd
 		job.Env = input.Env
 		job.SecretValues = input.SecretValues

@@ -6,11 +6,28 @@ Shell gets filtering functions, not a list, credentials or a network service.
 It also matches the current task's existing protected inputs, including values
 retired by single-use resolution. No public lookup API is added.
 
-An authenticated read displays `<redacted:secret:REF>` only if the existing
+An authenticated read displays `<secret:LABEL>` only if the existing
 `secret_status` tool is allowed and returns `ready` for that exact opaque
-reference to that caller. This delegates legacy, profile and shared visibility
-to the store's current policy. Otherwise the marker is
-`<redacted:secret:hidden>`. Audit and operational logs never request IDs.
+reference to that caller. LABEL is the secret's name when it is a plain label
+(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and no other secret the caller can see has
+the same name (case-insensitive); otherwise it is the secret's ref. This
+delegates legacy, profile and shared visibility to the store's current policy.
+Otherwise the marker is `<secret:hidden>`. Receipts written by older hubs
+(`<redacted:secret:gptmask_…>`, `<redacted:secret:hidden>`) render in the same
+form. Audit and operational logs never request IDs.
+
+Agents write a mark back as it is, for example `<secret:router-admin>`.
+In `shell_exec`, a mark in `cmd` or `argv` (and in `stdin` for the mcp.sh helper) becomes
+a reference to an environment variable `GPTADMIN_MARK_n` filled from the
+secret, so the value never appears in the command text, job, audit or approval.
+An `env` value that is exactly one mark moves to `secret_env` under the same name; a mark inside longer text in `env`, or in other `stdin`, stays text and is listed in `secret_notes`, which says to pass it with `secret_env` instead.
+Marks left as text (in comments, here-documents, on Windows executors, or
+`<secret:hidden>`) are listed in `secret_notes`. Job views show the caller's `cmd`, `argv` and `env` with the marks, never the rewritten form. In other tools, a string that is
+exactly one mark, or one mark after `Bearer `, `Basic ` or `token `, is replaced;
+a mark inside longer text never is. A mark whose secret is scoped to a site is
+refused for a URL on another site unless `secret_env` is used explicitly.
+A secret made by `generate` is used with marks like any other, and `promote` makes `NAME.new` the current `NAME` while keeping the previous value as `NAME.old`, so later marks for `NAME` use the new value.
+Pass `idempotency_key` with `generate` and repeat the call with the same key after a lost answer: it returns the same secret instead of making another one.
 Internal receipts use a digest of a random reference, not a password hash.
 An ID is resolved again at read time; forgetting a record hides its ID.
 
@@ -78,6 +95,16 @@ Already-running jobs and older Hubs are not retroactively protected. Local
 embedded filtering remains available only on the registered local executor
 with an in-process filter and receipt handler; access decisions remain those
 of `secret_status`, not an additional grant list.
+
+## Keeping a value out of the process list
+
+A mark in a command is safe for output and logs, but a program that takes a
+password as an argument still shows it to local users in the process list while
+it runs. Prefer standard input. `printf` is a shell builtin, so nothing appears
+in the list, and the value passes through any number of SSH hops:
+
+    printf %s <secret:router-admin> | curl --data-urlencode password@- https://router.example/login
+    printf '%s\n' <secret:host-admin> | ssh first ssh second 'sudo -S -p "" systemctl restart app'
 
 ## Synthetic verification
 

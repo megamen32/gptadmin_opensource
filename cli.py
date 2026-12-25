@@ -7739,6 +7739,28 @@ def _candidate_servers(payload) -> list[dict]:
     return [item for item in rows if isinstance(item, dict)] if isinstance(rows, list) else []
 
 
+def _copy_present(source, destination, *, follow_symlinks=True):
+    """Copy one file of a running node, or skip it when the node has just removed it."""
+    for attempt in range(5):
+        try:
+            return shutil.copy2(source, destination, follow_symlinks=follow_symlinks)
+        except FileNotFoundError:
+            if not os.path.lexists(source):
+                return destination
+            # Removed and created again (a SQLite -shm file), or a dangling link.
+            if attempt == 4:
+                raise
+
+
+def _copy_live_config(source: Path, destination: Path, ignore) -> None:
+    """Copy the configuration of a node that keeps working.
+
+    It writes through short-lived temporary files, so a file can disappear
+    between the directory listing and the copy. That is not a bad candidate.
+    """
+    shutil.copytree(source, destination, symlinks=False, ignore=ignore, copy_function=_copy_present)
+
+
 def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
     """Black-box a downloaded Hub before any running Hub process is stopped.
 
@@ -7812,7 +7834,7 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                 return [name for name in names if (Path(directory) / name).is_socket() or
                         (is_node and Path(directory) == config_source and
                          name in ('ordered-mesh', 'ordered.json', 'ordered-control.json'))]
-            shutil.copytree(config_source, config_copy, symlinks=False, ignore=runtime_files)
+            _copy_live_config(config_source, config_copy, runtime_files)
         else:
             config_copy.mkdir()
 
