@@ -1,0 +1,172 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
+	shell "github.com/megamen32/gptadmin/go-shellmcp/runtime"
+)
+
+// signedFleet is a leader, a reader with its own real executor that trusts only
+// the signed decisions, and one ordinary OAuth connection.
+type signedFleet struct {
+	t              *testing.T
+	writer, member *Server
+	token, dir     string
+	entry          *httptest.Server
+	slug, context  string
+}
+
+func newSignedFleet(t *testing.T, key string) *signedFleet {
+	t.Helper()
+	writer, member, token, _ := signedConnectionNodes(t)
+	f := &signedFleet{t: t, writer: writer, member: member, token: token, dir: t.TempDir()}
+	f.entry = httptest.NewServer(member.Handler())
+	t.Cleanup(f.entry.Close)
+	if key == "" {
+		bundle, _ := writer.connectionRights.current()
+		key = bundle.Key
+	}
+	secret := strings.Repeat("w", 32)
+	worker := shell.New(shell.Config{Name: "member-a", Token: secret, HubURL: f.entry.URL, ConnectionRightsKey: key,
+		IdentityDir: filepath.Join(f.dir, "identity"), OutboxDir: filepath.Join(f.dir, "outbox"), SpillDir: filepath.Join(f.dir, "spill"),
+		DefaultCwd: f.dir, DefaultHome: f.dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: 50 * time.Millisecond,
+		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true})
+	t.Cleanup(func() { worker.Close() })
+	name, identity, err := worker.LocalIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	member.mu.Lock()
+	delete(member.agents, "shell:member-a") // The shared fixture enrolls a placeholder.
+	member.mu.Unlock()
+	if err := member.RegisterLocalExecutor(name, identity, secret); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = worker.ListenAndServeContext(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	for deadline := time.Now().Add(15 * time.Second); f.slug == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		member.mu.Lock()
+		if a := member.agents["shell:member-a"]; a != nil && a.Status == "online" {
+			f.slug = exposedAgentSlug(*a)
+		}
+		member.mu.Unlock()
+	}
+	if f.slug == "" {
+		t.Fatal("the executor did not come online")
+	}
+	return f
+}
+
+// run sends one marker command through the reader and returns the answer and
+// whether the command had an effect.
+func (f *signedFleet) run(marker string) (string, bool) {
+	f.t.Helper()
+	path := filepath.Join(f.dir, marker)
+	for range 2 {
+		args := map[string]any{"cmd": "echo run >> " + path}
+		if f.context != "" {
+			args["context"] = f.context
+		}
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "shell_exec", "arguments": args}})
+		r, _ := http.NewRequest(http.MethodPost, f.entry.URL+"/server/"+f.slug+"/mcp", bytes.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+f.token)
+		r.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(r)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		raw, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if f.context == "" {
+			if _, rest, found := strings.Cut(string(raw), `\"context\":\"`); found {
+				f.context, _, _ = strings.Cut(rest, `\"`)
+				continue
+			}
+		}
+		_, err = os.Stat(path)
+		return string(raw), err == nil
+	}
+	f.t.Fatal("the instructions exchange did not finish")
+	return "", false
+}
+
+func (f *signedFleet) tick() {
+	f.member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
+}
+
+// The acceptance condition of the plan, on real parts: with the leader off, an
+// allowed command runs and a revoked one does not.
+func TestExecutorRunsAllowedAndRefusesRevokedWithLeaderOff(t *testing.T) {
+	f := newSignedFleet(t, "")
+	stopLeader(f.member)
+	if answer, ran := f.run("allowed"); !ran {
+		t.Fatalf("allowed command refused with the leader off: %.500s", answer)
+	}
+	// The reader still believes the connection is live; only the executor has
+	// met the revocation.
+	bundle, _ := f.writer.connectionRights.current()
+	revokeFixtureConnection(t, f.writer)
+	f.writer.updateConnectionRights()
+	revoked, _ := f.writer.connectionRights.current()
+	f.member.connectionRights.mu.Lock()
+	f.member.connectionRights.updates = connectionUpdates(recordsOf(revoked), time.Now())
+	f.member.connectionRights.mu.Unlock()
+	answer, ran := "", true
+	for i := 0; ran && i < 40; i++ {
+		time.Sleep(250 * time.Millisecond)
+		answer, ran = f.run(fmt.Sprintf("stale-hub-%d", i))
+	}
+	if ran || !strings.Contains(answer, "access_revoked") {
+		t.Fatalf("the executor took a stale grant from its Hub: %.500s", answer)
+	}
+	if bundle.Revision == revoked.Revision {
+		t.Fatal("a revocation did not change the signed set")
+	}
+}
+
+func TestReaderRefusesRevokedCommandAfterOneHeartbeat(t *testing.T) {
+	f := newSignedFleet(t, "")
+	if answer, ran := f.run("allowed"); !ran {
+		t.Fatalf("allowed command refused: %.500s", answer)
+	}
+	revokeFixtureConnection(t, f.writer)
+	f.tick()
+	stopLeader(f.member)
+	if answer, ran := f.run("revoked"); ran || !strings.Contains(answer, "unauthorized") {
+		t.Fatalf("revoked command: %.500s", answer)
+	}
+}
+
+func TestExecutorWithForeignKeyRefusesEveryCommand(t *testing.T) {
+	signer, err := connectionrights.SigningKey("not the fleet secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newSignedFleet(t, connectionrights.EncodeKey(signer.Public().(ed25519.PublicKey)))
+	if answer, ran := f.run("foreign"); ran || !strings.Contains(answer, "access_rights_invalid") {
+		t.Fatalf("foreign key: %.500s", answer)
+	}
+}
+
+func recordsOf(bundle connectionRightsBundle) connectionRecords {
+	records := connectionRecords{}
+	for _, record := range bundle.Records {
+		records[record.Record.Subject] = record
+	}
+	return records
+}

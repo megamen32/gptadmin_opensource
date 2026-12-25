@@ -38,6 +38,7 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/cloudos"
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
@@ -476,6 +477,7 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "file_transfer_concurrency", Type: "integer", Category: "transport", Title: "Concurrent file transfers", Description: "Maximum open file transfers per compatible executor.", Default: transferlimits.DefaultConcurrency, Minimum: intPtr(1), Maximum: intPtr(transferlimits.MaxConcurrency), RestartRequired: false, Order: 60},
 	{Key: "file_transfer_expiry_seconds", Type: "integer", Category: "transport", Title: "File transfer expiry", Description: "Lifetime of newly opened transfers on compatible executors.", Default: transferlimits.DefaultExpirySeconds, Minimum: intPtr(transferlimits.MinExpirySeconds), Maximum: intPtr(transferlimits.MaxExpirySeconds), Unit: "seconds", RestartRequired: false, Order: 70},
 	{Key: "shell_queue_retry_seconds", Type: "integer", Category: "transport", Title: "Retry после ошибки poll", Description: "Пауза ShellMCP после ошибки long-poll до следующей попытки.", Default: 5, Minimum: intPtr(1), Maximum: intPtr(300), Unit: "seconds", RestartRequired: false, Order: 20},
+	{Key: connectionRightsTTLSetting, Type: "integer", Category: "agent_lifecycle", Title: "Отозванный доступ без связи с ведущим", Description: "Сколько часов узел, отрезанный от ведущего, ещё может принимать отозванное за это время подключение. При связи отзыв доходит примерно за минуту. Для OAuth не дольше срока токена (12 часов); для постоянных токенов срок проверяет исполнитель с заданным SHELLMCP_CONNECTION_RIGHTS_KEY. Задаётся на каждом узле, который может стать ведущим.", Default: 24, Minimum: intPtr(1), Maximum: intPtr(720), Unit: "hours", RestartRequired: false, Order: 30},
 	{Key: "shell_spool_retention_hours", Type: "integer", Category: "storage", Title: "Хранение spool/output", Description: "Удалять ShellMCP spool/output файлы старше этого возраста.", Default: 72, Minimum: intPtr(1), Maximum: intPtr(2160), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "shell_storage_max_mb", Type: "integer", Category: "storage", Title: "Максимум ShellMCP storage", Description: "Общий лимит spool/outbox/audit/backups. 0 = автоматически min(5% filesystem, 500 MB).", Default: 0, Minimum: intPtr(0), Maximum: intPtr(10240), Unit: "MB", RestartRequired: false, Advanced: true, Order: 20},
 	{Key: "shell_outbox_backoff_base_seconds", Type: "integer", Category: "transport", Title: "Outbox backoff base", Description: "Базовая задержка экспоненциального retry отправки результатов ShellMCP.", Default: 5, Minimum: intPtr(1), Maximum: intPtr(600), Unit: "seconds", RestartRequired: false, Advanced: true, Order: 30},
@@ -793,6 +795,7 @@ type Server struct {
 	nodeBearerAdmissionClient     *http.Client
 	nodeBearerAdmissionSlots      chan struct{}
 	nodeBearerCache               nodeBearerCache
+	connectionRights              connectionRightsState
 	nodeConns                     *nodeConnRegistry
 	membershipMu                  sync.Mutex
 	membershipStopOnce            sync.Once
@@ -2045,6 +2048,7 @@ func (s *Server) ServeWithReader(ctx context.Context, listener net.Listener, sta
 		defer func() { cancelCopies(); <-contentStopped }()
 	}
 	go s.registryCleanupLoop()
+	s.loadConnectionRights()
 	s.startMembershipLoops()
 	defer s.stopMembershipLoops()
 	s.stopSubscriptions = ctx.Done()
@@ -2563,6 +2567,9 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		if dangling := s.danglingAccessProfiles.Load(); dangling != nil && len(*dangling) > 0 {
 			response["access_profiles_dangling"] = *dangling
 		}
+		if rights := s.connectionRightsHealth(); rights != nil {
+			response["connection_rights"] = rights
+		}
 		writeJSON(w, http.StatusOK, response)
 		return
 	}
@@ -2605,7 +2612,11 @@ func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	response := map[string]any{"ok": true}
+	if rights := s.connectionRightsHealth(); rights != nil {
+		response["connection_rights"] = rights
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) requireCtl(next http.HandlerFunc) http.HandlerFunc {
@@ -4339,8 +4350,18 @@ func (s *Server) queue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if origin != "" && local {
-			s.proxyMemberRequest(w, r, origin, true)
-			return
+			// The writer answers for its own queue. Its silence must not stop this
+			// Hub's executor from taking work that is already queued here.
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			answer := httptest.NewRecorder()
+			s.proxyMemberRequest(answer, r.WithContext(ctx), origin, true)
+			if answer.Code < http.StatusInternalServerError {
+				maps.Copy(w.Header(), answer.Header())
+				w.WriteHeader(answer.Code)
+				_, _ = w.Write(answer.Body.Bytes())
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"durable_accept": 1})
 		return
@@ -4436,7 +4457,7 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 	if desired <= 0 {
 		desired = intFromAny(BuildVersion)
 	}
-	return map[string]any{
+	settings := map[string]any{
 		"queue_long_poll_seconds":      int(s.shellQueuePollMaxLocked() / time.Second),
 		"file_transfer_chunk_bytes":    s.hubSettingIntLocked("file_transfer_chunk_bytes"),
 		"file_transfer_concurrency":    s.hubSettingIntLocked("file_transfer_concurrency"),
@@ -4450,6 +4471,10 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		"desired_build_version":        desired,
 		"release_repo":                 "megamen32/gptadmin_opensource",
 	}
+	if revoked := s.connectionRights.revocations(); len(revoked) > 0 {
+		settings[connectionrights.UpdatesField] = revoked
+	}
+	return settings
 }
 
 // Legacy agents read at most 1 MiB. Updated agents explicitly advertise their
@@ -10513,7 +10538,7 @@ func (s *Server) issueOAuthConnectionToken(record managedMCPToken) (string, erro
 	if client.Onboarded {
 		claims["oauth_onboarded"] = true
 	}
-	return s.signJWT(claims)
+	return s.signConnectionJWT(claims)
 }
 
 func (s *Server) issueOAuthRefreshToken(clientID, resource, scope string) (string, managedMCPToken, error) {
@@ -13716,9 +13741,16 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 			return nil, errors.New("invalid managed MCP bearer")
 		}
 		if s.effectiveAuthMode() == "reader" {
+			local, decision := s.verifySignedConnection(token)
+			if decision == admissionGranted {
+				return local, nil
+			}
 			delegated, err := s.verifyNodeWriterBearer(r, token)
 			if err == nil {
 				return delegated, nil
+			}
+			if decision == admissionRevoked {
+				return nil, errConnectionRevoked
 			}
 			var failure *nodeBearerAdmissionError
 			if !s.cfg.ReaderOfflineSharedSigner || !errors.As(err, &failure) || !failure.offlineEligible || !s.readerOfflineAuthReady() {
@@ -13739,12 +13771,8 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 		if stateErr != nil {
 			return nil, stateErr
 		}
-		fullOwner := exists && oauthHasFullOwnerShape(client)
-		if (id != firstString(claims, "client_id") && (!registered || parent.Revoked || !exists || client.RegistrationID != firstString(claims, "client_id"))) || client.Revoked || (claims["oauth_onboarded"] == true && !client.Onboarded && !fullOwner) {
-			return nil, errors.New("OAuth connection is unavailable or revoked")
-		}
-		if fullOwner {
-			delete(claims, "oauth_onboarded")
+		if err := oauthClientDecision(claims, client, exists, parent, registered); err != nil {
+			return nil, err
 		}
 	}
 	profile := s.effectiveBearerSecurityProfile()
@@ -14235,19 +14263,22 @@ func isCustomGPTActionsCallback(uri string) bool {
 }
 
 func (s *Server) signJWT(claims map[string]any) (string, error) {
-	if s.cfg.OAuthClientSecret == "" {
-		return "", errors.New("OAuth client secret is not configured")
-	}
-	header := map[string]any{"alg": "HS256", "typ": "JWT"}
-	hb, err := json.Marshal(header)
-	if err != nil {
-		return "", err
-	}
 	pb, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}
-	unsigned := b64url(hb) + "." + b64url(pb)
+	return s.signJWTSegment(map[string]any{"alg": "HS256", "typ": "JWT"}, b64url(pb))
+}
+
+func (s *Server) signJWTSegment(header map[string]any, payload string) (string, error) {
+	if s.cfg.OAuthClientSecret == "" {
+		return "", errors.New("OAuth client secret is not configured")
+	}
+	hb, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+	unsigned := b64url(hb) + "." + payload
 	mac := hmac.New(sha256.New, []byte(s.cfg.OAuthClientSecret))
 	_, _ = mac.Write([]byte(unsigned))
 	return unsigned + "." + b64url(mac.Sum(nil)), nil

@@ -1,0 +1,123 @@
+package authority
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority/originalenvelope"
+)
+
+type rightsStoreFixture struct {
+	t      *testing.T
+	signer ed25519.PrivateKey
+	anchor originalenvelope.Anchor
+	dir    string
+	now    time.Time
+}
+
+func newRightsStoreFixture(t *testing.T) *rightsStoreFixture {
+	signer, err := connectionrights.SigningKey("fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := connectionrights.Anchor(signer.Public().(ed25519.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &rightsStoreFixture{t: t, signer: signer, anchor: anchor, dir: filepath.Join(t.TempDir(), "rights"), now: time.Now()}
+}
+
+func (f *rightsStoreFixture) open() *ConnectionRights {
+	f.t.Helper()
+	store, err := OpenConnectionRights(f.dir, f.anchor)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return store
+}
+
+func (f *rightsStoreFixture) record(id string, version uint64, until time.Duration, machines ...string) originalenvelope.SignedRights {
+	f.t.Helper()
+	record, err := connectionrights.Issue(f.signer, connectionrights.SubjectOf(connectionrights.KindOAuth, id), version, machines, f.now.Add(until))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return record
+}
+
+func (f *rightsStoreFixture) admit(store *ConnectionRights, record originalenvelope.SignedRights) error {
+	return store.Admit(record.Record.Subject, &record, f.now, func(installed originalenvelope.SignedRights) error {
+		if connectionrights.Revoked(installed) {
+			return errors.New("revoked")
+		}
+		return nil
+	}, func() error { return nil })
+}
+
+// Two executor processes can share one state directory during a replacement.
+func TestRevocationSavedByOneProcessBindsAnother(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	first, second := f.open(), f.open()
+	granted := f.record("chat", 1, time.Hour, "*")
+	if f.admit(first, granted) != nil || f.admit(second, granted) != nil {
+		t.Fatal("live access refused")
+	}
+	if err := first.Store([]originalenvelope.SignedRights{f.record("chat", 2, time.Hour)}, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(second, granted); err == nil || err.Error() != "revoked" {
+		t.Fatalf("the other process still admits: %v", err)
+	}
+}
+
+func TestOneBadRecordDoesNotHoldBackRevocation(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	store := f.open()
+	granted := f.record("chat", 1, time.Hour, "*")
+	if err := f.admit(store, granted); err != nil {
+		t.Fatal(err)
+	}
+	broken := f.record("other", 1, time.Hour, "*")
+	broken.Signature[0] ^= 1
+	if err := store.Store([]originalenvelope.SignedRights{broken, f.record("chat", 2, time.Hour)}, f.now); err == nil {
+		t.Fatal("a broken record was not reported")
+	}
+	if err := f.admit(store, granted); err == nil {
+		t.Fatal("the revocation beside a broken record was lost")
+	}
+}
+
+func TestTwoDecisionsOfOneVersionStopTheConnection(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	store := f.open()
+	if err := f.admit(store, f.record("chat", 1, time.Hour, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("chat", 1, time.Hour, "b")); !errors.Is(err, ErrConflict) {
+		t.Fatalf("conflicting decisions: %v", err)
+	}
+}
+
+func TestExpiredConnectionsMakeRoom(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	store := f.open()
+	records := make([]originalenvelope.SignedRights, maxSubjects)
+	for i := range records {
+		records[i] = f.record(fmt.Sprint(i), 1, time.Hour, "*")
+	}
+	if err := store.Store(records, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); !errors.Is(err, errConnectionCapacity) {
+		t.Fatalf("over capacity: %v", err)
+	}
+	f.now = f.now.Add(2 * time.Hour)
+	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); err != nil {
+		t.Fatalf("ended connections still take the room: %v", err)
+	}
+}

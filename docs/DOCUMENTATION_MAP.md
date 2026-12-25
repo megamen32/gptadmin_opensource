@@ -24,6 +24,7 @@ must update the relevant section here and the [Changelog](../CHANGELOG.md).
 | Network proxy and Tunnel | [Network proxy](./NETWORK_PROXY.md) | Grants, tickets, revoke and data-plane threat model |
 | Observability | [Observability](./OBSERVABILITY.md) | Request correlation, bounded metrics, OTLP export and evidence boundary |
 | Security policies | [Security](./SECURITY_DOCS.md) and [Auth simplification](./AUTH_SIMPLIFICATION.md) | AdminPassword, OAuth bearer, legacy CTL migration, MFA, policy and audit boundaries |
+| Access without the leading node | [Signed connection rights](./CONNECTION_RIGHTS.md) | Local admission, revocation delay, executor key and rollback |
 | File sharing and recovery | [File backups](./FILE_BACKUPS.md) and [Backup/restore](./BACKUP_RESTORE.md) | Managed roots, backup metadata, restore and cleanup |
 | Reference deployments | [Deployment blueprints](./DEPLOYMENT_BLUEPRINTS.md) | Small-team, home-lab and production trade-offs/runbooks |
 | Feedback and roadmap evidence | [Feedback loop](./FEEDBACK_LOOP.md) | Design-partner intake, support/incident signals and quarterly review |

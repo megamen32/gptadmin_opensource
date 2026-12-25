@@ -465,6 +465,10 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if len(gates) != 0 {
 			return // A gated operation must have an existing durable journal address.
 		}
+		if err := s.connectionClaim(ctx, func() error { return nil }); err != nil {
+			s.deliverCallbackResult(report(connectionRefusalFor(err).result(to)))
+			return
+		}
 		s.deliverCallbackResult(report(run()))
 		return
 	}
@@ -495,6 +499,11 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 				return s.operationLocationShard(location, create, change)
 			})
 		}
+	}
+	// A revocation and this claim share one lock: whichever is first, wins.
+	claimPermitted := claimShard
+	claimShard = func(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
+		return s.connectionClaim(ctx, func() error { return claimPermitted(location, create, change) })
 	}
 	err = claimShard(location, true, func(path string, b *operationShard) (bool, error) {
 		now := time.Now().UnixNano()
@@ -577,6 +586,11 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	})
 	if lease != nil {
 		defer lease.Unlock()
+	}
+	var refusal *connectionRefusal
+	if errors.As(err, &refusal) {
+		s.deliverOperationReplay(report(refusal.result(to)), op)
+		return
 	}
 	if err != nil {
 		// A refused Rights gate is not a terminal operation. Keep the sealed
