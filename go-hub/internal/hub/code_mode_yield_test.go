@@ -43,7 +43,9 @@ func TestCodeModeWaitingScriptLeavesCPUIdle(t *testing.T) {
 		t.Fatalf("script did not wait: %v", wall)
 	}
 	t.Logf("cpu=%v wall=%v", spent, wall)
-	if spent > wall/10 {
+	// Without the pause the script takes more than a whole core. Idle it takes
+	// about 5% here and up to 12% on a busy macOS CI runner.
+	if spent > wall/3 {
 		t.Fatalf("waiting script used %v CPU in %v", spent, wall)
 	}
 }
