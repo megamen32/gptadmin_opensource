@@ -9,7 +9,58 @@ import (
 // member. Authority stores can change after the last export; reusing the old
 // revision for changed bytes makes readers correctly reject all later updates.
 // This endpoint bypasses authSnapshotGate, so it owns the exclusive gate.
+//
+// Members poll several times a second and almost always find the generation
+// unchanged. That answer takes no exclusive gate: a pending writer would block
+// every new request behind the slowest one already admitted.
 func (s *Server) currentWriterControlBundle() (authSnapshot, error) {
+	if bundle, ok := s.unchangedWriterControlBundle(); ok {
+		return bundle, nil
+	}
+	return s.reviseWriterControlBundle()
+}
+
+// controlObservation is one look at the writer's authority state.
+type controlObservation struct {
+	state authSnapshotState
+	ready bool
+}
+
+// unchangedControlBundle decides whether a slot read between two observations
+// may be served as is. It returns the bundle under its public source ID.
+func unchangedControlBundle(before, after controlObservation, bundle authSnapshot, localID, sourceID string) (authSnapshot, bool) {
+	if !before.ready || !after.ready || before.state != after.state || bundle.WriterID != localID || bundle.Generation == 0 {
+		return authSnapshot{}, false
+	}
+	bundle.WriterID = sourceID
+	return bundle, authSnapshotDigest(bundle) == before.state.Digest
+}
+
+func (s *Server) observeControlState() controlObservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return controlObservation{state: s.authState, ready: s.authWriteErrorLocked() == nil}
+}
+
+// unchangedWriterControlBundle reads the double-buffered slot without the gate.
+func (s *Server) unchangedWriterControlBundle() (authSnapshot, bool) {
+	before := s.observeControlState()
+	if !before.ready {
+		return authSnapshot{}, false
+	}
+	slot, err := s.readAuthSlot(before.state)
+	if err != nil {
+		return authSnapshot{}, false
+	}
+	bundle, ok := unchangedControlBundle(before, s.observeControlState(), slot, s.authLocalID, s.orderedControlSourceID(slot.WriterID))
+	if !ok {
+		return authSnapshot{}, false
+	}
+	s.excludeSnapshotControlCredentials(&bundle)
+	return bundle, true
+}
+
+func (s *Server) reviseWriterControlBundle() (authSnapshot, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	s.mu.Lock()

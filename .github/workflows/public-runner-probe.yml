@@ -23,5 +23,5 @@ jobs:
                             "repository": os.environ["GITHUB_REPOSITORY"],
                             "source": os.environ["GITHUB_SHA"],
                             "run_id": os.environ["GITHUB_RUN_ID"]}))
-          assert os.environ["GITHUB_REPOSITORY"] == "megamen32/gptadmin_opensource"
+          assert os.environ["GITHUB_REPOSITORY_ID"] == "1235588595"
           PY

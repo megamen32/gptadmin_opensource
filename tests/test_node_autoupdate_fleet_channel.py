@@ -367,12 +367,57 @@ class InstalledNextReleaseTests(unittest.TestCase):
                 latest_node.assert_not_called()
                 latest_fleet.assert_not_called()
 
+    def test_installed_successor_requires_complete_long_unordered_history(self):
+        for channel in ('fleet', 'stable'):
+            with self.subTest(channel=channel):
+                row = full_release if channel == 'fleet' else lambda v: node_release(f"node-v{v}-{'2' * 12}")
+                # Anchor and a later candidate are encountered early; the
+                # actual lower successor is published on a much later page.
+                rows = [row(1276), row(1273)] + [row(v) for v in range(1, 251)] + [row(1275)]
+                deadline = time.monotonic() + 30
+                pages = []
+
+                def read(url, limit, received_deadline):
+                    self.assertEqual(received_deadline, deadline)
+                    self.assertEqual(limit, update.MAX_RELEASE_PAGE_BYTES)
+                    page = int(url.rsplit('=', 1)[1])
+                    pages.append(page)
+                    size = update.RELEASE_PAGE_SIZE
+                    return json.dumps(rows[(page - 1) * size:page * size]).encode()
+
+                with patch.object(update, 'get', side_effect=read), \
+                     patch.object(update, 'full_release_identity', return_value=('f' * 40, '1' * 64, None)), \
+                     patch.object(update, 'resolve_tag', return_value='2' * 40):
+                    release, _, _, _ = update.select_release_with_fallback(
+                        'amd64', deadline, channel=channel, installed_version=1273)
+                    self.assertEqual(release['tag_name'], row(1275)['tag_name'])
+                    self.assertEqual(pages, list(range(1, 14)))
+                    # Reject overlapping pages even when the selected release
+                    # and its installed anchor were already observed.
+                    rows.append(row(1273))
+                    with self.assertRaisesRegex(ValueError, 'invalid or repeated tags'):
+                        update.select_release_with_fallback(
+                            'amd64', deadline, channel=channel, installed_version=1273)
+                    rows.pop()
+                    rows[-1] = None
+                    with self.assertRaisesRegex(ValueError, 'invalid public Node release index page'):
+                        update.select_release_with_fallback(
+                            'amd64', deadline, channel=channel, installed_version=1273)
+
     def test_bounded_prefix_is_not_complete_history(self):
         full = json.dumps([full_release(1250 - i) for i in range(update.RELEASE_PAGE_SIZE)]).encode()
         with patch.object(update, 'get', return_value=full) as get:
             with self.assertRaisesRegex(ValueError, 'incomplete within its page budget'):
                 update.get_release_index(time.monotonic() + 30, require_complete=True)
-        self.assertEqual(get.call_count, update.MAX_RELEASE_PAGES)
+        self.assertEqual(get.call_count, update.MAX_COMPLETE_RELEASE_PAGES)
+
+    def test_complete_history_never_returns_a_prefix_on_byte_budget_exhaustion(self):
+        raw = json.dumps([full_release(1273 + i) for i in range(update.RELEASE_PAGE_SIZE)]).encode()
+        with patch.object(update, 'MAX_COMPLETE_RELEASE_INDEX_BYTES', len(raw) - 1), \
+             patch.object(update, 'get', return_value=raw) as get:
+            with self.assertRaisesRegex(ValueError, 'exceeds byte budget'):
+                update.get_release_index(time.monotonic() + 30, require_complete=True)
+        self.assertEqual(get.call_count, 1)
 
     def test_stable_node_tag_rule_keeps_order_and_requires_published_anchor(self):
         rows = [node_release(f"node-v{v}-{'2' * 12}") for v in (1253, 1249, 1251)]

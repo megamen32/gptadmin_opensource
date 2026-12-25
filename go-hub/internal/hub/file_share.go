@@ -241,6 +241,18 @@ func (s *Server) fileShareForTool(r *http.Request, args map[string]any, tool str
 	return map[string]any{"id": grant.ID, "url": link, "expires_at": time.Unix(grant.Expires, 0).UTC(), "size": grant.Size, "sha256": digest, "next_step": fileShareNextStep(grant, link)}, http.StatusOK
 }
 
+// fileStreamUnavailable tells the caller what still works for this target.
+func (s *Server) fileStreamUnavailable(target string) string {
+	s.mu.Lock()
+	queueOnly := s.agents[target] != nil && !s.fileStreamReachableLocked(target)
+	s.mu.Unlock()
+	if !queueOnly {
+		return "file stream executor unavailable"
+	}
+	name := strings.TrimPrefix(target, "shell:")
+	return "file:" + name + " is connected through the command queue only and cannot serve a link; copy with fleet_transfer, or use the file target of its enrolled node"
+}
+
 func (s *Server) forwardFilePeerCall(r *http.Request, target, tool string, args map[string]any) (map[string]any, int) {
 	params := map[string]any{"name": tool, "arguments": args}
 	if isMCP20260728Request(r, nil) {
@@ -253,7 +265,7 @@ func (s *Server) forwardFilePeerCall(r *http.Request, target, tool string, args 
 	request.Header.Set("Mcp-Name", tool)
 	peer := httptest.NewRecorder()
 	if !s.forwardNodePeerRequest(peer, request, target, body, "/mcp") {
-		return fileShareFailure("file stream executor unavailable", http.StatusServiceUnavailable)
+		return fileShareFailure(s.fileStreamUnavailable(target), http.StatusServiceUnavailable)
 	}
 	var envelope struct {
 		Result struct {

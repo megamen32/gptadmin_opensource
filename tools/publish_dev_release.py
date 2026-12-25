@@ -7,6 +7,7 @@ builds are kept: the public feed the other readers use lists only the newest ent
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -15,6 +16,8 @@ import publish_node_release as node
 from merge_release_shards import MATRIX_SCHEMA, NODE_TARGETS, validate_node_packages
 from scripts.gptadmin_node_autoupdate import FINAL_BUILD, dev_build, dev_channel_order
 
+# A write to a renamed repository is not redirected: use the name of this run.
+REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or node.REPOSITORY
 DEFAULT_KEEP = 3
 # releases.atom lists ten entries and must keep room for final releases.
 MAX_KEEP = 5
@@ -43,7 +46,7 @@ def stale_dev_releases(rows, keep):
 
 
 def api(path, *args):
-    output = node.gh('api', f'repos/{node.REPOSITORY}/{path}', *args)
+    output = node.gh('api', f'repos/{REPOSITORY}/{path}', *args)
     return json.loads(output) if output.strip() else None
 
 
@@ -77,7 +80,7 @@ def publish(directory, source, version, keep=DEFAULT_KEEP):
                   '-f', 'name=Bez Hands ' + tag, '-F', 'draft=true', '-F', 'prerelease=true',
                   '-f', 'make_latest=false', '-f', f'body=Dev build of release/{version} for testing. Source: {source}')
     for path in [*assets, directory / MATRIX]:
-        uploaded = json.loads(node.gh('api', f'https://uploads.github.com/repos/{node.REPOSITORY}/releases/'
+        uploaded = json.loads(node.gh('api', f'https://uploads.github.com/repos/{REPOSITORY}/releases/'
                                       f'{release["id"]}/assets' + node.asset_query(path.name), '--method', 'POST',
                                       '-H', 'Content-Type: application/octet-stream', '--input', str(path)))
         if not node.asset_matches(uploaded, path):
