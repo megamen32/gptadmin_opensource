@@ -119,6 +119,13 @@ func (c *nodeBearerCache) lookupStale(now time.Time, key nodeBearerCacheKey, gen
 	return cloneBearerClaims(entry.claims), true
 }
 
+// forget drops a verification that the writer has since taken back.
+func (c *nodeBearerCache) forget(key nodeBearerCacheKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
+}
+
 func (c *nodeBearerCache) store(now time.Time, key nodeBearerCacheKey, generation uint64, digest string, claims map[string]any) {
 	deadline := bearerCacheDeadline(now, claims)
 	if deadline.IsZero() {

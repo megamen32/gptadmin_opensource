@@ -50,6 +50,11 @@ func TestStaleWhileErrorEligibleFailures(t *testing.T) {
 			t.Fatalf("%s must allow a stale hit", reason)
 		}
 	}
+	for _, cause := range []string{"tls", "other", "canceled"} {
+		if staleServableFailure(&nodeBearerAdmissionError{unavailable: true, reason: nodeBearerReasonTransport, cause: cause}) {
+			t.Fatalf("a %s failure is not an outage", cause)
+		}
+	}
 	for _, err := range []error{nil, &nodeBearerAdmissionError{}, &nodeBearerAdmissionError{unavailable: true, reason: nodeBearerReasonProof}, &nodeBearerAdmissionError{unavailable: true, reason: nodeBearerReasonSource}} {
 		if staleServableFailure(err) {
 			t.Fatalf("%v must not allow a stale hit (rejection or proof conflict)", err)
@@ -92,5 +97,43 @@ func TestNodeBearerAdmissionServesRecentlyVerifiedTokenDuringWriterOutage(t *tes
 	}
 	if _, err := member.verifyNodeWriterBearer(req, "not-a-token-the-writer-ever-saw"); err == nil {
 		t.Fatal("an unknown token must still fail during the outage")
+	}
+}
+
+// A rejection and a TLS failure both leave nothing to fall back on.
+func TestStaleVerificationEndsWithRejectionAndNeverCoversTLS(t *testing.T) {
+	_, member, token, _ := bearerAdmissionNodes(t)
+	address := member.nodeIdentity.WriterURL
+	req := httptest.NewRequest("POST", "https://member.example/mcp", nil)
+	verify := func(url string) error {
+		member.nodeBearerCache.mu.Lock()
+		for k, e := range member.nodeBearerCache.entries {
+			e.expires = time.Now().Add(-time.Second)
+			member.nodeBearerCache.entries[k] = e
+		}
+		member.nodeBearerCache.mu.Unlock()
+		member.nodeIdentity.WriterURL = url
+		_, err := member.verifyNodeWriterBearer(req, token)
+		return err
+	}
+	untrusted := httptest.NewTLSServer(http.NotFoundHandler())
+	defer untrusted.Close()
+	denied := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer denied.Close()
+	const down = "http://127.0.0.1:1"
+	if err := verify(address); err != nil {
+		t.Fatal(err)
+	}
+	if verify(untrusted.URL) == nil {
+		t.Fatal("a certificate failure was taken for an outage")
+	}
+	if err := verify(down); err != nil {
+		t.Fatalf("an outage after a certificate failure: %v", err)
+	}
+	if verify(denied.URL) == nil {
+		t.Fatal("a rejected token was admitted")
+	}
+	if verify(down) == nil {
+		t.Fatal("an outage brought a rejected token back")
 	}
 }
