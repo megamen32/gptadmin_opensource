@@ -1796,8 +1796,8 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 	if q.Record != nil {
 		execute := run
 		run = func(ctx context.Context) {
-			// The command does not depend on this record, so it does not wait
-			// for the disk. Its final record does wait: see historyStart.
+			// Written beside the claims. The effect waits for all of them, see
+			// claimOperationDispatch; without an operation nothing else waits.
 			recorded := make(historyStart)
 			go func() {
 				defer close(recorded)
@@ -1806,6 +1806,9 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 				}
 			}()
 			defer func() { <-recorded }()
+			if q.OperationID == "" {
+				<-recorded
+			}
 			execute(context.WithValue(context.WithValue(ctx, historyKey{}, q.Record), historyStartKey{}, recorded))
 		}
 	}

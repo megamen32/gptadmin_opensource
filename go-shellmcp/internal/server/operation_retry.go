@@ -761,5 +761,6 @@ func (s *Server) claimOperationDispatch(ctx context.Context, id string) error {
 	if seen {
 		return errors.New("dispatch already claimed")
 	}
+	waitHistoryStart(ctx)
 	return nil
 }

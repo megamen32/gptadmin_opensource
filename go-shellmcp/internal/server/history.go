@@ -18,8 +18,8 @@ import (
 
 type historyKey struct{}
 
-// historyStart closes when the record of the running command is written. The
-// final record comes after it, or the late write would undo it.
+// historyStart closes when the record of the running command is written. Both
+// the effect and the final record come after it.
 type historyStart chan struct{}
 type historyStartKey struct{}
 
