@@ -6319,7 +6319,11 @@ func (s *Server) mcpRelayCall(w http.ResponseWriter, r *http.Request) {
 	// calls return job_id/task_id and are read through the job endpoint.
 	waitTimeout := s.cfg.ActionSyncWait
 	resp, status := s.executeMCPTool(r, target, toolName, args, truthy(req["background"]), waitTimeout, firstString(req, "idempotency_key"))
-	writeJSON(w, status, s.maskOutput(r, s.presentTokenOutput(r, "execute", req, resp), false))
+	masked := s.maskOutput(r, s.presentTokenOutput(r, "execute", req, resp), false)
+	if status == http.StatusOK {
+		masked = secretMarkHintForPlain(toolName, masked)
+	}
+	writeJSON(w, status, masked)
 }
 
 const (
@@ -10967,7 +10971,7 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
+	writeJSON(w, http.StatusOK, secretMarkHintForRPC(firstString(body, "method"), firstString(mapValue(body["params"]), "name"), s.maskOutput(r, resp, false)))
 }
 
 // agentMCPEndpoint is a deprecated compatibility alias for old pinned MCP URLs.
@@ -12418,7 +12422,7 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["result"] = result
 	}
-	writeJSON(w, http.StatusOK, s.maskOutput(r, resp, false))
+	writeJSON(w, http.StatusOK, secretMarkHintForRPC(method, firstString(params, "name"), s.maskOutput(r, resp, false)))
 }
 
 func shellJobOutputResources(job *shellJob) []map[string]any {
