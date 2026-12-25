@@ -144,14 +144,31 @@ func agreedWriter(a, b orderedObservation) string {
 	return a.Node
 }
 
+// orderedAdmission is this node's answer to a peer's witness request.
 func (s *Server) orderedAdmission() orderedObservation {
 	if s.requireSequencePromotion() != nil {
 		return orderedObservation{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	observation, _ := s.localAdmission(ctx)
+	observation, _ := s.routingAdmission(ctx)
 	return observation
+}
+
+// orderedDestinationWait bounds how long a routed request waits for the
+// coordinator to finish writing its own authority. Nothing has run yet.
+const orderedDestinationWait = 10 * time.Second
+
+// writableDestination is the last check before a routed request runs here. It
+// uses only finished authority, so it outlasts a commit instead of refusing.
+func (s *Server) writableDestination(ctx context.Context) bool {
+	if s.requireSequencePromotion() != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, orderedDestinationWait)
+	defer cancel()
+	observation, _ := s.localAdmission(ctx)
+	return observation.Writable
 }
 
 // Publish under s.mu at each authority transition. Mesh witnesses must not
@@ -170,6 +187,29 @@ func (s *Server) publishAdmissionLocked() {
 func (s *Server) markAuthPendingLocked() {
 	s.admissionState.Store(nil)
 	s.authState.Pending = true
+}
+
+// beginAuthCommitLocked closes admission for one commit and keeps the authority
+// it replaces for routing only. Call the returned function when the commit ends:
+// a failed one leaves nothing to route by.
+func (s *Server) beginAuthCommitLocked() func() {
+	previous := s.admissionState.Load()
+	s.markAuthPendingLocked()
+	if previous == nil {
+		return func() {}
+	}
+	s.admissionCommitting.Store(previous)
+	return func() { s.admissionCommitting.Store(nil) }
+}
+
+// routingAdmission is localAdmission for choosing where a request goes. While
+// this node writes a new authority, which takes seconds on a loaded disk, it
+// states the one just replaced. The destination still waits for the commit.
+func (s *Server) routingAdmission(ctx context.Context) (orderedObservation, string) {
+	if state := s.admissionCommitting.Load(); state != nil {
+		return s.admissionFrom(ctx, state)
+	}
+	return s.localAdmission(ctx)
 }
 
 // localAdmission is what this node can state about the coordinator and its own
@@ -200,6 +240,18 @@ func (s *Server) localAdmission(ctx context.Context) (orderedObservation, string
 		}
 		state = s.admissionState.Load()
 	}
+	return s.describeAdmission(ctx, group, writer, state)
+}
+
+func (s *Server) admissionFrom(ctx context.Context, state *orderedObservation) (orderedObservation, string) {
+	group, writer, reason := s.ordered.liveElection(ctx)
+	if writer == "" {
+		return orderedObservation{}, reason
+	}
+	return s.describeAdmission(ctx, group, writer, state)
+}
+
+func (s *Server) describeAdmission(ctx context.Context, group orderedElectorate, writer string, state *orderedObservation) (orderedObservation, string) {
 	if !s.authContinuityEnabled() || state == nil || ctx.Err() != nil {
 		return orderedObservation{}, "local_authority_unavailable"
 	}
@@ -220,7 +272,7 @@ func (s *Server) orderedIngress(w http.ResponseWriter, r *http.Request) {
 	if writer == "" && s.ordered != nil && s.ordered.mesh != nil && s.authContinuityEnabled() {
 		path, _, _ := strings.Cut(r.Header.Get("X-GPTAdmin-Original-URI"), "?")
 		switch path {
-		case "/mcp", "/mcp-relay/call", "/servers":
+		case "/mcp", "/mcp-relay/call", "/servers", oauthResourceMetadataPath, oauthServerMetadataPath:
 			writer, reason = "independent", ""
 		default:
 			if strings.HasPrefix(path, "/mcp-relay/job/") || limitedAccessPath(path) && s.ordered.RosterState().Limited {
@@ -276,7 +328,7 @@ func (s *Server) rosterIngressDecision(r *http.Request) (string, string) {
 	defer cancel()
 	for {
 		writer, reason := s.rosterIngressAttempt(ctx)
-		if reason != "coordinator_changed" {
+		if reason != "coordinator_changed" && reason != "writer_unanswered" {
 			return writer, reason
 		}
 		select {
@@ -291,14 +343,14 @@ func (s *Server) rosterIngressAttempt(ctx context.Context) (string, string) {
 	// A silent peer cannot consume the final live coordinator check's budget.
 	witnesses, stop := context.WithTimeout(ctx, orderedWitnessTimeout)
 	defer stop()
-	local, reason := s.localAdmission(ctx)
+	local, reason := s.routingAdmission(ctx)
 	// Let the observer mirror catch up before collecting any witnesses or dispatching.
 	for delay := 25 * time.Millisecond; reason == "coordinator_in_transition"; delay *= 2 {
 		select {
 		case <-witnesses.Done():
 			return "", reason
 		case <-time.After(delay):
-			local, reason = s.localAdmission(witnesses)
+			local, reason = s.routingAdmission(witnesses)
 		}
 	}
 	if reason != "" {
@@ -312,6 +364,11 @@ func (s *Server) rosterIngressAttempt(ctx context.Context) (string, string) {
 	remotes := s.rosterObservations(witnesses, local, group)
 	writer := agreeRosterWriter(local, remotes, roster)
 	if writer == "" {
+		// Ask a coordinator that said nothing once more while there is time.
+		// An answer that disagrees stands.
+		if writerObservation(local, remotes, owner).Node == "" {
+			return "", "writer_unanswered"
+		}
 		return "", "peer_unanswered"
 	}
 	// The writer must not lag the local authority or carry a different one at
@@ -477,6 +534,12 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 	return remotes
 }
 
+// OAuth discovery is built from configuration alone, so any node may serve it.
+const (
+	oauthResourceMetadataPath = "/.well-known/oauth-protected-resource"
+	oauthServerMetadataPath   = "/.well-known/oauth-authorization-server"
+)
+
 func limitedAccessPath(path string) bool {
 	const prefix = "/admin/api/client-access/"
 	if !strings.HasPrefix(path, prefix) {
@@ -507,7 +570,7 @@ func (s *Server) independentRequest(r *http.Request) bool {
 			return job != nil && job.ToolName == systemResourceSummaryTool && job.ReceiptTarget == "shell:"+job.Server &&
 				s.localShellIdentityLocked(job.ReceiptTarget) != nil && s.relayJobs[id] == nil
 		}
-		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
+		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || r.URL.Path == oauthResourceMetadataPath || r.URL.Path == oauthServerMetadataPath || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
 	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/mcp" && r.URL.Path != "/mcp-relay/call") {
 		return false
