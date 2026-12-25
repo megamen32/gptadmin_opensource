@@ -287,6 +287,13 @@ func (s *OrderedLwwStore) Fingerprint() string {
 // Changed signals after shared records changed; bursts collapse into one signal.
 func (s *OrderedLwwStore) Changed() <-chan struct{} { return s.changed }
 
+// Settle returns once no write holds the store. A write keeps every reader
+// waiting until its record is on disk.
+func (s *OrderedLwwStore) Settle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+}
+
 func (s *OrderedLwwStore) digestsLocked() []Digest {
 	out := make([]Digest, 0, len(s.records))
 	for _, r := range s.records {
