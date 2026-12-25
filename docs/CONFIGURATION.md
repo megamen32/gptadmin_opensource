@@ -56,6 +56,39 @@ which may differ from pending settings until restart. The fixed safety
 ceilings in the schema protect the Server's memory budget. Neither setting
 causes a completed command to rerun.
 
+### Tool list for one connection
+
+Some models stop calling tools when a server offers many of them.
+`connection_tool_lists` shortens `tools/list` for one connection. It changes
+presentation only: permissions stay the same, and the hidden tools still answer
+direct calls and remain reachable through `exec`.
+
+1. Find the id with `access_clients` `list`. For an app that signed in, such as
+   ChatGPT, use the `id` of the row with `token_kind` `oauth`: the list then
+   covers every sign-in of that app. For a named token use the `id` of its own
+   row, not its `client_id`. To cover one sign-in only, use the `connection_id`
+   that the execution journal shows; that list wins, and a new sign-in gets a
+   new id. An id that no connection uses is refused.
+2. Read `revision` with `settings_get`.
+3. Call `settings_set`:
+
+```json
+{"settings": {"connection_tool_lists": {"<connection id>": ["discover", "schema", "exec", "job"]}},
+ "expected_revision": 4}
+```
+
+The value holds every connection, so include the lists you want to keep; a
+stale `expected_revision` is refused. Each list must keep `exec` or `ro`. The
+change applies to the next `tools/list` without a restart, and other connections
+keep the full list. Send `{}`, or use `settings_rollback`, to undo it.
+
+Server settings belong to one Node. Apply the same change on every Node that
+answers the public address. A client that caches its tool list, such as ChatGPT,
+shows the new list only after it refreshes the app's tools.
+
+A build older than 1277 does not know this setting and drops it, so set it again
+after you roll back to such a build and return.
+
 ### MCP startup instructions
 
 Bez Hands supplies generic system-administration guidance in the MCP `initialize`

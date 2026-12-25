@@ -448,6 +448,7 @@ func intPtr(v int) *int { return &v }
 var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "preferred_slots", Type: "object", Category: "mcp_registry", Title: "Preferred providers", Description: "Global defaults and per-shell overrides. Preferences grant no permissions.", Default: map[string]any{}, Order: 3},
 	{Key: "public_app_bindings", Type: "object", Category: "mcp_registry", Title: "Public app bindings", Description: "Map public slugs to exact child MCP IDs; edit using the native settings_set API with expected_revision.", Default: map[string]any{}, Advanced: true, ReadOnly: true, Order: 4},
+	{Key: connectionToolListsSetting, Type: "object", Category: "mcp_registry", Title: "Tool list per connection", Description: "Shorten tools/list for one connection: {\"<connection id from access_clients list>\": [\"discover\", \"schema\", \"exec\", \"job\"]}. Presentation only; permissions do not change. Edit with settings_set and expected_revision; {} restores the full list everywhere.", Default: map[string]any{}, Advanced: true, ReadOnly: true, Order: 5},
 	{Key: "request_ttl_seconds", Type: "integer", Category: "jobs", Title: "Срок запроса", Description: "Максимальное время от постановки запроса, включая очередь и выполнение. После истечения — штатная отмена; история сохраняется. Перезапуск не продлевает срок.", Default: 10800, Minimum: intPtr(60), Maximum: intPtr(604800), Unit: "seconds", RestartRequired: false, Order: 15},
 	{Key: "overflow_ranked_chunks", Type: "boolean", Category: "transport", Title: "Фрагменты больших результатов", Description: "Добавлять подходящие фрагменты к сохранённому результату exec.", Default: true, Advanced: true, Order: 51},
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
@@ -1672,6 +1673,9 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		if key == "preferred_slots" {
 			return validateSlotSettings(value)
 		}
+		if key == connectionToolListsSetting {
+			return validateConnectionToolLists(value)
+		}
 		bindings, ok := value.(map[string]any)
 		if !ok || key != "public_app_bindings" || len(bindings) > 256 {
 			return nil, fmt.Errorf("%s must be an object with at most 256 bindings", key)
@@ -1833,6 +1837,10 @@ func (s *Server) rollbackSettingsLocked(revision int64, actor, source string) (s
 		return settingsRevision{}, fmt.Errorf("settings revision %d not found", revision)
 	}
 	previous := cloneMap(s.settings.Values)
+	if _, known := target.Values[connectionToolListsSetting]; !known {
+		// An older revision had no per-connection lists.
+		delete(s.settings.Values, connectionToolListsSetting)
+	}
 	for key, value := range target.Values {
 		if _, err := validateHubSettingValue(key, value); err == nil {
 			s.settings.Values[key] = value
@@ -7459,6 +7467,20 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 				}
 			}
 		}
+		_, changingToolLists := updates[connectionToolListsSetting]
+		if changingToolLists {
+			// The value holds every connection, so a stale write would drop a list.
+			if expected, ok := publicBindingExpectedRevision(args["expected_revision"]); !ok || expected != s.settingsRevision {
+				return map[string]any{"error": connectionToolListsSetting + " requires the current expected_revision", "revision": s.settingsRevision}, http.StatusConflict
+			}
+			lists, err := validateConnectionToolLists(updates[connectionToolListsSetting])
+			if err != nil {
+				return map[string]any{"error": err.Error()}, http.StatusBadRequest
+			}
+			if id, unknown := s.unknownListedConnectionLocked(mapValue(lists)); unknown {
+				return map[string]any{"error": fmt.Sprintf("%s: no connection uses id %q. Take id from access_clients list: the row with token_kind oauth for an app that signed in, or the token's own row, not its client_id", connectionToolListsSetting, id)}, http.StatusBadRequest
+			}
+		}
 		previousSettings := cloneMap(s.settings.Values)
 		previousRevision := s.settingsRevision
 		previousHistory := append([]settingsRevision(nil), s.settingsHistory...)
@@ -7471,7 +7493,7 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 		}
 		revision := s.recordSettingsRevisionLocked(s.actorForRequest(r), "mcp_or_admin", changed)
 		var removed []string
-		if _, bindingChange := changed["public_app_bindings"]; !bindingChange {
+		if _, bindingChange := changed["public_app_bindings"]; !bindingChange && !changingToolLists {
 			removed = s.cleanupStaleMCPAgentsLocked()
 		}
 		s.addAuditLocked("hub_settings_changed", map[string]any{"revision": revision.Revision, "actor": revision.Actor, "changed": changed, "removed_stale_mcp": removed})

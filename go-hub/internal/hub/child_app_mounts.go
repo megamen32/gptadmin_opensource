@@ -225,7 +225,7 @@ func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) [
 		mounts.Tools = effectschema.WithEffects("child", mounts.Tools)
 		generic.Tools = effectschema.WithEffects("child", generic.Tools)
 	}
-	return append(append(facade, mounts.Tools...), generic.Tools...)
+	return presentConnectionTools(append(append(facade, mounts.Tools...), generic.Tools...), s.connectionToolList(r))
 }
 
 func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[string]any {
