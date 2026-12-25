@@ -1,11 +1,14 @@
 package hub
 
 import (
+	"context"
 	"net/http/httptest"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/partialwire"
 )
@@ -80,6 +83,47 @@ func TestPartialKeepsNoLargeMessageAlive(t *testing.T) {
 		t.Fatalf("%d bytes held, %d accounted", held, table.size)
 	}
 	runtime.KeepAlive(&table)
+}
+
+// endingContext ends the command at the moment when the waiting call looks for
+// its progress stream, as an executor's answer does on a busy Hub.
+type endingContext struct {
+	context.Context
+	end func()
+}
+
+func (c endingContext) Value(key any) any {
+	if _, ours := key.(progressStreamKey); ours {
+		c.end()
+	}
+	return c.Context.Value(key)
+}
+
+func TestWaitingCallNoticesTheEndAtOnce(t *testing.T) {
+	s := New(Config{CtlToken: "test", DefaultTimeout: 5 * time.Second})
+	defer s.Close()
+	var ended atomic.Int64
+	end := func() {
+		if !s.mu.TryLock() {
+			return
+		}
+		defer s.mu.Unlock()
+		for _, job := range s.shellJobs {
+			if job.Status == "queued" && ended.CompareAndSwap(0, time.Now().UnixNano()) {
+				job.Status = "completed"
+				s.cond.Broadcast()
+			}
+		}
+	}
+	// The end comes also if the call never looks while it waits.
+	defer time.AfterFunc(100*time.Millisecond, end).Stop()
+	r := httptest.NewRequest("POST", "/mcp", nil)
+	r.Header.Set("Authorization", "Bearer test")
+	r = r.WithContext(endingContext{r.Context(), end})
+	got := s.callShellToolWithReceiptTargetForRequest(r, "shell:host", "shell:host", "shell_exec", map[string]any{"cmd": "true"}, false, 5*time.Second, "", "", nil, nil)
+	if late := time.Duration(time.Now().UnixNano() - ended.Load()); late > 300*time.Millisecond || firstString(got, "status") != "completed" {
+		t.Fatalf("answered %s after the end: %v", late, got)
+	}
 }
 
 func TestPartialMetaKeepsOnlyTheServersOwnFields(t *testing.T) {

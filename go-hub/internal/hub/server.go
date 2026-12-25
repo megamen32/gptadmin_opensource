@@ -7995,7 +7995,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		return response
 	}
 	deadline := time.Now().Add(timeout)
-	seen := 0
+	stream, seen := progressStreamOf(r), 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -8018,11 +8018,12 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			}
 			return s.withPartialText(map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}, job.ID)
 		}
-		s.mu.Unlock()
-		shown := s.forwardPartial(r, job.ID, seen)
-		s.mu.Lock()
-		if shown != seen {
-			seen = shown
+		if stream != nil && s.partials.has(job.ID, seen) {
+			// The client may read slowly. What happened meanwhile is looked at
+			// again before the wait: its signal has already passed.
+			s.mu.Unlock()
+			seen = s.forwardPartial(r, job.ID, seen)
+			s.mu.Lock()
 			continue
 		}
 		waitCond(s.cond, minDuration(remaining, 500*time.Millisecond))

@@ -104,6 +104,14 @@ func (t *partialTable) after(job string, cursor int) ([]partialwire.Part, int) {
 	return append([]partialwire.Part(nil), entry.batch.Parts[from:]...), entry.next
 }
 
+// has tells whether after would return something new.
+func (t *partialTable) has(job string, cursor int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry := t.jobs[job]
+	return entry != nil && entry.next > cursor
+}
+
 func (t *partialTable) text(job string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -236,12 +244,17 @@ func (p *progressStream) send(parts []partialwire.Part) {
 	_ = http.NewResponseController(p.ResponseWriter).Flush()
 }
 
-// forwardPartial shows the waiting client what came since the cursor.
-func (s *Server) forwardPartial(r *http.Request, job string, cursor int) int {
+func progressStreamOf(r *http.Request) *progressStream {
 	if r == nil {
-		return cursor
+		return nil
 	}
 	stream, _ := r.Context().Value(progressStreamKey{}).(*progressStream)
+	return stream
+}
+
+// forwardPartial shows the waiting client what came since the cursor.
+func (s *Server) forwardPartial(r *http.Request, job string, cursor int) int {
+	stream := progressStreamOf(r)
 	if stream == nil {
 		return cursor
 	}
