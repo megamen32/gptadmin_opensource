@@ -406,7 +406,7 @@ jobs:
           "$fixture/bin/gptadmin-node" "$fixture/bin" --third-writer
     - name: Verify packaged CLI and SDK across two outbound-only NATs
       if: matrix.suite == 'general'
-      timeout-minutes: 10
+      timeout-minutes: 15
       run: |
         fixture="$(mktemp -d)"
         trap 'sudo rm -rf -- "$fixture"' EXIT
@@ -417,6 +417,12 @@ jobs:
         "${nat[@]}"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay" --offline
+        # Commands between two Nodes: direct, relay, then HTTPS without meshd.
+        # Each command writes its own nonce, so a repeated run fails the step.
+        command -v nginx >/dev/null || sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables
+        mesh=(sudo unshare -n env GPTADMIN_QA_MESH_COMMANDS="$fixture/bin/iroh-relay")
+        "${mesh[@]}" python3 -B tests/e2e/node/ordered_mesh.py "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
+        "${mesh[@]}" GPTADMIN_QA_TRANSPORT_ONLY=1 python3 -B tests/e2e/node/ordered_mesh.py "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
     - name: Verify ordered task transport isolation
       if: matrix.suite == 'ordered'
       timeout-minutes: 4

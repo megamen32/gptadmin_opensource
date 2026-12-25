@@ -67,6 +67,7 @@ func (s *Server) forwardRememberedRemoteJob(w http.ResponseWriter, r *http.Reque
 	s.mu.Lock()
 	owner, ok := s.remoteJobOwners[jobID]
 	route, routed := s.nodePeerRouteLocked(owner.Target)
+	meshPeer := s.meshCommandPeerLocked(owner.Target)
 	if ok && time.Since(owner.Recorded) > remoteJobOwnerTTL {
 		delete(s.remoteJobOwners, jobID)
 		ok = false
@@ -75,7 +76,7 @@ func (s *Server) forwardRememberedRemoteJob(w http.ResponseWriter, r *http.Reque
 	if !ok || !routed || route.URL != owner.Endpoint {
 		return false
 	}
-	path := route.URL + "/mcp-relay/job/" + url.PathEscape(jobID)
+	path := "/mcp-relay/job/" + url.PathEscape(jobID)
 	query := url.Values{}
 	if detail != "" {
 		query.Set("detail", detail)
@@ -86,12 +87,27 @@ func (s *Server) forwardRememberedRemoteJob(w http.ResponseWriter, r *http.Reque
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
-	request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, path, nil)
-	if err != nil {
+	newRequest := func(origin string) *http.Request {
+		request, err := http.NewRequestWithContext(r.Context(), http.MethodGet, origin+path, nil)
+		if err != nil {
+			return nil
+		}
+		request.Header.Set("Authorization", r.Header.Get("Authorization"))
+		request.Header.Set(nodePeerHopHeader, "1")
+		return request
+	}
+	if meshPeer != "" {
+		if request := newRequest(meshPeerOrigin); request != nil {
+			// A receipt read may be repeated over HTTPS after any mesh failure.
+			if response, err := s.meshRouter.Do(request, meshPeer, s.nodePeerClient.Timeout, func() {}); err == nil && writeRemoteJob(w, response) {
+				return true
+			}
+		}
+	}
+	request := newRequest(route.URL)
+	if request == nil {
 		return false
 	}
-	request.Header.Set("Authorization", r.Header.Get("Authorization"))
-	request.Header.Set(nodePeerHopHeader, "1")
 	client := s.nodePeerClient
 	if route.ConnectTo != "" {
 		s.mu.Lock()
@@ -106,15 +122,20 @@ func (s *Server) forwardRememberedRemoteJob(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return false
 	}
+	return writeRemoteJob(w, response)
+}
+
+// writeRemoteJob writes nothing unless the owner's whole answer arrived.
+func writeRemoteJob(w http.ResponseWriter, response *http.Response) bool {
 	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, (64<<20)+1))
+	if err != nil || len(data) > 64<<20 {
+		return false
+	}
 	for _, name := range []string{"WWW-Authenticate", "MCP-Protocol-Version"} {
 		if value := response.Header.Get(name); value != "" {
 			w.Header().Set(name, value)
 		}
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, (64<<20)+1))
-	if err != nil || len(data) > 64<<20 {
-		return false
 	}
 	w.WriteHeader(response.StatusCode)
 	_, _ = w.Write(data)
@@ -368,7 +389,8 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 	// so the destination still authorizes and dispatches that exact surface.
 	target = queueTarget
 	route, routed := s.nodePeerRouteLocked(target)
-	approved := local || routed || s.nodeConns.get(target) != nil
+	meshPeer := s.meshCommandPeerLocked(target)
+	approved := local || routed || meshPeer != "" || s.nodeConns.get(target) != nil
 	if a := s.agents[target]; a != nil && truthy(a.Meta["approved"]) {
 		approved = true
 	}
@@ -430,7 +452,7 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 			return false
 		}
 	}
-	if !routed && s.nodeConns.get(target) == nil {
+	if !routed && meshPeer == "" && s.nodeConns.get(target) == nil {
 		return false
 	}
 	if r.Header.Get("Authorization") == "" {
@@ -463,6 +485,11 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 			catalogPeer = owner.NodeID
 		}
 	}
+	// The mesh route is tried first. It falls through only while the owner has
+	// not received a byte, so the routes below never repeat a command.
+	if catalogPeer == "" && meshPeer != "" && s.forwardOverMesh(w, r, meshPeer, target, origin, body, endpoint, readingJob) {
+		return true
+	}
 	// The live outbound connection wins over the advertised-origin dial:
 	// it reaches members behind NAT or with unreachable origins. A frame
 	// that was actually written is never retried over HTTP — the call may
@@ -483,33 +510,11 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 		}
 		fail(http.StatusBadGateway, detail, !readingJob)
 	}
-	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, origin+endpoint, bytes.NewReader(body))
+	upstream, err := s.newNodePeerUpstream(r, origin+endpoint, target, body, endpoint)
 	if err != nil {
 		failure("cannot construct node peer request")
 		return true
 	}
-	upstream.Header.Set("Authorization", r.Header.Get("Authorization"))
-	upstream.Header.Set("Content-Type", "application/json")
-	upstream.Header.Set(nodePeerHopHeader, "1")
-	if s.addressedMemberIngress(r, target) {
-		upstream.Header.Set(memberIngressHeader, "1")
-	}
-	if token := instructionToken(r); token != "" {
-		upstream.Header.Set(instructionContextHeader, token)
-	}
-	callerHeaders(r, upstream.Header.Set)
-	if endpoint == "/mcp" {
-		for _, name := range []string{"Accept", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"} {
-			if value := r.Header.Get(name); value != "" {
-				upstream.Header.Set(name, value)
-			}
-		}
-	}
-	// Keep pooled connections, but never make this nonempty POST replayable.
-	// Go's HTTP/1 shouldRetryRequest/isReplayable and HTTP/2 shouldRetryRequest
-	// refuse replay after body delivery when GetBody is nil. Do not copy HTTP
-	// Idempotency-Key headers; application deduplication lives only at the owner.
-	upstream.GetBody = nil
 	// The owner reauthorizes; the ingress must not hold auth sync during delivery.
 	releaseAuthAdmission(r)
 	client := s.nodePeerClient
@@ -543,20 +548,64 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= 300 && response.StatusCode < 400 {
-		failure("node peer redirects are forbidden")
+	receipt, detail := readNodePeerReceipt(response)
+	if detail != "" {
+		failure(detail)
 		return true
+	}
+	s.writeNodePeerReceipt(w, response, receipt, target, origin, endpoint)
+	return true
+}
+
+// newNodePeerUpstream rebuilds the call for its owner. Only the headers the
+// peer route needs cross to another node.
+func (s *Server) newNodePeerUpstream(r *http.Request, address, target string, body []byte, endpoint string) (*http.Request, error) {
+	upstream, err := http.NewRequestWithContext(r.Context(), http.MethodPost, address, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	upstream.Header.Set("Authorization", r.Header.Get("Authorization"))
+	upstream.Header.Set("Content-Type", "application/json")
+	upstream.Header.Set(nodePeerHopHeader, "1")
+	if s.addressedMemberIngress(r, target) {
+		upstream.Header.Set(memberIngressHeader, "1")
+	}
+	if token := instructionToken(r); token != "" {
+		upstream.Header.Set(instructionContextHeader, token)
+	}
+	callerHeaders(r, upstream.Header.Set)
+	if endpoint == "/mcp" {
+		for _, name := range []string{"Accept", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"} {
+			if value := r.Header.Get(name); value != "" {
+				upstream.Header.Set(name, value)
+			}
+		}
+	}
+	// Keep pooled connections, but never make this nonempty POST replayable.
+	// Go's HTTP/1 shouldRetryRequest/isReplayable and HTTP/2 shouldRetryRequest
+	// refuse replay after body delivery when GetBody is nil. Do not copy HTTP
+	// Idempotency-Key headers; application deduplication lives only at the owner.
+	upstream.GetBody = nil
+	return upstream, nil
+}
+
+// readNodePeerReceipt returns the owner's receipt or the reason there is none.
+func readNodePeerReceipt(response *http.Response) (map[string]json.RawMessage, string) {
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		return nil, "node peer redirects are forbidden"
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (64<<20)+1))
 	if err != nil || len(data) > 64<<20 {
-		failure("node peer receipt could not be read; execution outcome may be unknown")
-		return true
+		return nil, "node peer receipt could not be read; execution outcome may be unknown"
 	}
 	var receipt map[string]json.RawMessage
 	if err := json.Unmarshal(data, &receipt); err != nil || receipt == nil {
-		failure("node peer returned an invalid receipt; execution outcome may be unknown")
-		return true
+		return nil, "node peer returned an invalid receipt; execution outcome may be unknown"
 	}
+	return receipt, ""
+}
+
+func (s *Server) writeNodePeerReceipt(w http.ResponseWriter, response *http.Response, receipt map[string]json.RawMessage, target, origin, endpoint string) {
 	receipt["owner_target"], _ = json.Marshal(target)
 	receipt["owner_endpoint"], _ = json.Marshal(origin)
 	s.rememberRemoteJobOwner(receipt)
@@ -580,5 +629,4 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	writeJSON(w, response.StatusCode, receipt)
-	return true
 }

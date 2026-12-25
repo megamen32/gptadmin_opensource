@@ -129,6 +129,56 @@ are not substitutes for the TCP passthrough requirement. A TLS-passthrough
 route does not hide hostname or traffic metadata, and the GPT Admin ingress
 still sees requests from ordinary public MCP clients.
 
+#### FRP that cannot read the traffic
+
+The Hub can end public TLS itself, so that your own FRP server forwards
+ciphertext. Set in the installation environment and restart:
+
+```ini
+GPTADMIN_ORIGIN_TLS_HOSTS=home.relay.example
+# Either your certificate files ...
+GPTADMIN_ORIGIN_TLS_CERT=/path/fullchain.pem
+GPTADMIN_ORIGIN_TLS_KEY=/path/key.pem
+# ... or, after reading Let's Encrypt's terms, a certificate requested
+# through the same tunnel (TLS-ALPN-01):
+# GPTADMIN_ORIGIN_TLS_ACME_TERMS=accepted
+FRP_ORIGIN_TLS=1
+```
+
+TLS and plain HTTP share the Hub's one listener, so an update or a rollback
+keeps public connections waiting for the new process instead of refusing them.
+
+The FRP server needs `vhostHTTPSPort`. If nginx already owns port 443 there,
+let it choose by server name without opening the connection:
+
+```nginx
+stream {
+  map $ssl_preread_server_name $backend {
+    home.relay.example 127.0.0.1:8443;  # frps vhostHTTPSPort
+    default            127.0.0.1:4443;  # the former HTTPS server
+  }
+  server { listen 443; ssl_preread on; proxy_pass $backend; }
+}
+```
+
+There is no fallback to the HTTP route: a wrong setting closes the public
+address. To go back, remove `FRP_ORIGIN_TLS` and restart the tunnel.
+`tests/e2e/tlsownership/frp_passthrough.py` records the relay's traffic in both
+modes and fails if the passthrough one contains readable text.
+
+#### Who still sees the text
+
+| Path | Tunnel or relay | The Hub that receives the call | The executing Node |
+|---|---|---|---|
+| ChatGPT or claude.ai over ordinary FRP, Cloudflare or ngrok | reads | reads | reads |
+| ChatGPT or claude.ai with TLS ended on the Hub | ciphertext | reads | reads |
+| Hub to another Node over meshd | ciphertext | reads | reads |
+| Your own client with keys, `bezhands connect --private-key-file` over MeshD | ciphertext | not involved | reads |
+
+ChatGPT and claude.ai hold no key of their own, and for them the Hub is the MCP
+server: it has to read the question to check rights and run the command, and has
+to produce the answer. Encrypting that answer for them is not possible. Use the
+last row for work that no Hub may read.
 
 1. **Hub holds all the keys** — whoever controls hub controls all connected shellmcp instances (with root access). This is why hub should run locally on a machine you trust.
 
