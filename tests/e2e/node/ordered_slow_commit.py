@@ -7,6 +7,9 @@ With --freeze the coordinator's disk stops instead: its Hub still answers its
 peers from memory. Nothing at the entry may hang, what any member can serve must
 be served, and another member must take the role over before the disk returns.
 With --pauses the disk stops several times for a few seconds: the role must stay.
+With --busy the coordinator's machine is overloaded: its disk writes, but every
+fsync takes --delay-ms, and its Hub and mesh daemon share one core with
+--spinners other programs. Commands must work again long before the load ends.
 Needs strace. Run inside a fresh network namespace:
 sudo unshare -n python3 ordered_slow_commit.py NODE MESH_BIN_DIR [--slow-member a]
 """
@@ -14,6 +17,7 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -109,6 +113,55 @@ def follow_any_coordinator(root, stack, namespaces, nodes, processes, configs):
     wait('the first coordinator returns', coordinates(0))
 
 
+def entry_requests(token):
+    initialize = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(
+        protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='slow-disk', version='1')))
+    return {
+        'discovery': lambda: status_of(ENTRY + '/.well-known/oauth-authorization-server'),
+        'initialize': lambda: status_of(ENTRY + '/mcp', initialize, token),
+        'authorize': lambda: status_of(ENTRY + '/oauth/authorize?client_id=none'),
+        'call': lambda: status_of(ENTRY + '/mcp-relay/call', LIST, token)}
+
+
+def ask_until(end, requests):
+    """Repeat each request in its own thread; rows of (second, status, duration)."""
+    answers = {name: [] for name in requests}
+    begin = time.monotonic()
+
+    def ask(name, request):
+        while time.monotonic() < end:
+            started = time.monotonic()
+            status = request()
+            answers[name].append((round(started - begin), status, round(time.monotonic() - started, 1)))
+            time.sleep(1)
+    threads = [threading.Thread(target=ask, args=pair) for pair in requests.items()]
+    for thread in threads:
+        thread.start()
+    return answers, threads
+
+
+def summary(answers):
+    for name, rows in answers.items():
+        print(f'{name}: {dict(Counter(status for _, status, _ in rows))}, slowest {max(took for _, _, took in rows)} s', flush=True)
+
+
+def overload(stack, member):
+    """Give the member's programs one core with many others and a disk that writes slowly."""
+    core = {min(os.sched_getaffinity(0))}
+    for process in member:
+        for task in Path(f'/proc/{process.pid}/task').iterdir():
+            os.sched_setaffinity(int(task.name), core)
+    load = [sp.Popen(['sh', '-c', 'while :; do :; done'], preexec_fn=lambda: os.sched_setaffinity(0, core))
+            for _ in range(args.spinners)]
+    load.append(sp.Popen(['strace', '-f', '-qq', '-o', '/dev/null', '-e', 'trace=fsync,fdatasync', '-e',
+                          f'inject=fsync,fdatasync:delay_enter={args.delay_ms * 1000}', '-p', str(member[1].pid)]))
+    for process in load:
+        stack.callback(stop, process)
+    time.sleep(3)
+    assert load[-1].poll() is None, f'strace did not attach: exit {load[-1].returncode}'
+    return load
+
+
 def stop_disk(stack, pid, seconds):
     disk = sp.Popen(['strace', '-f', '-qq', '-o', '/dev/null', '-e', 'trace=fsync', '-e',
                      f'inject=fsync:delay_enter={seconds * 1000000}', '-p', str(pid)])
@@ -118,15 +171,10 @@ def stop_disk(stack, pid, seconds):
     return disk
 
 
-def frozen(root, stack, nodes, coordinator, token, control, in_node):
+def frozen(root, stack, nodes, processes, token, control, in_node):
+    coordinator = processes[0][1].pid
     directories = [root / node['name'] for node in nodes]
-    initialize = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(
-        protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='frozen-disk', version='1')))
-    requests = {
-        'discovery': lambda: status_of(ENTRY + '/.well-known/oauth-authorization-server'),
-        'initialize': lambda: status_of(ENTRY + '/mcp', initialize, token),
-        'authorize': lambda: status_of(ENTRY + '/oauth/authorize?client_id=none'),
-        'call': lambda: status_of(ENTRY + '/mcp-relay/call', LIST, token)}
+    requests = entry_requests(token)
     grant = dict(client_id='frozen-disk', role='admin', ttl_days=1)
 
     def owners():
@@ -146,6 +194,35 @@ def frozen(root, stack, nodes, coordinator, token, control, in_node):
     first, second = nodes[0]['node_id'], nodes[2]['node_id']
     wait('entry opens', lambda: requests['call']() == 200)
     wait('members agree', lambda: owners() == {first})
+    if args.busy:
+        end = time.monotonic() + args.busy
+        load = overload(stack, processes[0])
+
+        def write():
+            while time.monotonic() < end:
+                register_at_the_coordinator()
+        for _ in range(3):
+            threading.Thread(target=write, daemon=True).start()
+        begin, moved = time.monotonic(), None
+        answers, threads = ask_until(end, requests)
+        while time.monotonic() < end:
+            if moved is None and owners() == {second}:
+                moved = round(time.monotonic() - begin)
+            time.sleep(1)
+        for thread in threads:
+            thread.join()
+        summary(answers)
+        served = [at for at, status, _ in answers['call'] if status == 200]
+        print(f'role moved after {moved} s, first command served at {min(served, default=None)} s', flush=True)
+        for process in load:
+            stop(process)
+        assert all(status == 200 for _, status, _ in answers['discovery']), answers
+        assert moved is not None, 'the overloaded coordinator kept the role'
+        assert answers['call'][-1][1] == 200, answers['call']
+        wait('the former coordinator follows', lambda: len(authorities()) == 1)
+        assert owners() == {second}, 'the role returned with the load gone'
+        assert grant_from(2) == 200
+        return
     for _ in range(args.pauses):
         disk = stop_disk(stack, coordinator, 60)
         held = threading.Thread(target=register_at_the_coordinator, daemon=True)
@@ -165,25 +242,12 @@ def frozen(root, stack, nodes, coordinator, token, control, in_node):
     threading.Thread(target=lambda: late.append(register_at_the_coordinator()), daemon=True).start()
     time.sleep(1)  # requests already inside the coordinator wait for its disk
     assert not late, f'the disk did not stop, the write returned: {late}'
-    answers = {name: [] for name in requests}
-    begin = time.monotonic()
-    end = begin + args.freeze
-
-    def ask(name, request):
-        while time.monotonic() < end - 1:
-            started = time.monotonic()
-            status = request()
-            answers[name].append((round(started - begin), status, round(time.monotonic() - started, 1)))
-            time.sleep(1)
-    threads = [threading.Thread(target=ask, args=pair) for pair in requests.items()]
-    for thread in threads:
-        thread.start()
+    answers, threads = ask_until(time.monotonic() + args.freeze - 1, requests)
     time.sleep(args.freeze - 8)
     successor, issued = owners(), grant_from(2)
     for thread in threads:
         thread.join()
-    for name, rows in answers.items():
-        print(f'{name}: {dict(Counter(status for _, status, _ in rows))}, slowest {max(took for _, _, took in rows)} s', flush=True)
+    summary(answers)
     # The coordinator notices its disk with the first write that does not return.
     refused = [at for at, status, _ in answers['call'] if status != 200]
     gap = max(refused) - min(refused) if refused else 0
@@ -212,10 +276,10 @@ def frozen(root, stack, nodes, coordinator, token, control, in_node):
 
 
 def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node, owner, reader_ready):
-    if args.freeze or args.pauses:
+    if args.freeze or args.pauses or args.busy:
         start_ingress(root, namespaces[1][0], nodes, stack, stop, fleet=True)
         follow_any_coordinator(root, stack, namespaces, nodes, processes, configs)
-        return frozen(root, stack, nodes, processes[0][1].pid, token, configs[0]['CTL_TOKEN'], in_node)
+        return frozen(root, stack, nodes, processes, token, configs[0]['CTL_TOKEN'], in_node)
     slowed = 'ab'.index(args.slow_member)
     directory = root / nodes[slowed]['name']
     stop(processes[slowed][1])
@@ -269,6 +333,8 @@ if __name__ == '__main__':
     parser.add_argument('--slow-member', choices=['a', 'b'], default='b', help='a coordinates, b owns the entry')
     parser.add_argument('--freeze', type=int, default=0, help='stop the disk of the coordinator for this many seconds')
     parser.add_argument('--pauses', type=int, default=0, help='stop the disk of the coordinator this many times for a moment')
+    parser.add_argument('--busy', type=int, default=0, help='overload the machine of the coordinator for this many seconds')
+    parser.add_argument('--spinners', type=int, default=16)
     parser.add_argument('--pause-seconds', type=int, default=7)
     parser.add_argument('--delay-ms', type=int, default=1000)
     parser.add_argument('--calls', default='fsync', help='system calls to delay; fsync,renameat also slows files that are only replaced')
@@ -277,4 +343,4 @@ if __name__ == '__main__':
     args.binary, args.mesh = args.binary.resolve(strict=True), args.mesh.resolve(strict=True)
     with TemporaryDirectory(prefix='gptadmin-slow-') as tmp, ExitStack() as resources:
         main(Path(tmp), resources, args.binary, args.mesh, member_recovery=True, update=exercise, third_member=True,
-             fleet=bool(args.freeze or args.pauses))
+             fleet=bool(args.freeze or args.pauses or args.busy))
