@@ -24,6 +24,19 @@ type executionOrigin struct {
 	NativeSessionHint   string `json:"native_session_hint"`
 	NativeSessionStatus string `json:"native_session_status"`
 	MCPSessionHash      string `json:"mcp_session_hash"`
+	// What the calling chat client said about itself; see caller_chat.go.
+	CallerClient        string `json:"caller_client,omitempty"`
+	CallerSession       string `json:"caller_session,omitempty"`
+	CallerSessionSource string `json:"caller_session_source,omitempty"`
+	CallerAccount       string `json:"caller_account,omitempty"`
+	// ClientMeta travels to the executor with one queued child call. It is not
+	// part of a saved caller and never enters a log.
+	ClientMeta map[string]any `json:"client_meta,omitempty"`
+}
+
+func (o *executionOrigin) setCallerChat(chat callerChat) {
+	o.CallerClient, o.CallerSession = chat.Client, chat.Session
+	o.CallerSessionSource, o.CallerAccount = chat.SessionSource, chat.Account
 }
 
 type launchConnectionKey struct{}
@@ -44,6 +57,9 @@ func launchConnection(id, tokenID string, client oauthClientMetadata, registered
 	if len(client.RedirectURIs) > 0 {
 		if u, err := url.Parse(client.RedirectURIs[0]); err == nil && u.Hostname() != "" {
 			name = "OAuth · " + u.Hostname()
+			if client.Alias != "" {
+				name = redactConsoleMessage(client.Alias) + " · " + u.Hostname()
+			}
 		}
 	}
 	return executionOrigin{ConnectionID: id, ConnectionName: name}
@@ -110,6 +126,7 @@ func captureExecutionOrigin(r *http.Request, caller *taskCaller) *executionOrigi
 		digest := sha256.Sum256([]byte(session))
 		origin.MCPSessionHash = hex.EncodeToString(digest[:])
 	}
+	origin.setCallerChat(callerChatFromRequest(r))
 	return &origin
 }
 
@@ -136,6 +153,7 @@ func executionOriginForCaller(caller *taskCaller) executionOrigin {
 		if executionOriginHash.MatchString(saved.MCPSessionHash) {
 			origin.MCPSessionHash = saved.MCPSessionHash
 		}
+		origin.setCallerChat(parseCallerChat(callerChat{Client: saved.CallerClient, Session: saved.CallerSession, Account: saved.CallerAccount}.wire()))
 	}
 	return origin
 }

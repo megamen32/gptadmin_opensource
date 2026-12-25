@@ -67,6 +67,9 @@ type Agent struct {
 	ProtocolVersion string `json:"protocol_version,omitempty"`
 	// TaskBridge opts a managed remote child into bounded, poll-only Tasks.
 	TaskBridge bool `json:"task_bridge,omitempty"`
+	// CallerContext false keeps the client's request metadata and the calling
+	// connection from this child. Unset means they are passed on.
+	CallerContext *bool `json:"caller_context,omitempty"`
 	// ConnectionMode permits audited stateless sharing; empty defaults to session isolation.
 	ConnectionMode string `json:"connection_mode,omitempty"`
 	// OwnerProfileID fences a personal upstream credential to one verified Hub
@@ -800,6 +803,7 @@ func tryDecodeMCPServers(data []byte) ([]Agent, bool) {
 			User           string            `json:"user"`
 			Transport      string            `json:"transport"`
 			ConnectionMode string            `json:"connection_mode"`
+			CallerContext  *bool             `json:"caller_context"`
 			URL            string            `json:"url"`
 			Headers        map[string]string `json:"headers"`
 			Enabled        *bool             `json:"enabled"`
@@ -831,6 +835,7 @@ func tryDecodeMCPServers(data []byte) ([]Agent, bool) {
 				User:           v.User,
 				Transport:      firstNonEmpty(v.Transport, transportFor(v.Command, v.URL)),
 				ConnectionMode: v.ConnectionMode,
+				CallerContext:  v.CallerContext,
 				URL:            v.URL,
 				Headers:        v.Headers,
 				Enabled:        enabledOrDefault(v.Enabled),
@@ -850,6 +855,7 @@ func tryDecodeMCPServers(data []byte) ([]Agent, bool) {
 			User:           v.User,
 			Transport:      firstNonEmpty(v.Transport, transportFor(v.Command, v.URL)),
 			ConnectionMode: v.ConnectionMode,
+			CallerContext:  v.CallerContext,
 			URL:            v.URL,
 			Headers:        v.Headers,
 			Enabled:        enabledOrDefault(v.Enabled),

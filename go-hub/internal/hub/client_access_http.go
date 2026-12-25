@@ -259,7 +259,7 @@ func clientAccessCapabilities(bundle authSnapshot, id string, owner, writer, can
 		cap.UnavailableReasons["revoke"] = "authority_readonly"
 		return cap
 	}
-	cap.CanRenameConnection = current.State == "active" && current.Kind == "oauth" && strings.HasPrefix(id, oauthBindingPrefix) && bundle.Clients.Clients[id].RegistrationID != ""
+	cap.CanRenameConnection = current.State == "active" && current.Kind == "oauth" && oauthConnectionRenamable(id, bundle.Clients.Clients[id], false)
 	cap.CanRevokeConnection = current.State == "active" || current.State == "pending"
 	cap.RevocationScope = "this_credential"
 	if current.Kind == "oauth" {

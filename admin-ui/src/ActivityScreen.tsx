@@ -43,11 +43,25 @@ function textValue(value: unknown): string {
 function field(event: AuditEntry, key: string): string {
   return textValue(event.fields?.[key]);
 }
+// Several OAuth connections can share one registration. The Hub counts and hides clients by the same rule.
 function clientOf(event: AuditEntry): string {
+  const connection = field(event, "connection_id");
+  if (connection.startsWith("oauth-connection-")) return connection;
   return field(event, "client_id") || field(event, "actor") || field(event, "subject") || "unattributed";
 }
-function labelClient(client: string): string {
-  return client === "unattributed" ? "Без установленного клиента" : client;
+// Connections of one service share a default name, so an unnamed one keeps the end of its id.
+function connectionNames(events: AuditEntry[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const event of events) {
+    const client = clientOf(event);
+    const name = field(event, "connection_name");
+    if (name && !names.has(client)) names.set(client, name.startsWith("OAuth · ") ? name + " · " + client.slice(-6) : name);
+  }
+  return names;
+}
+function chatOf(event: AuditEntry): string {
+  const session = field(event, "caller_session"), account = field(event, "caller_account");
+  return [field(event, "caller_client"), session && "чат " + session.slice(0, 8), account && "аккаунт " + account.slice(0, 8)].filter(Boolean).join(" · ");
 }
 function timestamp(value: unknown): number {
   if (typeof value === "number") return value < 1e12 ? value * 1000 : value;
@@ -255,6 +269,8 @@ export default function ActivityScreen({ mode = "timeline" }: { mode?: "timeline
   const clientChoices = useMemo(() =>
     Object.entries(clients).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
   [clients]);
+  const names = useMemo(() => connectionNames(entries), [entries]);
+  const labelClient = (client: string) => client === "unattributed" ? "Без установленного клиента" : names.get(client) ?? client;
   const enabledClients = clientChoices.filter(([name]) => !hidden.includes(name)).length;
   const errorCount = operations.filter((op) => op.outcome === "error").length;
   const related = useMemo(() => {
@@ -393,6 +409,7 @@ export default function ActivityScreen({ mode = "timeline" }: { mode?: "timeline
         <dl className="activity-facts">
           <div><dt>Кто вызывает</dt><dd>{labelClient(selected.client)}</dd></div>
           <div><dt>Подключение при запуске</dt><dd>{field(selected.event,"connection_name") || "Имя не записано"} · {field(selected.event,"connection_id") || "неизвестно"}</dd></div>
+          <div><dt>Чат (со слов клиента, не проверено)</dt><dd title={field(selected.event,"caller_session")}>{chatOf(selected.event) || "Не сообщён"}</dd></div>
           <div><dt>Имя профиля при запуске</dt><dd>{field(selected.event,"profile_name") || "не записано"}</dd></div>
           {field(selected.event,"pid") && <div><dt>Процесс</dt><dd>{field(selected.event,"server")} · PID {field(selected.event,"pid")} · {dateLabel(Number(field(selected.event,"process_started_at_ms")))}</dd></div>}
           <div><dt>Откуда (actor)</dt><dd>{field(selected.event, "actor") || "Не записано"}</dd></div>

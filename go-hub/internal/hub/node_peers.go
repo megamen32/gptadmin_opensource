@@ -497,6 +497,7 @@ func (s *Server) forwardNodePeerRequest(w http.ResponseWriter, r *http.Request, 
 	if token := instructionToken(r); token != "" {
 		upstream.Header.Set(instructionContextHeader, token)
 	}
+	callerHeaders(r, upstream.Header.Set)
 	if endpoint == "/mcp" {
 		for _, name := range []string{"Accept", "MCP-Protocol-Version", "Mcp-Method", "Mcp-Name"} {
 			if value := r.Header.Get(name); value != "" {

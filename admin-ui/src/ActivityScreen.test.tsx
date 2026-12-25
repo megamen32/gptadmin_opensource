@@ -88,3 +88,46 @@ it("defaults to compact groups, reveals every grouped call and makes parallel la
   await user.click(screen.getByRole("button", { name: "Список" }));
   expect(container.querySelectorAll(".activity-request-row")).toHaveLength(30);
 });
+
+it("tells two accounts of one chat service apart and marks the chat as the client's own words", async () => {
+  const call = (client_id: string, connection_name: string, extra = {}) => ({
+    time: when, name: "tool_policy_decision",
+    fields: { client_id, connection_id: client_id, connection_name, tool: "exec", target: "hub", status: 200, ...extra },
+  });
+  const calls = [
+    call("gptadmin-11b38b57aaaa", "work · chatgpt.com", { caller_client: "chatgpt", caller_session: "ebf23ded901f66af99143f2f718f8ab9", caller_account: "e90143db9b3dd8f5" }),
+    call("gptadmin-84237b4dbbbb", "OAuth · chatgpt.com"),
+  ];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+    new Response(JSON.stringify(String(input).includes("/audit?")
+      ? { events: calls, total: 2, clients: { "gptadmin-11b38b57aaaa": 1, "gptadmin-84237b4dbbbb": 1 } }
+      : { recent: [] }), { status: 200 }));
+  const user = userEvent.setup();
+  render(<ActivityScreen />);
+  expect(await screen.findByRole("checkbox", { name: /work · chatgpt\.com/ })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: /OAuth · chatgpt\.com · 4dbbbb/ })).toBeChecked();
+  await user.click(screen.getByRole("button", { name: "Список" }));
+  await user.click(screen.getByRole("button", { name: /work/ }));
+  const detail = await screen.findByRole("complementary", { name: "Детали операции" });
+  expect(within(detail).getByText("Чат (со слов клиента, не проверено)").nextSibling).toHaveTextContent("chatgpt · чат ebf23ded · аккаунт e90143db");
+});
+
+it("keeps two connections of one registration apart", async () => {
+  const call = (connection_id: string, connection_name: string) => ({
+    time: when, name: "tool_policy_decision",
+    fields: { client_id: "gptadmin-shared", connection_id, connection_name, tool: "exec", target: "hub", status: 200 },
+  });
+  const calls = [call("oauth-connection-aa1111", "work · chatgpt.com"), call("oauth-connection-bb2222", "home · chatgpt.com")];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+    new Response(JSON.stringify(String(input).includes("/audit?")
+      ? { events: calls, total: 2, clients: { "oauth-connection-aa1111": 1, "oauth-connection-bb2222": 1 } }
+      : { recent: [] }), { status: 200 }));
+  const user = userEvent.setup();
+  const { container } = render(<ActivityScreen />);
+  expect(await screen.findByRole("checkbox", { name: /work · chatgpt\.com/ })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: /home · chatgpt\.com/ })).toBeChecked();
+  expect(container.querySelectorAll(".activity-lane")).toHaveLength(2);
+  await user.click(screen.getByRole("button", { name: "Список" }));
+  const shown = [...container.querySelectorAll(".activity-request-client")].map((node) => node.textContent);
+  expect(shown.sort()).toEqual(["home · chatgpt.com", "work · chatgpt.com"]);
+});

@@ -375,7 +375,7 @@ func decideClientAccess(before authSnapshot, id, actor string, req clientAccessR
 		if req.ExpectedAlias == nil || req.Revoke || req.UndoOf != "" || req.Level != "" || req.ProfileID != "" || req.ProfileVersion != nil || req.Constraints != nil || req.PresetTargets != nil {
 			return clientAccessDecision{}, accessChangeError(400, "invalid_alias_request", "alias and expected_alias cannot be combined with a change of access")
 		}
-		if managed || !strings.HasPrefix(id, oauthBindingPrefix) || client.RegistrationID == "" {
+		if !oauthConnectionRenamable(id, client, managed) {
 			return clientAccessDecision{}, accessChangeError(409, "not_oauth_binding", "only an OAuth connection can be renamed")
 		}
 		if *req.ExpectedAlias != client.Alias {

@@ -687,6 +687,7 @@ func remoteRequestParams(method string, params any, agent supervisor.Agent) any 
 			meta["io.modelcontextprotocol/clientCapabilities"] = map[string]any{"extensions": filtered}
 		}
 	}
+	keepRequestMeta(method, params, meta)
 	result["_meta"] = meta
 	return result
 }
