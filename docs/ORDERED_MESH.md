@@ -66,10 +66,9 @@ the relay call endpoint and server inventory, nginx can instead select the
 local Node in restricted `independent` mode. The Node checks the actual path,
 method and bounded body before normal snapshot, credential and profile checks.
 This permits MCP discovery, initialization, tool listings, server inventory and
-an argument-free `system_resource_summary` on a pinned local shell. A GET of
-either OAuth discovery document is answered too: both are built from
-configuration alone. Other
-calls return 503 before execution. A token that requires online verification
+an argument-free `system_resource_summary` on a pinned local shell. Both OAuth
+discovery documents are always served this way, without asking a peer: they are
+built from configuration alone. Other calls return 503 before execution. A token that requires online verification
 does not gain offline privileges. Install both upgraded Nodes before enabling
 the snippets. Never route a failed or uncertain upstream request a second time.
 
@@ -90,10 +89,20 @@ deadline, and asks a writer that said nothing again while its budget lasts
 
 A member writes several files when rights change, and a loaded disk can hold
 that for seconds. Meanwhile it states the authority being replaced, for routing
-only, so neither the coordinator nor the member that owns the entry closes it. The destination fence still requires the finished commit and
-waits up to 10 seconds for it before the request runs. A failed commit is
-neither routed nor served. The final live coordinator
-check and nginx route for the agreed writer are both required.
+only, so neither the coordinator nor the member that owns the entry closes it.
+The destination fence still requires the finished commit and waits up to 5
+seconds for it before the request runs. A failed commit is neither routed nor
+served.
+
+A stopped disk is different: the Hub keeps answering its peers from memory while
+every request that needs its state hangs. Each member therefore measures how long
+its own state locks have been unavailable. Past 5 seconds a coordinator answers
+that it is not writable, so the entry serves the `independent` subset and refuses
+the rest at once. MeshD still names it coordinator: the role does not move until
+its Hub or machine is gone. Requests that were already inside it wait for the
+disk, because their effect is unknown.
+
+The final live coordinator check and nginx route for the agreed writer are both required.
 `tests/e2e/node/ordered_writer_restart.py`
 measures three members through the production resolver: a Hub restarted within
 a second, a stop held past the mirror's freshness, and an isolated mesh where
@@ -149,7 +158,8 @@ other processes, but a blocked disk no longer makes this Hub refuse admission.
 counts the traffic of three idle members and times one change. Add
 `--old-node NODE --old-member a` to check a domain with two releases.
 `ordered_slow_commit.py` beside it, run the same way, slows one member's disk while
-rights change and fails on any refusal at the public entry.
+rights change and fails on any refusal at the public entry. With `--freeze 40` the
+coordinator's disk stops instead, and it fails on any request that hangs.
 
 ## Development acceptance
 
