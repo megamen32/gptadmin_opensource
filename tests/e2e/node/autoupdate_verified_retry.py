@@ -214,6 +214,24 @@ def cross_boundary_child(candidate, scripts, name, old_sha, downloads, deadline,
         updater.subprocess.run = native_run
 
 
+def own_directory(path, mode):
+    """GitHub's /opt hands group write to everything created below it by a default
+    ACL. The manager refuses such a root, so a fixture directory drops the ACL."""
+    path.mkdir(mode=mode)
+    try:
+        os.removexattr(path, "system.posix_acl_default")
+    except OSError as error:
+        if error.errno not in (errno.ENODATA, errno.EOPNOTSUPP):
+            raise
+
+
+def manager_words(name):
+    """The manager's own refusal; request lines and tokens stay in the private log."""
+    log = node.Layout().state_root / "autoupdate" / (name + "-last-private.log")
+    lines = log.read_text().splitlines() if log.is_file() else []
+    return [line for line in lines if line.startswith("gptadmin-node-manage: ")]
+
+
 def run_child(candidate, scripts, name, old_sha, downloads, deadline=180, fault="", marker=""):
     result = subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), "--child",
@@ -222,7 +240,7 @@ def run_child(candidate, scripts, name, old_sha, downloads, deadline=180, fault=
     )
     if result.returncode:
         # Logs contain fixture-only identities and requests; do not dump secrets.
-        raise AssertionError(f"real updater exited {result.returncode}: {result.stderr[-1000:]}")
+        raise AssertionError(f"real updater exited {result.returncode}: {result.stderr[-1000:]} {manager_words(name)}")
     return json.loads(result.stdout)
 
 
@@ -251,7 +269,7 @@ def run(previous, candidate):
     with tempfile.TemporaryDirectory(prefix="verified-retry-") as work, ExitStack() as stack:
         root = Path(work)
         for directory in owned_dirs:
-            directory.mkdir(mode=0o700 if directory == layout.state_root else 0o755)
+            own_directory(directory, 0o700 if directory == layout.state_root else 0o755)
             stack.callback(shutil.rmtree, directory)
         layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
@@ -318,7 +336,7 @@ def run(previous, candidate):
         first_pid = node.service_identity(runner, unit)["pid"]
         args = (candidate, accepted / "scripts", name, old_sha, downloads)
         first = run_child(*args, deadline=DEADLINE)
-        assert blocked.is_file(), "deadline did not reach candidate service start"
+        assert blocked.is_file(), ("deadline did not reach candidate service start", first, manager_words(name))
         assert first.get("reason") == "verified_deadline_rollback", first
         assert first.get("rollback_receipt", {}).get("restored_commit") == old_sha, first
         failed_slots = list(layout.versions_root().glob(new_sha + "-*"))
@@ -406,7 +424,7 @@ def run_primary_deadlines(previous, candidate):
     with tempfile.TemporaryDirectory(prefix="verified-primary-retry-") as work, ExitStack() as stack:
         root = Path(work)
         for directory in owned_dirs:
-            directory.mkdir(mode=0o700 if directory in (layout.state_root, env_root) else 0o755)
+            own_directory(directory, 0o700 if directory in (layout.state_root, env_root) else 0o755)
             stack.callback(shutil.rmtree, directory)
         layout.versions_root().mkdir()
         layout.config(name).mkdir(mode=0o700)
@@ -502,7 +520,8 @@ def run_primary_deadlines(previous, candidate):
         wait_retry(retry)
 
         second = run_child(*args, deadline=DEADLINE)
-        assert socket_marker.is_file(), "deadline did not reach real candidate startup latch"
+        assert socket_marker.is_file(), ("deadline did not reach real candidate startup latch", second,
+                                        manager_words(name))
         latch.unlink()
         assert second.get("reason") == "verified_deadline_rollback", second
         proof = second["rollback_receipt"]
