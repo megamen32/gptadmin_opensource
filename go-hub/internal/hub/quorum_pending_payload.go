@@ -52,7 +52,11 @@ func (s *Server) sealPendingShellInput(job *shellJob) (json.RawMessage, error) {
 		return append(json.RawMessage(nil), job.quorumPendingSealed...), nil
 	}
 
-	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, DisplayCmd: job.DisplayCmd, DisplayArguments: job.DisplayArguments, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
+	// DisplayCmd and DisplayArguments are read but not written: 1277 refuses
+	// unknown fields, and one such command blocks the server's whole queue. After
+	// a recovery the job shows the rewritten command, which names no value.
+	// Write them once 1277 is no longer a version to return to.
+	payload := quorumPendingShellInput{OriginalCommand: bytes.Clone(job.originalCommand), Arguments: job.Arguments, Cmd: job.Cmd, Cwd: job.Cwd, Env: job.Env, SecretValues: job.SecretValues, FilesystemACL: job.FilesystemACL}
 	payload.OriginalPush = job.originalPush
 	plain, err := json.Marshal(payload)
 	if err != nil {
