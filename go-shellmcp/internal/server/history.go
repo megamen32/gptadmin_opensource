@@ -18,6 +18,17 @@ import (
 
 type historyKey struct{}
 
+// historyStart closes when the record of the running command is written. The
+// final record comes after it, or the late write would undo it.
+type historyStart chan struct{}
+type historyStartKey struct{}
+
+func waitHistoryStart(ctx context.Context) {
+	if recorded, ok := ctx.Value(historyStartKey{}).(historyStart); ok {
+		<-recorded
+	}
+}
+
 func (s *Server) startHistory(id string, row hub.HistoryRow) error {
 	if s.cfg.OutboxDir == "" || !safeReceiptID(id) || id != row.ID || row.Scope == "" || row.Created <= 0 {
 		return errors.New("invalid history binding")
@@ -170,19 +181,27 @@ func (s *Server) pruneHistory(now time.Time) error {
 }
 
 func (s *Server) writeHistoryFile(name string, value any) error {
-	a, err := s.handoffCipher()
+	file, err := s.sealHistoryFile(name, value)
 	if err != nil {
 		return err
+	}
+	return writeDurableFiles(s.historyDir(), file)
+}
+
+func (s *Server) sealHistoryFile(name string, value any) (durableFile, error) {
+	a, err := s.handoffCipher()
+	if err != nil {
+		return durableFile{}, err
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		return err
+		return durableFile{}, err
 	}
 	nonce := make([]byte, a.NonceSize())
 	if _, err = rand.Read(nonce); err != nil {
-		return err
+		return durableFile{}, err
 	}
-	return writeOutboxFile(filepath.Join(s.historyDir(), name), a.Seal(nonce, nonce, raw, []byte("history/"+name)))
+	return durableFile{name, a.Seal(nonce, nonce, raw, []byte("history/"+name))}, nil
 }
 
 func (s *Server) readHistoryFile(name string, value any) error {
@@ -222,14 +241,19 @@ func (s *Server) saveHistory(row hub.HistoryRow, out hub.TaskResult) error {
 	}
 	out = s.protectReceipt(out)
 	row.Done = float64(time.Now().UnixNano()) / 1e9
-	if err := s.writeHistoryFile(row.ID+".result", out); err != nil {
+	result, err := s.sealHistoryFile(row.ID+".result", out)
+	if err != nil {
 		return err
 	}
 	row.Output = hub.TaskResult{}
 	if out.Error != nil {
 		row.Output.Error = true
 	}
-	return s.writeHistoryFile(row.ID+".meta", row)
+	meta, err := s.sealHistoryFile(row.ID+".meta", row)
+	if err != nil {
+		return err
+	}
+	return writeDurableFiles(s.historyDir(), result, meta)
 }
 
 func historyBefore(a, b hub.HistoryRow) bool {

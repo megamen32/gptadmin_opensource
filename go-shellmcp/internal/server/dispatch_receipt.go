@@ -271,20 +271,23 @@ func (s *Server) changeDispatchBucket(wait context.Context, shard byte, create b
 	if err := os.MkdirAll(journal, 0700); err != nil {
 		return err
 	}
-	lock := flock.New(filepath.Join(journal, "claims.lock"), flock.SetPermissions(0600))
 	if wait == nil {
 		var cancel context.CancelFunc
 		wait, cancel = context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 	}
-	defer lock.Close()
-	if held, err := lock.TryLockContext(wait, 10*time.Millisecond); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return errors.Join(errDispatchBusy, err)
-		}
+	// The previous version takes claims.lock alone and keeps every shard out.
+	// Commands of this version share it and exclude each other by shard: one
+	// disk write must not delay the commands of the other 255.
+	claims := flock.New(filepath.Join(journal, "claims.lock"), flock.SetPermissions(0600))
+	defer claims.Close()
+	if err := dispatchLocked(claims.TryRLockContext(wait, 10*time.Millisecond)); err != nil {
 		return err
-	} else if !held {
-		return errDispatchBusy
+	}
+	own := flock.New(path+".lock", flock.SetPermissions(0600))
+	defer own.Close()
+	if err := dispatchLocked(own.TryLockContext(wait, 10*time.Millisecond)); err != nil {
+		return err
 	}
 	b, err := loadDispatchBucket(path)
 	if err != nil {
@@ -297,7 +300,25 @@ func (s *Server) changeDispatchBucket(wait context.Context, shard byte, create b
 	if err := b.save(path); err != nil {
 		return err
 	}
-	return syncReceiptDirectory(dir)
+	// Only the creation of the journal itself changes its parent.
+	if s.dispatchJournalSynced.Load() {
+		return nil
+	}
+	if err := syncReceiptDirectory(dir); err != nil {
+		return err
+	}
+	s.dispatchJournalSynced.Store(true)
+	return nil
+}
+
+func dispatchLocked(held bool, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(errDispatchBusy, err)
+	}
+	if err == nil && !held {
+		return errDispatchBusy
+	}
+	return err
 }
 
 func (b *dispatchBucket) expire(clock int64) bool {
@@ -410,7 +431,7 @@ func (s *Server) updateDispatchWithRefusal(wait context.Context, id string, now 
 				}
 				if len(b.Claims) >= dispatchBucketSlots {
 					// Polling already gave the task a running state at its owner.
-					// Publish evidence of refusal under the claims lock, so a
+					// Publish evidence of refusal under the shard lock, so a
 					// concurrent retry cannot start work before the receipt exists.
 					if recordRefusal != nil {
 						if err := recordRefusal(); err != nil {

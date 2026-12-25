@@ -39,7 +39,7 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 		return
 	}
 	var row hub.HistoryRow
-	if err := s.readHistoryFile(receipt.ID+".meta", &row); err != nil || row.ID != receipt.ID || row.Done != 0 {
+	if err := s.readHistoryFile(receipt.ID+".meta", &row); err != nil || row.ID != receipt.ID || row.Done != 0 && s.historyComplete(receipt.ID) {
 		return
 	}
 	receipt.Portable = plain

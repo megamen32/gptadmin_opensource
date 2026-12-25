@@ -343,6 +343,7 @@ type Server struct {
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
 	queuePollCount        atomic.Int64
+	dispatchJournalSynced atomic.Bool
 	queueLoopBeat         atomic.Int64 // unix seconds of the last queue loop progress
 	queuePollErrors       atomic.Int64
 	queuePollLatencyMS    atomic.Int64
@@ -1795,10 +1796,17 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 	if q.Record != nil {
 		execute := run
 		run = func(ctx context.Context) {
-			if err := s.startHistory(q.ID, *q.Record); err != nil {
-				log.Printf("executor active history unavailable: %v", err)
-			}
-			execute(context.WithValue(ctx, historyKey{}, q.Record))
+			// The command does not depend on this record, so it does not wait
+			// for the disk. Its final record does wait: see historyStart.
+			recorded := make(historyStart)
+			go func() {
+				defer close(recorded)
+				if err := s.startHistory(q.ID, *q.Record); err != nil {
+					log.Printf("executor active history unavailable: %v", err)
+				}
+			}()
+			defer func() { <-recorded }()
+			execute(context.WithValue(context.WithValue(ctx, historyKey{}, q.Record), historyStartKey{}, recorded))
 		}
 	}
 	admitted := run
@@ -2099,32 +2107,6 @@ func (s *Server) cleanupSpoolByAge() {
 	// Age is not proof of receipt delivery or expiry. Retain all spills until a
 	// reference-aware reclamation policy exists; still reclaim disposable roots.
 	_ = s.enforceStorage(nil)
-}
-
-// Atomic replacement keeps the previous pending payload intact if retry metadata
-// cannot be written (e.g. disk full). Only a successful acknowledgement removes it.
-func writeOutboxFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".outbox-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err = f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncReceiptDirectory(filepath.Dir(path))
 }
 
 // computeOutboxBackoff returns the wait time for the given attempt number
