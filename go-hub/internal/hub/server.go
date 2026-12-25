@@ -583,6 +583,7 @@ type shellJob struct {
 	Arguments                   map[string]any       `json:"arguments,omitempty"`
 	Cmd                         string               `json:"cmd,omitempty"`
 	DisplayCmd                  string               `json:"display_cmd,omitempty"`
+	DisplayArguments            map[string]any       `json:"display_arguments,omitempty"`
 	Cwd                         string               `json:"cwd,omitempty"`
 	Timeout                     int                  `json:"timeout,omitempty"`
 	Env                         map[string]any       `json:"env,omitempty"`
@@ -6431,7 +6432,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
 		}
 		markNotes = marked.notes
-		r = withShellMarkDisplay(r, marked.display)
+		r = withShellMarkDisplay(r, marked.displayArgs)
 		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForMarked(r, target, marked)
 		if err != nil {
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
@@ -7839,7 +7840,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			args["_child_task_poll_only"] = true
 		}
 	}
-	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID

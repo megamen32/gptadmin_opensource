@@ -95,7 +95,7 @@ func TestSecretMarkEnvWholeMarkMovesToSecretEnv(t *testing.T) {
 	s := newSecretTestServer(t)
 	markShellAgentForTest(s, false)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
-	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": `printf '%s' "$PASS"`, "env": map[string]any{"PASS": "<secret:router-admin>"}, "background": true})
+	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/call", map[string]any{"target": "shell:test", "tool": "shell_exec", "arguments": map[string]any{"cmd": `printf '%s' "$PASS"`, "env": map[string]any{"PASS": "<secret:router-admin>"}}, "background": true})
 	if code != http.StatusOK || strings.Contains(raw, markTestValue) {
 		t.Fatalf("queue failed or leaked: %d %s", code, raw)
 	}
@@ -112,7 +112,7 @@ func TestSecretMarkEnvLongerValueStaysTextWithNote(t *testing.T) {
 	s := newSecretTestServer(t)
 	markShellAgentForTest(s, false)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
-	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": "true", "env": map[string]any{"URL": "x <secret:router-admin>"}, "background": true})
+	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/call", map[string]any{"target": "shell:test", "tool": "shell_exec", "arguments": map[string]any{"cmd": "true", "env": map[string]any{"URL": "x <secret:router-admin>"}}, "background": true})
 	if code != http.StatusOK || strings.Contains(raw, markTestValue) {
 		t.Fatalf("queue failed or leaked: %d %s", code, raw)
 	}
@@ -129,6 +129,7 @@ func TestSecretMarkStdinOutsideHelperStaysTextWithNote(t *testing.T) {
 	s := newSecretTestServer(t)
 	markShellAgentForTest(s, false)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
+	markShellBuildForTest(s, 1074)
 	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "argv": []any{"python3", "-"}, "stdin": "print('<secret:router-admin>')", "background": true})
 	if code != http.StatusOK || strings.Contains(raw, markTestValue) {
 		t.Fatalf("queue failed or leaked: %d %s", code, raw)
@@ -179,7 +180,7 @@ func TestSecretMarkArgvNameAvoidsCallerNames(t *testing.T) {
 	s := newSecretTestServer(t)
 	markShellAgentForTest(s, false)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
-	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "argv": []any{"echo", "<secret:router-admin>"}, "env": map[string]any{"GPTADMIN_MARK_1": "plain"}, "background": true})
+	code, decoded, raw := postMarkRelay(t, s, "/mcp-relay/call", map[string]any{"target": "shell:test", "tool": "shell_exec", "arguments": map[string]any{"argv": []any{"echo", "<secret:router-admin>"}, "env": map[string]any{"GPTADMIN_MARK_1": "plain"}}, "background": true})
 	if code != http.StatusOK {
 		t.Fatalf("queue failed: %d %s", code, raw)
 	}
@@ -193,7 +194,7 @@ func TestSecretMarkEnvConflictWithSecretEnvRefused(t *testing.T) {
 	s := newSecretTestServer(t)
 	markShellAgentForTest(s, false)
 	createMarkSecretForTest(t, s, secretOwnerFingerprintValue("bearer:ctl"), "router-admin", nil, markTestValue)
-	code, _, raw := postMarkRelay(t, s, "/mcp-relay/shell_exec", map[string]any{"target": "shell:test", "cmd": "true", "env": map[string]any{"PASS": "<secret:router-admin>"}, "secret_env": map[string]any{"PASS": "<secret:router-admin>"}, "background": true})
+	code, _, raw := postMarkRelay(t, s, "/mcp-relay/call", map[string]any{"target": "shell:test", "tool": "shell_exec", "arguments": map[string]any{"cmd": "true", "env": map[string]any{"PASS": "<secret:router-admin>"}, "secret_env": map[string]any{"PASS": "<secret:router-admin>"}}, "background": true})
 	if code == http.StatusOK || strings.Contains(raw, markTestValue) {
 		t.Fatalf("env and secret_env with the same name must be refused: %d %s", code, raw)
 	}
@@ -214,7 +215,14 @@ func TestSecretMarkArgvDisplaySurvivesPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := unescapeMarks(string(encoded))
-	if strings.Contains(text, markTestValue) || !strings.Contains(text, `"display_arguments"`) || !strings.Contains(text, "password=<secret:router-admin>") {
+	if !strings.Contains(text, `"display_arguments":{"argv":["curl","--data-urlencode","password=<secret:router-admin>"]`) {
 		t.Fatalf("persisted job must keep the caller's argv: %s", text)
 	}
+}
+
+// markShellBuildForTest sets the ShellMCP build of the test executor, which gates stdin.
+func markShellBuildForTest(s *Server, build int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.agents["shell:test"].Meta = map[string]any{"build_version": build}
 }

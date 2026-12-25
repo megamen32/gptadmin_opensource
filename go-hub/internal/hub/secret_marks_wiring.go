@@ -13,35 +13,60 @@ import (
 
 type shellMarkDisplayKey struct{}
 
-// withShellMarkDisplay keeps the command as the caller wrote it, so that the
-// job created for this request shows the mark and never the rewritten text.
-func withShellMarkDisplay(r *http.Request, display string) *http.Request {
-	if r == nil || display == "" {
+// withShellMarkDisplay keeps the caller's shell arguments, so that the job
+// created for this request shows the marks and never the rewritten text.
+func withShellMarkDisplay(r *http.Request, displayArgs map[string]any) *http.Request {
+	if r == nil || len(displayArgs) == 0 {
 		return r
 	}
-	return r.WithContext(context.WithValue(r.Context(), shellMarkDisplayKey{}, display))
+	return r.WithContext(context.WithValue(r.Context(), shellMarkDisplayKey{}, displayArgs))
 }
 
-func shellMarkDisplayFromRequest(r *http.Request) string {
+func shellMarkDisplayFromRequest(r *http.Request) map[string]any {
 	if r == nil {
-		return ""
+		return nil
 	}
-	display, _ := r.Context().Value(shellMarkDisplayKey{}).(string)
-	return display
+	displayArgs, _ := r.Context().Value(shellMarkDisplayKey{}).(map[string]any)
+	return displayArgs
+}
+
+// shellMarkDisplayCmd is the cmd text of a caller's shell arguments, or "" when there is none.
+func shellMarkDisplayCmd(displayArgs map[string]any) string {
+	for _, key := range []string{"cmd", "command"} {
+		if text, ok := displayArgs[key].(string); ok && text != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 // shellDisplayCmd is the command shown in jobs: the caller's text when a mark
-// was rewritten for execution, else the command itself.
+// was rewritten, else the command, else the argv joined for display.
 func shellDisplayCmd(job *shellJob) string {
 	if job.DisplayCmd != "" {
 		return job.DisplayCmd
 	}
-	return job.Cmd
+	if job.Cmd != "" {
+		return job.Cmd
+	}
+	argv, _ := argvStrings(shellArgumentsForView(job)["argv"])
+	return strings.Join(argv, " ")
 }
 
-// shellArgumentsForView copies the job arguments with the displayed command in place of the executed one.
+// shellArgumentsForView copies the job arguments with the caller's shell values
+// in place of the executed ones. A nil display value means the caller did not send that key.
 func shellArgumentsForView(job *shellJob) map[string]any {
 	args := cloneMap(job.Arguments)
+	if job.DisplayArguments != nil {
+		for key, value := range job.DisplayArguments {
+			if value == nil {
+				delete(args, key)
+			} else {
+				args[key] = value
+			}
+		}
+		return args
+	}
 	if job.DisplayCmd == "" {
 		return args
 	}
@@ -92,7 +117,8 @@ func (s *Server) markShellArgs(r *http.Request, target string, args map[string]a
 	if err != nil || len(rewritten.env) == 0 {
 		return rewritten, err
 	}
-	text := firstString(args, "cmd", "command") + "\n" + firstString(args, "stdin")
+	argv, _ := argvStrings(args["argv"])
+	text := firstString(args, "cmd", "command") + "\n" + firstString(args, "stdin") + "\n" + strings.Join(argv, "\n")
 	if err := s.checkMarkHosts(r, envKeys(rewritten.env), text); err != nil {
 		return shellMarkArgs{}, err
 	}

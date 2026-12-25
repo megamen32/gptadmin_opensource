@@ -491,12 +491,14 @@ func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputRe
 	r = withVaultUses(r, "shell:"+server, toolName)
 	secretValues := []string(nil)
 	displayCmd := ""
+	var displayArguments map[string]any
 	if toolName == "shell_exec" {
 		marked, err := s.markShellArgs(r, "shell:"+server, originalArgs)
 		if err != nil {
 			return nil, map[string]any{"code": -32003, "message": err.Error()}
 		}
 		displayCmd = marked.display
+		displayArguments = marked.displayArgs
 		resolvedArgs, secretValues, err = s.resolveSecretEnvForMarked(r, "shell:"+server, marked)
 		if err != nil {
 			return nil, map[string]any{"code": -32003, "message": err.Error()}
@@ -530,6 +532,7 @@ func (s *Server) mcpTaskUpdateWithPermit(r *http.Request, taskID string, inputRe
 	job.VaultUse = s.snapshotVaultUse(r)
 	if toolName == "shell_exec" {
 		job.DisplayCmd = displayCmd
+		job.DisplayArguments = displayArguments
 		job.Cmd = firstString(resolvedArgs, "cmd", "command")
 		job.Cwd = firstString(resolvedArgs, "cwd")
 		job.Timeout = intFromAny(resolvedArgs["timeout"])
