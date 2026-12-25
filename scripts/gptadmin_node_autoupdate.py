@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import shutil
 import ssl
+import stat
 import subprocess
 import tempfile
 import time
@@ -27,10 +28,18 @@ import xml.etree.ElementTree as ET
 from datetime import datetime
 
 REPOSITORY = 'megamen32/gptadmin_opensource'
+# The repository was renamed on 2026-12-24. GitHub redirects the old name, but its
+# release index names every asset with the new one.
+REPOSITORY_NAMES = (REPOSITORY, 'megamen32/bezhands')
 RELEASE_PAGE_SIZE = 20
 MAX_RELEASE_PAGES = 5
 MAX_RELEASE_PAGE_BYTES = 2 * 1024**2
 MAX_RELEASE_INDEX_BYTES = MAX_RELEASE_PAGES * MAX_RELEASE_PAGE_BYTES
+# Installed-node advancement requires the complete unordered history, not the
+# legacy newest-release prefix. Bound requests and aggregate bytes separately:
+# at most 640 rows scanned, with a short terminal page required for completion.
+MAX_COMPLETE_RELEASE_PAGES = 32
+MAX_COMPLETE_RELEASE_INDEX_BYTES = 32 * 1024**2
 API = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=' + str(RELEASE_PAGE_SIZE)
 ATOM = 'https://github.com/' + REPOSITORY + '/releases.atom'
 GIT_REPOSITORY = 'https://github.com/' + REPOSITORY + '.git'
@@ -44,6 +53,15 @@ NODE_UPDATE_BUDGET_SECS = 275
 UPDATE_FINALIZATION_MARGIN_SECS = 30
 MAX_PUBLIC_NODE_RELEASES = 256
 SITE_DRY_RUN_TIMEOUT_SECS = 120
+# Safe deferred operations back off across timer/process restarts. A cap on
+# delay permits periodic retries indefinitely; protected recovery holds never
+# enter this state machine. A new accepted source starts a fresh sequence.
+RETRY_INITIAL_SECONDS = 600
+RETRY_MAX_SECONDS = 21600
+SAFE_RETRY_REASONS = frozenset({
+    'site_upgrade_plan_refused', 'busy_drain_cancelled_retry_on_next_timer',
+    'verified_deadline_rollback', 'verified_deadline_no_replacement',
+})
 # One update-channel table shipped with the build. It lives inside this
 # already-shipped script on purpose: the previously installed manager rejects
 # any new package file when verifying a package (manifest package closure), so
@@ -95,6 +113,73 @@ def clear_hold():
     finally:os.close(directory)
 
 
+def valid_retry_state(value):
+    """Pure: only the bounded, versioned safe-deferral schema is accepted."""
+    return (isinstance(value, dict)
+            and set(value) == {'schema', 'source', 'reason', 'attempt', 'last_attempt_at', 'next_retry_at'}
+            and type(value['schema']) is int and value['schema'] == 1
+            and isinstance(value['source'], str) and re.fullmatch(r'[0-9a-f]{40}', value['source']) is not None
+            and isinstance(value['reason'], str) and value['reason'] in SAFE_RETRY_REASONS
+            and type(value['attempt']) is int and 1 <= value['attempt'] <= 2**31-1
+            and type(value['last_attempt_at']) is int and value['last_attempt_at'] >= 0
+            and type(value['next_retry_at']) is int
+            and RETRY_INITIAL_SECONDS <= value['next_retry_at'] - value['last_attempt_at'] <= RETRY_MAX_SECONDS)
+
+
+def retry_state_after_deferral(previous, source, reason, now):
+    """Pure: progress is source-bound, time is an explicit input, delay is capped."""
+    attempt = min(previous['attempt'] + 1, 2**31-1) if previous and previous['source'] == source else 1
+    delay = min(RETRY_MAX_SECONDS, RETRY_INITIAL_SECONDS * 2**min(attempt-1, 6))
+    result = {'schema': 1, 'source': source, 'reason': reason, 'attempt': attempt,
+              'last_attempt_at': now, 'next_retry_at': now + delay}
+    if not valid_retry_state(result):
+        raise ValueError('invalid native retry disposition')
+    return result
+
+
+def retry_is_due(previous, source, now):
+    return not previous or previous['source'] != source or now >= previous['next_retry_at']
+
+
+def read_retry_state():
+    path = STATE / 'retry.json'
+    if not os.path.lexists(path):
+        return None
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077 or st.st_size > 65536:
+        raise RuntimeError('native retry state is not protected')
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise RuntimeError('native retry state is unreadable') from None
+    if not valid_retry_state(value):
+        raise RuntimeError('native retry state is invalid')
+    return value
+
+
+def retry_status(receipt, retry):
+    return {**receipt, 'attempt': retry['attempt'], 'last_attempt_at': retry['last_attempt_at'],
+            'next_retry_at': retry['next_retry_at'], 'retryable': True, 'retry': 'next_timer'}
+
+
+def persist_safe_deferral(receipt, source):
+    retry = retry_state_after_deferral(read_retry_state(), source, receipt['reason'], int(time.time()))
+    # Retry authority is committed before an in-progress hold can be cleared.
+    record(STATE / 'retry.json', retry)
+    result = retry_status(receipt, retry)
+    record(STATE / 'last-deferred.json', result)
+    return result
+
+
+def clear_retry_state():
+    if read_retry_state() is None:
+        return
+    (STATE / 'retry.json').unlink()
+    directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(directory)
+    finally: os.close(directory)
+
+
 def public_url(url):
     parsed = urllib.parse.urlsplit(url)
     if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.fragment
@@ -144,6 +229,17 @@ def get(url, maximum, deadline, destination=None):
     return (b''.join(parts) if destination is None else h.hexdigest())
 
 
+def published_asset(asset, tag, name):
+    """This repository's own release asset under one stable URL."""
+    path = '/releases/download/' + tag + '/' + name
+    if (asset.get('browser_download_url') not in ['https://github.com/' + repository + path
+                                                  for repository in REPOSITORY_NAMES]
+            or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
+            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
+        raise ValueError('Node asset URL/digest/size is not authoritative')
+    return {**asset, 'browser_download_url': 'https://github.com/' + REPOSITORY + path}
+
+
 def select_release(releases, arch):
     if arch not in ('amd64', 'arm64') or not isinstance(releases, list) or len(releases) > MAX_PUBLIC_NODE_RELEASES:
         raise ValueError('invalid public Node release index')
@@ -161,13 +257,7 @@ def select_release(releases, arch):
     matching = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(matching) != 1:
         raise ValueError('accepted Node release lacks exact architecture asset')
-    asset = matching[0]
-    url = asset.get('browser_download_url', '')
-    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
-    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
-        raise ValueError('Node asset URL/digest/size is not authoritative')
-    return release, asset, short
+    return release, published_asset(matching[0], release['tag_name'], name), short
 
 
 def full_package_name(platform, arch):
@@ -196,13 +286,7 @@ def select_full_release(releases, arch):
     matching = [a for a in release.get('assets', []) if a.get('name') == name]
     if len(matching) != 1:
         raise ValueError('accepted Node release lacks exact architecture asset')
-    asset = matching[0]
-    url = asset.get('browser_download_url', '')
-    expected = 'https://github.com/' + REPOSITORY + '/releases/download/' + release['tag_name'] + '/' + name
-    if (url != expected or type(asset.get('size')) is not int or not 0 < asset['size'] <= 128 * 1024**2
-            or not re.fullmatch(r'sha256:[0-9a-f]{64}', asset.get('digest', ''))):
-        raise ValueError('Node asset URL/digest/size is not authoritative')
-    return release, asset, int(version)
+    return release, published_asset(matching[0], release['tag_name'], name), int(version)
 
 
 def validate_config(config):
@@ -593,12 +677,15 @@ def refresh_installed_helpers(verified_root):
 
 
 def get_release_index(deadline, *, require_complete=False):
-    # Keep the existing 100-release selection window without requiring all of
-    # its asset metadata to fit in one response. Every read shares the original
-    # deadline; malformed or incomplete later pages never yield a partial index.
+    # Keep the legacy 100-release selection window for fresh/latest selection.
+    # Installed-node selection requires complete unordered history; a lower
+    # successor or overlapping tag can appear on a later page. All pages share
+    # the original deadline and incomplete history still fails closed.
+    page_budget = MAX_COMPLETE_RELEASE_PAGES if require_complete else MAX_RELEASE_PAGES
+    byte_budget = MAX_COMPLETE_RELEASE_INDEX_BYTES if require_complete else MAX_RELEASE_INDEX_BYTES
     releases = []
     total_bytes = 0
-    for page in range(1, MAX_RELEASE_PAGES + 1):
+    for page in range(1, page_budget + 1):
         url = API + '&page=' + str(page)
         try:
             raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
@@ -606,7 +693,7 @@ def get_release_index(deadline, *, require_complete=False):
             # Retry only this page, once, within the same overall deadline.
             raw = get(url, MAX_RELEASE_PAGE_BYTES, deadline)
         total_bytes += len(raw)
-        if total_bytes > MAX_RELEASE_INDEX_BYTES:
+        if total_bytes > byte_budget:
             raise ValueError('public Node release index exceeds byte budget')
         entries = json.loads(raw)
         if (not isinstance(entries, list) or len(entries) > RELEASE_PAGE_SIZE
@@ -1092,6 +1179,62 @@ def confirm_live_matches(manager, name, source, deadline):
         time.sleep(min(0.5, remaining))
 
 
+def verified_deadline_rollback_receipt(raw, name, target, restored):
+    """Accept only the native manager's exact, typed successful rollback proof."""
+    if not isinstance(raw, bytes) or len(raw)>65536:
+        return None
+    try:
+        receipt = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return None
+    fields = {'ok', 'command', 'name', 'reason', 'target_commit', 'restored_commit',
+              'version_dir', 'rollback_verified'}
+    if not isinstance(receipt, dict) or set(receipt) not in (fields, fields | {'mode'}):
+        return None
+    if 'mode' in receipt and receipt['mode'] != ('socket-primary' if name == 'primary' else 'socket'):
+        return None
+    if (receipt['ok'] is not False or receipt['command'] != 'update'
+            or receipt['name'] != name or receipt['reason'] != 'verified_deadline_rollback'
+            or receipt['target_commit'] != target or receipt['restored_commit'] != restored
+            or receipt['rollback_verified'] is not True
+            or not isinstance(receipt['version_dir'], str)
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}', receipt['version_dir'])):
+        return None
+    return receipt
+
+
+def verified_no_replacement_receipt(raw, name, sha, restored):
+    if not isinstance(raw, bytes) or len(raw) > 65536:
+        return None
+    try:
+        receipt = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return None
+    if (not isinstance(receipt, dict) or set(receipt) != {'ok','command','name','reason',
+            'restored_commit','version_dir','package_sha256','no_replacement_verified'}
+            or receipt['ok'] is not False or receipt['command'] != 'update'
+            or receipt['name'] != name or receipt['reason'] != 'verified_deadline_no_replacement'
+            or receipt['restored_commit'] != restored or receipt['package_sha256'] != sha
+            or not re.fullmatch(r'[0-9a-f]{64}', sha)
+            or receipt['no_replacement_verified'] is not True
+            or not isinstance(receipt['version_dir'], str)
+            or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,160}', receipt['version_dir'])):
+        return None
+    return receipt
+
+
+def verify_deadline_recovery(manager, name, source, receipt):
+    if receipt.get('reason') == 'verified_deadline_no_replacement' or 'mode' in receipt:
+        try:
+            phase = 'committed' if receipt['reason'] == 'verified_deadline_no_replacement' else 'rolled-back'
+            if not manager.deadline_release_receipt_matches(manager.DEFAULT_LAYOUT,name,
+                    receipt['version_dir'],source,phase,receipt.get('target_commit')):
+                return False
+        except (AttributeError, OSError, ValueError, RuntimeError):
+            return False
+    return verify_completed_manager_runtime(manager,name,source,receipt)
+
+
 def completed_manager_receipt(raw, name, source):
     """Keep only the bounded terminal proof emitted after the native manager succeeds."""
     if not isinstance(raw, bytes) or len(raw)>2*1024**2:
@@ -1137,7 +1280,14 @@ def verify_completed_manager_runtime(manager, name, source, receipt):
         origin=manager.origin_from_env(env)
         token=manager.read_admin_token(manager.DEFAULT_LAYOUT,name,env)
         if receipt.get('mode')=='socket-primary':
-            return manager.socket_activation_enabled(runner,origin,token)
+            if not manager.socket_activation_enabled(runner,origin,token):
+                return False
+            if receipt.get('reason') != 'verified_deadline_rollback':
+                return True
+            runtime=manager.verify_inherited_socket(runner,origin,token,
+                expected_commit=source,expected_dir=current)
+            if runtime['handoff'].get('state')!='idle':
+                return False
         if receipt.get('mode')=='socket':
             runtime=manager.verify_inherited_socket_for(runner,name,env,origin,token,source,current)
             if runtime['handoff'].get('state')!='idle':
@@ -1277,7 +1427,7 @@ def site_upgrade_receipt(raw,source):
     return {k:result[k] for k in ('ok','command','target_revision','readers','writers') if k in result}
 
 
-def main(*, shadow=None, admitted_voter=None):
+def main(*, shadow=None, admitted_voter=None, operation_deadline_secs=180):
     if shadow is not None:
         # In-process only until authority and adapters are deployed. Return
         # before config, updater state, manager, downloads, or installation.
@@ -1384,7 +1534,16 @@ def main(*, shadow=None, admitted_voter=None):
             receipt={'updated':False,'complete':True,'reason':'already_current',
                      'tag':release['tag_name'],'source':source,'instances':names}
             record(STATE/'last-update.json',receipt)
+            if not args.check:
+                clear_retry_state()
             print(json.dumps(receipt));return
+        if not args.check:
+            prior_retry = read_retry_state()
+            if not retry_is_due(prior_retry, source, int(time.time())):
+                print(json.dumps(retry_status({'complete': False, 'updated': False, 'deferred': True,
+                                               'source': source, 'reason': prior_retry['reason'],
+                                               'waiting_for_retry': True}, prior_retry), sort_keys=True))
+                return
         with tempfile.TemporaryDirectory(prefix='package-',dir=STATE) as temp:
             root = Path(temp);package = root / asset['name']
             sha = get(asset['browser_download_url'],128*1024**2,deadline,package)
@@ -1425,7 +1584,7 @@ def main(*, shadow=None, admitted_voter=None):
                 # would block the native admission gate before the next timer
                 # could retry this preflight.
                 receipt = site_upgrade_plan_deferred_receipt(source)
-                record(STATE/'last-deferred.json', receipt)
+                receipt = persist_safe_deferral(receipt, source)
                 print(json.dumps(receipt, sort_keys=True))
                 return
             if kind=='guarded':
@@ -1462,6 +1621,7 @@ def main(*, shadow=None, admitted_voter=None):
                         'reason':'verified_runtime_but_helper_refresh_failed'})
                     raise RuntimeError('Node runtime is verified but updater helper refresh failed; automatic retry held') from None
                 record(STATE/'last-update.json',receipt)
+                clear_retry_state()
                 print(json.dumps(receipt));return
             # Reuse the supported drain/update/verify/rollback lifecycle. No
             # role, profile, token, service limit or consumer config is changed.
@@ -1485,7 +1645,7 @@ def main(*, shadow=None, admitted_voter=None):
                 try:
                     update_argv=['python3',str(controller),'update','--name',name,'--package',str(package),
                                  '--expected-revision',live_versions[name]['git_commit'],
-                                 '--wait-secs','130','--require-drain','--operation-deadline-secs','180']
+                                 '--wait-secs','130','--require-drain','--operation-deadline-secs',str(operation_deadline_secs)]
                     result=subprocess.run(update_argv,
                                           stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                           timeout=NODE_UPDATE_BUDGET_SECS)
@@ -1501,6 +1661,19 @@ def main(*, shadow=None, admitted_voter=None):
                         receipt={'updated':bool(results),'complete':False,'source':source,
                                  'verified_instances':results,'instance':name,
                                  'reason':'busy_drain_cancelled_retry_on_next_timer'}
+                        receipt = persist_safe_deferral(receipt, source)
+                        record(STATE/'partial-update.json',receipt)
+                        clear_hold()
+                        print(json.dumps(receipt));return
+                    restored = live_versions[name]['git_commit']
+                    rollback = verified_deadline_rollback_receipt(result.stdout,name,source,restored) if result.returncode==4 else None
+                    if rollback is None and result.returncode == 4:
+                        rollback = verified_no_replacement_receipt(result.stdout,name,sha,restored)
+                    if rollback is not None and verify_deadline_recovery(manager,name,restored,rollback):
+                        receipt={'updated':bool(results),'complete':False,'source':source,
+                                 'verified_instances':results,'instance':name,
+                                 'reason':rollback['reason'],'rollback_receipt':rollback}
+                        receipt = persist_safe_deferral(receipt, source)
                         record(STATE/'partial-update.json',receipt)
                         clear_hold()
                         print(json.dumps(receipt));return
@@ -1531,6 +1704,7 @@ def main(*, shadow=None, admitted_voter=None):
                     'verified_instances':results,'reason':'verified_runtime_but_helper_refresh_failed'})
                 raise RuntimeError('Node runtime is verified but updater helper refresh failed; automatic retry held') from None
             record(STATE/'last-update.json',receipt)
+            clear_retry_state()
             print(json.dumps(receipt))
     finally:
         os.close(fd)

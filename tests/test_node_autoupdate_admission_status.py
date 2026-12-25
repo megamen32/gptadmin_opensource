@@ -31,7 +31,7 @@ def observed_status(tmp_path, service_line, *, journal_rc=0):
 
     out = io.StringIO()
     with patch.object(manager, "require_root"), patch.object(manager, "AUTOUPDATE_CONFIG", config), redirect_stdout(out):
-        manager.cmd_autoupdate(SimpleNamespace(action="status"), manager.Layout(), SimpleNamespace(run=run))
+        manager.cmd_autoupdate(SimpleNamespace(action="status"), manager.Layout(state_root=tmp_path/'state'), SimpleNamespace(run=run))
     return json.loads(out.getvalue()), calls
 
 
@@ -50,6 +50,40 @@ def test_unit_exit_zero_can_still_mean_admission_deferred(tmp_path):
     assert report["last_observed_admission"] == {"admitted": False, "deferred": "protected_recovery_hold"}
     assert len(calls) == 3 and not {"installed", "updated"} & report.keys()
 
+
+def test_retry_disposition_reports_durable_attempt_and_time(tmp_path):
+    state = tmp_path / "state" / "autoupdate"
+    state.mkdir(parents=True, mode=0o700)
+    receipt = {'schema':1,'source':'a'*40,'reason':'verified_deadline_rollback',
+               'attempt':2,'last_attempt_at':1000,'next_retry_at':2200}
+    p=state/'retry.json'
+    p.write_text(json.dumps(receipt))
+    p.chmod(0o600)
+    report, _ = observed_status(tmp_path, "")
+    assert report['retry_status'] == {'source':'a'*40,'reason':'verified_deadline_rollback',
+                                      'attempt':2,'last_attempt_at':1000,'next_retry_at':2200}
+    assert not {'installed','updated'} & report.keys()
+
+
+def test_status_preserves_protected_hold_without_exposing_raw_record(tmp_path):
+    state = tmp_path / "state" / "autoupdate"
+    state.mkdir(parents=True, mode=0o700)
+    path=state/'hold.json'
+    path.write_text(json.dumps({'reason':'manager_update_failed_review_required',
+                                 'source':'a'*40, 'private_field':'synthetic-secret'}))
+    path.chmod(0o600)
+    original=path.read_bytes()
+    report, _ = observed_status(tmp_path, "")
+    assert report['protected_hold'] == {'reason':'manager_update_failed_review_required','protected':True}
+    assert 'synthetic-secret' not in json.dumps(report)
+    assert path.read_bytes()==original
+
+def test_admission_reports_exact_blocking_voter(tmp_path):
+    report, _ = observed_status(tmp_path, entry({"admitted": False, "deferred": "protected_recovery_hold",
+        "blocking_voters": [{"node":"100","manager_hold":True,"legacy_hold":False}]}))
+    assert report["last_observed_admission"]["blocking_voters"] == [
+        {"node":"100","manager_hold":True,"legacy_hold":False}]
+    assert not {"installed","updated"} & report.keys()
 
 def test_no_admission_receipt_is_not_installation_evidence(tmp_path):
     cases = (
