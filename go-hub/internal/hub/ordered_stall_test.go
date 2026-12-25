@@ -85,6 +85,27 @@ func TestStoppedCoordinatorRefusesRoutedRequest(t *testing.T) {
 	}
 }
 
+func TestStallDecision(t *testing.T) {
+	const grace, patience = 250 * time.Millisecond, 5 * time.Second
+	for _, row := range []struct {
+		name            string
+		lockWait, spent time.Duration
+		want            stallAnswer
+	}{
+		{"free locks", 0, 0, stallPass},
+		{"an ordinary wait", grace, 0, stallPass},
+		{"a slow commit", grace + 1, 0, stallHold},
+		{"a disk stopped long ago still gets one wait", time.Minute, 0, stallHold},
+		{"the last moment", time.Minute, patience - 1, stallHold},
+		{"patience is over", grace + 1, patience, stallRefuse},
+		{"the disk returned in time", 0, patience, stallPass},
+	} {
+		if got := stallDecision(row.lockWait, row.spent, grace, patience); got != row.want {
+			t.Errorf("%s: %d, want %d", row.name, got, row.want)
+		}
+	}
+}
+
 func TestLockWatchMeasuresHeldLock(t *testing.T) {
 	s := &Server{}
 	s.mu.Lock()
