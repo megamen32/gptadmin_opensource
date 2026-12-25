@@ -54,9 +54,12 @@ func (s *SecretStore) findVisibleRecords(owners []string, q SecretQuery) []persi
 }
 
 // secretPrecedes orders records of the same name: the caller's own first, then
-// set and profile secrets, then shared ones; newer first within one namespace.
+// set and profile secrets, then shared ones, decoys last; newer first within one namespace.
 func secretPrecedes(a, b persistedSecretRequest, owner string) bool {
 	if a.OwnerFingerprint != b.OwnerFingerprint {
+		if a.OwnerFingerprint == decoyVault || b.OwnerFingerprint == decoyVault {
+			return b.OwnerFingerprint == decoyVault // a real secret of the same name always wins
+		}
 		if a.OwnerFingerprint == owner || b.OwnerFingerprint == sharedVault {
 			return true
 		}

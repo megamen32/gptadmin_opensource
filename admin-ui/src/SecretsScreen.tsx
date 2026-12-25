@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { getAccessProfiles, type AccessProfile } from "./api";
 
-type Item = { secret_ref: string; name?: string; label: string; scope?: string[]; account?: string; created_at: string; visibility: "profile" | "shared" | "sets"; profile_id?: string; sets?: string[] };
+type Item = { secret_ref: string; name?: string; label: string; scope?: string[]; account?: string; created_at: string; visibility: "profile" | "shared" | "sets" | "decoy"; profile_id?: string; sets?: string[] };
 type Result = { items?: Item[]; sets?: Record<string, string> };
 type Fields = Record<string, string | boolean | number | string[]>;
 
@@ -21,7 +21,7 @@ export default function SecretsScreen() {
   const [editing, setEditing] = useState<Item | "new" | null>(null);
   const [metadata, setMetadata] = useState(false);
   const [profiles, setProfiles] = useState<AccessProfile[]>([]);
-  const audience = (item: Item) => item.visibility === "sets" ? `Наборы: ${item.sets?.map(id => data.sets?.[id] || "удалён").join(", ")}` : item.visibility === "shared" ? "Общий для разрешённых профилей" : `Профиль: ${profiles.find(p => p.id === item.profile_id)?.name || item.profile_id} (${item.profile_id})`;
+  const audience = (item: Item) => item.visibility === "sets" ? `Наборы: ${item.sets?.map(id => data.sets?.[id] || "удалён").join(", ")}` : item.visibility === "decoy" ? "Приманка: значение ненастоящее, о чтении появится запись в журнале" : item.visibility === "shared" ? "Общий для разрешённых профилей" : `Профиль: ${profiles.find(p => p.id === item.profile_id)?.name || item.profile_id} (${item.profile_id})`;
 
   useEffect(() => {
     let active = true;
@@ -71,9 +71,9 @@ export default function SecretsScreen() {
       if (editing === "new" || metadata) {
         const select = form.querySelector("select")!;
         const options = Array.from(select.selectedOptions);
-        if (options.some(o => o.value === "shared") && options.length > 1) { setError("Выберите либо общий доступ, либо наборы."); return; }
+        if (options.some(o => o.value === "shared" || o.value === "decoy") && options.length > 1) { setError("Выберите что-то одно: общий доступ, приманку или наборы."); return; }
         if (!window.confirm(`${metadata ? "Изменить" : "Добавить"} секрет «${fields.name}»? Доступ: ${options.map(o => o.text).join(", ")}.`)) return;
-        if (select.value === "shared") fields.visibility = "shared";
+        if (select.value === "shared" || select.value === "decoy") fields.visibility = select.value;
         else { fields.visibility = "sets"; fields.sets = options.map(o => o.value); }
       } else if (!window.confirm(`Заменить значение «${editing.name}»? ${audience(editing)}. Прежняя ссылка перестанет работать.`)) return;
       if (editing !== "new") fields.ref = editing.secret_ref;
@@ -84,9 +84,10 @@ export default function SecretsScreen() {
         <label>Имя<input name="name" required defaultValue={editing === "new" ? "" : editing.name} /></label>
         <label>Кому доступен<select multiple required defaultValue={editing === "new" ? [] : editing.visibility === "shared" ? ["shared"] : editing.sets}>
           <option value="shared">Общий для разрешённых профилей</option>
+          {editing === "new" && <option value="decoy">Приманка: видна как обычный секрет</option>}
           {Object.entries(data.sets ?? {}).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select></label>
-        <p className="v2-muted">Выберите один или несколько наборов или только общий доступ. Owner видит все управляемые секреты.</p>
+        <p className="v2-muted">Выберите один или несколько наборов или только общий доступ. Owner видит все управляемые секреты. Для приманки впишите выдуманное значение и имя, которое не нужно ни одной настоящей задаче.</p>
         <label>Сайты или приложения через запятую<input name="scope" defaultValue={editing === "new" ? "" : editing.scope?.join(", ")} /></label>
         <label>Аккаунт<input name="account" defaultValue={editing === "new" ? "" : editing.account} /></label>
       </> : <><h2>{editing.name || editing.label}</h2><p>{audience(editing)}</p><input type="hidden" name="ref" value={editing.secret_ref} /></>}
@@ -101,7 +102,7 @@ export default function SecretsScreen() {
       <VaultReveal reference={item.secret_ref} />
       <p>{audience(item)}</p>
       <p>{[item.scope?.join(", "), item.account, new Date(item.created_at).toLocaleString("ru-RU")].filter(Boolean).join(" · ")}</p>
-      {item.visibility !== "profile" && <button className="v2-button" disabled={busy} onClick={() => { setMetadata(true); setEditing(item); }}>Изменить</button>}{" "}
+      {item.visibility !== "profile" && item.visibility !== "decoy" && <button className="v2-button" disabled={busy} onClick={() => { setMetadata(true); setEditing(item); }}>Изменить</button>}{" "}
       {item.visibility === "profile" && !profiles.some(p => p.id === item.profile_id) ? <span className="v2-notice">Профиль недоступен. Доступ закрыт.</span> : <button className="v2-button" disabled={busy} onClick={() => { setMetadata(false); setEditing(item); }}>Заменить</button>}{" "}
       <button className="v2-text-button v2-danger" disabled={busy} onClick={() => {
         if (window.confirm(`Удалить «${item.name || item.label}» без возможности восстановления? ${audience(item)}.`)) void run("delete", { ref: item.secret_ref, confirm: true });
