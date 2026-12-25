@@ -136,3 +136,9 @@ func TestArgvMarkArgv0RunsLiterallyThroughOS(t *testing.T) {
 		})
 	}
 }
+
+func TestShellScriptIndexSkipsLongOptions(t *testing.T) {
+	if i, ok := shellScriptIndex([]string{"bash", "--norc", "-c", "echo <secret:a>"}); !ok || i != 3 {
+		t.Fatalf("script index = %d, %v; want 3", i, ok)
+	}
+}

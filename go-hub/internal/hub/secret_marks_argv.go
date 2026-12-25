@@ -52,6 +52,9 @@ func shellScriptIndex(argv []string) (int, bool) {
 		if word == "--" || len(word) < 2 || word[0] != '-' {
 			return 0, false
 		}
+		if strings.HasPrefix(word, "--") {
+			continue // a long option such as --norc
+		}
 		if word == "-o" {
 			i++
 			continue
