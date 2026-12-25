@@ -68,7 +68,7 @@ def test_userscript_supported_sites():
 
 def test_userscript_version_is_bumped_for_installable_update():
     content = USERSCRIPT.read_text()
-    assert "// @version      2.3.18" in content
+    assert "// @version      2.3.19" in content
 
 
 def test_injected_prompt_describes_current_code_mode():
