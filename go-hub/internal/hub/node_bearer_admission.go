@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,6 +16,10 @@ import (
 )
 
 const nodeBearerAdmissionPath = "/admin/api/nodes/bearer-admission"
+
+// Concurrent writer verifications a reader runs. Eight starved under load
+// (admission_capacity), so cold calls failed while the writer was merely slow.
+const nodeBearerAdmissionSlotCount = 32
 const nodeBearerAdmissionLimit = 32 << 10
 
 type nodeBearerAdmission struct {
@@ -98,7 +103,7 @@ func newNodeBearerAdmissionClient(pin string) *http.Client {
 		transport = http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
 	}
-	transport.MaxConnsPerHost = 8
+	transport.MaxConnsPerHost = nodeBearerAdmissionSlotCount
 	transport.MaxIdleConnsPerHost = 8
 	transport.ResponseHeaderTimeout = 5 * time.Second
 	transport.IdleConnTimeout = 20 * time.Second // below common proxy keep-alive, so pooled connections are not reused while dead
@@ -304,8 +309,36 @@ func (s *Server) verifyNodeWriterBearer(r *http.Request, token string) (map[stri
 		after := s.authState
 		s.mu.Unlock()
 		s.nodeBearerCache.store(s.now(), key, after.Generation, after.Digest, claims)
+		return claims, nil
+	}
+	// Fail open: a token verified minutes ago stays valid while the writer is
+	// unreachable. A rejection or a proof/source conflict is never overridden.
+	if staleServableFailure(err) {
+		if cached, ok := s.nodeBearerCache.lookupStale(s.now(), key, state.Generation, state.Digest); ok {
+			log.Printf("writer bearer admission unavailable; serving a recent verification (reason=%s)", staleFailureReason(err))
+			return cached, nil
+		}
 	}
 	return claims, err
+}
+
+// staleServableFailure reports failures that mean "the writer could not
+// answer", as opposed to "the writer said no" or "the proof does not match".
+func staleServableFailure(err error) bool {
+	var failure *nodeBearerAdmissionError
+	if !errors.As(err, &failure) || !failure.unavailable {
+		return false
+	}
+	switch failure.reason {
+	case nodeBearerReasonTransport, nodeBearerReasonTimeout, nodeBearerReasonCapacity, nodeBearerReasonWriterStatus:
+		return true
+	}
+	return false
+}
+
+func staleFailureReason(err error) string {
+	reason, _ := nodeBearerUnavailableReasonCode(err)
+	return reason
 }
 
 func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, mayRefresh bool) (map[string]any, error) {
