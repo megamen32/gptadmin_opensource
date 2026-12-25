@@ -51,8 +51,9 @@ type ingressMesh struct {
 	statusCoordinators []string
 	failFirstSend      string
 
-	mu    sync.Mutex
-	asked []string
+	mu        sync.Mutex
+	asked     []string
+	withdrawn []time.Duration
 }
 
 func (m *ingressMesh) signedView() json.RawMessage {
@@ -94,6 +95,13 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 			"alive_table": alive,
 			"roster":      m.signedView(),
 		})
+	case "/v1/withdraw":
+		var request struct {
+			For int64 `json:"for_ms"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&request)
+		m.withdrawn = append(m.withdrawn, time.Duration(request.For)*time.Millisecond)
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	case "/v1/peers":
 		_ = json.NewEncoder(w).Encode(map[string]any{"peers": m.peers})
 	default:
@@ -102,8 +110,20 @@ func (m *ingressMesh) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *ingressMesh) send(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Peer, Service, Body string }
-	if json.NewDecoder(r.Body).Decode(&request) != nil || request.Service != "gptadmin-control" || request.Body != "ordered-admission-v1" {
+	var request struct {
+		Peer, Service string
+		Body          json.RawMessage
+	}
+	if json.NewDecoder(r.Body).Decode(&request) != nil || request.Service != "gptadmin-control" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	var ask map[string]orderedWriteVote
+	if json.Unmarshal(request.Body, &ask) == nil && ask[orderedVoteKey].Writer != "" {
+		m.vote(w, request.Peer, ask[orderedVoteKey])
+		return
+	}
+	if string(request.Body) != `"ordered-admission-v1"` {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -128,6 +148,25 @@ func (m *ingressMesh) send(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(remote)
 	}
+}
+
+// vote is a member's answer to the coordinator's majority question.
+func (m *ingressMesh) vote(w http.ResponseWriter, peer string, vote orderedWriteVote) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	reader := m.observations[peer]
+	reader.Roster = vote.Authority.Roster
+	if m.coordinator != vote.Writer || agreementRefusal(vote.Authority, reader) != "" {
+		_, _ = w.Write([]byte("false"))
+		return
+	}
+	_ = json.NewEncoder(w).Encode(orderedWriteAck{Node: peer, Vote: vote})
+}
+
+func (m *ingressMesh) elect(coordinator string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.coordinator = coordinator
 }
 
 func (m *ingressMesh) askedPeers() []string {

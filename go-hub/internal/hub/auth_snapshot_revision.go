@@ -80,6 +80,7 @@ func (s *Server) reviseWriterControlBundle() (authSnapshot, error) {
 		if bundle.Generation == math.MaxUint64 {
 			return authSnapshot{}, errors.New("auth generation exhausted")
 		}
+		commit := s.startAuthorityChange(false)
 		bundle.Generation++
 		next := s.authState
 		next.Generation = bundle.Generation
@@ -96,10 +97,9 @@ func (s *Server) reviseWriterControlBundle() (authSnapshot, error) {
 		if err := s.commitQuorumAuthorityState("auth", "bundle", replica); err != nil {
 			return authSnapshot{}, err
 		}
-		if err := writeAccessStateJSON(s.authStatePath(), next, 4096); err != nil {
+		if err := s.finishAuthorityChangeLocked(commit, s.authState, next); err != nil {
 			return authSnapshot{}, err
 		}
-		s.authState = next
 		s.publishAdmissionLocked()
 	}
 	s.excludeSnapshotControlCredentials(&bundle)

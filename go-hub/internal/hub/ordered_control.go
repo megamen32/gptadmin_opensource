@@ -384,6 +384,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		go s.maintainOrderedRoster(ctx)
 	}
 	if s.ordered.mesh != nil {
+		go s.yieldStalledRole(ctx)
 		if cfg.StatusFile != "" {
 			s.republishOrderedView(ctx, time.Second)
 			go s.mirrorOrderedStatus(ctx, time.Second, orderedStatusRefresh)
