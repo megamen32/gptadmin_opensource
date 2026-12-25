@@ -25,13 +25,13 @@ window.GM_setValue=(key,value)=>settings[key]=value;
 window.GM_registerMenuCommand=()=>{};
 window.settings=settings;
 window.calls=[];window.failNext=false;window.wrongId=false;window.mcpError=false;window.nextUserKey=null;
-window.holdNext=false;window.pendingMcp=null;window.positiveUserKeys=false;
+window.replyOverride=undefined;window.holdNext=false;window.pendingMcp=null;window.positiveUserKeys=false;
 window.GM_xmlhttpRequest=req=>{
   const request=JSON.parse(req.data);
   calls.push({method:req.method,url:req.url,authorization:req.headers.Authorization,request});
   if(failNext){failNext=false;setTimeout(()=>req.ontimeout(),20);return;}
   const deliver=()=>req.onload({status:200,responseHeaders:"content-type: application/json",
-    responseText:JSON.stringify({jsonrpc:"2.0",id:wrongId?request.id+1:request.id,result:{isError:mcpError,structuredContent:{status:"completed",result:"fixture-result"}}})});
+    responseText:JSON.stringify(replyOverride!==undefined?(req.url.endsWith("/mcp-relay/call")?replyOverride:{jsonrpc:"2.0",id:request.id,result:replyOverride}):{jsonrpc:"2.0",id:wrongId?request.id+1:request.id,result:{isError:mcpError,structuredContent:{status:"completed",result:"fixture-result"}}})});
   if(holdNext){holdNext=false;pendingMcp=deliver;return;}
   setTimeout(deliver,20);
 };
@@ -146,7 +146,10 @@ def test_deepseek_scoped_autoplay_browser(bridge_page):
 def enable(page, mode="hub-ro"):
     page.keyboard.press("Alt+k")
     page.locator("#mcp-cfg-autoexecute").check()
-    page.locator("#mcp-cfg-autoscope").select_option(mode)
+    if mode=="granted-tools":
+        page.locator("#mcp-cfg-autoscope").focus()
+        page.keyboard.press("End")
+        page.keyboard.press("Tab")
     page.locator("#mcp-cfg-save").click()
 
 
@@ -425,3 +428,99 @@ def test_automatic_result_stays_with_origin_after_newer_same_chat_turn(bridge_pa
     page.locator("#mcp-held-result-dialog button").click()
     page.locator("#mcp-auto-status").click()
     assert page.locator("#mcp-auto-held-result").is_hidden()
+
+
+def test_observed_newer_turn_virtualized_out_keeps_result_held(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;positiveUserKeys=true;addAssistant(2,arg,true);addPositiveUser(3,'old');addAssistant(4,arg,true);holdNext=true;}",COMMAND)
+    install(page);enable(page)
+    page.locator("textarea").fill("first command")
+    page.evaluate("nextUserKey=5")
+    page.locator("#send").click()
+    page.evaluate("arg=>addAssistant(6,arg,false)",COMMAND)
+    page.wait_for_timeout(650);page.evaluate("finishAssistant(6)")
+    page.wait_for_function("calls.length===1 && pendingMcp!==null")
+    page.evaluate("arg=>{addPositiveUser(7,'synchronized elsewhere');addAssistant(8,arg,true);}",COMMAND)
+    page.wait_for_timeout(750)
+    page.evaluate("()=>{for(const el of document.querySelectorAll('[data-virtual-list-item-key]'))if([7,8].includes(Number(el.dataset.virtualListItemKey)))el.remove();releaseMcp();}")
+    page.wait_for_function("submitted.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("submitted") == ["first command"], page.evaluate("submitted")
+    assert page.locator("textarea").input_value() == ""
+    assert page.locator("#mcp-auto-held-result").is_visible()
+
+
+def test_malformed_terminal_receipts_are_held(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;addUser(2,'old');addAssistant(2,arg,true);replyOverride=null;}",COMMAND)
+    install(page);enable(page)
+    turn(page,5,4,"malformed receipt",COMMAND)
+    page.wait_for_function("submitted.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("submitted") == ["malformed receipt"], page.evaluate("submitted")
+    assert page.locator("#mcp-auto-held-result").is_visible()
+
+
+def test_empty_terminal_receipt_is_held(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;addUser(2,'old');addAssistant(2,arg,true);replyOverride={};}",COMMAND)
+    install(page);enable(page)
+    turn(page,5,4,"empty receipt",COMMAND)
+    page.wait_for_function("submitted.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("submitted") == ["empty receipt"], page.evaluate("submitted")
+    assert page.locator("#mcp-auto-held-result").is_visible()
+
+
+def test_relay_empty_receipt_is_held(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;addUser(2,'old');addAssistant(2,arg,true);replyOverride={};}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    turn(page,5,4,"empty relay",'{"target":"fixture","tool":"read","args":{}}')
+    page.wait_for_function("submitted.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("submitted") == ["empty relay"], page.evaluate("submitted")
+    assert page.locator("#mcp-auto-held-result").is_visible()
+
+
+def test_trusted_ordinary_save_cannot_enable_or_escalate_synthetic_settings(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);}",COMMAND)
+    install(page)
+    page.keyboard.press("Alt+k")
+    page.evaluate("()=>{document.querySelector('#mcp-cfg-autoexecute').checked=true;document.querySelector('#mcp-cfg-autoscope').value='granted-tools';}")
+    page.locator("#mcp-cfg-save").click()
+    assert page.locator("#mcp-auto-status").is_hidden(), "ordinary save enabled synthetic grant"
+    enable(page)
+    page.keyboard.press("Alt+k")
+    page.evaluate("document.querySelector('#mcp-cfg-autoscope').value='granted-tools'")
+    page.locator("#mcp-cfg-save").click()
+    turn(page,5,4,"no write",'{"target":"hub","tool":"exec","args":{"code":"return 1"}}')
+    page.wait_for_timeout(1500)
+    assert page.evaluate("calls.length") == 0, "ordinary save escalated readonly grant"
+
+
+def test_legitimate_granted_relay_terminal_receipt_can_be_inserted(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);replyOverride={status:'completed',server_id:'fixture',response:{content:[{type:'text',text:'valid relay'}]}};}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    turn(page,5,4,"valid relay",'{"target":"fixture","tool":"read","args":{}}')
+    page.wait_for_function("calls.length===1 && document.querySelector('textarea').value.includes('valid relay')")
+    assert page.evaluate("submitted") == ["valid relay"]
+    assert page.locator("#mcp-auto-status").inner_text() == "AUTO 19 left"
+
+
+def test_script_checkbox_click_does_not_count_as_affirmative_user_choice(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);}",COMMAND)
+    install(page)
+    page.keyboard.press("Alt+k")
+    page.evaluate("document.querySelector('#mcp-cfg-autoexecute').click()")
+    page.locator("#mcp-cfg-save").click()
+    assert page.locator("#mcp-auto-status").is_hidden(), "synthetic click produced a trusted change but no trusted activation"
+
+
+def test_relay_nested_running_receipt_is_not_terminal(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;addUser(2,'old');addAssistant(2,arg,true);replyOverride={status:'completed',server_id:'fixture',response:{structuredContent:{status:'running',job_id:'fixture-job'}}};}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    turn(page,5,4,"running relay",'{"target":"fixture","tool":"read","args":{}}')
+    page.wait_for_function("submitted.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("submitted") == ["running relay"], page.evaluate("submitted")
+    assert page.locator("#mcp-auto-held-result").is_visible()

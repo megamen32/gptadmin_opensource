@@ -411,6 +411,8 @@
     } catch (error) { toast(`OAuth error: ${error.message}`, 5000); }
   });
 
+  class UnverifiedToolReceipt extends Error {}
+
   async function mcpCall(name, argumentsValue = {}, strictHttp = false) {
     const id = Date.now();
     const response = await api('POST', '/mcp', {
@@ -421,7 +423,11 @@
         (!Object.hasOwn(response, 'result') && !Object.hasOwn(response, 'error')))) {
       throw new Error('Unverified MCP JSON-RPC receipt');
     }
+    if (strictHttp && (Object.hasOwn(response,'result') === Object.hasOwn(response,'error')))
+      throw new UnverifiedToolReceipt('Ambiguous MCP JSON-RPC terminal receipt');
     if (response.error) throw new Error(response.error.message || JSON.stringify(response.error));
+    if (strictHttp && !validMcpToolReceipt(response.result))
+      throw new UnverifiedToolReceipt('Unverified MCP tool result; inspect the Hub before retrying.');
     const payload = response.result?.structuredContent || response.result || response;
     if (strictHttp && response.result?.isError === true) return {isError:true, result:payload};
     return payload;
@@ -565,6 +571,45 @@
       return {kind:'pause',reason:'Auto-execute session limit reached; reload or use manual play.'};
     return {kind:'execute',origin:{userKey:user.key,assistantKey:latest.key,userText:user.text,raw:candidate.raw}};
   }
+  function isRecord(value) {
+    return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+  }
+  function validMcpToolReceipt(value) {
+    if (!isRecord(value) || (Object.hasOwn(value,'isError') && typeof value.isError!=='boolean') ||
+        (Object.hasOwn(value,'resultType') && value.resultType!=='complete')) return false;
+    const structured=isRecord(value.structuredContent) && Object.keys(value.structuredContent).length>0;
+    const content=Array.isArray(value.content) && value.content.length>0 &&
+      value.content.every(item=>isRecord(item) &&
+        ((item.type==='text' && typeof item.text==='string') ||
+         (['image','audio'].includes(item.type) && typeof item.data==='string' && typeof item.mimeType==='string') ||
+         (item.type==='resource' && isRecord(item.resource) && typeof item.resource.uri==='string') ||
+         (item.type==='resource_link' && typeof item.uri==='string' && typeof item.name==='string')));
+    return Boolean((!Object.hasOwn(value,'content') || Array.isArray(value.content) &&
+      (value.content.length===0 || content)) &&
+      (!Object.hasOwn(value,'structuredContent') || isRecord(value.structuredContent)) &&
+      (structured || content));
+  }
+  function validRelayReceipt(value) {
+    if (!isRecord(value) || value.status!=='completed' || typeof value.server_id!=='string' ||
+        !value.server_id.trim() || !isRecord(value.response) || !Object.keys(value.response).length) return false;
+    const body=value.response;
+    if (Object.hasOwn(body,'content') || Object.hasOwn(body,'structuredContent') || Object.hasOwn(body,'isError')) {
+      const payload=body.structuredContent;
+      return validMcpToolReceipt(body) && body.isError!==true &&
+        !(payload?.error || payload?.executed===false || (isRecord(payload) && Object.hasOwn(payload,'status') && payload.status!=='completed'));
+    }
+    return !(body.error || body.executed===false || (Object.hasOwn(body,'status') && body.status!=='completed'));
+  }
+  function observedAutoTail(high, pending, rows) {
+    const latest=rows?.[rows.length-1];
+    const nextHigh=Math.max(high,0,...(rows || []).map(row=>row.key));
+    return {high:nextHigh, invalid:Boolean(pending && (!latest || latest.key!==pending.assistantKey || nextHigh>pending.assistantKey))};
+  }
+  function trustedAutoMode({requested,existing,affirmed,selected,shown,contextMatches}) {
+    if (!requested || !contextMatches) return null;
+    if (affirmed && shown===selected && ['hub-ro','granted-tools'].includes(selected)) return selected;
+    return existing || null;
+  }
   function autoOriginMatches(origin, generation, rows, raw) {
     if (!origin || generation !== origin.generation || !rows) return false;
     const latest=rows[rows.length-1], user=rows[rows.length-2];
@@ -656,7 +701,7 @@
       toast('Auto-execute requires a connected, idle DeepSeek chat with verified message roles.', 5000);
       return false;
     }
-    autoScope = {chat,token,hub:hubUrl(),intent:null,paused:false,mode,count:0,generation:0,heldResult:null};
+    autoScope = {chat,token,hub:hubUrl(),intent:null,paused:false,mode,count:0,generation:0,heldResult:null,high:Math.max(0,...rows.map(row=>row.key)),pendingOrigin:null,originInvalid:false};
     updateAutoIndicator();
     return true;
   }
@@ -671,9 +716,10 @@
   function armAutoTurn(text) {
     const scope = activeAutoScope(), rows = deepSeekTurns();
     if (!scope || !rows || !deepSeekComposerIdle() || !text.trim()) return;
+    observeAutoTail(scope,rows);
     scope.generation++;
     scope.intent = {before:new Set(rows.map(row=>row.key)),
-      high:Math.max(0,...rows.filter(row=>row.key>0).map(row=>row.key)),
+      high:scope.high,
       expected:text,opened:Date.now(),observed:null,confirmation:null};
   }
 
@@ -710,9 +756,16 @@
       quoted:Boolean(block?.closest('blockquote')),language:banner?.textContent.trim(),raw:pre?.textContent.trim()});
   }
 
+  function observeAutoTail(scope,rows) {
+    const observation=observedAutoTail(scope.high,scope.pendingOrigin,rows);
+    scope.high=observation.high;
+    if (observation.invalid) scope.originInvalid=true;
+  }
   function scanAutoExecute() {
     const scope=activeAutoScope(), rows=deepSeekTurns();
+    if (scopeMatches(autoScope)) observeAutoTail(autoScope,rows);
     if (!scope?.intent || !rows) return;
+    if (rows.at(-1)?.key>0 && rows.at(-1).key<scope.high) { scope.intent=null; return; }
     const latest=rows[rows.length-1], candidate=latest?.completed ? exactAutoCommand(latest.content) : null;
     const claim=scope.chat+'|'+latest?.key, input=findInput();
     const decision=decideAutoExecution(scope.intent,{rows:rowFacts(rows),now:Date.now(),candidate,
@@ -727,6 +780,8 @@
       default: return;
     }
     const origin={...decision.origin,generation:scope.generation};
+    scope.pendingOrigin=origin;
+    scope.originInvalid=false;
     autoClaimed.add(claim);
     scope.intent=null;
     scope.count++;
@@ -737,7 +792,9 @@
   function originStillCurrent(scope, origin) {
     if (!scopeMatches(scope)) return false;
     const rows=deepSeekTurns(), latest=rows?.[rows.length-1];
-    return autoOriginMatches(origin,scope.generation,rowFacts(rows),exactAutoCommand(latest?.content)?.raw);
+    observeAutoTail(scope,rows);
+    return scope.pendingOrigin===origin && !scope.originInvalid &&
+      autoOriginMatches(origin,scope.generation,rowFacts(rows),exactAutoCommand(latest?.content)?.raw);
   }
   function holdAutoResult(scope, text) {
     if (scopeMatches(scope)) { scope.heldResult=text; updateAutoIndicator(); }
@@ -765,7 +822,7 @@
     if (inlineBtn) setInlineLoading(inlineBtn, true);
 
     const label = `${cmd.target}/${cmd.tool}`;
-    let resultStr, isError = false;
+    let resultStr, isError = false, unverifiedReceipt=false;
 
     try {
       const context = bridgeInstructionOwner === token ? bridgeInstructionContext : '';
@@ -784,6 +841,9 @@
         }, 40000, Boolean(scope));
       }
 
+      if (scope && cmd.target!=='hub' && !validRelayReceipt(result) &&
+          !(isRecord(result) && (result.error || result.status==='failed' || result.executed===false)))
+        throw new UnverifiedToolReceipt('Unverified MCP relay terminal receipt; inspect the Hub before retrying.');
       if (scope && (!result || typeof result !== 'object' || Array.isArray(result))) {
         pauseAuto(scope, 'Auto-execute paused: uncertain MCP transport response.');
         isError = true;
@@ -793,14 +853,15 @@
         const error = result.error || result;
         resultStr = typeof error === 'string' ? error : JSON.stringify(error, null, 2);
       } else {
-        if (scope && result?.status && result.status !== 'completed') {
-          pauseAuto(scope, 'Auto-execute paused: MCP operation has no terminal receipt.');
+        if (scope && isRecord(result) && Object.hasOwn(result,'status') && result.status !== 'completed') {
+          throw new UnverifiedToolReceipt('MCP operation has no terminal receipt; inspect the Hub before retrying.');
         }
         const payload = result?.result ?? result?.response ?? result;
         resultStr = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
       }
     } catch (err) {
       isError = true;
+      unverifiedReceipt=err instanceof UnverifiedToolReceipt;
       resultStr = err.message || String(err);
     }
 
@@ -814,7 +875,8 @@
       if (isError) pauseAuto(scope, 'Auto-execute paused after an error; inspect the result before retrying.');
       const guard = () => originStillCurrent(scope, origin);
       const input = findInput();
-      if (guard() && input && !readInputText(input).trim()) {
+      if (unverifiedReceipt) holdAutoResult(scope,fullText);
+      else if (guard() && input && !readInputText(input).trim()) {
         if (autoEnter()) {
           inserted = await new Promise(resolve => {
             if (!setInputText(fullText, sent => {
@@ -848,6 +910,7 @@
     );
     } finally {
       executionBusy = false;
+      if (scope?.pendingOrigin===origin) scope.pendingOrigin=null;
       if (activeAutoScope()?.intent) scanAutoExecute();
     }
   }
@@ -1343,14 +1406,51 @@
       </div>
     `;
 
+    // Never treat a page-mutated checkbox or select as user consent. The
+    // permission decision uses trusted changes on these exact rendered controls.
+    const checkbox=panel.querySelector('#mcp-cfg-autoexecute');
+    const selector=panel.querySelector('#mcp-cfg-autoscope');
+    const initialChat=autoChatKey(), initialToken=accessToken(), initialHub=hubUrl();
+    let affirmed=false, selected=activeAutoScope()?.mode || 'hub-ro';
+    // Programmatic checkbox .click() can yield trusted input/change events.
+    // Require the trusted pointer/key activation, then the trusted click.
+    let checkboxActivation=false, selectorActivation=false;
+    checkbox.closest('label').addEventListener('pointerdown',event=>{
+      checkboxActivation=event.isTrusted && event.button===0;
+    });
+    checkbox.addEventListener('keydown',event=>{
+      checkboxActivation=event.isTrusted && event.key===' ';
+    });
+    checkbox.addEventListener('click',event=>{
+      affirmed=Boolean(checkboxActivation && event.isTrusted && checkbox.checked);
+      checkboxActivation=false;
+    });
+    checkbox.addEventListener('blur',()=>{checkboxActivation=false;});
+    selector.addEventListener('pointerdown',event=>{
+      selectorActivation=event.isTrusted && event.button===0;
+    });
+    selector.addEventListener('keydown',event=>{
+      if (event.isTrusted && ['ArrowDown','ArrowUp','Home','End',' ','Enter'].includes(event.key)) selectorActivation=true;
+    });
+    selector.addEventListener('change',event=>{
+      if (selectorActivation && event.isTrusted && ['hub-ro','granted-tools'].includes(selector.value)) selected=selector.value;
+      selectorActivation=false;
+    });
+    selector.addEventListener('blur',()=>{selectorActivation=false;});
     panel.querySelector('#mcp-cfg-save').addEventListener('click', (event) => {
       const url = document.getElementById('mcp-cfg-url').value.trim().replace(/\/+$/, '');
       GM_setValue('hub_url', url || DEFAULT_HUB);
       GM_setValue('auto_enter', document.getElementById('mcp-cfg-autoenter').checked);
       GM_setValue('compact_prompt', document.getElementById('mcp-cfg-compact').checked);
       GM_setValue('toolbar_position', document.getElementById('mcp-cfg-position').value);
-      const requestedAuto = document.getElementById('mcp-cfg-autoexecute').checked;
-      if (!requestedAuto || event.isTrusted) setAutoExecute(requestedAuto, document.getElementById('mcp-cfg-autoscope').value);
+      const requestedAuto=checkbox.checked;
+      if (event.isTrusted) {
+        const existing=activeAutoScope()?.mode;
+        const mode=trustedAutoMode({requested:requestedAuto,existing,affirmed,selected,shown:selector.value,
+          contextMatches:initialChat===autoChatKey() && initialToken===accessToken() && initialHub===hubUrl()});
+        if (!requestedAuto || !mode) setAutoExecute(false);
+        else setAutoExecute(true,mode);
+      }
       applyToolbarPosition();
       refreshToolbarVisibility();
       panel.classList.remove('open');
@@ -1684,7 +1784,7 @@ async function injectAll() {
   // ═══════════════════════════════════════════════════════════════
   let _scanTimer = null;
   const observer = new MutationObserver(() => {
-    if (activeAutoScope()) scanAutoExecute();
+    if (autoScope) scanAutoExecute();
     if (_scanTimer) return;
     _scanTimer = setTimeout(() => { scanAndInjectPlayButtons(); _scanTimer = null; }, 500);
   });
