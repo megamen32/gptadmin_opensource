@@ -453,6 +453,7 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: "tool_output_verbose", Type: "boolean", Category: "transport", Title: "Подробные ответы инструментов", Description: "Включать служебные поля и полные обёртки execute/job. По умолчанию выключено; detail=full или compact меняет формат одного ответа без повторного выполнения.", Default: false, RestartRequired: false, Advanced: true, Order: 50},
 	{Key: "exec_output_default_bytes", Type: "integer", Category: "transport", Title: "Default exec result bytes", Description: "Default output budget; a request may override it up to exec_output_max_bytes.", Default: codeModeDefaultOutBytes, Minimum: intPtr(256), Maximum: intPtr(codeModeMaxOutBytes), Unit: "bytes", Advanced: true, Order: 53},
 	{Key: "exec_output_max_bytes", Type: "integer", Category: "transport", Title: "Maximum exec result bytes", Description: "Per-request output ceiling within the Hub safety envelope.", Default: codeModeMaxOutBytes, Minimum: intPtr(256), Maximum: intPtr(codeModeMaxOutBytes), Unit: "bytes", Advanced: true, Order: 54},
+	{Key: "job_output_default_bytes", Type: "integer", Category: "transport", Title: "Default job result bytes", Description: "Output budget of one compact job answer. A longer result shows its beginning and the next_call that continues it; detail=full returns everything.", Default: defaultJobOutputBytes, Minimum: intPtr(minJobOutputBytes), Maximum: intPtr(maxJobOutputBytes), Unit: "bytes", Advanced: true, Order: 54},
 	{Key: "content_source_max_bytes", Type: "integer", Category: "transport", Title: "Maximum stored source", Description: "Maximum bytes per content source; takes effect when the content store opens.", Default: int(defaultExecContentLimits.MaxSourceBytes), Minimum: intPtr(1), Maximum: intPtr(64 << 20), Unit: "bytes", RestartRequired: true, Advanced: true, Order: 55},
 	{Key: "content_total_max_bytes", Type: "integer", Category: "transport", Title: "Maximum stored content", Description: "Total content quota; takes effect when the content store opens.", Default: int(defaultExecContentLimits.MaxTotalBytes), Minimum: intPtr(1), Maximum: intPtr(256 << 20), Unit: "bytes", RestartRequired: true, Advanced: true, Order: 56},
 	{Key: "content_max_sources", Type: "integer", Category: "transport", Title: "Maximum stored sources", Description: "Maximum content sources; takes effect when the content store opens.", Default: defaultExecContentLimits.MaxSources, Minimum: intPtr(1), Maximum: intPtr(1000), RestartRequired: true, Advanced: true, Order: 57},
@@ -1699,7 +1700,7 @@ func validateHubSettingValue(key string, value any) (any, error) {
 		}
 		return v, nil
 	case "integer":
-		if key == "vault_outbox_max_events" || key == "shell_queue_long_poll_seconds" || key == "file_transfer_chunk_bytes" || key == "file_transfer_concurrency" || key == "file_transfer_expiry_seconds" || key == "exec_output_default_bytes" || key == "exec_output_max_bytes" || strings.HasPrefix(key, "content_") || strings.HasPrefix(key, "receipt_") {
+		if key == "vault_outbox_max_events" || key == "shell_queue_long_poll_seconds" || key == "file_transfer_chunk_bytes" || key == "file_transfer_concurrency" || key == "file_transfer_expiry_seconds" || key == "exec_output_default_bytes" || key == "exec_output_max_bytes" || key == "job_output_default_bytes" || strings.HasPrefix(key, "content_") || strings.HasPrefix(key, "receipt_") {
 			if _, ok := publicBindingExpectedRevision(value); !ok {
 				return nil, fmt.Errorf("%s must be an integer", key)
 			}
@@ -7131,7 +7132,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 			delete(s.shellJobs, jobID)
 		}
 		s.mu.Unlock()
-		result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, resp)
+		result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail, "ack": acknowledge}, resp)
 		writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
 		return
 	}

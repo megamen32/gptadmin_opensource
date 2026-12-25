@@ -44,7 +44,9 @@ Full environment-variable reference, auth model, and OAuth setup.
 Output controls are independent: an explicit `LOG_LIMIT_B` is the executor's
 per-stream tail limit and is never raised by a Server request. The Server's
 `settings_get` and `settings_schema` expose `exec_output_default_bytes`,
-`exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
+`exec_output_max_bytes`, `job_output_default_bytes` (one compact `job` answer,
+8192 bytes by default; a longer result shows its beginning and a ready
+`next_call`), the `content_*` quotas and TTL, and the legacy
 `receipt_*` projection budgets. Use `settings_set` to change them; an exec
 request's `max_output_bytes` overrides its default but cannot exceed the Server
 maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
