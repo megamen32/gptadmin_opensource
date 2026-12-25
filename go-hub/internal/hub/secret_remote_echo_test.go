@@ -75,3 +75,25 @@ func TestAttachedEchoMark(t *testing.T) {
 		}
 	}
 }
+
+// A name that contains a protected value would be masked again by the next pass
+// and come out broken, so such a value is shown as hidden.
+func TestAttachedEchoMarkNeverContainsAValue(t *testing.T) {
+	s := newSecretTestServer(t)
+	createReadySecretForTest(t, s, "LOCAL", "database")
+	labels := map[string]string{"admin": "router-admin", "first-value": "database-main", "second-value": "plain"}
+	mask, err := s.buildOutputMask(false, true, false, []string{"admin", "first-value", "second-value"}, labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"admin":        "<secret:hidden>",
+		"first-value":  "<secret:hidden>",
+		"second-value": "<secret:plain>",
+	} {
+		once := mask.text(value)
+		if once != want || mask.text(once) != want {
+			t.Errorf("%q: first pass %q, second pass %q, want %q", value, once, mask.text(once), want)
+		}
+	}
+}

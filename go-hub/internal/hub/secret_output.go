@@ -165,7 +165,28 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 			return a.replacement < b.replacement
 		})
 	}
+	m.hideCollidingEchoMarks(echoLabels)
 	return m, nil
+}
+
+// hideCollidingEchoMarks falls back to hidden for a name that contains a
+// protected value: output is masked more than once, and the next pass would
+// break the mark.
+func (m *outputMask) hideCollidingEchoMarks(echoLabels map[string]string) {
+	hidden := map[string]bool{}
+	for _, key := range echoLabels {
+		mark := secretMarkText(key)
+		if out, _ := m.chunk(mark, true); out != mark {
+			hidden[mark] = true
+		}
+	}
+	for _, group := range m.patterns {
+		for i := range group {
+			if hidden[group[i].replacement] {
+				group[i].replacement = secretMarkText(hiddenMarkKey)
+			}
+		}
+	}
 }
 
 // relabel gives every visible secret its label for this caller, given the
