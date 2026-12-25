@@ -4,7 +4,7 @@
 
 Run mesh-core's `mesh-node` with a domain public key and signed roster listing the nodes as candidates. Use the ordered coordinator role and the mesh defaults (2-second probes, 3 consecutive misses, 10-second return delay). Supply its local atomic status file to GPTAdmin. The observer's coordinator serves control writes. If the file is unavailable or has no coordinator, the local write check allows the write. An observed failure can leave each partition with its own writer.
 
-Set `GPTADMIN_ORDERED_CONFIG_FILE` or supply `ordered.json` under the config directory. The file contains the local mesh public NodeId in `node_id`, the mesh observer path in `status_file`, the existing private HTTPS identity paths (`tls_cert_file`, `tls_key_file`, `tls_ca_file`), and a `peers` array. Each peer supplies its mesh NodeId in `id`, TLS name in `server_name` and private HTTPS origin in `internal_hub_url`. Include the local node. Each side periodically sends its key/version digest to reachable enrolled peers and receives values it lacks. Records compare by HLC physical time, logical counter, then origin NodeId. Deletes retain a tombstone. Request reservations carry a TTL and partitions may accept duplicate requests. A fresh standalone install may omit this file and starts with a local ordered store. The optional `GPTADMIN_MESH_CORE_SOCKET` service remains disabled when unset.
+Set `GPTADMIN_ORDERED_CONFIG_FILE` or supply `ordered.json` under the config directory. The file contains the local mesh public NodeId in `node_id`, the mesh observer path in `status_file`, the existing private HTTPS identity paths (`tls_cert_file`, `tls_key_file`, `tls_ca_file`), and a `peers` array. Each peer supplies its mesh NodeId in `id`, TLS name in `server_name` and private HTTPS origin in `internal_hub_url`. Include the local node. The [record exchange](#record-exchange) carries a changed record to reachable enrolled peers. Records compare by HLC physical time, logical counter, then origin NodeId. Deletes retain a tombstone. Request reservations carry a TTL and partitions may accept duplicate requests. A fresh standalone install may omit this file and starts with a local ordered store. The optional `GPTADMIN_MESH_CORE_SOCKET` service remains disabled when unset.
 
 ## First-start migration
 
@@ -16,7 +16,7 @@ On the first ordered start, GPTAdmin imports missing keys from the node's local 
 | Access policy | The auth bundle carries profiles along with managed token and OAuth client state. | Access profiles replicate per profile ID. |
 | Service routes | Exposure grants, base domain and signing material use the exposure authority image with local-file fallback. The owner-local authority allowlist omits this domain. | One record per exposure plus shared exposure settings. |
 | Authority | Raft persists election term and voter configuration. The Hub also projects the writer and membership epoch. | mesh-node publishes the local coordinator view. |
-| Request keys | Owner-local Raft tracks scoped key, fingerprint, witness, owner, job handle and terminal expiry. | Local reservations use the existing operation transitions with TTL and LWW reconciliation. |
+| Request keys | Owner-local Raft tracks scoped key, fingerprint, witness, owner, job handle and terminal expiry. | Local reservations use the existing operation transitions with TTL and stay on their Hub. The executor's journal decides a retry. |
 | Membership | The Hub separately persists the membership writer image with join grants and node enrollments. | GPTAdmin member and join-grant records replicate by key. The signed roster determines the coordinator candidates. |
 
 Owner-local Raft also carries instruction sets, security settings, WebAuthn credentials, virtual MCP configuration and its baseline checkpoint. The older replicated storage mode additionally replicates task rows, controls, requests, webhook routes and receipts, and secret ingress state. These existing Raft storage modes remain available.
@@ -66,7 +66,9 @@ the relay call endpoint and server inventory, nginx can instead select the
 local Node in restricted `independent` mode. The Node checks the actual path,
 method and bounded body before normal snapshot, credential and profile checks.
 This permits MCP discovery, initialization, tool listings, server inventory and
-an argument-free `system_resource_summary` on a pinned local shell. Other
+an argument-free `system_resource_summary` on a pinned local shell. A GET of
+either OAuth discovery document is answered too: both are built from
+configuration alone. Other
 calls return 503 before execution. A token that requires online verification
 does not gain offline privileges. Install both upgraded Nodes before enabling
 the snippets. Never route a failed or uncertain upstream request a second time.
@@ -83,7 +85,14 @@ instead of guessing.
 
 The resolver asks the signed roster, ignoring the legacy fixed `peer` selector.
 It retries a failed read of the nominated writer once within the existing witness
-deadline. A conflicting observation is not retried. The final live coordinator
+deadline, and asks a writer that said nothing again while its budget lasts
+(`writer_unanswered`). A conflicting observation is not retried.
+
+A member writes several files when rights change, and a loaded disk can hold
+that for seconds. Meanwhile it states the authority being replaced, for routing
+only, so neither the coordinator nor the member that owns the entry closes it. The destination fence still requires the finished commit and
+waits up to 10 seconds for it before the request runs. A failed commit is
+neither routed nor served. The final live coordinator
 check and nginx route for the agreed writer are both required.
 `tests/e2e/node/ordered_writer_restart.py`
 measures three members through the production resolver: a Hub restarted within
@@ -114,6 +123,33 @@ generations, resource headroom and authenticated MCP admission directly. Test
 the candidate with nginx config validation and isolated heartbeat, MCP, browser
 and lost-agreement checks. Coordinate activation via the managed ingress
 controller; retain the admission pause if rollback would select a reader.
+
+## Record exchange
+
+One exchange runs per peer, over MeshD when it is configured and over the private
+HTTPS origins otherwise. A pair compares fingerprints of the shared records. When
+both sides have read each other's current version, they stay silent and compare
+again every 30 seconds. A local change starts an exchange at once; an unconfirmed
+one is offered again after 2 seconds. Records travel in parts of at most 96 KiB,
+because MeshD refuses a control reply over 128 KiB.
+
+Executor enrollments stay shared: the next coordinator knows an executor's own
+credential only from its record. Idempotency reservations do not leave their Hub.
+A follower saves the executors it hears locally and never tries to order an
+enrollment. MeshD's load tables have no reader here, so generated configs publish
+them once an hour, and a config generated earlier is updated at the next start.
+
+A member of an earlier release answers only full record lists. The pair then
+exchanges those every 2 seconds, as before, until both are updated.
+
+The Hub keeps the last observer view in memory. `status_file` still carries it to
+other processes, but a blocked disk no longer makes this Hub refuse admission.
+
+`sudo unshare -n python3 tests/e2e/node/ordered_sync_traffic.py NODE MESH_BIN_DIR`
+counts the traffic of three idle members and times one change. Add
+`--old-node NODE --old-member a` to check a domain with two releases.
+`ordered_slow_commit.py` beside it, run the same way, slows one member's disk while
+rights change and fails on any refusal at the public entry.
 
 ## Development acceptance
 

@@ -75,7 +75,7 @@ func (s *Server) preflightReaderAuthSnapshot(bundle authSnapshot) error {
 	}
 	pending := s.authState
 	pending.Pending = true
-	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: true, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess)}
+	next := authSnapshotState{WriterID: bundle.WriterID, Generation: bundle.Generation, Slot: slot, Digest: authSnapshotDigest(bundle), ReadOnly: true, ProfilesPresent: bundle.Profiles != nil, ClientAccessPresent: bundle.ClientAccess != nil, ClientAccessDigest: clientAccessJournalDigest(bundle.ClientAccess), ToolSwitchDigest: toolSwitchDigest(bundle)}
 	values := []any{pending, next}
 	var dirs, locks uint64
 	destinations := []string{s.authBaseDir()}

@@ -1,11 +1,15 @@
+//go:build linux || darwin
+
 package server
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -23,6 +27,9 @@ type detachedWorkerIntent struct {
 	WithholdOutput       bool
 	ReceiptRedaction     *receiptredaction.Policy
 	Origin               map[string]any
+	Confinement          map[string]string
+	Umask                int
+	HasUmask             bool
 }
 
 func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdentity, req shell.Request, origin map[string]any) error {
@@ -54,7 +61,8 @@ func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdent
 		req.SpillDir = cwd + string(os.PathSeparator) + req.SpillDir
 	}
 	p := detachedWorkerIntent{Request: req, InheritedEnvironment: os.Environ(), DefaultUser: req.DefaultUser, DefaultCwd: req.DefaultCwd, OutputKey: req.OutputKey,
-		SealedStreamLimit: req.SealedStreamLimit, WithholdOutput: req.WithholdOutput, ReceiptRedaction: req.ReceiptRedaction, Origin: origin}
+		SealedStreamLimit: req.SealedStreamLimit, WithholdOutput: req.WithholdOutput, ReceiptRedaction: req.ReceiptRedaction, Origin: origin, Confinement: workerConfinement()}
+	p.Umask, p.HasUmask = currentUmask()
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -65,6 +73,18 @@ func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdent
 		return err
 	}
 	return commitWorkerFrame(root, "intent.sealed", frame)
+}
+
+var errWorkerConfinement = errors.New("detached worker limits differ from the executor")
+
+// adoptWorkerEnvironment makes program lookup behave as it does in the daemon.
+// The command itself receives the original list, not this process's copy.
+func adoptWorkerEnvironment(entries []string) {
+	for _, entry := range entries {
+		if name, value, ok := strings.Cut(entry, "="); ok && name != "" && name != "INVOCATION_ID" {
+			_ = os.Setenv(name, value)
+		}
+	}
 }
 
 // A launcher must obtain actual from the trusted process supervisor for this
@@ -93,6 +113,14 @@ func (s *Server) executeStagedDetachedWorker(ctx context.Context, root *os.Root,
 	if err = json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
+	if len(p.Confinement) != 0 && !maps.Equal(p.Confinement, workerConfinement()) {
+		// Give the command back to the daemon instead of running it with other rights.
+		return errors.Join(errWorkerConfinement, fenceDetachedWorkerLaunch(root, a, planned))
+	}
+	if p.HasUmask {
+		applyUmask(p.Umask)
+	}
+	adoptWorkerEnvironment(p.InheritedEnvironment)
 	req := p.Request
 	req.DefaultUser, req.DefaultCwd = p.DefaultUser, p.DefaultCwd
 	req.OutputKey, req.SealedStreamLimit, req.WithholdOutput = p.OutputKey, p.SealedStreamLimit, p.WithholdOutput

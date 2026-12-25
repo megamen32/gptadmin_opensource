@@ -61,14 +61,14 @@ def test_userscript_supported_sites():
     content = USERSCRIPT.read_text()
     for site in ["chatgpt.com", "deepseek.com", "chat.z.ai", "qwen.ai", "alice.yandex.ru"]:
         assert site in content, f"expected @match for {site} not found"
-    assert "@downloadURL  https://became.bezrabotnyi.com/mcp-bridge.user.js" in content
-    assert "@updateURL    https://became.bezrabotnyi.com/mcp-bridge.user.js" in content
+    assert "@downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
+    assert "@updateURL    https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
     assert "// @connect      mcp.bezrabotnyi.com" in content
 
 
 def test_userscript_version_is_bumped_for_installable_update():
     content = USERSCRIPT.read_text()
-    assert "// @version      2.3.16" in content
+    assert "// @version      2.3.17" in content
 
 
 def test_injected_prompt_describes_current_code_mode():

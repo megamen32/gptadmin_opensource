@@ -6,8 +6,8 @@ and welcomes community contributions.
 ## Quick start
 
 ```bash
-git clone https://github.com/megamen32/gptadmin.git
-cd gptadmin
+git clone https://github.com/megamen32/gptadmin_opensource.git
+cd gptadmin_opensource
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt   # or: pip install fastapi uvicorn
 ```

@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/megamen32/gptadmin/bezhook/edge"
 )
 
-var slotNames = [...]string{"browser_use", "computer_use", "secrets", "memory"}
-var slotDefaults = map[string]string{"browser_use": "bezbrowser", "computer_use": "agent-desktop", "secrets": "builtin", "memory": "disabled"}
+var slotNames = [...]string{"browser_use", "computer_use", "secrets", "memory", publishSlot}
+var slotDefaults = map[string]string{"browser_use": "bezbrowser", "computer_use": "agent-desktop", "secrets": "builtin", "memory": "disabled", publishSlot: ownPublishRoute}
 var memoryProvider = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 var humanSecrets = map[string]string{
 	"edge-autofill":              "Ask the user to select a saved login in Edge. Browser autofill only.",
@@ -18,7 +21,7 @@ var humanSecrets = map[string]string{
 
 func validSlot(slot, choice string) bool {
 	provider, ok := slotDefaults[slot]
-	return ok && (choice == provider || choice == "disabled" || choice == "inherit" || slot == "secrets" && humanSecrets[choice] != "" || slot == "memory" && memoryProvider.MatchString(choice))
+	return ok && (choice == provider || choice == "disabled" || choice == "inherit" || slot == "secrets" && humanSecrets[choice] != "" || slot == "memory" && memoryProvider.MatchString(choice) || slot == publishSlot && slices.Contains(edge.Adapters, choice))
 }
 
 func validateSlotSettings(value any) (any, error) {
@@ -57,9 +60,38 @@ func effectiveSlot(slot, global, machine, local string) string {
 	return slotDefaults[slot]
 }
 
+// localSlotChoice reads one slot from a machine's own comma-separated choices.
+// Older machines report only the first slots; an unreadable list says nothing.
+func localSlotChoice(reported, slot string) string {
+	choices := strings.Split(reported, ",")
+	if len(choices) < 3 || len(choices) > len(slotNames) {
+		return ""
+	}
+	for i, choice := range choices {
+		if slotNames[i] == slot {
+			return choice
+		}
+	}
+	return ""
+}
+
+// publishSlotState describes how links of one machine reach the Internet.
+func publishSlotState(route, machine string, offered bool) map[string]any {
+	if !offered {
+		return map[string]any{"state": "unavailable"}
+	}
+	if route != ownPublishRoute {
+		if hint, ok := edge.Installed(route); !ok {
+			return map[string]any{"state": "unavailable", "provider": route, "next": "on the Server machine: " + hint}
+		}
+	}
+	return map[string]any{"state": "ready", "provider": route, "call": fmt.Sprintf(`expose_service({action:"create",target:%q,port:3000})`, strings.TrimPrefix(machine, "shell:"))}
+}
+
 // Only caller-visible agents enter this projection. Never copy provider metadata,
 // free-form errors, arguments or credentials into model instructions.
 func (s *Server) preferredSlots(r *http.Request) map[string]any {
+	publishing := s.exposeOffered(r) && s.requestHasAdminRole(r) && authorizeFacadeCall(r, exposeToolName, nil) == nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	settings := mapValue(s.settings.Values["preferred_slots"])
@@ -77,19 +109,17 @@ func (s *Server) preferredSlots(r *http.Request) map[string]any {
 		if !strings.HasPrefix(id, "shell:") || visible[id].AgentID == "" || a.Status != "online" {
 			continue
 		}
-		local := strings.Split(firstString(a.Meta, "slot_choices"), ",")
+		reported := firstString(a.Meta, "slot_choices")
 		row := map[string]any{"machine": id}
-		for i, slot := range slotNames {
-			choice := ""
-			if (len(local) == len(slotNames) || len(local) == len(slotNames)-1) && i < len(local) {
-				choice = local[i]
-			}
-			p := effectiveSlot(slot, firstString(defaults, slot), firstString(mapValue(settings[id]), slot), choice)
+		for _, slot := range slotNames {
+			p := effectiveSlot(slot, firstString(defaults, slot), firstString(mapValue(settings[id]), slot), localSlotChoice(reported, slot))
 			item := map[string]any{"state": "unavailable"}
 			row[slot] = item
 			switch {
 			case p == "disabled":
 				item["state"] = "disabled"
+			case slot == publishSlot:
+				row[slot] = publishSlotState(p, id, publishing)
 			case p == "builtin":
 				if authorizeToolCall(r, "hub", "secret_request") == nil {
 					item["state"] = "ready"

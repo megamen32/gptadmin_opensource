@@ -34,6 +34,13 @@ This extends [ADR 0002](0002-executor-first.md#bezhook-standalone-publishing-and
 - **Gateways and home entry.** Restore and verify node-100, relay02 and relay01 individually. Move nginx, ordered ingress and home HAProxy to the same route ownership. During migration keep the narrow match for old Server URLs and the existing routes for FRP clients, reader installs and unrelated wildcard hosts. Retire legacy forwarding only after those clients have a verified route. Switch one name once; roll back to its prior owner, never serve it from two writers.
 - **Acceptance.** On the candidate carrying the change, repeat Linux with and without a terminal, macOS and Windows installs. On a fresh install, list and call the top-level tool without extra setup, then verify absence and refusal with the setting off. From home and the Internet, read unique app content on node-100 and node-44 through public and signed-in links. Prove anonymous denial for private links, expiry, revoke and recovery. Time the article command to first successful HTTPS content, not to printing a URL: under one minute.
 
+## Update, 2026-12-24 (1.2.7.7)
+
+- The standalone program is an MCP server too: `bezhook mcp` offers the same `expose_service` on stdio. The command line and the MCP server call `publisher.Dispatch`, as the Server does, and share one catalog of open links.
+- The transport is a replaceable adapter below that contract: the own gateway, `cloudflared` or `ngrok`. In Bez Hands the machine's `publish` slot selects it, standalone it is a setting. An adapter carries bytes only. It never decides who may open a link, and a private link is refused where nobody can sign visitors in.
+- An owner may turn the tool off for one connection. The default stays on.
+- Still open from this decision: visitor sign-in for the standalone program, and one owner of names across both gateways.
+
 ## Rejected alternatives
 
 - Keep both publishers and refine the hostname regex: each new label shape can break routing again, and the two lifecycles still disagree.

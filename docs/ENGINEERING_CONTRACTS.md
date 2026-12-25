@@ -256,16 +256,11 @@ report the corresponding integration as verified; report the gap instead. Use a
 test double only when exercising the real dependency is impossible or would be
 destructive, and keep that test explicitly below the acceptance/release layer.
 
-## Public mirror CI
+## Public CI
 
-- GitHub Actions must remain disabled in the private repository. Never dispatch private CI or release workflows. Use only the sanitized public repository for CI and release builds.
-- Every push targeting private `main` (including from linked worktrees and explicit HEAD/refspec pushes) runs the local `.git/hooks/pre-push` publisher,
-  which creates a sanitized snapshot in `megamen32/gptadmin_opensource`
-  (`.gitpublic/config`, `push_branches = main`).
-- GitHub Actions and CI are enabled in the public mirror. Check CI runs in
-  `megamen32/gptadmin_opensource` after a push; this is independent of Actions
-  settings in the private repository. The private sync workflow is deliberately
-  excluded from the mirror because the publisher token has no workflow scope.
+- `megamen32/gptadmin_opensource` is the only development repository. CI and
+  release builds run here. Follow [the release workflow](RELEASE_WORKFLOW.md).
+- Public `main` moves only to a commit made by `tools/release_commit.py`.
 
 For scoped curl transfers through GPTAdmin, see [File sharing](FILE_SHARE.md).
 

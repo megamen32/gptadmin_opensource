@@ -1663,6 +1663,13 @@ func (b *codeModeBridge) dispatchMode(callRequest *http.Request, target, tool st
 		}
 		return b.server.offlineRemoteDispatch(callRequest, target, tool, callArgs, idempotencyKey, background)
 	}
+	if idempotencyKey == "" && target != "hub" && !strings.HasPrefix(target, "control:") && !isReadOnlyTool(target, tool) {
+		// The same number must reach the executor whichever Hub forwards the call.
+		if match, err := operationMatch(callRequest, target, tool, callArgs); err == nil {
+			request, _ := callRequest.Context().Value(operationRequestKey{}).(*operationRequest)
+			idempotencyKey = request.numberedKey(match)
+		}
+	}
 	peerArgs := map[string]any{"target": target, "tool": tool, "arguments": callArgs}
 	if background {
 		peerArgs["background"] = true
@@ -1769,7 +1776,7 @@ func codeModeCallPayload(response map[string]any, status int, target, tool strin
 		payload["job_id"] = jobID
 	}
 	// A pending approval is a real outcome the script must stop on, not success.
-	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_target", "owner_endpoint", "outcome", "retry_policy"} {
+	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_target", "owner_endpoint", "outcome", "retry_policy", "repeated_call"} {
 		if value, ok := response[key]; ok {
 			payload[key] = value
 		}

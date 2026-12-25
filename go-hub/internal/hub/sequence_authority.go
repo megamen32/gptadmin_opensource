@@ -69,8 +69,18 @@ func sequenceDomainPaths(cfg Config) (sequencePaths, bool, error) {
 	id := sha256Hex([]byte(root))
 	p := sequencePaths{root, filepath.Join(sequenceRegistrationDir, id+".json"),
 		filepath.Join(sequenceLeaseDir, id+".json"), filepath.Join(root, sequenceMarker)}
-	for _, path := range []string{p.marker, p.registration, p.lease} {
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(p.marker); !errors.Is(err, os.ErrNotExist) {
+		return p, true, nil
+	}
+	for _, path := range []string{p.registration, p.lease} {
+		_, err := os.Lstat(path)
+		if errors.Is(err, os.ErrPermission) {
+			// A closed host directory says nothing about this configuration. A Hub
+			// that cannot read its registration could never have been provisioned,
+			// and a provisioned one is still known by the marker beside its state.
+			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
 			return p, true, nil
 		}
 	}

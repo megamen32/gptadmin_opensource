@@ -18,6 +18,19 @@ RPC MeshD предел три секунды и 128 КиБ вместе с об�
 Проверка с двумя временными узлами и отдельным эхо-сервисом:
 `python3 tests/e2e/node/direct_stdio_mesh.py --node /path/to/gptadmin-node --mesh /path/to/mesh-binaries`.
 
+## Потоки между хабами
+
+Команды другому узлу идут потоком `gptadmin-hub`, без предела в три секунды и
+128 КиБ. Хаб сам добавляет его в `[stream_services]` файла `meshd.toml` при
+запуске; демон, настроенный отдельно, получает эту запись вручную:
+
+```toml
+[stream_services]
+gptadmin-hub = "/путь/к/ordered-mesh/hub.sock"
+```
+
+[Включение, откат и границы](../NODE_PEER_ROUTING.md#commands-over-meshd).
+
 **Назначение:** отдельный демон проекта [mesh-core](MESH_CORE.md), поддерживающий общий сетевой endpoint, подписанный список участников, наблюдения, координацию и именованную отправку. Он не заменяет Hub, бизнес-полномочия и хранилище результатов.
 
 **Исходник и контракт:** [upstream meshd](https://github.com/megamen32/mesh-core/blob/7f3473eb62c2b5b50914422178f4cc059039f19b/docs/MESHD.md), [GPTAdmin ordered mesh](../ORDERED_MESH.md), [сборка пакета](../../tools/build_node.py). Сервис можно установить отдельно; его Unix socket ограничен правами владельца и проверкой локального UID. Сетевой участник проверяется по подписанному roster и ключу; это не замена проверки прав приложения.

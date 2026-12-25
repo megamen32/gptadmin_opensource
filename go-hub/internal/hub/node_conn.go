@@ -306,6 +306,7 @@ func (s *Server) forwardViaNodeConn(conn *nodeConn, w http.ResponseWriter, r *ht
 	if token := instructionToken(r); token != "" {
 		frame.Headers[instructionContextHeader] = token
 	}
+	callerHeaders(r, func(name, value string) { frame.Headers[name] = value })
 	if s.addressedMemberIngress(r, target) {
 		frame.Headers[memberIngressHeader] = "1"
 	}
@@ -698,6 +699,12 @@ func (s *Server) nodeConnLocalExecute(frame nodeConnFrame) (int, http.Header, []
 	request.Header.Set("Content-Type", "application/json")
 	if token := frame.Headers[instructionContextHeader]; token != "" {
 		request.Header.Set(instructionContextHeader, token)
+	}
+	if chat := parseCallerChat(frame.Headers[callerChatHeader]).wire(); chat != "" {
+		request.Header.Set(callerChatHeader, chat)
+	}
+	if meta := frame.Headers[clientMetaHeader]; meta != "" {
+		request.Header.Set(clientMetaHeader, meta)
 	}
 	if frame.Endpoint == "/mcp" {
 		request.Header.Set(nodePeerHopHeader, "1")

@@ -144,6 +144,12 @@ func (s *Server) completeOAuthConnection(code oauthCode) error {
 	return s.saveOAuthClientsStateLocked()
 }
 
+// A connection made before bindings existed is its own registration record.
+// It still needs a name: several accounts of one chat service look the same.
+func oauthConnectionRenamable(id string, client oauthClientMetadata, managed bool) bool {
+	return !managed && strings.HasPrefix(id, oauthBindingPrefix) == (client.RegistrationID != "")
+}
+
 // An alias is presentation metadata, never a registration/client identity.
 func normalizeOAuthConnectionAlias(value, id string) (string, error) {
 	if !utf8.ValidString(value) || strings.ContainsRune(value, utf8.RuneError) || strings.ContainsFunc(value, unicode.IsControl) {

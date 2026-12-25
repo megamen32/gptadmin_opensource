@@ -12,19 +12,22 @@ TAG = re.compile(r"(?:v([1-9][0-9]*)|node-v([1-9][0-9]*)-[0-9a-f]{7,40})")
 
 
 def previous_release(releases, candidate):
-    """Return one official tag and asset digest; never fall back past a bad pin."""
-    choices = []
+    """Return the official tag and asset digest of the newest build below the
+    candidate; never fall back past one that has no usable package."""
+    choices, newest = [], 0
     for row in releases:
         tag = row["tag_name"]
         match = TAG.fullmatch(tag)
         if not match or row.get("draft") or row.get("prerelease") or not row.get("published_at"):
             continue
         version = int(match[1] or match[2])
-        if version != candidate - 1:
+        if version >= candidate:
             continue
+        newest = max(newest, version)
         for asset in row.get("assets", ()):
             if asset["name"] == archive_name(version):
                 choices.append(((version, bool(match[1])), tag, asset.get("digest")))
+    choices = [choice for choice in choices if choice[0][0] == newest]
     if not choices:
         raise ValueError(f"no previous published Node package for build {candidate}")
     best_rank = max(choice[0] for choice in choices)
@@ -43,7 +46,9 @@ def main():
     args = parser.parse_args()
     pages = json.load(sys.stdin)
     releases = [row for page in pages for row in page]
-    print(*previous_release(releases, args.candidate), archive_name(args.candidate - 1))
+    tag, digest = previous_release(releases, args.candidate)
+    match = TAG.fullmatch(tag)
+    print(tag, digest, archive_name(int(match[1] or match[2])))
 
 
 if __name__ == "__main__":

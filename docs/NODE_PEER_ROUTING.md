@@ -36,6 +36,42 @@ network, at the cost of more membership requests. Isolated CI clusters use
 cadence, the 90-second membership lease, the five-minute full-sync cadence,
 or the checks on member credentials and the applied control snapshot.
 
+## Commands over meshd
+
+Two Nodes of one ordered mesh can send commands to each other through their
+local `meshd` instead of the public tunnel. The route is off by default and is
+switched on per executor, on the Node that sends the commands:
+
+```sh
+bezhands mesh-commands enable home-pc    # checks the peer first, no restart
+bezhands mesh-commands status              # direct or relay, delivered, fallback
+bezhands mesh-commands disable home-pc   # back to WebSocket and HTTPS
+```
+
+`enable` finds the peer by its name in the signed roster; use `--peer NODE_ID`
+if the names differ. The setting is `mesh_command_routes` of this Hub only, so
+enable the opposite direction on the other Node. Both need release 1277 or
+later: an older `meshd` refuses the stream and commands keep their former route.
+
+- **Order:** meshd first, then the member WebSocket, then the HTTPS origin. iroh
+  chooses between the direct path and the relay and can move a running command
+  from one to the other; the command then waits about 15 seconds and completes.
+- **No second run:** another route is used only while the owner has not received
+  a byte. After that a lost answer is reported as `outcome: unknown`, as on HTTPS.
+  Reads of receipts and catalogs may be repeated on another route.
+- **Unreachable peer:** the first command waits up to three seconds, later ones
+  go straight to the next route while the Hub probes the peer in the background.
+- **Rights:** unchanged. The owner authorizes the original bearer. A stream only
+  reaches the peer call, catalog and receipt paths, never administration, and is
+  accepted only from a current roster member.
+
+Not carried over meshd: managed HTTP connections with a session
+(`/connection/...`), file transfer and file sharing. They keep their routes.
+
+`GET /admin/api/mesh-commands` returns the same data as `status`; `POST` with
+`{"probe":"NODE_ID"}` opens and closes one stream. The acceptance test is
+`tests/e2e/node/mesh_commands.py`; its module text shows how it counts runs.
+
 ## Static peer configuration
 
 `GPTADMIN_NODE_PEERS` maps an execution target to an operator-configured origin:

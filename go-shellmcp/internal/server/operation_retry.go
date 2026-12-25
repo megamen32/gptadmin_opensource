@@ -339,11 +339,14 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 					switch state {
 					case workerAwaitRunning:
 						continue
+					case workerNeverStarted:
+						recovered.Receipt = notStartedReceipt(hub.TaskResult{ID: r.Job, OperationID: r.Key})
+						fallthrough
 					case workerReplayTerminal:
-						if err := s.storeProtectedOutbox(recovered.Receipt); err != nil {
+						if err := s.storeRecoveredReceipt(recovered); err != nil {
 							return false, err
 						}
-						b.Slots[i] = completedOperation(r, recovered.Receipt, recovered.Portable, now.Add(s.cfg.ReplayWindow))
+						b.Slots[i] = completedOperation(r, recovered.Receipt, s.recoveredPortable(recovered), now.Add(s.cfg.ReplayWindow))
 						dirty = true
 						continue
 					}
@@ -352,6 +355,7 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 				err = readOperationJSON(filepath.Join(s.cfg.OutboxDir, r.Job+".json"), replayBytes+1024, &receipt)
 				var out hub.TaskResult
 				if err == nil && receipt.JobID == r.Job && json.Unmarshal(receipt.Payload, &out) == nil && out.ID == r.Job && (!location.sequenced || out.OperationID == r.Key) {
+					s.recoverHistory(out, nil)
 					b.Slots[i] = completedOperation(r, out, nil, now.Add(s.cfg.ReplayWindow))
 					dirty = true
 					continue
@@ -363,7 +367,7 @@ func (s *Server) pruneOperationLocation(location operationLocation, now time.Tim
 				}
 				if os.IsNotExist(err) {
 					unknown := operationFailure(hub.TaskResult{ID: r.Job, OperationID: r.Key}, "task_outcome_unknown")
-					if err := s.storeOutbox(unknown); err != nil {
+					if err := s.storeRecoveredReceipt(workerTerminalPayload{Receipt: s.protectReceipt(unknown)}); err != nil {
 						return false, err
 					}
 					b.Slots[i] = completedOperation(r, unknown, nil, now.Add(s.cfg.ReplayWindow))
@@ -461,6 +465,10 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if len(gates) != 0 {
 			return // A gated operation must have an existing durable journal address.
 		}
+		if err := s.connectionClaim(ctx, func() error { return nil }); err != nil {
+			s.deliverCallbackResult(report(connectionRefusalFor(err).result(to)))
+			return
+		}
 		s.deliverCallbackResult(report(run()))
 		return
 	}
@@ -491,6 +499,11 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 				return s.operationLocationShard(location, create, change)
 			})
 		}
+	}
+	// A revocation and this claim share one lock: whichever is first, wins.
+	claimPermitted := claimShard
+	claimShard = func(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
+		return s.connectionClaim(ctx, func() error { return claimPermitted(location, create, change) })
 	}
 	err = claimShard(location, true, func(path string, b *operationShard) (bool, error) {
 		now := time.Now().UnixNano()
@@ -573,6 +586,11 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	})
 	if lease != nil {
 		defer lease.Unlock()
+	}
+	var refusal *connectionRefusal
+	if errors.As(err, &refusal) {
+		s.deliverOperationReplay(report(refusal.result(to)), op)
+		return
 	}
 	if err != nil {
 		// A refused Rights gate is not a terminal operation. Keep the sealed

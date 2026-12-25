@@ -75,9 +75,9 @@ var DefaultEndpoints = []Gateway{
 	// points at relay02 (port 7000 closed there) and the wildcard home entry on
 	// port 7000 is not always forwarded — external clients simply keep this
 	// edge retrying in the background while relay02/relay01 carry the tunnel.
-	{Addr: "became.bezrabotnyi.com", Port: 7000}, // node-100 (home edge, best-effort)
-	{Addr: "relay02.bezrabotnyi.com", Port: 27000},    // relay02 (always-on)
-	{Addr: "relay01.bezrabotnyi.com", Port: 27001},    // relay01 (always-on)
+	{Addr: "became.bezrabotnyi.com", Port: 7000},   // node-100 (home edge, best-effort)
+	{Addr: "relay02.bezrabotnyi.com", Port: 27000}, // relay02 (always-on)
+	{Addr: "relay01.bezrabotnyi.com", Port: 27001}, // relay01 (always-on)
 }
 
 // fileConfig mirrors ~/.bezhook.toml (all fields optional).
@@ -87,6 +87,7 @@ type fileConfig struct {
 	TLSServerName string   `toml:"tls_server_name"`
 	Endpoints     []string `toml:"endpoints"`
 	DefaultTTL    string   `toml:"default_ttl"`
+	Backend       string   `toml:"backend"`
 }
 
 // DefaultConfigPath returns ~/.bezhook.toml (empty string if HOME unknown).
@@ -240,6 +241,9 @@ func FileDefaultTTL(fc fileConfig) time.Duration {
 	}
 	return d
 }
+
+// Hostname is the inverse of PublicURL for any https origin.
+func Hostname(url string) string { return strings.TrimPrefix(url, "https://") }
 
 // PublicURL builds the stable public URL for a subdomain.
 func PublicURL(sub, domain string) string { return "https://" + sub + "." + domain }

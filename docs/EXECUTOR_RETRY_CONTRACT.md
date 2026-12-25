@@ -8,8 +8,42 @@ During mixed deployments also send the same ID as
 `params._meta["com.gptadmin/idempotencyKey"]`; older hubs ignore the new
 metadata field. New hubs reject disagreeing values and require a verified
 OAuth connection ID for the new field. Separate grant lineages stay isolated.
-This ingress does not establish client rollout, automatic retries for
-unkeyed calls, Code Mode batching, or retention beyond the existing journal.
+This ingress does not establish client rollout or retention beyond the
+existing journal.
+
+The same field on the Hub tool `exec` numbers the whole script. The Hub derives
+one operation per write call from the number, the target, tool and arguments,
+and the order of equal calls. A repeated script therefore returns the results of
+the writes that already happened and starts only the missing ones.
+
+Use a UUIDv7 created right before the first delivery. The Hub refuses one older
+than 10 minutes with `operation_too_old`, because the journal may no longer know
+its first run. Nothing starts then; read the job or check the effect. Other
+forms carry no time and are protected only for the replay window.
+
+## Commands without a number
+
+The Hub issues the number itself. The same command, with the same target, tool
+and arguments, from the same connection and the same chat counts as a repeat only
+while the client has not received the answer to the first one. ChatGPT and Claude
+name the chat in the call metadata; without it the whole connection is one chat.
+
+- the client's connection closed before the Hub answered, or the Hub died: for
+  5 minutes the next equal command gets the first one's result, marked
+  `repeated_call`, or joins it while it runs. A command that started more than
+  10 minutes ago is never a repeat: the executor may have forgotten its key. The
+  Hub keeps at most 4096 such notes; past that a repeat is not recognized;
+- the first one was answered: an equal command runs again;
+- both wait at once: both run.
+
+So a second run that a person asks for happens. After a lost answer it takes one
+more call, also when the person stopped waiting and sent the command again on
+purpose: `repeated_call` says that this is the earlier call, whether it is still
+running, and that the next equal call starts a new run. A new `idempotency_key`
+starts one at once. The Hub keeps this as small notes with hashes and random keys in
+`unanswered-operations` of its configuration directory, and removes a note once
+the answer is sent. An answer that was sent but lost on the way cannot be seen.
+Direct calls to child MCP tools outside `exec` are not covered.
 
 For a keyed target operation, a Hub derives an opaque identifier from the verified subject, client, stable authorization grant, target, tool and client key. Bearer bytes, token rotation, profile/display names and launcher attribution are not the identity. Each retry still passes the current access and receipt checks. OAuth refresh and managed-token rotation carry forward the original grant identifier; separately issued grants remain distinct. Legacy OAuth access tokens without a grant identifier must refresh before submitting a keyed operation; the Hub refuses them before execution rather than conflating siblings.
 

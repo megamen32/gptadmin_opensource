@@ -8,6 +8,7 @@ const slots = [
   { key: "computer_use", name: "Computer Use", providers: ["agent-desktop"] },
   { key: "secrets", name: "Secrets", providers: ["builtin", "edge-autofill", "windows-credential-manager", "windows-hello"] },
   { key: "memory", name: "Memory", providers: ["GrepMesh"] },
+  { key: "publish", name: "Публикация ссылок", providers: ["bezhook", "cloudflared", "ngrok"] },
 ];
 
 export default function CapabilityPreferences({ value, onChange, disabled }: { value: unknown; onChange: (value: Slots) => void; disabled: boolean }) {
@@ -34,7 +35,7 @@ export default function CapabilityPreferences({ value, onChange, disabled }: { v
     <label>Область настроек <select value={scope} onChange={event => setScope(event.target.value)}><option value="defaults">Общие значения</option>{machines.filter(machine => machine.primaryTarget).map(machine => <option key={machine.id} value={machine.primaryTarget}>{machine.name}</option>)}</select></label>
     {inventoryError && <p>Список машин не проверен. Общие значения доступны отдельно.</p>}
     {slots.map(slot => {
-      const current = group[slot.key] || (scope === "defaults" ? ({ browser_use: "bezbrowser", computer_use: "agent-desktop", secrets: "builtin", memory: "disabled" } as Record<string, string>)[slot.key] : "inherit");
+      const current = group[slot.key] || (scope === "defaults" ? ({ browser_use: "bezbrowser", computer_use: "agent-desktop", secrets: "builtin", memory: "disabled", publish: "bezhook" } as Record<string, string>)[slot.key] : "inherit");
       const choices = [...slot.providers, ...(slot.key === "memory" && ![...slot.providers, "disabled", "inherit"].includes(current) ? [current] : [])];
       return <div className="client-row" key={slot.key}><strong>{slot.name}</strong><label>Поставщик <select aria-label={`${slot.name} поставщик`} value={current} disabled={disabled} onChange={event => update(slot.key, event.target.value)}>
         {scope !== "defaults" && <option value="inherit">Как в общих настройках</option>}<option value="disabled">Выключено</option>{choices.map(choice => <option key={choice} value={choice}>{choice}</option>)}

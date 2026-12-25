@@ -247,6 +247,7 @@ REGISTERED_READS = {
 
 LINKS = {
     'pair: owner OAuth registration status': link('oauth-registration-status', 'GET /admin/api/oauth/registration-status'),
+    'pair: commands over meshd': link('mesh-commands status;mesh-commands enable;mesh-commands disable', 'GET /admin/api/mesh-commands;POST /admin/api/mesh-commands'),
     **{'related: proxy ' + action: link(http=('GET' if action == 'status' else 'POST') + ' /proxy-control/v1/' + action, mcp='network_proxy_' + action)
        for action in ('request', 'approve', 'issue', 'open', 'status', 'revoke')},
     'related: build identity': link('version', '* /version'),
@@ -297,6 +298,7 @@ LINKS = {
     'pair: profile list': link(http='GET /admin/api/access-profiles', mcp='access_profiles list'),
     'pair: profile get': link(http='GET /admin/api/access-profiles/', mcp='access_profiles get'),
     'pair: profile write': link(http='PUT /admin/api/access-profiles/', mcp='access_profiles create;access_profiles update'),
+    'pair: connection tool switch': link(http='PUT /admin/api/client-tools/', mcp='access_clients set_tool'),
     'related: client role': link(http='PUT /admin/api/client-roles/', mcp='access_clients set_role'),
     'related: client token': link(http='GET /admin/api/mcp/tokens/{id}/value', mcp='access_clients token'),
     'related: client revocation': link(http='DELETE /admin/api/clients/', mcp='access_clients revoke'),

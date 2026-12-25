@@ -16,6 +16,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `GPTADMIN_RELAX_AUTH_CHECKS` | emergency only | `0` | Set to `1` only during a bounded ingress/auth-state recovery. Keeps signature/key matching but temporarily skips token claim/expiry and OAuth PKCE checks; return to `0` after recovery. |
 | `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed Client enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
 | `GPTADMIN_AUTH_RATE_LIMIT` | optional | `60` per client per minute | Maximum failed admin/control/MCP authentication attempts from one client before a temporary `429` response. Successful authentication does not consume the budget. |
+| `SHELLMCP_CONNECTION_RIGHTS_KEY` | optional | — | Public key that makes an executor check [signed connection decisions](./CONNECTION_RIGHTS.md) itself. Empty keeps the previous admission. |
 
 ### Network
 
@@ -44,7 +45,9 @@ Full environment-variable reference, auth model, and OAuth setup.
 Output controls are independent: an explicit `LOG_LIMIT_B` is the executor's
 per-stream tail limit and is never raised by a Server request. The Server's
 `settings_get` and `settings_schema` expose `exec_output_default_bytes`,
-`exec_output_max_bytes`, the `content_*` quotas and TTL, and the legacy
+`exec_output_max_bytes`, `job_output_default_bytes` (one compact `job` answer,
+8192 bytes by default; a longer result shows its beginning and a ready
+`next_call`), the `content_*` quotas and TTL, and the legacy
 `receipt_*` projection budgets. Use `settings_set` to change them; an exec
 request's `max_output_bytes` overrides its default but cannot exceed the Server
 maximum. Receipt preview ≤ receipt string ≤ receipt result, and content
@@ -53,6 +56,39 @@ source ≤ content total. Content quotas take effect when the store is opened;
 which may differ from pending settings until restart. The fixed safety
 ceilings in the schema protect the Server's memory budget. Neither setting
 causes a completed command to rerun.
+
+### Tool list for one connection
+
+Some models stop calling tools when a server offers many of them.
+`connection_tool_lists` shortens `tools/list` for one connection. It changes
+presentation only: permissions stay the same, and the hidden tools still answer
+direct calls and remain reachable through `exec`.
+
+1. Find the id with `access_clients` `list`. For an app that signed in, such as
+   ChatGPT, use the `id` of the row with `token_kind` `oauth`: the list then
+   covers every sign-in of that app. For a named token use the `id` of its own
+   row, not its `client_id`. To cover one sign-in only, use the `connection_id`
+   that the execution journal shows; that list wins, and a new sign-in gets a
+   new id. An id that no connection uses is refused.
+2. Read `revision` with `settings_get`.
+3. Call `settings_set`:
+
+```json
+{"settings": {"connection_tool_lists": {"<connection id>": ["discover", "schema", "exec", "job"]}},
+ "expected_revision": 4}
+```
+
+The value holds every connection, so include the lists you want to keep; a
+stale `expected_revision` is refused. Each list must keep `exec` or `ro`. The
+change applies to the next `tools/list` without a restart, and other connections
+keep the full list. Send `{}`, or use `settings_rollback`, to undo it.
+
+Server settings belong to one Node. Apply the same change on every Node that
+answers the public address. A client that caches its tool list, such as ChatGPT,
+shows the new list only after it refreshes the app's tools.
+
+A build older than 1277 does not know this setting and drops it, so set it again
+after you roll back to such a build and return.
 
 ### MCP startup instructions
 

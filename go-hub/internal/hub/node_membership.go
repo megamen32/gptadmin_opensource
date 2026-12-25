@@ -671,6 +671,8 @@ func (s *Server) nodeMembershipHTTP(w http.ResponseWriter, r *http.Request) {
 		s.nodeMembershipControlSnapshot(w, r)
 	case "/bearer-admission":
 		s.nodeBearerAdmissionHTTP(w, r)
+	case "/connection-rights":
+		s.nodeConnectionRightsHTTP(w, r)
 	case "/secret-resolve":
 		s.nodeSecretResolveHTTP(w, r)
 	case "/secret-use":
@@ -1448,8 +1450,7 @@ func (s *Server) nodeMembershipControlSnapshot(w http.ResponseWriter, r *http.Re
 		snapshot.InstructionSets = &instructionSetsState{Sets: cloneInstructionSets(s.instructionSets)}
 	}
 	s.instructionSetsMu.RUnlock()
-	inner, _ := json.Marshal(map[string]any{"bundle": snapshot.Bundle, "instruction_sets": snapshot.InstructionSets})
-	snapshot.SHA256 = hashNodeSecret(string(inner))
+	snapshot.SHA256 = controlSnapshotChecksum(snapshot)
 	writeJSON(w, http.StatusOK, snapshot)
 }
 
@@ -1502,6 +1503,8 @@ func (s *Server) nodeMembershipSetState(w http.ResponseWriter, r *http.Request, 
 func (s *Server) startMembershipLoops() {
 	s.membershipStop = make(chan struct{})
 	s.startNodeConnLoop()
+	s.membershipDone.Add(1)
+	go s.connectionRightsLoop()
 	if s.quorumNode != nil || s.membership != nil {
 		s.membershipDone.Add(1)
 		go s.membershipWriterLoop()
@@ -2041,6 +2044,7 @@ func (s *Server) membershipMemberTick(client *http.Client, forceSync bool) {
 	if heartbeatResponse.AuthGeneration > 0 && s.quorumNode == nil {
 		s.membershipApplyControlSnapshot(client, writer)
 	}
+	s.pullConnectionRights(client, writer, true)
 }
 
 func (s *Server) membershipReportedState() string {
@@ -2147,8 +2151,7 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 		log.Printf("control snapshot writer mismatch got=%s want=%s", snapshot.Bundle.WriterID, knownWriter)
 		return
 	}
-	inner, _ := json.Marshal(map[string]any{"bundle": snapshot.Bundle, "instruction_sets": snapshot.InstructionSets})
-	if snapshot.SHA256 == "" || snapshot.SHA256 != hashNodeSecret(string(inner)) {
+	if snapshot.SHA256 == "" || snapshot.SHA256 != controlSnapshotChecksum(snapshot) {
 		log.Printf("control snapshot checksum mismatch writer=%s", writer)
 		return
 	}
@@ -2200,14 +2203,15 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 	// Promotion changes local role/source without changing the generation.
 	// Only a fully applied reader snapshot is an idempotent no-op after return.
 	if snapshot.Revision == s.authState.Generation && !s.authState.Pending &&
-		s.authState.ReadOnly && s.authState.WriterID == snapshot.Bundle.WriterID && bytes.Equal(current, incoming) {
+		s.authState.ReadOnly && s.authState.WriterID == snapshot.Bundle.WriterID && bytes.Equal(current, incoming) &&
+		s.authState.ToolSwitchDigest == toolSwitchDigest(snapshot.Bundle) {
 		s.mu.Unlock()
 		s.authMu.Unlock()
 		return
 	}
 	// Persist the fail-closed marker before changing either store. A crash or
 	// write failure leaves admission closed until the writer snapshot retries.
-	s.markAuthPendingLocked()
+	committed := s.beginAuthCommitLocked()
 	err = writeAccessStateJSON(s.authStatePath(), s.authState, 4096)
 	if err == nil {
 		err = writeInstructionSetsStateAtomic(s.instructionSetsStatePath(), sets)
@@ -2218,6 +2222,7 @@ func (s *Server) membershipApplyControlSnapshotContext(ctx context.Context, clie
 		s.instructionSetsMu.Unlock()
 		err = s.commitAuthSnapshotLocked(snapshot.Bundle, true)
 	}
+	committed()
 	s.mu.Unlock()
 	s.authMu.Unlock()
 	if err != nil {

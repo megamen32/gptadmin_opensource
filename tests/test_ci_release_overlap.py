@@ -40,7 +40,7 @@ def test_release_builds_overlap_ci_and_native_lifecycle_precedes_upload():
     pairs = [entry["pair"] for job in groups for entry in job["strategy"]["matrix"]["include"]]
     assert len(pairs) == 8 and set(pairs) == set(release.CI_RELEASE_PAIRS)
     assert set(names) <= set(ci["jobs"]["ci-gate"]["needs"])
-    assert set(ci["jobs"]["ci-gate"]["needs"]) == set(ci["jobs"]) - {"ci-gate"}
+    assert set(ci["jobs"]["ci-gate"]["needs"]) == set(ci["jobs"]) - {"ci-gate", "dev-release"}
     job = groups[0]
     profile = {key: value for key, value in groups[1].items() if key not in {"needs", "strategy"}}
     assert profile["timeout-minutes"] == 15

@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/system"
@@ -33,6 +34,7 @@ import (
 type Client struct {
 	OperationSequenceV1  bool
 	OriginalCommandReady func() bool
+	ConnectionRights     bool
 	LocalFilter          bool
 	BaseURL              string
 	HTTP                 *http.Client
@@ -219,6 +221,7 @@ type Beat struct {
 }
 
 type QueueJob struct {
+	ConnectionRights  json.RawMessage          `json:"connection_rights,omitempty"`
 	OriginalCommand   []byte                   `json:"original_command,omitempty"`
 	LocalDrain        bool                     `json:"local_drain,omitempty"`
 	History           *HistoryQuery            `json:"history_query,omitempty"`
@@ -320,9 +323,6 @@ func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string
 		return false, err
 	}
 	defer resp.Body.Close()
-	if c.LocalReceipt != nil && origin == c.BaseURL && resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GPTAdmin-Legacy-Ordered-Writer") == "1228" {
-		return false, nil
-	}
 	// Authentication is not an optional feature negotiation. Report the
 	// status without the raw body or request credentials and do not poll.
 	switch resp.StatusCode {
@@ -370,6 +370,9 @@ func (c *Client) pollQueue(ctx context.Context, beat Beat, timeout int, challeng
 				q.Set(operationwire.OriginalCommandCapability, "1")
 			}
 		}
+	}
+	if c.ConnectionRights {
+		q.Set(connectionrights.Capability, "1")
 	}
 	if timeout > 0 {
 		q.Set("timeout", fmt.Sprintf("%d", timeout))

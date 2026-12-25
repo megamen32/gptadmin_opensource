@@ -83,7 +83,7 @@ func (s *Server) pruneHistory(now time.Time) error {
 		s.callbackMu.Lock()
 		active := s.callbackCancels[c.id] != nil
 		s.callbackMu.Unlock()
-		if active {
+		if _, detached := s.detachedPending.Load(c.id); active || detached {
 			return nil
 		}
 		base := filepath.Join(s.historyDir(), c.id)
@@ -268,7 +268,7 @@ func (s *Server) historyRows(q hub.HistoryQuery, key []byte, cutoff float64) ([]
 			s.callbackMu.Lock()
 			active := s.callbackCancels[id] != nil
 			s.callbackMu.Unlock()
-			if !active {
+			if _, detached := s.detachedPending.Load(id); !active && !detached {
 				return errors.New("executor outcome unavailable")
 			}
 		} else if q.ID != "" {

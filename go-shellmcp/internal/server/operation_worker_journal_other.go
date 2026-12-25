@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package server
 
@@ -20,3 +20,5 @@ func (s *Server) runDetachedShellCallback(context.Context, string, string, shell
 	return hub.TaskResult{}, false
 }
 func (s *Server) cancelDetachedWorkerByJob(string) {}
+func (s *Server) releaseDetachedOperation(string)  {}
+func (s *Server) sweepWorkerStorage(time.Time)     {}

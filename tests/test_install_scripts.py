@@ -480,7 +480,7 @@ url = next(x for x in sys.argv[1:] if x.startswith('https://'))
 out = Path(sys.argv[sys.argv.index('-o') + 1])
 with open(os.environ['REQUESTS'], 'a') as handle: handle.write(url + '\\n')
 repository = 'https://github.com/megamen32/gptadmin_opensource'
-releases = os.environ.get('RELEASES_URL', repository + '/releases/download/v1260')
+releases = os.environ.get('RELEASES_URL', repository + '/releases/download/v' + os.environ.get('MANAGED_RELEASE', '1260'))
 matrix = {{'schema': 'gptadmin.release-matrix/v2', 'git_commit': os.environ['MATRIX_COMMIT'],
            'build_version': int(os.environ.get('MANAGED_MATRIX_VERSION', '1260'))}}
 package_url = os.environ.get('GPTADMIN_NODE_PACKAGE_URL', releases + '/bezhands-full-linux-amd64.tar.gz')
@@ -493,7 +493,16 @@ elif os.environ.get('NODE_ARTIFACTS') == 'malformed':
     matrix['node_artifacts'] = 'bezhands-full-linux-amd64.tar.gz'
 elif os.environ.get('NODE_ARTIFACTS') == 'arm64-only':
     matrix['node_artifacts'] = [{{'file': 'bezhands-full-linux-arm64.tar.gz', 'platform': 'linux', 'arch': 'arm64'}}]
-if url == repository + '/releases.atom':
+published = os.environ.get('PUBLISHED', '').split()
+if published and url.startswith('https://api.github.com/') and not os.environ.get('API_DOWN'):
+    out.write_text(json.dumps([release(int(version)) for version in published]))
+elif published and url == repository + '/releases.atom':
+    out.write_text('<feed xmlns="http://www.w3.org/2005/Atom">' + ''.join(
+        f'<entry><id>tag:github.com,2008:Repository/123/v{{version}}</id><title>Bez Hands v{{version}}</title></entry>'
+        for version in published) + '</feed>')
+elif published and ('/releases/tag/v' in url or '/releases/expanded_assets/v' in url):
+    out.write_text(feed_page(url, url.rsplit('/', 1)[1]))
+elif url == repository + '/releases.atom':
     out.write_text('<feed xmlns="http://www.w3.org/2005/Atom">'
                    '<entry><id>tag:github.com,2008:Repository/123/node-v1188-bf482efe9972</id><title>GPTAdmin Node 1188</title></entry>'
                    '<entry><id>tag:github.com,2008:Repository/123/v1260</id><title>Bez Hands v1260</title></entry>'
@@ -593,6 +602,29 @@ def test_managed_node_default_resolves_full_tag_before_matrix(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
     assert not (tmp_path / 'bin/gptadmin').exists() and not (tmp_path / 'home').exists()
+
+
+@pytest.mark.parametrize('api_down', [False, True])
+@pytest.mark.parametrize(('installed', 'published', 'chosen'), [
+    (1273, '1278 1277 1276', 1276), (1276, '1278 1277 1276', 1277),
+    (1277, '1277 1276', 1277), (1279, '1277 1276', 1277), (None, '1278 1277 1276', 1278)])
+def test_managed_node_moves_one_release_at_a_time(tmp_path, api_down, installed, published, chosen):
+    import json
+    env = _managed_node_fixture(tmp_path)
+    download = f'https://github.com/megamen32/gptadmin_opensource/releases/download/v{chosen}'
+    del env['RELEASES_URL']
+    # The fake network serves only this release; the installer has to choose it.
+    env.update(PUBLISHED=published, MANAGED_RELEASE=str(chosen), MANAGED_MATRIX_VERSION=str(chosen))
+    if api_down:
+        env['API_DOWN'] = '1'
+    if installed:
+        (tmp_path / 'node/manifest.json').write_text(json.dumps({'build_version': installed}))
+    result = subprocess.run(['bash', str(DEPLOY / 'install.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert download + '/bezhands-release-matrix.json' in (tmp_path / 'requests').read_text().splitlines()
+    assert (tmp_path / 'capture').read_text().splitlines()[0] == 'site-upgrade'
+    waits = installed and not api_down and chosen < max(map(int, published.split()))
+    assert ('повторите команду' in result.stdout) == bool(waits)
 
 
 def test_managed_node_default_refuses_wrong_full_matrix_before_package(tmp_path):

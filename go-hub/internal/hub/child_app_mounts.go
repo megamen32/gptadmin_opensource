@@ -216,7 +216,7 @@ func (s *Server) appMountsForRequest(r *http.Request, refresh bool) (appMountPla
 
 func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) []map[string]any {
 	facade := nativeFacadeTools(r, compactFacadeTools(r, full))
-	if bezhookEnabled(s.cfg.BezHookEnabled) && s.requestHasAdminRole(r) && authorizeFacadeCall(r, exposeToolName, nil) == nil {
+	if s.exposeOffered(r) && s.requestHasAdminRole(r) && authorizeFacadeCall(r, exposeToolName, nil) == nil {
 		facade = append(facade, nativeWriteTool(exposeToolDefinition()))
 	}
 	generic, _ := s.genericRootToolsForRequest(r, mounts)
@@ -225,7 +225,7 @@ func (s *Server) rootMCPTools(r *http.Request, mounts appMountPlan, full bool) [
 		mounts.Tools = effectschema.WithEffects("child", mounts.Tools)
 		generic.Tools = effectschema.WithEffects("child", generic.Tools)
 	}
-	return append(append(facade, mounts.Tools...), generic.Tools...)
+	return presentConnectionTools(append(append(facade, mounts.Tools...), generic.Tools...), s.connectionToolList(r))
 }
 
 func (s *Server) rootMCPResources(r *http.Request, mounts appMountPlan) map[string]any {

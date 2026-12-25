@@ -275,14 +275,16 @@ func TestParseTryCloudflareURL(t *testing.T) {
 	}
 }
 
-func TestParseNgrokURLs(t *testing.T) {
-	body := []byte(`{"tunnels":[{"name":"command_line","public_url":"https://8a2b-94-25-1-10.ngrok-free.app","proto":"https"},{"name":"command_line (http)","public_url":"http://localhost:3000","proto":"http"}]}`)
-	urls := ParseNgrokURLs(body)
-	if len(urls) != 1 || !strings.HasPrefix(urls[0], "https://") || !strings.HasSuffix(urls[0], ".ngrok-free.app") {
-		t.Fatalf("ParseNgrokURLs = %v", urls)
-	}
-	if ParseNgrokURLs([]byte("not json")) != nil {
-		t.Fatal("broken json must yield nil")
+func TestNgrokLogURL(t *testing.T) {
+	for line, want := range map[string]string{
+		`{"addr":"http://localhost:3000","lvl":"info","msg":"started tunnel","name":"command_line","obj":"tunnels","url":"https://8a2b.ngrok-free.app"}`: "https://8a2b.ngrok-free.app",
+		`{"msg":"started tunnel","url":"http://8a2b.ngrok-free.app"}`:                                                                                    "",
+		`{"msg":"client session established","url":"https://other.example"}`:                                                                             "",
+		"not json": "",
+	} {
+		if got := ngrokLogURL(line); got != want {
+			t.Errorf("ngrokLogURL(%s) = %q, want %q", line, got, want)
+		}
 	}
 }
 

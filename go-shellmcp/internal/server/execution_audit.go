@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 )
 
@@ -18,6 +20,8 @@ type executionAuditKey struct{}
 type executionAuditContext struct {
 	JobID, TraceID string
 	Origin         map[string]any
+	// ClientMeta is for the called child only and stays out of every log.
+	ClientMeta map[string]any
 }
 
 // Only the authenticated queue envelope populates Origin. Tool arguments and
@@ -32,13 +36,14 @@ func withExecutionTask(ctx context.Context, jobID, traceID string, origin ...map
 	}
 	if len(origin) > 0 {
 		value.Origin = executionOriginFields(origin[0])
+		value.ClientMeta, _ = origin[0]["client_meta"].(map[string]any)
 	}
 	return context.WithValue(ctx, executionAuditKey{}, value)
 }
 
 func executionOriginFields(origin map[string]any) map[string]any {
 	out := map[string]any{"source": "unknown", "client_id": "unknown", "subject": "unknown", "profile_id": "unknown", "profile_version": 0, "native_harness_hint": "unknown", "native_session_hint": "unknown", "native_session_status": "not_supplied", "mcp_session_hash": "unknown"}
-	for _, key := range []string{"source", "client_id", "subject", "profile_id", "native_harness_hint", "native_session_hint", "connection_name", "connection_id", "profile_name"} {
+	for _, key := range []string{"source", "client_id", "subject", "profile_id", "native_harness_hint", "native_session_hint", "connection_name", "connection_id", "profile_name", "caller_client", "caller_session", "caller_session_source", "caller_account"} {
 		if value, ok := origin[key].(string); ok && value != "" {
 			if len(value) > 256 {
 				value = value[:256]
@@ -58,6 +63,34 @@ func executionOriginFields(origin map[string]any) map[string]any {
 	if value, ok := origin["mcp_session_hash"].(string); ok && len(value) == 64 {
 		if _, err := hex.DecodeString(value); err == nil {
 			out["mcp_session_hash"] = value
+		}
+	}
+	return out
+}
+
+// withCallerMeta passes the client's own request metadata on to a child, as
+// sent, and adds which connection called. Fields set by this executor win.
+func withCallerMeta(ctx context.Context, meta map[string]any) map[string]any {
+	task, _ := ctx.Value(executionAuditKey{}).(executionAuditContext)
+	out := map[string]any{}
+	maps.Copy(out, task.ClientMeta)
+	maps.Copy(out, meta)
+	out[mcpclient.CallerContextField] = callerContextMeta(ctx)
+	return out
+}
+
+// callerContextMeta tells a child which connection called it and what the chat
+// client said about its own conversation. The latter is unverified: Hub reads
+// it from request metadata, never from tool arguments.
+func callerContextMeta(ctx context.Context) map[string]any {
+	task, _ := ctx.Value(executionAuditKey{}).(executionAuditContext)
+	out := map[string]any{"version": 1, "verified": false, "client": "unknown"}
+	for field, key := range map[string]string{
+		"client": "caller_client", "session": "caller_session", "session_source": "caller_session_source",
+		"account": "caller_account", "connection_id": "connection_id", "connection_name": "connection_name",
+	} {
+		if value, ok := task.Origin[key].(string); ok && value != "" {
+			out[field] = value
 		}
 	}
 	return out

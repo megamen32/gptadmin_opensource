@@ -186,6 +186,7 @@ export type ProxyRouteScreenProps = {
 };
 
 export type ClientInventoryItem = {
+  disabled_tools?: string[];
   bootstrap_label?: string;
   oauth_binding_id?: string;
   capabilities?: ClientAccessCapabilities;
@@ -605,6 +606,7 @@ function parseClient(body: unknown): ClientInventoryItem {
     ...(typeof value.last_seen_coverage === "string" ? { last_seen_coverage: value.last_seen_coverage } : {}),
     ...(value.binding_revision === undefined ? {} : { binding_revision: numeric("binding_revision") ?? undefined }),
     ...(typeof value.bootstrap_label === "string" ? { bootstrap_label: value.bootstrap_label } : {}),
+    ...(value.disabled_tools === undefined ? {} : { disabled_tools: parseStringList(value.disabled_tools, "disabled_tools") }),
     ...(typeof value.oauth_binding_id === "string" ? { oauth_binding_id: value.oauth_binding_id } : {}),
     id: value.id,
     client_id: value.client_id,
@@ -1044,6 +1046,11 @@ export async function getStoredMcpToken(id: string): Promise<TokenResponse> {
 }
 export async function setClientRole(id: string, role: string): Promise<void> {
   await request(`/admin/api/client-roles/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({role}) });
+}
+
+export async function setClientTool(id: string, tool: string, enabled: boolean): Promise<string[]> {
+  const response = await request(`/admin/api/client-tools/${encodeURIComponent(id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool, enabled }) });
+  return parseStringList(asRecord(await responseJSON(response), "Сервер вернул некорректный ответ.").disabled_tools, "disabled_tools");
 }
 
 export type BootstrapLink = {

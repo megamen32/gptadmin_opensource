@@ -406,7 +406,7 @@ jobs:
           "$fixture/bin/gptadmin-node" "$fixture/bin" --third-writer
     - name: Verify packaged CLI and SDK across two outbound-only NATs
       if: matrix.suite == 'general'
-      timeout-minutes: 10
+      timeout-minutes: 15
       run: |
         fixture="$(mktemp -d)"
         trap 'sudo rm -rf -- "$fixture"' EXIT
@@ -417,6 +417,12 @@ jobs:
         "${nat[@]}"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay"
         "${nat[@]}" --guest --relay "$fixture/bin/iroh-relay" --offline
+        # Commands between two Nodes: direct, relay, then HTTPS without meshd.
+        # Each command writes its own nonce, so a repeated run fails the step.
+        command -v nginx >/dev/null || sudo apt-get install -y --no-install-recommends nginx-light iproute2 iptables
+        mesh=(sudo unshare -n env GPTADMIN_QA_MESH_COMMANDS="$fixture/bin/iroh-relay")
+        "${mesh[@]}" python3 -B tests/e2e/node/ordered_mesh.py "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
+        "${mesh[@]}" GPTADMIN_QA_TRANSPORT_ONLY=1 python3 -B tests/e2e/node/ordered_mesh.py "$fixture/bin/gptadmin-node" "$fixture/bin" --member-recovery --ws-recovery
     - name: Verify ordered task transport isolation
       if: matrix.suite == 'ordered'
       timeout-minutes: 4
@@ -1110,6 +1116,37 @@ jobs:
         python3 tools/ci_node_acceptance.py all --archive .tmp/node-packages/bezhands-full-linux-amd64.tar.gz \
           --source "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
           --version "$(cat VERSION)" --receipts .tmp/node-acceptance-receipts
+  dev-release:
+    name: Publish the tested build to the dev channel
+    needs: ci-gate
+    if: ${{ needs.ci-gate.result == 'success' && github.repository_id == '1235588595' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The only job of this workflow that may write: a manual full run of a release branch.
+    permissions:
+      contents: write
+    concurrency:
+      group: gptadmin-dev-release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEV_RELEASES_KEEP: ${{ vars.GPTADMIN_DEV_RELEASES_KEEP || '3' }}
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        persist-credentials: false
+    - name: Download the four Full packages of this exact attempt
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        pattern: gptadmin-node-*-${{ github.sha }}-${{ github.run_attempt }}
+        path: .tmp/node-packages
+        merge-multiple: true
+    - name: Publish the prerelease and remove old dev builds
+      run: |
+        version="$(cat VERSION)"
+        test "$GITHUB_REF" = "refs/heads/release/$version"
+        python3 tools/publish_dev_release.py --directory .tmp/node-packages --source "$GITHUB_SHA" \
+          --version "$version" --keep "$DEV_RELEASES_KEEP"
   release-platform-critical:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Release bundles (${{ matrix.pair }})

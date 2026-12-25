@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
+	"github.com/megamen32/gptadmin/go-hub/internal/meshlink"
 	meshcore "github.com/megamen32/mesh-core/bindings/go"
 	"golang.org/x/sync/singleflight"
 )
@@ -43,7 +45,8 @@ type orderedControl struct {
 	signedRoster      func() (verifiedRoster, error)
 	mesh              *meshcore.Client
 	witnesses         singleflight.Group
-	ownerPinsMigrated bool // guarded by Server.mu
+	sync              orderedSyncState
+	mirror            orderedMirror
 	// observer names the supervised process that publishes the view:
 	// "meshd", "mesh-node", or empty when none could be started.
 	observer string
@@ -78,15 +81,15 @@ func (o *orderedControl) viewContext(ctx context.Context) meshRoleView {
 			return o.rosterView(view)
 		}
 	}
-	if raw, err := os.ReadFile(o.statusFile); err == nil && o.statusFresh() {
+	if raw, ok := o.mirroredView(); ok {
 		_ = json.Unmarshal(raw, &view)
 	}
 	return o.rosterView(view)
 }
 
 func (o *orderedControl) statusFresh() bool {
-	info, err := os.Stat(o.statusFile)
-	return err == nil && time.Since(info.ModTime()) <= orderedStatusFreshness
+	_, fresh := o.mirroredView()
+	return fresh
 }
 
 // Local executor routing needs the observed coordinator, not a write vote.
@@ -194,8 +197,11 @@ func (s *Server) orderedDaemonView(ctx context.Context) ([]byte, error) {
 // periodic republish; a silent observer costs at most one budget.
 func (s *Server) republishOrderedView(ctx context.Context, budget time.Duration) {
 	for deadline := time.Now().Add(budget); ; {
-		if raw, err := s.orderedDaemonView(ctx); err == nil && writeOrderedStatus(s.ordered.statusFile, raw) == nil {
-			return
+		if raw, err := s.orderedDaemonView(ctx); err == nil {
+			s.ordered.mirror.hold(raw, time.Now())
+			if writeOrderedStatus(s.ordered.statusFile, raw) == nil {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
 			return
@@ -207,34 +213,6 @@ func (s *Server) republishOrderedView(ctx context.Context, budget time.Duration)
 			return
 		case <-time.After(budget / 10):
 		}
-	}
-}
-
-// mirrorOrderedStatus keeps the status-file contract while the daemon is the
-// only observer: the hub republishes the view it applies. It polls the daemon
-// on interval and rewrites an unchanged view once refresh has elapsed. An
-// unreachable daemon leaves the last document in place.
-func (s *Server) mirrorOrderedStatus(ctx context.Context, interval, refresh time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	var published []byte
-	var publishedAt time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.taskRuntimeStop:
-			return
-		case <-ticker.C:
-		}
-		raw, err := s.orderedDaemonView(ctx)
-		if err != nil || (bytes.Equal(raw, published) && time.Since(publishedAt) < refresh) {
-			continue
-		}
-		if err := writeOrderedStatus(s.ordered.statusFile, raw); err != nil {
-			continue
-		}
-		published, publishedAt = raw, time.Now()
 	}
 }
 
@@ -255,10 +233,7 @@ func writeOrderedStatus(path string, data []byte) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
+	// A liveness mirror is worthless after a crash, so it needs no fsync.
 	if err := tmp.Close(); err != nil {
 		return err
 	}
@@ -366,6 +341,12 @@ func (s *Server) startOrdered(ctx context.Context) error {
 			return err
 		}
 	}
+	if cfg.MeshSocket != "" {
+		s.meshRouter, s.meshHubSocket = meshlink.NewRouter(cfg.MeshSocket), meshPeerSocket(cfg)
+	}
+	if err := registerMeshStreamService(cfg); err != nil {
+		log.Printf("mesh command service was not registered: %v", err)
+	}
 	control.mesh, control.observer = meshClient, observer
 	control.configured = control.rosterDomain != ""
 	s.ordered = control
@@ -377,6 +358,9 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	}
 	s.quorumPrivateTLS = transport
 	if cfg.ObserverConfig != "" {
+		if err := retireObserverLoad(cfg.ObserverConfig); err != nil {
+			log.Printf("ordered observer config keeps publishing load: %v", err)
+		}
 		s.superviseOrdered(ctx, cfg)
 	}
 	if err := s.seedOrderedFromLocal(); err != nil {
@@ -413,12 +397,12 @@ func (s *Server) startOrdered(ctx context.Context) error {
 				case <-s.taskRuntimeStop:
 					return
 				case <-ticker.C:
-					_ = s.pullOrderedMesh(ctx)
 					_ = s.reconcileOrderedAuthority()
 				}
 			}
 		}()
 	}
+	private := map[string]orderedSend{}
 	for id, peer := range transportPeers(transport) {
 		if id == cfg.NodeID {
 			continue
@@ -427,28 +411,26 @@ func (s *Server) startOrdered(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		go func() {
-			defer tr.CloseIdleConnections()
-			client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			if control.signedRoster != nil {
-				go s.followRosterHTTPS(ctx, client, id, peer.InternalHubURL+orderedSyncPath)
-			}
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-s.taskRuntimeStop:
-					return
-				case <-ticker.C:
+		client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if control.signedRoster != nil {
+			go s.followRosterHTTPS(ctx, client, id, peer.InternalHubURL+orderedSyncPath)
+		}
+		private[id] = orderedHTTPSend(client, peer.InternalHubURL+orderedSyncPath)
+	}
+	// One exchange per Hub: MeshD when it runs, the private HTTPS peers otherwise.
+	if s.ordered.mesh != nil {
+		go s.followOrderedRecords(ctx, s.ordered.meshPeers)
+	} else if len(private) != 0 {
+		go s.followOrderedRecords(ctx, func(context.Context) map[string]orderedSend {
+			observed := s.ordered.view().Candidates
+			present := make(map[string]orderedSend, len(private))
+			for id, send := range private {
+				if _, ok := observed[id]; ok && s.ordered.rosterPeer(id) {
+					present[id] = send
 				}
-				if _, ok := s.ordered.view().Candidates[id]; !ok {
-					continue
-				}
-				_ = s.pullOrdered(ctx, client, id, peer.InternalHubURL+orderedSyncPath)
 			}
-		}()
+			return present
+		})
 	}
 	return nil
 }
@@ -538,6 +520,7 @@ func readRegistrySnapshot(path string) (persistentRegistryState, error) {
 type orderedExchange struct {
 	Digests []quorum.Digest        `json:"digests,omitempty"`
 	Records []quorum.ControlRecord `json:"records,omitempty"`
+	More    bool                   `json:"more,omitempty"`
 }
 
 func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
@@ -554,88 +537,22 @@ func (s *Server) orderedSync(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<20))
+	if note, ok := decodeOrderedNote(raw); err == nil && ok {
+		writeJSON(w, 200, s.answerOrderedNote(peer, note))
+		return
+	}
 	var have []quorum.Digest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(&have); err != nil {
+	if err != nil || json.Unmarshal(raw, &have) != nil {
 		http.Error(w, "invalid digest", 400)
 		return
 	}
-	advertised, _ := s.ordered.Digests(r.Context())
-	newer, err := s.ordered.Pull(r.Context(), quorum.MissingDigests(have, advertised))
+	reply, err := s.newerOrderedRecords(r.Context(), have)
 	if err != nil {
 		http.Error(w, "read replica", 500)
 		return
 	}
-	writeJSON(w, 200, orderedExchange{Records: newer})
-}
-
-func (s *Server) pullOrdered(ctx context.Context, client *http.Client, peer, endpoint string) error {
-	if !s.ordered.rosterPeer(peer) {
-		return errors.New("ordered peer outside roster")
-	}
-	if s.ordered.mesh != nil {
-		return s.pullOrderedMesh(ctx)
-	}
-	digests, err := s.ordered.Digests(ctx)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(digests)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("ordered peer HTTP %d", resp.StatusCode)
-	}
-	var reply orderedExchange
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&reply); err != nil {
-		return err
-	}
-	return s.mergeRosterRecords(ctx, peer, reply.Records)
-}
-
-func (s *Server) pullOrderedMesh(ctx context.Context) error {
-	have, err := s.ordered.Digests(ctx)
-	if err != nil {
-		return err
-	}
-	peers, err := s.ordered.mesh.Peers(ctx)
-	if err != nil || peers == nil {
-		return err
-	}
-	var ids []string
-	if raw := peers["peers"]; raw != nil {
-		_ = json.Unmarshal(raw, &ids)
-	}
-	for _, peer := range ids {
-		if !s.ordered.currentPeer(ctx, peer) {
-			continue
-		}
-		body, err := json.Marshal(have)
-		if err != nil {
-			return err
-		}
-		reply, err := s.ordered.mesh.Send(ctx, meshcore.SendRequest{Peer: peer, Service: "gptadmin-control", TaskID: fmt.Sprintf("sync-%s-%d", s.ordered.id, time.Now().UnixNano()), Body: json.RawMessage(body)})
-		if err != nil {
-			continue
-		}
-		var exchange orderedExchange
-		if json.Unmarshal(reply, &exchange) != nil || len(exchange.Records) == 0 || !s.ordered.currentPeer(ctx, peer) {
-			continue
-		}
-		if err := s.mergeRosterRecords(ctx, peer, exchange.Records); err != nil {
-			return err
-		}
-	}
-	return nil
+	writeJSON(w, 200, reply)
 }
 
 func (s *Server) serveOrderedMesh(ctx context.Context, socket string) {
@@ -713,6 +630,10 @@ func (s *Server) handleOrderedMesh(conn net.Conn) {
 			return
 		}
 		if s.ordered.currentPeer(context.Background(), request.Peer) {
+			if note, ok := decodeOrderedNote(request.Body); ok {
+				_, _ = conn.Write(orderedJSON(s.answerOrderedNote(request.Peer, note)))
+				return
+			}
 			s.answerOrderedAccess(conn, request.Peer, request.Body)
 		}
 		return
@@ -727,9 +648,8 @@ func (s *Server) handleOrderedMesh(conn net.Conn) {
 	if json.Unmarshal(request.Body, &have) != nil || !s.ordered.currentPeer(context.Background(), request.Peer) {
 		return
 	}
-	advertised, _ := s.ordered.Digests(context.Background())
-	records, _ := s.ordered.Pull(context.Background(), quorum.MissingDigests(have, advertised))
-	_, _ = conn.Write(orderedJSON(orderedExchange{Records: records}))
+	reply, _ := s.newerOrderedRecords(context.Background(), have)
+	_, _ = conn.Write(orderedJSON(reply))
 }
 
 func orderedJSON(value any) []byte {
@@ -841,14 +761,6 @@ func enrollmentRows(state persistentRegistryState) map[string]orderedEnrollment 
 		rows[id] = orderedEnrollment{agent, state.RelayCredentials[id], state.RelayEnrollments[id]}
 	}
 	return rows
-}
-
-func (s *Server) saveOrderedEnrollments(path string, state persistentRegistryState) error {
-	var previous persistentRegistryState
-	if err := readAccessStateJSON(path, 16<<20, &previous); err != nil {
-		return err
-	}
-	return writeOrderedChanges(s.ordered, "enrollment", enrollmentRows(previous), enrollmentRows(state))
 }
 
 func (s *Server) applyOrderedEnrollmentsLocked() error {

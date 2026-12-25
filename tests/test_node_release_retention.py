@@ -1,4 +1,6 @@
 """Contract: a candidate consumes one of five distinct complete releases."""
+import tarfile
+
 import pytest
 from scripts.test_gptadmin_node_manage import make_package
 from scripts import gptadmin_node_manage as node
@@ -227,3 +229,38 @@ def test_alias_group_is_never_partly_pruned_when_pinned(monkeypatch):
     versions = {'a-1': 'a', 'a-2': 'a', 'b-1': 'b', 'c-1': 'c'}
     assert node.plan_release_retention(versions, {'a-2', 'b-1'}, 'd') == ('c-1',)
     assert node.plan_release_retention(versions, {'b-1', 'c-1'}, 'd') == ('a-1', 'a-2')
+
+
+def full_package(directory, commit, version):
+    """A package with the network tools that builds from 1271 must carry."""
+    base = make_package(directory, commit=commit)
+    with tarfile.open(base) as tar:
+        payload = {m.name: tar.extractfile(m).read() for m in tar if m.name != 'manifest.json'}
+    payload.update({name: node.ELF_MAGIC + b'tool' for name in node.ORDERED_PACKAGE_FILES})
+    return make_package(directory, commit=commit, version=version, payload=payload,
+                        manifest_mutator=lambda manifest: manifest.update(mesh_core_commit='c' * 40))
+
+
+@pytest.mark.parametrize(('installed', 'candidate', 'refused'), [
+    (1273, 1277, True), (1275, 1277, True), (1273, 1276, False), (1276, 1277, False),
+    (1277, 1277, False), (1277, 1276, False), (None, 1277, False)])
+def test_update_from_before_the_previous_release_is_refused_untouched(tmp_path, installed, candidate, refused):
+    layout = node.Layout(tmp_path/'opt', tmp_path/'state', tmp_path/'config', tmp_path/'units/node.service')
+    root = layout.versions_root()
+    root.mkdir(parents=True)
+    if installed is not None:
+        current = root / ('a' * 40 + '-1')
+        with node.lifecycle_lock(layout):
+            node.verify_and_extract(full_package(tmp_path, 'a' * 40, installed), 'amd64', current)
+        node.atomic_link(layout.current_link(), current)
+    before = sorted(root.iterdir())
+    staging = root / ('.staging-' + '0' * 24)
+    package = full_package(tmp_path, 'b' * 40, candidate)
+    with node.lifecycle_lock(layout):
+        if refused:
+            with pytest.raises(node.PreflightError, match='install v1276 first'):
+                node.verify_and_extract(package, 'amd64', staging, layout=layout)
+            assert sorted(root.iterdir()) == before
+        else:
+            node.verify_and_extract(package, 'amd64', staging, layout=layout)
+            assert staging.is_dir()

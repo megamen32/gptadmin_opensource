@@ -24,6 +24,7 @@ const (
 type oauthClientMetadata struct {
 	SecretSet           string           `json:"secret_set,omitempty"`
 	InstructionOverride string           `json:"instruction_override,omitempty"`
+	DisabledTools       []string         `json:"disabled_tools,omitempty"`
 	RegistrationID      string           `json:"registration_id,omitempty"`
 	Alias               string           `json:"alias,omitempty"`
 	ClientName          string           `json:"client_name,omitempty"`
@@ -184,6 +185,7 @@ func oauthClientInventory(metadata oauthClientMetadata, clientID string) managed
 		Status:          status,
 		RedirectURIs:    append([]string(nil), metadata.RedirectURIs...),
 		ProfileID:       metadata.ProfileID,
+		DisabledTools:   append([]string(nil), metadata.DisabledTools...),
 		BindingRevision: metadata.BindingRevision,
 		IssuedAt:        metadata.CreatedAt,
 		CreatedAt:       metadata.CreatedAt,

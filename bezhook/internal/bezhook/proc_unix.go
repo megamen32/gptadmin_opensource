@@ -12,6 +12,7 @@ import (
 // tree can be signalled on shutdown.
 func setPgid(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	endWithParent(cmd.SysProcAttr)
 }
 
 // killTree sends SIGTERM to the process group of a provider process.

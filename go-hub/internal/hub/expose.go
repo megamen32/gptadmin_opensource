@@ -267,12 +267,17 @@ func (s *Server) exposeForRequest(r *http.Request, args map[string]any) (map[str
 	if r == nil || !profileAllowsTool(r, exposeToolName) {
 		return fileShareFailure("expose_service requires an authorized caller", http.StatusForbidden)
 	}
+	s.dropDeadTunnels()
 	return publisher.Dispatch(args, publisher.Adapters{
+		Adapter: s.exposeAdapter, Open: s.openExposeTunnel,
 		Owner: s.exposeOwner(r), Now: s.now(), BaseDomain: exposeBaseDomain(), Scheme: exposeScheme(),
 		NewID:         func() string { return strings.ToLower(rand.Text())[:12] },
 		CanonicalNode: canonicalShellQueueName, View: s.exposures.view, Update: s.exposures.update,
 		Failure: fileShareFailure, Audit: s.exposeAudit, Stop: s.stopExposeRun,
 		Authorize: func(target string, callArgs map[string]any) (map[string]any, int) {
+			if s.publishRoute(target) == "disabled" {
+				return fileShareFailure("publishing is turned off for this machine: preferred_slots.publish is disabled", http.StatusForbidden)
+			}
 			if err := authorizeToolAction(r, target, exposeToolName, callArgs); err != nil {
 				return fileShareFailure(err.Error(), http.StatusForbidden)
 			}
@@ -298,6 +303,7 @@ func (s *Server) exposeForRequest(r *http.Request, args map[string]any) (map[str
 
 func (s *Server) stopExposeRun(id string) {
 	s.exposeRuntime.Stop(id)
+	s.exposeTunnels.stop(id)
 }
 
 // exposeHostID extracts the exposure id from <port>-<host>-<id>.<base>.

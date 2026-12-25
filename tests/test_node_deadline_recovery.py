@@ -315,7 +315,7 @@ def test_reuse_only_full_exact_inactive_nonrollback_candidate(tmp_path,case):
                       side_effect=OSError('fixture inaccessible proc') if case=='unreadable-process' else None):
         if case=='socket-failed-target':
             assert m.reusable_release_slot(layout,'primary',manifest)==candidate
-        elif case=='different-package':
+        elif case in ('different-package','in-use','previous','implicit-anchor'):
             assert m.reusable_release_slot(layout,'primary',manifest) is None
         else:
             with pytest.raises(m.PreflightError):

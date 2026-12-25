@@ -4,10 +4,13 @@ from socket import create_connection
 from ordered_ws_recovery import UpgradeReadFailure, wait_event
 
 
-def exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained):
+def exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained, mesh_routes=False):
     # The caller asserts it is not in PID 1's network namespace before creating
     # either of these test-only peers. Scope every firewall change to a peer namespace.
     link = recovery.link
+    if mesh_routes:
+        ack = recovery.ingress({"settings": {"mesh_command_routes": {"shell:b": nodes[1]["node_id"]}}}, target="hub", tool="settings_set")
+        assert ack.get("ok") is True, ack
     rules={0:[("192.0.2.3",4201),("192.0.2.3",4301),("192.0.2.1",4445)],
            1:[("192.0.2.2",4200),("192.0.2.2",4300)]}
     def port_open(address):
@@ -44,6 +47,7 @@ def exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained):
         try:
             isolated=recovery.start("mesh-only-submit", nonce=nonce)
         except AssertionError as error:
+            assert not mesh_routes, ("the mesh command route was refused", error.args)
             result=error.args[0]
             failure=result[2] if isinstance(result,tuple) and len(result)>2 else None
             assert isinstance(failure,dict), type(failure).__name__
@@ -57,6 +61,7 @@ def exercise(root, recovery, namespaces, in_node, run, owner, nodes, retained):
         try:
             mesh_read=recovery.upgrade_read(retained_id)
         except UpgradeReadFailure as error:
+            assert not mesh_routes, ("the mesh receipt route was refused", error.receipt)
             body=getattr(error,"receipt",None)
             print("MESH-ONLY receipt unavailable", type(error).__name__,
                   {k:body.get(k) for k in ("code","retryable","outcome","detail")} if isinstance(body,dict) else getattr(error,"code",None), flush=True)

@@ -30,7 +30,7 @@ func (s *Server) withLocalIngressReadiness(next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if s.ordered == nil || s.ordered.id != expected || !s.orderedAdmission().Writable {
+			if s.ordered == nil || s.ordered.id != expected || !s.writableDestination(r.Context()) {
 				writeJSON(w, 503, map[string]any{"detail": "ordered writer changed", "reason": orderedFenceReason(s.ordered, expected), "executed": false})
 				return
 			}
