@@ -338,23 +338,56 @@ func heredocStart(src string, i int) (int, heredocPending, bool) {
 	for j < len(src) && (src[j] == ' ' || src[j] == '\t') {
 		j++
 	}
-	if j < len(src) && (src[j] == '\'' || src[j] == '"') {
-		q := src[j]
-		end := strings.IndexByte(src[j+1:], q)
-		if end <= 0 {
-			return 0, heredocPending{}, false
-		}
-		delim := src[j+1 : j+1+end]
-		return j + 1 + end + 1, heredocPending{delim: delim, strip: strip}, true
-	}
-	k := j
-	for k < len(src) && strings.IndexByte(" \t\n;&|()<>", src[k]) < 0 {
-		k++
-	}
-	if k == j {
+	delim, end, ok := heredocWord(src, j)
+	if !ok {
 		return 0, heredocPending{}, false
 	}
-	return k, heredocPending{delim: src[j:k], strip: strip}, true
+	return end, heredocPending{delim: delim, strip: strip}, true
+}
+
+// heredocWord reads the delimiter word at j the way bash does: backslashes
+// escape one byte, single quotes and double quotes are removed, and the word
+// ends at an unquoted blank or operator. It returns the word and the index after it.
+func heredocWord(src string, j int) (string, int, bool) {
+	var word strings.Builder
+	k := j
+	for k < len(src) && strings.IndexByte(" \t\n;&|()<>", src[k]) < 0 {
+		switch src[k] {
+		case '\\':
+			if k+1 >= len(src) {
+				return "", 0, false
+			}
+			word.WriteByte(src[k+1])
+			k += 2
+		case '\'':
+			end := strings.IndexByte(src[k+1:], '\'')
+			if end < 0 {
+				return "", 0, false
+			}
+			word.WriteString(src[k+1 : k+1+end])
+			k += end + 2
+		case '"':
+			k++
+			for k < len(src) && src[k] != '"' {
+				if src[k] == '\\' && k+1 < len(src) && strings.IndexByte("$`\"\\\n", src[k+1]) >= 0 {
+					k++
+				}
+				word.WriteByte(src[k])
+				k++
+			}
+			if k >= len(src) {
+				return "", 0, false
+			}
+			k++
+		default:
+			word.WriteByte(src[k])
+			k++
+		}
+	}
+	if k == j {
+		return "", 0, false
+	}
+	return word.String(), k, true
 }
 
 // heredocEnd returns the index after the line that closes h, or len(src).
