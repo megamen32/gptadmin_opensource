@@ -322,7 +322,7 @@ func (s *Server) mcpTools() []map[string]any {
 				"required": []string{"ref", "name"}, "additionalProperties": false, "dependentRequired": map[string]any{"_connection_scope": []string{"_connection_expires_at", "_connection_instance"}},
 			},
 		},
-		{"name": "mcp_request", "description": "Forward a resources/prompts request within a trusted Hub child connection.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"}}, "params": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"ref", "_connection_scope", "_connection_expires_at", "_connection_instance", "method"}, "additionalProperties": false}},
+		{"name": "mcp_request", "description": "Read resources, prompts or completions of a child MCP.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get", "completion/complete"}}, "params": map[string]any{"type": []string{"object", "null"}, "additionalProperties": true}}, "required": []string{"ref", "method"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one trusted Hub child connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}, "_connection_instance": map[string]any{"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
 		{
 			"name":        "system_inspect",
@@ -1136,15 +1136,19 @@ func (s *Server) mcpChildTools(ctx context.Context, args map[string]any) (map[st
 	}), nil
 }
 
-func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[string]any, error) {
-	// Queue callbacks have cancellation but no deadline. Give child execution
-	// the configured finite budget before applying any shorter scoped admission
-	// deadline; otherwise HTTP falls back to its discovery/handshake timeout.
+// childBudget gives a request to a child the configured finite time. Queue
+// callbacks have cancellation but no deadline, so without it HTTP falls back to
+// its handshake timeout and a silent stdio child holds its pipe for good.
+func (s *Server) childBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	timeout := time.Duration(s.cfg.ExecTimeout) * time.Second
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	ctx, cancelExecution := context.WithTimeout(ctx, timeout)
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[string]any, error) {
+	ctx, cancelExecution := s.childBudget(ctx)
 	defer cancelExecution()
 	ref, _ := args["ref"].(string)
 	name, _ := args["name"].(string)
@@ -1152,6 +1156,10 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 		return nil, errors.New("mcp_call requires ref and name")
 	}
 	arguments, _ := args["arguments"].(map[string]any)
+	next, err := takeChildContinue(arguments)
+	if err != nil {
+		return nil, err
+	}
 	agent, err := s.supervisor.Agent(ref)
 	if err != nil {
 		return nil, err
@@ -1198,24 +1206,25 @@ func (s *Server) mcpChildCall(ctx context.Context, args map[string]any) (map[str
 	}
 	var result map[string]any
 	jobID, _ := ctx.Value(childTaskJobKey{}).(string)
-	if jobID != "" && args["_child_task_poll_only"] == true && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
+	if next == nil && jobID != "" && args["_child_task_poll_only"] == true && scope != "" && agent.OwnerProfileID != "" && agent.TaskBridge &&
 		agent.Transport == "streamable-http" && agent.ProtocolVersion == mcpProtocolVersion {
 		result, err = s.childMCP.CallToolBoundWithTasks(callCtx, agent, name, arguments, meta, scope,
 			func(continuation mcpclient.ChildTaskContinuation) error {
 				return s.saveChildTaskCheckpoint(ctx, jobID, agent.Ref, name, scope, agent.OwnerProfileID, continuation)
 			})
+	} else if s.childInteractionsReady() {
+		call := childCall{s: s, agent: agent, tool: name, scope: scope, caller: interactionCaller(ctx), arguments: arguments, meta: meta}
+		result, err = s.callChildInteractively(callCtx, call, next)
+	} else if next != nil {
+		err = errors.New("this node keeps no unfinished calls")
 	} else {
 		result, err = s.childMCP.CallToolScopedWithMeta(callCtx, agent, name, arguments, meta, scope)
+		result = withoutForgedContinue(result)
 	}
 	if err != nil {
 		return s.childAuthorizationAction(callCtx, agent, err)
 	}
-	// MCP 2026-07-28 only permits CreateTaskResult after the caller
-	// declares Tasks on this request. Our modern child transport does not
-	// declare Tasks yet; Hub Jobs are independent of this upstream contract.
-	// The child may have started work, so neither return its opaque handle
-	// nor suggest retrying the original invocation.
-	if agent.ProtocolVersion == mcpProtocolVersion && result["resultType"] == "task" {
+	if result["resultType"] == "task" {
 		return nil, errors.New("mcp child: unnegotiated Tasks result; upstream execution outcome is unknown; do not retry")
 	}
 	return mcpText("Child MCP tool completed", map[string]any{"ref": ref, "name": name, "result": result}), nil
@@ -1254,13 +1263,15 @@ func childConnectionScope(args map[string]any) (string, error) {
 }
 
 func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[string]any, error) {
+	ctx, cancelExecution := s.childBudget(ctx)
+	defer cancelExecution()
 	ref, _ := args["ref"].(string)
 	method, _ := args["method"].(string)
 	if strings.TrimSpace(ref) == "" {
 		return nil, errors.New("mcp_request requires ref")
 	}
 	switch method {
-	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get":
+	case "resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get", "completion/complete":
 	default:
 		return nil, errors.New("mcp_request method is not allowed; use mcp_tools/mcp_call for tools")
 	}
@@ -1292,6 +1303,9 @@ func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[
 	}
 	defer cancel()
 	result, err := s.childMCP.RequestScoped(callCtx, agent, scope, method, params)
+	if mcpclient.MethodMissing(err) {
+		return mcpText("This MCP server does not offer "+method, map[string]any{"ref": ref, "method": method, "unsupported": true}), nil
+	}
 	if err != nil {
 		return nil, err
 	}

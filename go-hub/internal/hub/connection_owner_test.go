@@ -27,6 +27,12 @@ func TestConnectionOwnerRejectsOtherWideAndUnboundProfiles(t *testing.T) {
 		if rpcErr == nil || result != nil {
 			t.Fatal("resource capability fallback bypassed personal owner")
 		}
+		for method := range childResourceMethods {
+			result, rpcErr, _ := s.agentMCPJSONRPC(r, child, map[string]any{"method": method, "params": map[string]any{"uri": "ui://x", "name": "x"}})
+			if intFromAny(mapValue(rpcErr)["code"]) != -32003 || result != nil || len(s.shellJobs) != 0 || len(s.relayJobs) != 0 {
+				t.Fatal(method, "reached a personal MCP of another owner", rpcErr)
+			}
+		}
 		receipt := s.childSchemaForRequest(r, child)
 		if firstString(receipt, "status") != "failed" || firstString(receipt, "job_id") != "" {
 			t.Fatal("foreign schema allocated receipt")

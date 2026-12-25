@@ -6559,7 +6559,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	clientOperation := r != nil && !offlineShellMCP(r) && target != "hub" && target != "control:hub" && !virtual
 	serverKey, repeated := false, false
 	if clientOperation {
-		if isReadOnlyTool(target, toolName) {
+		if isReadOnlyTool(target, toolName) || childContinuationLooks(args) {
 			key = ""
 			r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
 		} else if key == "" {
@@ -8088,7 +8088,7 @@ func childMCPToolDefinitions() []map[string]any {
 		{"name": "mcp_tools", "description": "Read tools/list for one configured child MCP. Use the ref returned by mcp_manage.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref"}, "additionalProperties": false}},
 		{"name": "mcp_call", "description": "Call a named tool on a child MCP hosted by this node.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object", "additionalProperties": true}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "name"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one owned child MCP connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
-		{"name": "mcp_request", "description": "Forward a supported resource or prompt request to a child MCP.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "prompts/list", "prompts/get"}}, "params": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"ref", "_connection_scope", "_connection_expires_at", "_connection_instance", "method"}, "additionalProperties": false}},
+		{"name": "mcp_request", "description": "Forward a supported resource or prompt request to a child MCP.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete"}}, "params": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"ref", "method"}, "additionalProperties": false}},
 	}
 }
 
@@ -11290,7 +11290,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			return nil, map[string]any{"code": -32601, "message": "managed child connection supports tools and resources only"}, false
 		}
 	}
-	if method == "initialize" || method == "server/discover" || method == "prompts/list" || method == "prompts/get" {
+	if method == "initialize" || method == "server/discover" || !isChildMCPAgent(agent) && (method == "prompts/list" || method == "prompts/get") {
 		releaseAuthAdmission(r)
 	}
 	params := mapValue(body["params"])
@@ -11299,6 +11299,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	case "server/discover":
 		if agent.AgentID == "hub" || strings.HasPrefix(agent.AgentID, "shell:") || strings.HasPrefix(agent.AgentID, "file:") || strings.HasPrefix(agent.AgentID, "control:") || isVirtualMCPAgent(agent) || isChildMCPAgent(agent) {
 			result := mcpDiscoverResult("gptadmin-server-"+exposedAgentSlug(agent), BuildVersion)
+			if isChildMCPAgent(agent) {
+				mapValue(result["capabilities"])["completions"] = map[string]any{}
+			}
 			if agent.AgentID == "hub" {
 				result["instructions"] = agentMap
 			} else if s.cfg.InstructionContextRequired {
@@ -11319,7 +11322,11 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if agent.AgentID != "hub" {
 				instructions = s.startupInstructionsTextForRequest(r)
 			}
-			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
+			capabilities := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}
+			if isChildMCPAgent(agent) {
+				capabilities["completions"] = map[string]any{}
+			}
+			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": capabilities, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
 		}
 		jobID := s.enqueueRelayWithTraceParentForRequest(r, agent.AgentID, method, params, requestTraceID(r), requestTraceParent(r))
 		result, rpcErr := unwrapMCPUpstream(s.waitRelay(jobID, s.cfg.DefaultTimeout))
@@ -11347,6 +11354,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		args := mapValue(params["arguments"])
 		if name == "" {
 			return nil, map[string]any{"code": -32602, "message": "tool name is required"}, false
+		}
+		if isChildMCPAgent(agent) {
+			args = nativeChildContinuation(params, args)
 		}
 		if agent.AgentID == "hub" {
 			if id := virtualMCPToolID(name); id != "" {
@@ -11484,6 +11494,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if taskResult := s.mcpTaskResultFromPayload(result, params); taskResult != nil {
 				return taskResult, nil, false
 			}
+			if m, ok := result.(map[string]any); ok && isChildMCPAgent(agent) {
+				result = s.presentChildResult(r, agent, name, params, isMCP20260728Request(r, body), m)
+			}
 		}
 		return result, err, false
 	case "resources/list", "resources/templates/list":
@@ -11507,6 +11520,10 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if m, ok := result.(map[string]any); err == nil && ok {
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 			}
+			return result, err, false
+		}
+		if method == "resources/templates/list" && isChildMCPAgent(agent) {
+			result, err := s.childFeatureRequest(r, agent, method, params, isMCP20260728Request(r, body))
 			return result, err, false
 		}
 		if method == "resources/templates/list" {
@@ -11550,19 +11567,25 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			}
 		}
 		return result, err, false
-	case "prompts/list":
+	case "prompts/list", "prompts/get", "completion/complete":
+		if isChildMCPAgent(agent) {
+			result, err := s.childFeatureRequest(r, agent, method, params, isMCP20260728Request(r, body))
+			return result, err, false
+		}
+		if method == "completion/complete" {
+			return nil, map[string]any{"code": -32601, "message": "method not found"}, false
+		}
+		if method == "prompts/get" {
+			result, err := s.agentPromptGet(agent, params, r)
+			if m, ok := result.(map[string]any); err == nil && ok {
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
+			}
+			return result, err, false
+		}
 		result, err := s.agentPromptsList(agent, r)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
-			}
-		}
-		return result, err, false
-	case "prompts/get":
-		result, err := s.agentPromptGet(agent, params, r)
-		if err == nil {
-			if m, ok := result.(map[string]any); ok {
-				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 			}
 		}
 		return result, err, false
@@ -11571,19 +11594,37 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
 		result, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+		if m, ok := result.(map[string]any); ok && err == nil && isChildMCPAgent(agent) {
+			result = s.childTaskGet(r, agent, params, m)
+		}
 		return result, err, false
 	case "tasks/cancel":
 		if !mcpTasksOptedIn(params) {
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
-		if _, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID); err != nil {
+		task, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+		if err != nil {
 			return nil, err, false
+		}
+		if isChildMCPAgent(agent) {
+			if err, waited := s.childTaskContinue(r, agent, mapValue(task), nil, true); waited {
+				return map[string]any{"resultType": "complete"}, err, false
+			}
 		}
 		result, err := s.mcpTaskCancel(firstString(params, "taskId"), agent.AgentID)
 		return result, err, false
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
+		}
+		if isChildMCPAgent(agent) {
+			task, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+			if err != nil {
+				return nil, err, false
+			}
+			if err, waited := s.childTaskContinue(r, agent, mapValue(task), mapValue(params["inputResponses"]), false); waited {
+				return map[string]any{"resultType": "complete"}, err, false
+			}
 		}
 		result, err := s.mcpTaskUpdate(r, firstString(params, "taskId"), mapValue(params["inputResponses"]), agent.AgentID)
 		return result, err, false

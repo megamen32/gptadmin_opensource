@@ -43,14 +43,16 @@ type streamableSession struct {
 	protectedValues []string
 	responseLimit   int64
 	oauthResolver   OAuthResolver
-	generation      uint64 // guarded by mu, including across reused session IDs
-	closed          bool   // prevents an admitted waiter from reopening an evicted session
+	generation      uint64    // guarded by mu, including across reused session IDs
+	closed          bool      // prevents an admitted waiter from reopening an evicted session
+	decided         childWire // answer of the probe; wireAuto until there is one
 }
 
 type streamableRequestState struct {
 	generation      uint64
 	sessionID       string
 	protocolVersion string
+	agent           supervisor.Agent // the definition with its protocol decided
 }
 
 type streamableCallError struct {
@@ -61,7 +63,10 @@ type streamableCallError struct {
 func (e *streamableCallError) Error() string { return e.err.Error() }
 func (e *streamableCallError) Unwrap() error { return e.err }
 
-type rpcApplicationError struct{ err error }
+type rpcApplicationError struct {
+	err  error
+	code int
+}
 
 func (e *rpcApplicationError) Error() string { return e.err.Error() }
 func (e *rpcApplicationError) Unwrap() error { return e.err }
@@ -285,11 +290,24 @@ func (s *streamableSession) ensureInitialized(ctx context.Context) (streamableRe
 		return s.requestStateLocked(), errors.New("mcp remote session is closed")
 	}
 	if !s.initialized.Load() {
-		if s.agent.ProtocolVersion == modernProtocolVersion {
+		if s.wire() == wireAuto {
+			modern, err := s.probeModern(ctx)
+			if err != nil {
+				return s.requestStateLocked(), err
+			}
+			if s.decided = wireLegacy; modern {
+				s.decided = wireModern
+			}
+			s.reset()
+		}
+		if s.wire() == wireModern {
 			s.initialized.Store(true)
 			return s.requestStateLocked(), nil
 		}
 		if err := s.initialize(ctx); err != nil {
+			// The next session decides again: the server may be starting up.
+			s.decided = wireAuto
+			forgetLegacyChild(s.agent)
 			return s.requestStateLocked(), err
 		}
 	}
@@ -297,7 +315,7 @@ func (s *streamableSession) ensureInitialized(ctx context.Context) (streamableRe
 }
 
 func (s *streamableSession) requestStateLocked() streamableRequestState {
-	return streamableRequestState{s.generation, s.sessionIDString(), s.protocolVersionString()}
+	return streamableRequestState{s.generation, s.sessionIDString(), s.protocolVersionString(), s.wire().apply(s.agent)}
 }
 
 // Invalidate only the generation that actually returned 404. Concurrent callers
@@ -314,9 +332,6 @@ func (s *streamableSession) initialize(ctx context.Context) error {
 	s.reset()
 	id := s.nextID.Add(1)
 	params := initializeParams()
-	if s.agent.ProtocolVersion == modernProtocolVersion {
-		params["protocolVersion"] = modernProtocolVersion
-	}
 	result, sessionID, err := s.rpc(ctx, rpcRequest{JSONRPC: "2.0", ID: id, Method: "initialize", Params: params}, s.requestStateLocked())
 	if err != nil {
 		return err
@@ -333,8 +348,9 @@ func (s *streamableSession) initialize(ctx context.Context) error {
 }
 
 func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state streamableRequestState) (map[string]any, string, error) {
-	payload.Params = remoteRequestParams(payload.Method, payload.Params, s.agent)
-	payload.Params = withChildTaskCapability(ctx, s.agent, payload.Method, payload.Params)
+	payload.Params = remoteRequestParams(payload.Method, payload.Params, state.agent)
+	payload.Params = withChildTaskCapability(ctx, state.agent, payload.Method, payload.Params)
+	payload.Params = withInteraction(ctx, payload.Method, payload.Params)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, state.sessionID, err
@@ -343,10 +359,10 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	if err != nil {
 		return nil, state.sessionID, err
 	}
-	if err := setRemoteHeadersForRequest(ctx, req, s.agent, state.protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
+	if err := setRemoteHeadersForRequest(ctx, req, state.agent, state.protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
 		return nil, state.sessionID, err
 	}
-	setModernRemoteHeaders(req, payload.Method, payload.Params, s.agent)
+	setModernRemoteHeaders(req, payload.Method, payload.Params, state.agent)
 	if state.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", state.sessionID)
 	}
@@ -366,6 +382,13 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 			return nil, sessionID, &httpStatusError{status: resp.StatusCode, err: fmt.Errorf("mcp child %q HTTP %d", s.agent.Ref, resp.StatusCode)}
 		}
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		// A modern server puts its own JSON-RPC error into the 4xx body.
+		var refusal rpcResponse
+		if state.agent.ProtocolVersion == modernProtocolVersion && resp.StatusCode != http.StatusUnauthorized && json.Unmarshal(data, &refusal) == nil &&
+			responseIDMatches(refusal.ID, payload.ID) && refusal.Error != nil && validateRemoteRPCResponse(data, refusal) == nil {
+			_, err := responseResult(s.agent.Ref, refusal)
+			return nil, sessionID, &rpcApplicationError{err, refusal.Error.Code}
+		}
 		err := fmt.Errorf("mcp child %q HTTP %d: %s", s.agent.Ref, resp.StatusCode, strings.TrimSpace(string(data)))
 		return nil, sessionID, &httpStatusError{status: resp.StatusCode, err: err}
 	}
@@ -383,7 +406,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	}
 	result, err := responseResult(s.agent.Ref, decoded)
 	if decoded.Error != nil && err != nil {
-		err = &rpcApplicationError{err: err}
+		err = &rpcApplicationError{err, decoded.Error.Code}
 	}
 	return result, sessionID, err
 }
@@ -391,7 +414,7 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 func (s *streamableSession) reset() {
 	s.generation++
 	s.sessionID.Store("")
-	s.protocolVersion.Store(remoteProtocolVersion(s.agent))
+	s.protocolVersion.Store(remoteProtocolVersion(s.wire().apply(s.agent)))
 	s.initialized.Store(false)
 }
 
