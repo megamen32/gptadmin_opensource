@@ -17,14 +17,16 @@ Otherwise the marker is `<secret:hidden>`. Receipts written by older hubs
 form. Audit and operational logs never request IDs.
 
 Agents write a mark back as it is, for example `<secret:router-admin>`.
-In `shell_exec`, a mark in `cmd` (and in `stdin` for the mcp.sh helper) becomes
+In `shell_exec`, a mark in `cmd` or `argv` (and in `stdin` for the mcp.sh helper) becomes
 a reference to an environment variable `GPTADMIN_MARK_n` filled from the
 secret, so the value never appears in the command text, job, audit or approval.
+An `env` value that is exactly one mark moves to `secret_env` under the same name; a mark inside longer text in `env`, or in other `stdin`, stays text and is listed in `secret_notes`, which says to pass it with `secret_env` instead.
 Marks left as text (in comments, here-documents, on Windows executors, or
-`<secret:hidden>`) are listed in `secret_notes`. In other tools, a string that is
+`<secret:hidden>`) are listed in `secret_notes`. Job views show the caller's `cmd`, `argv` and `env` with the marks, never the rewritten form. In other tools, a string that is
 exactly one mark, or one mark after `Bearer `, `Basic ` or `token `, is replaced;
 a mark inside longer text never is. A mark whose secret is scoped to a site is
 refused for a URL on another site unless `secret_env` is used explicitly.
+A secret made by `generate` is used with marks like any other, and `promote` makes `NAME.new` the current `NAME` while keeping the previous value as `NAME.old`, so later marks for `NAME` use the new value.
 Internal receipts use a digest of a random reference, not a password hash.
 An ID is resolved again at read time; forgetting a record hides its ID.
 
