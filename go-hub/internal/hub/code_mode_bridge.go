@@ -43,7 +43,7 @@ const __searchMCP = globalThis.__codeModeSearch;
 const __facadeMCP = globalThis.__codeModeFacade;
 const __tasksMCP = globalThis.__codeModeTask;
 const __fileMCP = globalThis.__codeModeFile;
-const call = (target, tool, args={}, opts={}) => { const v = typeof target === 'object' ? {...target} : {target, tool, args}; if (opts && opts.task === true) { v.__task = true; } if (opts && opts.idempotency_key) { v.idempotency_key = opts.idempotency_key; } if (opts && opts.index === true) { v.__indexResult = true; v.__indexText = opts.text || ''; v.__indexName = opts.name || ''; } if (opts && opts.allowPartial === true) { v.__indexAllowPartial = true; } if (v.index === true) { v.__indexResult = true; v.__indexText = v.text || ''; v.__indexName = v.name || ''; delete v.index; } if (v.allowPartial === true) { v.__indexAllowPartial = true; delete v.allowPartial; } const id=__startMCP(v); return (async()=>{ await Promise.resolve(); for(;;){ const state=__pollMCP(id); if(state.ready){ if(state.error){ const e=state.validation?new TypeError(state.error):new Error(state.error); if(state.validation){e.code='invalid_arguments';e.validation=state.validation;} throw e;} return state.value; } __yieldMCP(); await Promise.resolve(); } })(); };
+const call = (target, tool, args={}, opts={}) => { const v = typeof target === 'object' ? {...target} : {target, tool, args}; if (opts && opts.task === true) { v.__task = true; } if (opts && opts.idempotency_key) { v.idempotency_key = opts.idempotency_key; } if (opts && opts.index === true) { v.__indexResult = true; v.__indexText = opts.text || ''; v.__indexName = opts.name || ''; } if (opts && opts.allowPartial === true) { v.__indexAllowPartial = true; } if (v.index === true) { v.__indexResult = true; v.__indexText = v.text || ''; v.__indexName = v.name || ''; delete v.index; } if (v.allowPartial === true) { v.__indexAllowPartial = true; delete v.allowPartial; } const id=__startMCP(v); return (async()=>{ await Promise.resolve(); for(;;){ const state=__pollMCP(id); if(state.ready){ if(state.error){ const e=state.validation?new TypeError(state.error):new Error(state.error); if(state.validation){e.code='invalid_arguments';e.validation=state.validation;} throw e;} return state.value; } for(let turns=__yieldMCP();turns>0;turns--) await null; } })(); };
 const shellCommand = (target, command, options={}) => {
   if (typeof target !== 'string' || !target.startsWith('shell:') || target.length <= 6) throw new TypeError('shell target must be shell:<host>');
   if (options === null || typeof options !== 'object' || Array.isArray(options)) throw new TypeError('shell options must be an object');
@@ -347,6 +347,8 @@ type codeModeBridge struct {
 	pendingNext           uint64
 	pendingClosed         bool
 	pendingWorkers        sync.WaitGroup
+	yieldWake             chan struct{} // one token: a nested call finished
+	yieldIdle             int           // sandbox goroutine only
 	callCount             int
 	logs                  []any
 	logBytes              int
@@ -398,7 +400,7 @@ func newCodeModeBridge(s *Server, r *http.Request, ctx context.Context, deadline
 	if actual, ok := ctx.Deadline(); ok && actual.Before(deadline) {
 		deadline = actual
 	}
-	return &codeModeBridge{server: s, request: r, ctx: ctx, deadline: deadline, limits: limits, readOnly: readOnlyExecRequest(r)}
+	return &codeModeBridge{server: s, request: r, ctx: ctx, deadline: deadline, limits: limits, readOnly: readOnlyExecRequest(r), yieldWake: make(chan struct{}, 1)}
 }
 
 func (b *codeModeBridge) calls() int {
@@ -1124,6 +1126,9 @@ func (b *codeModeBridge) startQueuedCalls() {
 		}
 	}
 	b.pendingMu.Unlock()
+	if len(rows) > 0 {
+		b.yieldIdle = 0
+	}
 	for _, row := range rows {
 		go func(task *codeModePendingCall, args map[string]any) {
 			defer b.pendingWorkers.Done()
@@ -1137,14 +1142,9 @@ func (b *codeModeBridge) startQueuedCalls() {
 			// The channel close publishes both fields to pollCall.
 			task.value, task.err = value, err
 			close(task.done)
+			b.wakeYield()
 		}(row.task, row.args)
 	}
-}
-
-func (b *codeModeBridge) yieldCall(this *qjs.This) (*qjs.Value, error) {
-	// Yielding briefly lets Go dispatch workers run while QuickJS polls promises.
-	time.Sleep(time.Millisecond)
-	return this.Context().NewNull(), nil
 }
 
 // reportUnawaited is true only when the evaluator returned normally.

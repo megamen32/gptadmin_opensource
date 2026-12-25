@@ -51,7 +51,7 @@ class FakeGitHub:
         self.rows, self.compare, self.calls = rows, compare, []
 
     def __call__(self, *args):
-        path = args[1].split('?')[0].replace(f'repos/{publisher.node.REPOSITORY}/', '')
+        path = args[1].split('?')[0].replace(f'repos/{publisher.REPOSITORY}/', '')
         method = args[args.index('--method') + 1] if '--method' in args else 'GET'
         fields = dict(value.split('=', 1) for flag, value in zip(args, args[1:]) if flag in ('-f', '-F'))
         fields.update({k: v == 'true' for k, v in fields.items() if v in ('true', 'false') and k != 'make_latest'})

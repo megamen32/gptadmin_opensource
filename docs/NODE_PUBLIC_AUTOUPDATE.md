@@ -116,8 +116,16 @@ unverified binary. A refused read-only site-upgrade plan emits and saves a retry
 `last-deferred.json` without creating a recovery hold, because no update started.
 The next scheduled run checks the plan again.
 A confirmed busy drain with confirmed cancellation is deferred
-to the next timer run; unknown cancellation, update or rollback state remains held
-for owner recovery.
+to the next timer run.
+
+Any other failed or interrupted update is settled from the running process
+(`settle_release` in the manager): one installed slot, its own `/version` answer,
+healthy, not draining, listener handoff idle. The old release means a rollback:
+the build is retried after 10 and 20 minutes, then once a day; a newer build is
+tried at once. The new release means the update succeeded without its receipt.
+While nothing is proven, `hold.json` stops mutation, and every timer run checks
+again. Nothing is started, stopped or replayed to obtain that proof. A hold
+without `"schema": 2` was written by an older updater and still needs its owner.
 
 Automatic update requires supported drain and ready_to_stop, then uses the native
 manager's switch/restart/health/rollback path. SIGALRM is a catchable 50s operation
@@ -125,7 +133,7 @@ deadline followed by 80s cleanup reserve. The parent allows 145s and starts no
 slice without that reserve in its overall 165s run. A lost drain-begin response
 is cancelled in the cleanup reserve. Unsupported drain, failed cancel, update,
 rollback or unknown parent timeout creates a protected hold.json: later timer
-runs refuse mutation until the owner verifies recovery. Healthy completed
+runs refuse mutation until the running release is proven, as described above. Healthy completed
 instances are recorded separately; a later refusal never claims whole success.
 An atomic600 fsynced hold is persisted BEFORE the manager call and cleared only
 after live verification and a fsynced partial receipt. Crash/power loss retains

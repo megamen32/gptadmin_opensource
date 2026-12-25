@@ -43,6 +43,7 @@ type nodeBearerAdmissionError struct {
 	unavailable     bool
 	offlineEligible bool
 	reason          nodeBearerUnavailableReason
+	cause           string
 }
 
 func nodeBearerAuthDeniedAuditFields(err error) map[string]any {
@@ -57,7 +58,12 @@ func nodeBearerUnavailableAuditFields(err error) map[string]any {
 	if !ok {
 		return nil
 	}
-	return map[string]any{"unavailable_reason": reason}
+	fields := map[string]any{"unavailable_reason": reason}
+	var failure *nodeBearerAdmissionError
+	if errors.As(err, &failure) && failure.cause != "" {
+		fields["unavailable_cause"] = failure.cause
+	}
+	return fields
 }
 
 func nodeBearerUnavailableReasonCode(err error) (string, bool) {
@@ -343,7 +349,8 @@ func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, ma
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	// Verification has no side effects, so one dead pooled keep-alive connection
-	// (the writer side closed it while idle) is retried once on a fresh one.
+	// (the writer side closed it while idle) is retried once on a fresh one. The
+	// body stays replayable: HTTP/2 repeats a request that crossed a GOAWAY.
 	var response *http.Response
 	// err is declared above
 	for attempt := 0; attempt < 2; attempt++ {
@@ -353,7 +360,6 @@ func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, ma
 		}
 		request.Header.Set("Authorization", "Bearer "+identity.NodeKey)
 		request.Header.Set("Content-Type", "application/json")
-		request.GetBody = nil
 		response, err = s.nodeBearerAdmissionClient.Do(request)
 		if err == nil || !staleAdmissionConnection(err) || ctx.Err() != nil {
 			break
@@ -365,14 +371,15 @@ func (s *Server) verifyNodeWriterBearerAttempt(r *http.Request, token string, ma
 		// not an outage: never downgrade authentication after such failures.
 		var dial *net.OpError
 		connectionUnavailable := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &dial) && dial.Op == "dial")
+		cause := nodeBearerTransportCause(err)
 		if r.Context().Err() != nil || !connectionUnavailable {
-			return nil, unavailable(nodeBearerReasonTransport)
+			return nil, &nodeBearerAdmissionError{unavailable: true, reason: nodeBearerReasonTransport, cause: cause}
 		}
 		reason := nodeBearerReasonTransport
 		if errors.Is(err, context.DeadlineExceeded) {
-			reason = nodeBearerReasonTimeout
+			reason, cause = nodeBearerReasonTimeout, ""
 		}
-		return nil, &nodeBearerAdmissionError{unavailable: true, offlineEligible: true, reason: reason}
+		return nil, &nodeBearerAdmissionError{unavailable: true, offlineEligible: true, reason: reason, cause: cause}
 	}
 	defer response.Body.Close()
 	if response.StatusCode == 401 || response.StatusCode == 403 {

@@ -153,6 +153,7 @@ class SiteUpgradeBase(unittest.TestCase):
             'service_identity': lambda runner, unit: {'pid': 123, 'active': True,
                                                        'executable': str(runner.running[unit])},
             'check_disk_floor': lambda *a, **k: None,
+            'release_process_paths': lambda: [],
             'verify_elf_binary': lambda *a, **k: None,
             # Two updates in one non-root process cannot pass the real
             # root-owned-helper guard; that guard is covered by the update suites.
