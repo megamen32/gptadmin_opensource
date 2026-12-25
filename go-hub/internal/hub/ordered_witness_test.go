@@ -72,6 +72,8 @@ func TestJoinedMemberWaitsForItsOwnLockBeforeItVotes(t *testing.T) {
 	moved := make(chan error, 1)
 	time.AfterFunc(150*time.Millisecond, func() {
 		moved <- os.WriteFile(mirror, []byte(`{"roles":{"coordinator":{"owner_node_id":"mesh-c"}},"candidates":{"mesh-a":{},"mesh-c":{}}}`), 0o600)
+		// A look that began before the move must end on the held lock.
+		time.Sleep(500 * time.Millisecond)
 		hub.mu.Unlock()
 	})
 	if hub.witnessOrderedWrite("mesh-a", vote) {
