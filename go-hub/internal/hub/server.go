@@ -6424,10 +6424,14 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	var markNotes []string
 	r = withVaultUses(r, target, toolName)
 	if toolName == "shell_exec" {
-		var display string
-		markNotes, display = s.shellMarkNotesAndDisplay(target, args)
-		r = withShellMarkDisplay(r, display)
-		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForRequest(r, target, args)
+		marked, err := s.markShellArgs(r, target, args)
+		if err != nil {
+			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
+			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden
+		}
+		markNotes = marked.notes
+		r = withShellMarkDisplay(r, marked.display)
+		resolvedArgs, resolvedSecrets, err := s.resolveSecretEnvForMarked(r, target, marked)
 		if err != nil {
 			s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
 			return map[string]any{"status": "failed", "error": err.Error()}, http.StatusForbidden

@@ -79,9 +79,11 @@ func (s *Server) markSecretScopes(r *http.Request, key string) []string {
 	return nil
 }
 
-// markShellArgs rewrites the marks of a shell_exec call into secret_env
-// entries before the existing secret path runs. A5 is checked here, where
-// the secret scopes are known.
+// markShellArgs is the one place that reads the marks of a shell_exec call.
+// It rewrites them into secret_env entries before the existing secret path
+// runs, and returns the notes and the caller's display command from the same
+// scan. Other targets are never rewritten, so they have no display or notes.
+// A5 is checked here, where the secret scopes are known.
 func (s *Server) markShellArgs(r *http.Request, target string, args map[string]any) (shellMarkArgs, error) {
 	if !strings.HasPrefix(target, "shell:") {
 		return shellMarkArgs{args: args}, nil
@@ -149,15 +151,6 @@ func markUnknownFor(key string, err error) error {
 		return markUnknownError(key)
 	}
 	return err
-}
-
-// shellMarkNotesAndDisplay returns the notes and the caller's command for a shell call.
-func (s *Server) shellMarkNotesAndDisplay(target string, args map[string]any) ([]string, string) {
-	rewritten, err := rewriteShellArgMarks(args, s.executorIsWindows(target))
-	if err != nil {
-		return nil, ""
-	}
-	return rewritten.notes, rewritten.display
 }
 
 // withSecretMarkNotes adds secret_notes to a shell response when marks stayed text.
