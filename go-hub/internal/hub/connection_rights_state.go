@@ -289,6 +289,10 @@ func (s *Server) nodeConnectionRightsHTTP(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusConflict, map[string]any{"detail": "writer required"})
 		return
 	}
+	if known, revision := r.URL.Query().Get("known"), s.settledConnectionRights(); known != "" && known == revision {
+		writeJSON(w, http.StatusOK, connectionRightsBundle{Schema: 1, Revision: revision, Unchanged: true})
+		return
+	}
 	// A profile can change without changing a signed record. The generation tells
 	// the reader that its access state is older.
 	if s.authContinuityEnabled() {
@@ -308,6 +312,32 @@ func (s *Server) nodeConnectionRightsHTTP(w http.ResponseWriter, r *http.Request
 		bundle = connectionRightsBundle{Schema: 1, Revision: bundle.Revision, Unchanged: true}
 	}
 	writeJSON(w, http.StatusOK, bundle)
+}
+
+// settledConnectionRights is the revision of the current set when nothing in
+// the access state is newer than it, otherwise empty. It reads this node only:
+// "unchanged" extends no record, so it needs no majority behind the leader.
+func (s *Server) settledConnectionRights() string {
+	if !s.authContinuityEnabled() {
+		return ""
+	}
+	state := func() authSnapshotState {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.authState
+	}
+	before := state()
+	slot, err := s.readAuthSlot(before)
+	if err != nil || before.Pending {
+		return ""
+	}
+	slot.WriterID = s.orderedControlSourceID(slot.WriterID)
+	bundle, _ := s.connectionRights.current()
+	if authSnapshotDigest(slot) != before.Digest || toolSwitchDigest(slot) != before.ToolSwitchDigest ||
+		bundle.Generation != before.Generation || state() != before {
+		return ""
+	}
+	return bundle.Revision
 }
 
 // pullConnectionRights brings the leader's set to this node. A leader of an
