@@ -100,7 +100,7 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uses := &vaultUses{}
-	value, err := s.secretStore.resolveVisible(input.Ref, secretOwners(caller, owner), uses)
+	value, err := s.resolveCallerSecret(caller, input.Ref, owner, uses)
 	if err != nil {
 		deny(http.StatusForbidden)
 		return
