@@ -6,11 +6,25 @@ Shell gets filtering functions, not a list, credentials or a network service.
 It also matches the current task's existing protected inputs, including values
 retired by single-use resolution. No public lookup API is added.
 
-An authenticated read displays `<redacted:secret:REF>` only if the existing
+An authenticated read displays `<secret:LABEL>` only if the existing
 `secret_status` tool is allowed and returns `ready` for that exact opaque
-reference to that caller. This delegates legacy, profile and shared visibility
-to the store's current policy. Otherwise the marker is
-`<redacted:secret:hidden>`. Audit and operational logs never request IDs.
+reference to that caller. LABEL is the secret's name when it is a plain label
+(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`) and no other secret the caller can see has
+the same name (case-insensitive); otherwise it is the secret's ref. This
+delegates legacy, profile and shared visibility to the store's current policy.
+Otherwise the marker is `<secret:hidden>`. Receipts written by older hubs
+(`<redacted:secret:gptmask_…>`, `<redacted:secret:hidden>`) render in the same
+form. Audit and operational logs never request IDs.
+
+Agents write a mark back as it is, for example `<secret:router-admin>`.
+In `shell_exec`, a mark in `cmd` (and in `stdin` for the mcp.sh helper) becomes
+a reference to an environment variable `GPTADMIN_MARK_n` filled from the
+secret, so the value never appears in the command text, job, audit or approval.
+Marks left as text (in comments, here-documents, on Windows executors, or
+`<secret:hidden>`) are listed in `secret_notes`. In other tools, a string that is
+exactly one mark, or one mark after `Bearer `, `Basic ` or `token `, is replaced;
+a mark inside longer text never is. A mark whose secret is scoped to a site is
+refused for a URL on another site unless `secret_env` is used explicitly.
 Internal receipts use a digest of a random reference, not a password hash.
 An ID is resolved again at read time; forgetting a record hides its ID.
 

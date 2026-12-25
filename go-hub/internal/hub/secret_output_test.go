@@ -34,24 +34,24 @@ func TestNativeVaultOutput(t *testing.T) {
 		t.Fatal("bad RPC")
 	}
 	text := firstString(mapValue(mapValue(frame["result"])["structuredContent"]), "text")
-	if strings.Contains(resp.Body.String(), "fixture-") || strings.Contains(resp.Body.String(), other.Ref) || !strings.Contains(resp.Body.String(), "redacted:secret:hidden") || !strings.Contains(resp.Body.String(), "redacted:secret:"+ref.Ref) {
+	if strings.Contains(resp.Body.String(), "fixture-") || strings.Contains(resp.Body.String(), other.Ref) || !strings.Contains(resp.Body.String(), "secret:hidden") || !strings.Contains(resp.Body.String(), "secret:"+ref.Ref) {
 		t.Errorf("MCP masking failed: status=%d text length=%d", resp.Code, len(text))
 	}
 	s.mu.Lock()
 	s.addAuditLocked("test", map[string]any{"error": value})
 	s.mu.Unlock()
 	b, err := os.ReadFile(s.auditStatePath())
-	if err != nil || bytes.Contains(b, []byte("fixture-")) || !bytes.Contains(b, []byte("redacted:secret:hidden")) {
+	if err != nil || bytes.Contains(b, []byte("fixture-")) || !bytes.Contains(b, []byte("secret:hidden")) {
 		t.Error("audit not masked")
 	}
 	var log bytes.Buffer
-	if _, err := s.ProtectedLog(&log).Write([]byte("failed: " + value)); err != nil || log.String() != "failed: <redacted:secret:hidden>" {
+	if _, err := s.ProtectedLog(&log).Write([]byte("failed: " + value)); err != nil || log.String() != "failed: <secret:hidden>" {
 		t.Error("operational log not masked")
 	}
 	ro := httptest.NewRequest("GET", "/mcp", nil)
 	ro.Header.Set("Authorization", "Bearer ctl")
 	ro = requestWithAuthClaims(ro, map[string]any{"scope": "gptadmin.read", "access_mode": accessModeReadonly})
-	if s.maskOutput(ro, value, false) != "<redacted:secret:hidden>" {
+	if s.maskOutput(ro, value, false) != "<secret:hidden>" {
 		t.Error("read-only caller saw reference")
 	}
 	if err := os.Remove(s.secretStore.recordPath(ref.Ref)); err != nil {
@@ -100,7 +100,7 @@ func TestNativeVaultStream(t *testing.T) {
 	}
 	raw, err := io.ReadAll(reply.Body)
 	reply.Body.Close()
-	if err != nil || reply.StatusCode != 200 || !bytes.Contains(raw, []byte("redacted:secret:hidden")) || bytes.Contains(raw, []byte("fixture-attached")) {
+	if err != nil || reply.StatusCode != 200 || !bytes.Contains(raw, []byte("secret:hidden")) || bytes.Contains(raw, []byte("fixture-attached")) {
 		t.Error("Shell MCP error leaked a value or was not exercised")
 	}
 	req, _ := http.NewRequest("POST", web.URL+"/exec/live", strings.NewReader(`{"cmd":"printf 'fixture-un'; printf 'fixture-at' >&2; sleep .1; printf 'bound\\nline'; printf 'tached' >&2"}`))
@@ -135,7 +135,7 @@ func TestNativeVaultStream(t *testing.T) {
 	}
 	for name, path := range map[string]string{"stdout": exit.StdoutPath, "stderr": exit.StderrPath} {
 		b, err := os.ReadFile(path)
-		if err != nil || string(b) != "<redacted:secret:hidden>" || string(b) != streams[name] {
+		if err != nil || string(b) != "<secret:hidden>" || string(b) != streams[name] {
 			t.Errorf("unsafe or missing %s spool/stream", name)
 		}
 	}
@@ -167,7 +167,7 @@ func TestNativeVaultRestart(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer ctl")
 	w := httptest.NewRecorder()
 	restarted.Handler().ServeHTTP(w, req)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "redacted:secret:"+ref.Ref) || strings.Contains(w.Body.String(), value) {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "secret:"+ref.Ref) || strings.Contains(w.Body.String(), value) {
 		t.Errorf("masked readback missing, HTTP %d", w.Code)
 	}
 }
@@ -210,7 +210,7 @@ func TestNativeVaultUsesStatusPolicy(t *testing.T) {
 				if visible {
 					id = ref
 				}
-				if out[i] != "<redacted:secret:"+id+">" {
+				if out[i] != "<secret:"+id+">" {
 					t.Fatalf("visibility mismatch for %s case %d", tc.subject, i)
 				}
 				if inputList, ok := input.([]string); ok && len(inputList) > 0 && visible {

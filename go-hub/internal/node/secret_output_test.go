@@ -40,7 +40,7 @@ func TestEmbeddedNativeSecretOutput(t *testing.T) {
 	code := fmt.Sprintf(`return await mcp.call(%q,"shell_exec",%s);`, "shell:"+name, args)
 	result, raw := transferUXMCP(t, web, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": code, "timeout_ms": 30000, "max_output_bytes": 65536}})
 	payload := mapValue(mapValue(mapValue(result)["structuredContent"])["result"])
-	if payload["stdout"] != "<redacted:secret:"+a+"> <redacted:secret:hidden>" || payload["stderr"] != "<redacted:secret:"+b+">" || bytes.Contains(raw, []byte("fixture-")) {
+	if payload["stdout"] != "<secret:"+a+"> <secret:hidden>" || payload["stderr"] != "<secret:"+b+">" || bytes.Contains(raw, []byte("fixture-")) {
 		t.Errorf("masked MCP result missing: stdout=%T stderr=%T", payload["stdout"], payload["stderr"])
 	}
 	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
