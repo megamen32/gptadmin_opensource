@@ -188,8 +188,8 @@ func TestMarkPlaceholder(t *testing.T) {
 
 func TestPlaceholderArgsOnlyWholeStrings(t *testing.T) {
 	in := map[string]any{"token": "<secret:api>", "url": "https://x.example/?q=<secret:api>", "list": []any{"Bearer <secret:api>"}}
-	out, changed := placeholderArgs(in)
-	if !changed {
+	out, keys := placeholderArgs(in)
+	if len(keys) == 0 {
 		t.Fatal("whole-string marks were not replaced")
 	}
 	got := out.(map[string]any)
@@ -202,7 +202,7 @@ func TestPlaceholderArgsOnlyWholeStrings(t *testing.T) {
 	if !reflect.DeepEqual(got["list"], []any{map[string]any{"$secret": "api", "prefix": "Bearer "}}) {
 		t.Fatalf("list = %v", got["list"])
 	}
-	if _, changed := placeholderArgs(map[string]any{"url": "https://x.example/"}); changed {
+	if _, keys := placeholderArgs(map[string]any{"url": "https://x.example/"}); len(keys) != 0 {
 		t.Fatal("no mark must not change arguments")
 	}
 }

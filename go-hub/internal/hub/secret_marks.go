@@ -195,34 +195,38 @@ func isMCPShHelperArgv(argv any) bool {
 
 // placeholderArgs replaces each string argument that is exactly one mark, or
 // one mark after Bearer/Basic/token, with the {"$secret": key} placeholder. A
-// mark inside longer text is never replaced. changed reports whether any was.
-func placeholderArgs(value any) (any, bool) {
+// mark inside longer text is never replaced, and an explicit placeholder is kept
+// as it is. keys lists the marks that were replaced, in walk order.
+func placeholderArgs(value any) (any, []string) {
 	switch typed := value.(type) {
 	case string:
 		if placeholder, ok := markPlaceholder(typed); ok {
-			return placeholder, true
+			return placeholder, []string{placeholder["$secret"].(string)}
 		}
-		return typed, false
+		return typed, nil
 	case map[string]any:
-		out := make(map[string]any, len(typed))
-		changed := false
-		for key, item := range typed {
-			next, did := placeholderArgs(item)
-			out[key] = next
-			changed = changed || did
+		if _, explicit := typed["$secret"]; explicit {
+			return typed, nil
 		}
-		return out, changed
+		out := make(map[string]any, len(typed))
+		var keys []string
+		for key, item := range typed {
+			next, found := placeholderArgs(item)
+			out[key] = next
+			keys = append(keys, found...)
+		}
+		return out, keys
 	case []any:
 		out := make([]any, len(typed))
-		changed := false
+		var keys []string
 		for index, item := range typed {
-			next, did := placeholderArgs(item)
+			next, found := placeholderArgs(item)
 			out[index] = next
-			changed = changed || did
+			keys = append(keys, found...)
 		}
-		return out, changed
+		return out, keys
 	default:
-		return value, false
+		return value, nil
 	}
 }
 
@@ -394,4 +398,14 @@ func dedupeStrings(values []string) []string {
 		}
 	}
 	return out
+}
+
+// markReferenceKey returns the label of a value that is exactly one visible
+// mark (new or old form), used as a secret reference. The hidden placeholder is not a reference.
+func markReferenceKey(value string) (string, bool) {
+	m := markTokenPattern.FindStringSubmatch(value)
+	if m == nil || len(m[0]) != len(value) || m[1] == hiddenMarkKey {
+		return "", false
+	}
+	return m[1], true
 }

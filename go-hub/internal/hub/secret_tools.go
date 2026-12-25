@@ -269,6 +269,10 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		if !ok || strings.TrimSpace(ref) == "" {
 			return nil, nil, ErrSecretNotFound
 		}
+		key, isMark := markReferenceKey(ref)
+		if isMark {
+			ref = key
+		}
 		if value, exists := resolved[ref]; exists {
 			env[envName] = value
 			continue
@@ -277,7 +281,7 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		if errors.Is(err, ErrSecretNotFound) {
 			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
 		}
-		if _, isMark := marked.env[envName]; isMark {
+		if _, fromMark := marked.env[envName]; fromMark || isMark {
 			err = markUnknownFor(ref, err)
 		}
 		if err != nil {
@@ -405,7 +409,12 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 		return nil, nil, ErrSecretNotFound
 	}
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
-		return s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+		key, isMark := markReferenceKey(ref)
+		if !isMark {
+			return s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+		}
+		value, err := s.secretStore.resolveVisible(key, secretOwners(r, owner), requestVaultUses(r))
+		return value, markUnknownFor(key, err)
 	})
 	if err != nil {
 		return nil, nil, err

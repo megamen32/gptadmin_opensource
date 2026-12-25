@@ -126,23 +126,19 @@ func envKeys(env map[string]string) []string {
 }
 
 // markToolArgs rewrites whole-string marks in the arguments of a non-shell tool
-// (A3). It returns the first key that was rewritten, for the A4 message, or ""
-// when no mark was rewritten.
+// (A3). The host check applies to those marks only, never to explicit
+// placeholders. It returns the first key that was rewritten, for the A4
+// message, or "" when no mark was rewritten.
 func (s *Server) markToolArgs(r *http.Request, args map[string]any) (map[string]any, string, error) {
-	rewritten, changed := placeholderArgs(args)
-	if !changed {
+	rewritten, keys := placeholderArgs(args)
+	if len(keys) == 0 {
 		return args, "", nil
 	}
 	out := rewritten.(map[string]any)
-	keys := placeholderKeys(out)
 	if err := s.checkMarkHosts(r, keys, firstString(out, "url")); err != nil {
 		return nil, "", err
 	}
-	first := ""
-	if len(keys) > 0 {
-		first = keys[0]
-	}
-	return out, first, nil
+	return out, keys[0], nil
 }
 
 // markUnknownFor maps a missing secret to the A4 refusal when the failure came from a mark.
