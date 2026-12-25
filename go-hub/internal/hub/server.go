@@ -835,6 +835,7 @@ type Server struct {
 	taskRuntimeStop               chan struct{}
 	idempotency                   map[string]*idempotencyEntry
 	oauthCodes                    map[string]oauthCode
+	oauthSubmissions              map[string]*oauthSubmission
 	oauthReconnectUsed            map[string]int64
 	oauthGrantMu                  sync.Mutex
 	managedMCP                    map[string]managedMCPToken
@@ -978,6 +979,7 @@ func New(cfg Config) *Server {
 		shellJobs:         map[string]*shellJob{},
 		idempotency:       map[string]*idempotencyEntry{},
 		oauthCodes:        map[string]oauthCode{},
+		oauthSubmissions:  map[string]*oauthSubmission{},
 		managedMCP:        map[string]managedMCPToken{},
 		oauthClients:      map[string]oauthClientMetadata{},
 		accessProfiles:    map[string]AccessProfile{},
@@ -10226,6 +10228,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	page = strings.Replace(page, `<p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
 	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
 	page = strings.Replace(page, `</style>`, `.profile-select{display:block;width:100%;box-sizing:border-box;margin-top:6px}.choice small{display:block;margin-left:22px;color:#94a3b8;font-size:13px}p.muted{margin:6px 0;font-size:14px;overflow-wrap:anywhere}@media(max-width:480px){.card{padding:22px 20px}fieldset{padding:10px}.sub{margin-left:14px}h1{overflow-wrap:anywhere}}</style>`, 1)
+	page = strings.Replace(page, `</body>`, oauthSubmitOnce+`</body>`, 1)
 	setOAuthConsentHeaders(w)
 	_, _ = w.Write([]byte(page))
 }
@@ -10301,6 +10304,13 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
 	}
+	sent := &oauthSubmission{}
+	if key := oauthSubmissionKey(r.Form); key != "" {
+		if sent = s.claimOAuthSubmission(w, r, key); sent == nil {
+			return
+		}
+		defer s.settleOAuthSubmission(key, sent)
+	}
 	code := newID()
 	scope := r.Form.Get("scope")
 	if scope == "" {
@@ -10348,15 +10358,16 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: alias, RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
-	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
-	s.mu.Unlock()
-	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	loc := redirectURI
 	sep := "?"
 	if strings.Contains(loc, "?") {
 		sep = "&"
 	}
 	loc += sep + url.Values{"code": {code}, "state": {r.Form.Get("state")}}.Encode()
+	sent.code, sent.location, sent.issued = code, loc, time.Now()
+	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
+	s.mu.Unlock()
+	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	http.Redirect(w, r, loc, http.StatusFound)
 }
 
@@ -10399,15 +10410,14 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		return
 	}
 	code := r.Form.Get("code")
-	s.mu.Lock()
-	data, ok := s.oauthCodes[code]
-	delete(s.oauthCodes, code)
-	s.mu.Unlock()
+	data, ok, endExchange := s.takeOAuthCode(code)
+	connected := false
+	defer func() { endExchange(connected) }()
 	resource := strings.TrimRight(r.Form.Get("resource"), "/")
 	if resource == "" {
 		resource = data.Resource
 	}
-	if !ok || time.Since(data.Created) > 5*time.Minute || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
+	if !ok || time.Since(data.Created) > oauthCodeLifetime || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "code not found, expired, or resource mismatch", "resource": resource, "stored_resource": data.Resource, "code_found": ok, "form": s.formForAudit(r)})
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
 		return
@@ -10461,6 +10471,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
+	connected = true
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
 	s.mu.Unlock()
