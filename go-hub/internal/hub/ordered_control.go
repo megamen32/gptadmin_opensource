@@ -378,6 +378,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err := s.applyOrderedMembers(); err != nil {
 		return err
 	}
+	go s.stateLocks.watch(ctx, stateLockInterval, s.takeStateLocks)
 	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
 	if control.signedRoster != nil {
 		go s.maintainOrderedRoster(ctx)

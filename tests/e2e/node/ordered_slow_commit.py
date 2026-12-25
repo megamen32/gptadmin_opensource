@@ -3,6 +3,9 @@
 Three members, the entry on the reader, and every fsync of one Hub delayed.
 Rights keep changing; a routed request and the OAuth discovery document must
 never be refused.
+With --freeze the coordinator's disk stops instead: its Hub still answers its
+peers from memory. Nothing at the entry may hang, and what any member can serve
+must be served.
 Needs strace. Run inside a fresh network namespace:
 sudo unshare -n python3 ordered_slow_commit.py NODE MESH_BIN_DIR [--slow-member a]
 """
@@ -37,7 +40,54 @@ def status_of(url, body=None, token=''):
         return error.code
 
 
+def frozen(stack, coordinator, token, control, in_node):
+    initialize = dict(jsonrpc='2.0', id=1, method='initialize', params=dict(
+        protocolVersion='2025-03-26', capabilities={}, clientInfo=dict(name='frozen-disk', version='1')))
+    requests = {
+        'discovery': lambda: status_of(ENTRY + '/.well-known/oauth-authorization-server'),
+        'initialize': lambda: status_of(ENTRY + '/mcp', initialize, token),
+        'authorize': lambda: status_of(ENTRY + '/oauth/authorize?client_id=none'),
+        'call': lambda: status_of(ENTRY + '/mcp-relay/call', LIST, token)}
+    wait('entry opens', lambda: requests['call']() == 200)
+    disk = sp.Popen(['strace', '-f', '-qq', '-o', '/dev/null', '-e', 'trace=fsync', '-e',
+                     f'inject=fsync:delay_enter={args.freeze * 1000000}', '-p', str(coordinator)])
+    stack.callback(stop, disk)
+    time.sleep(1)
+    grant = dict(client_id='frozen-disk', role='admin', ttl_days=1)
+
+    def commit():
+        with in_node(0):
+            status_of('http://127.0.0.1:4300/admin/api/mcp/issue-token', grant, control)
+    threading.Thread(target=commit, daemon=True).start()
+    time.sleep(1)  # requests already inside the coordinator wait for its disk
+    answers = {name: [] for name in requests}
+    end = time.monotonic() + args.freeze
+
+    def ask(name, request):
+        while time.monotonic() < end - 1:
+            started = time.monotonic()
+            status = request()
+            answers[name].append((status, round(time.monotonic() - started, 1)))
+            time.sleep(1)
+    threads = [threading.Thread(target=ask, args=pair) for pair in requests.items()]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for name, rows in answers.items():
+        print(f'{name}: {dict(Counter(status for status, _ in rows))}, slowest {max(took for _, took in rows)} s', flush=True)
+    stop(disk)
+    wait('coordinator serves again', lambda: requests['call']() == 200)
+    # One question may still wait for a disk that could be merely slow.
+    assert all(status == 200 for status, _ in answers['discovery'] + answers['initialize'][1:]), answers
+    assert max(took for rows in answers.values() for _, took in rows) < 7, answers
+    assert max(took for rows in answers.values() for _, took in rows[1:]) < 1, answers
+
+
 def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node, owner, reader_ready):
+    if args.freeze:
+        start_ingress(root, namespaces[1][0], nodes, stack, stop)
+        return frozen(stack, processes[0][1].pid, token, configs[0]['CTL_TOKEN'], in_node)
     slowed = 'ab'.index(args.slow_member)
     directory = root / nodes[slowed]['name']
     stop(processes[slowed][1])
@@ -89,6 +139,7 @@ if __name__ == '__main__':
     parser.add_argument('binary', type=Path)
     parser.add_argument('mesh', type=Path)
     parser.add_argument('--slow-member', choices=['a', 'b'], default='b', help='a coordinates, b owns the entry')
+    parser.add_argument('--freeze', type=int, default=0, help='stop the disk of the coordinator for this many seconds')
     parser.add_argument('--delay-ms', type=int, default=1000)
     parser.add_argument('--calls', default='fsync', help='system calls to delay; fsync,renameat also slows files that are only replaced')
     parser.add_argument('--seconds', type=float, default=30)
