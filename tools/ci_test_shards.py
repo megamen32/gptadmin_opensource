@@ -67,6 +67,7 @@ def check_new_source_sizes(base):
 BROWSER_TEST_FILES = frozenset({
     "tests/test_admin_passkey_browser.py",
     "tests/test_custom_gpt_browser_contract.py",
+    "tests/test_userscript_autoplay_browser.py",
 })
 
 
