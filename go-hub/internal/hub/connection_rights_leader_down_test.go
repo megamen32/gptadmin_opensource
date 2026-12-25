@@ -243,3 +243,34 @@ func TestUnchangedRightsNeedNoMajority(t *testing.T) {
 		t.Fatal("the revoked connection is still admitted")
 	}
 }
+
+// The revocation arrived, the access state that belongs to it did not, and the
+// leader is gone. An earlier confirmation by the leader must not outweigh it.
+func TestKnownRevocationBeatsRecentConfirmation(t *testing.T) {
+	writer, member, token, _ := signedConnectionNodes(t)
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/admin/api/nodes/control-snapshot" {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		writer.Handler().ServeHTTP(w, r)
+	}))
+	defer leader.Close()
+	member.mu.Lock()
+	member.nodeIdentity.WriterURL = leader.URL
+	member.mu.Unlock()
+	r := httptest.NewRequest(http.MethodPost, "https://member.example/mcp", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	if _, err := member.verifyNodeWriterBearer(r, token); err != nil {
+		t.Fatalf("the leader did not confirm a live token: %v", err)
+	}
+	revokeFixtureConnection(t, writer)
+	member.membershipMemberTick(&http.Client{Timeout: 5 * time.Second}, false)
+	if _, decision := member.verifySignedConnection(token); decision != admissionRevoked {
+		t.Fatalf("decision %v, the revocation has not arrived", decision)
+	}
+	stopLeader(member)
+	if got := leaderDownAdmission(member, token); got.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked connection: %d %s", got.Code, got.Body.String())
+	}
+}

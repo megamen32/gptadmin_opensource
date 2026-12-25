@@ -13764,7 +13764,15 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 			if decision == admissionGranted {
 				return local, nil
 			}
-			delegated, err := s.verifyNodeWriterBearer(r, token)
+			// Only the leader's answer now can outweigh a known revocation, not
+			// what it confirmed some minutes ago.
+			ask := s.verifyNodeWriterBearer
+			if decision == admissionRevoked {
+				ask = func(r *http.Request, token string) (map[string]any, error) {
+					return s.verifyNodeWriterBearerAttempt(r, token, true)
+				}
+			}
+			delegated, err := ask(r, token)
 			if err == nil {
 				return delegated, nil
 			}
