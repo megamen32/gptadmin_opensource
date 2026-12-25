@@ -347,6 +347,8 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	payload.Params = remoteRequestParams(payload.Method, payload.Params, state.agent)
 	payload.Params = withChildTaskCapability(ctx, state.agent, payload.Method, payload.Params)
 	payload.Params = withInteraction(ctx, payload.Method, payload.Params)
+	parts := progressFor(ctx, payload.Method)
+	payload.Params = parts.request(payload.Params)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, state.sessionID, err
@@ -396,7 +398,9 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 	if limit <= 0 {
 		limit = output.DefaultChildResponseBytes
 	}
-	decoded, err := readMatchingRPCResponseWithLimit(resp, payload.ID, limit)
+	decoded, err := readRPCResponse(resp, payload.ID, limit, func(method string, params json.RawMessage) bool {
+		return parts.notified(method, params, s.hidden)
+	})
 	if err != nil {
 		return nil, sessionID, fmt.Errorf("mcp child %q decode: %w", s.agent.Ref, err)
 	}
@@ -405,6 +409,16 @@ func (s *streamableSession) rpc(ctx context.Context, payload rpcRequest, state s
 		err = &rpcApplicationError{err: err}
 	}
 	return result, sessionID, err
+}
+
+// hidden removes the values that redactRemoteOutput removes from the answer.
+func (s *streamableSession) hidden(value map[string]any) map[string]any {
+	secrets, err := remoteSessionSecretValues(s, s.agent, s.frozenHeaders)
+	if err != nil {
+		return nil
+	}
+	value, _ = redactRemoteOutput(value, nil, secrets)
+	return value
 }
 
 func (s *streamableSession) reset() {
@@ -787,6 +801,9 @@ func readMatchingRPCResponse(resp *http.Response, expectedID any) (rpcResponse, 
 	return readMatchingRPCResponseWithLimit(resp, expectedID, output.DefaultChildResponseBytes)
 }
 func readMatchingRPCResponseWithLimit(resp *http.Response, expectedID any, limit int64) (rpcResponse, error) {
+	return readRPCResponse(resp, expectedID, limit, nil)
+}
+func readRPCResponse(resp *http.Response, expectedID any, limit int64, part func(string, json.RawMessage) bool) (rpcResponse, error) {
 	if !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
@@ -807,7 +824,8 @@ func readMatchingRPCResponseWithLimit(resp *http.Response, expectedID any, limit
 		}
 		return decoded, nil
 	}
-	scanner := newSSEScannerWithLimit(io.LimitReader(resp.Body, limit+1), limit)
+	budget := newFrameBudget(resp.Body, limit)
+	scanner := newSSEScannerWithLimit(budget, limit)
 	for {
 		data, err := readSSEDataWithLimit(scanner, limit)
 		if err != nil {
@@ -822,6 +840,10 @@ func readMatchingRPCResponseWithLimit(resp *http.Response, expectedID any, limit
 				return rpcResponse{}, err
 			}
 			return decoded, nil
+		}
+		if part != nil && len(decoded.ID) == 0 && part(decoded.Method, decoded.Params) {
+			budget.renew()
+			continue
 		}
 		if len(decoded.ID) != 0 {
 			return rpcResponse{}, errors.New("JSON-RPC response ID does not match request")

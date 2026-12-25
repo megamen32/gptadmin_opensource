@@ -43,6 +43,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
+	"github.com/megamen32/gptadmin/go-shellmcp/partialwire"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
@@ -106,6 +107,8 @@ type Config struct {
 	// NodeHeartbeatInterval controls member announcements only. Zero or values
 	// outside 1..30 seconds keep the production default of 30 seconds.
 	NodeHeartbeatInterval time.Duration
+	// Partial answers of one running call that the Hub keeps in memory.
+	PartialBytes int
 	// NodePublicURL is the routable origin this node advertises in membership.
 	NodePublicURL string
 	AuthMode      string
@@ -239,6 +242,7 @@ func FromEnv() Config {
 		NodeSeedURL:                strings.TrimRight(env("GPTADMIN_NODE_SEED", ""), "/"),
 		NodeWriterConnectTo:        strings.TrimSpace(env("GPTADMIN_NODE_WRITER_CONNECT_TO", "")),
 		NodeHeartbeatInterval:      nodeMemberHeartbeatIntervalFromEnv(),
+		PartialBytes:               positiveIntEnv("GPTADMIN_PARTIAL_BYTES", 64<<10),
 		NodePublicURL:              normalizePublicURL(env("GPTADMIN_NODE_PUBLIC_URL", "")),
 		AuthMode:                   strings.ToLower(strings.TrimSpace(env("GPTADMIN_AUTH_MODE", "legacy"))),
 		ReaderOfflineSharedSigner:  truthyString(env("GPTADMIN_READER_OFFLINE_SHARED_SIGNER", "0")),
@@ -745,6 +749,7 @@ type Server struct {
 	contentEffectiveLimits        *ContentLimits
 	authRateMu                    sync.Mutex
 	cond                          *sync.Cond
+	partials                      partialTable
 	agents                        map[string]*Agent
 	relayCredentials              map[string]string // SHA-256 digests keyed by agent_id; never retain raw credentials.
 	relayEnrollments              map[string]relayEnrollment
@@ -4978,6 +4983,8 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		Scope        string         `json:"scope"`
 		Profile      string         `json:"profile"`
 		Error        any            `json:"error"`
+
+		Partial *partialwire.Batch `json:"partial"`
 	}
 	if err := readJSON(r, &res); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
@@ -5140,6 +5147,10 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	}
 	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/progress") {
 		defer s.mu.Unlock()
+		if res.Partial != nil && res.Process == nil && res.Result == nil && res.Error == nil {
+			s.keepPartialLocked(w, job, *res.Partial, ack)
+			return
+		}
 		if !res.Process.valid() || res.Result != nil || res.Error != nil || res.SealedOutput != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid process start"})
 			return
@@ -5221,6 +5232,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		caller.Process = p
 		job.Caller = &caller
 	}
+	s.partials.forget(job.ID)
 	job.DoneAt = nowFloat()
 	job.Status = "completed"
 	job.Result = res.Result
@@ -7203,7 +7215,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
 			return
 		}
-		resp := shellJobResponse(shell)
+		resp := s.shellJobView(shell)
 		acknowledge := ack && (shell.Status == "completed" || shell.Status == "failed")
 		if acknowledge {
 			copy := s.terminalCopyLocked(shell)
@@ -7235,7 +7247,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if clientHistoryID(jobID) && len(s.historySources(r, jobID)) > 0 {
 		if j, complete := s.clientHistoryTask(r, jobID, ""); j != nil {
-			result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, shellJobResponse(j))
+			result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, s.shellJobView(j))
 			writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
 		} else if complete {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
@@ -7982,6 +7994,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		return response
 	}
 	deadline := time.Now().Add(timeout)
+	seen := 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -8002,7 +8015,14 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 				}
 				return shellJobResponse(j)
 			}
-			return map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}
+			return s.withPartialText(map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}, job.ID)
+		}
+		s.mu.Unlock()
+		shown := s.forwardPartial(r, job.ID, seen)
+		s.mu.Lock()
+		if shown != seen {
+			seen = shown
+			continue
 		}
 		waitCond(s.cond, minDuration(remaining, 500*time.Millisecond))
 	}
@@ -8222,7 +8242,7 @@ func (s *Server) tasksEndpoint(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"detail": "task not found"})
 				return
 			}
-			resp := shellJobResponse(j)
+			resp := s.shellJobView(j)
 			if r.URL.Query().Get("ack") == "1" || r.URL.Query().Get("ack") == "true" {
 				delete(s.shellJobs, tid)
 			}
@@ -10958,6 +10978,8 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		s.serveTaskSubscription(w, r, body, agent.AgentID)
 		return
 	}
+	w, r, answered := withProgressStream(w, r, body)
+	defer answered()
 	result, rpcErr, noContent := s.agentMCPJSONRPC(r, agent, body)
 	if firstString(body, "method") == "initialize" {
 		if protocol := firstString(mapValue(result), "protocolVersion"); protocol != "" {
@@ -12187,6 +12209,8 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 	method := firstString(body, "method")
 	params := mapValue(body["params"])
 	r = requestWithCallerChat(requestWithInstructionContext(r, params), params)
+	w, r, answered := withProgressStream(w, r, body)
+	defer answered()
 	var result any
 	var rpcErr any
 	switch method {
@@ -12954,6 +12978,9 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	out := mcpCreateTaskResult(j.ID, j.CreatedAt, updated, j.Status)
 	out["resultType"] = "complete"
 	out["statusMessage"] = taskReceiptBrand(s.cfg.BrandedInstructions) + " shell operation " + mcpTaskStatus(j.Status)
+	if text := s.partials.text(j.ID); text != "" && j.Status == "running" {
+		out["statusMessage"] = text
+	}
 	out["launcher"] = launcherSummary(j.Caller)
 	out["executor_node"] = j.Server
 	if j.Status == "input_required" {

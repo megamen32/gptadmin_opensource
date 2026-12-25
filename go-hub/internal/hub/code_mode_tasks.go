@@ -166,7 +166,8 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		budget = cap
 	}
 	until := time.Now().Add(budget)
-	for firstString(task, "status") == "working" && time.Now().Before(until) {
+	for shown := 0; firstString(task, "status") == "working" && time.Now().Before(until); {
+		shown = b.server.forwardPartial(request, id, shown)
 		delay := time.Duration(intFromAny(task["pollIntervalMs"])) * time.Millisecond
 		if delay <= 0 {
 			delay = time.Second

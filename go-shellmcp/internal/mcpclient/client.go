@@ -32,6 +32,7 @@ type rpcRequest struct {
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
 	ID      json.RawMessage `json:"id"`
 	Result  map[string]any  `json:"result"`
 	Error   *struct {
@@ -410,6 +411,8 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	if session.modern {
 		requestParams = withInteraction(ctx, method, modernRequestParams(method, params))
 	}
+	parts := progressFor(ctx, method)
+	requestParams = parts.request(requestParams)
 	session.nextID++
 	id := session.nextID
 	if method == "initialize" && session.initializeResult != nil {
@@ -422,7 +425,12 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		c.closeIfCurrent(agent.Ref, session)
 		return nil, stdioTransportError(err, contextErr)
 	}
-	res, err := session.readReply(id)
+	res, err := session.readReply(id, func(method string, params json.RawMessage) bool {
+		return parts.notified(method, params, func(value map[string]any) map[string]any {
+			value, _ = redactProtectedStdioOutput(value, nil, session.protectedEnvironment, session.protectedValues)
+			return value
+		})
+	})
 	finish()
 	if err != nil {
 		contextErr := ctx.Err()
@@ -737,21 +745,22 @@ func readMatchingStdioResponse(dec *json.Decoder, expectedID any) (rpcResponse, 
 func readMatchingStdioResponseWithLimit(dec *json.Decoder, reader *io.LimitedReader, expectedID any, limit int64) (rpcResponse, error) {
 	return readStdioResponse(dec, reader, limit, func(id json.RawMessage) (bool, bool) {
 		return responseIDMatches(id, expectedID), false
-	})
+	}, nil)
 }
 
-// readReply reads the answer to one request of this session.
-func (s *stdioClient) readReply(id int64) (rpcResponse, error) {
+// readReply reads the answer to one request of this session. part takes the
+// partial answers that come before it.
+func (s *stdioClient) readReply(id int64, part func(string, json.RawMessage) bool) (rpcResponse, error) {
 	return readStdioResponse(s.dec, s.responseReader, s.responseLimit, func(got json.RawMessage) (bool, bool) {
 		if s.staleID != nil && !responseIDMatches(got, id) && responseIDMatches(got, s.staleID) {
 			s.staleID = nil
 			return false, true
 		}
 		return responseIDMatches(got, id), false
-	})
+	}, part)
 }
 
-func readStdioResponse(dec *json.Decoder, reader *io.LimitedReader, limit int64, match func(json.RawMessage) (wanted, skip bool)) (rpcResponse, error) {
+func readStdioResponse(dec *json.Decoder, reader *io.LimitedReader, limit int64, match func(json.RawMessage) (wanted, skip bool), part func(string, json.RawMessage) bool) (rpcResponse, error) {
 	// A busy MCP child may send many legitimate protocol notifications before
 	// its reply. Keep a finite bound for a child that never responds, while
 	// allowing bursts substantially larger than the previous 64-frame limit.
@@ -775,6 +784,9 @@ func readStdioResponse(dec *json.Decoder, reader *io.LimitedReader, limit int64,
 		if frame.Method != "" {
 			if len(frame.ID) > 0 && string(frame.ID) != "null" {
 				return rpcResponse{}, errors.New("mcp child: upstream server requests are unsupported")
+			}
+			if part != nil && part(frame.Method, frame.Params) {
+				i-- // Asked for by this call, whose own deadline bounds them.
 			}
 			continue
 		}
