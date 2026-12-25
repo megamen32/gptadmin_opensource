@@ -3,7 +3,6 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 )
@@ -35,6 +34,18 @@ func outcomeUnknown(response map[string]any, detail string) bool {
 		strings.Contains(firstString(mapValue(response["error"]), "code"), outcomeUnknownCode)
 }
 
+// ownerHintArgs names the node that holds the record: without it a Hub does not
+// find a record kept by another one.
+func ownerHintArgs(hint ownerHint) map[string]any {
+	args := map[string]any{}
+	for key, value := range map[string]string{"owner_id": hint.OwnerID, "owner_target": hint.OwnerTarget, "owner_endpoint": hint.OwnerEndpoint} {
+		if value != "" {
+			args[key] = value
+		}
+	}
+	return args
+}
+
 // failedNextStep is the one place that tells the model what to do after a failure.
 func failedNextStep(failed map[string]any) map[string]any {
 	out := cloneMap(failed)
@@ -43,9 +54,15 @@ func failedNextStep(failed map[string]any) map[string]any {
 		return out
 	}
 	out["next_action"] = outcomeUnknownAction
-	if id := firstString(mapValue(mapValue(failed["error"])["receipt"]), "job_id"); id != "" {
+	receipt := mapValue(mapValue(failed["error"])["receipt"])
+	if id := firstString(receipt, "job_id"); id != "" {
 		quoted, _ := json.Marshal(id)
-		out["next_action"], out["next_call"] = outcomeUnknownLookup, readCall(fmt.Sprintf("return await mcp.tasks.get(%s)", quoted))
+		args := string(quoted)
+		if owner := ownerHintArgs(lookupHint(receipt)); len(owner) > 0 {
+			encoded, _ := json.Marshal(owner)
+			args += "," + string(encoded)
+		}
+		out["next_action"], out["next_call"] = outcomeUnknownLookup, readCall("return await mcp.tasks.get("+args+")")
 	}
 	return out
 }
@@ -55,12 +72,8 @@ func waitedTaskView(task map[string]any, hint ownerHint) map[string]any {
 	out := scriptTaskView(task)
 	switch firstString(out, "status") {
 	case "working":
-		args := map[string]any{"taskId": firstString(out, "taskId")}
-		for key, value := range map[string]string{"owner_id": hint.OwnerID, "owner_target": hint.OwnerTarget, "owner_endpoint": hint.OwnerEndpoint} {
-			if value != "" {
-				args[key] = value
-			}
-		}
+		args := ownerHintArgs(hint)
+		args["taskId"] = firstString(out, "taskId")
 		encoded, _ := json.Marshal(args)
 		out = cloneMap(out)
 		out["next_action"], out["next_call"] = taskStillRunning, readCall("return await mcp.tasks.wait("+string(encoded)+")")
