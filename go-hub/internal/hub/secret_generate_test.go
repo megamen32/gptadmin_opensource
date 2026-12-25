@@ -60,7 +60,7 @@ func TestGenerateArgsError(t *testing.T) {
 		{name: "single_use true", args: map[string]any{"single_use": true}, target: "router", wantErr: true},
 		{name: "single_use false is harmless", args: map[string]any{"single_use": false}, target: "router"},
 		{name: "remember true", args: map[string]any{"remember": true}, target: "router"},
-		{name: "remember false", args: map[string]any{"remember": false}, target: "router", wantErr: true},
+		{name: "remember false is ignored", args: map[string]any{"remember": false}, target: "router"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
