@@ -18,6 +18,7 @@ import threading
 import hashlib
 from http.client import HTTPException
 import ipaddress
+import importlib
 import json
 import os
 from pathlib import Path
@@ -3461,6 +3462,24 @@ def ordered_key(value) -> str:
     return value.strip()
 
 
+def load_observer_toml(raw: str) -> dict:
+    """Read meshd.toml. Python before 3.11 has no TOML reader of its own (Ubuntu
+    22.04), and only the plain top-level strings of this file are used here."""
+    for reader in ('tomllib', 'tomli'):
+        try:
+            return importlib.import_module(reader).loads(raw)
+        except ModuleNotFoundError:
+            continue
+    values = {}
+    for line in raw.splitlines():
+        if line.lstrip().startswith('['):
+            break
+        match = re.fullmatch(r'\s*([A-Za-z0-9_-]+)\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?', line)
+        if match:
+            values[match[1]] = json.loads(match[2])
+    return values
+
+
 def ordered_settings(config: Path, supplied: str | None, env: dict):
     pin, key, node_id, _ = ordered_installation(config, supplied, env)
     return pin, key, node_id
@@ -3493,11 +3512,7 @@ def ordered_installation(config: Path, supplied: str | None, env: dict):
             if raw.lstrip().startswith('{'):
                 observer = json.loads(raw)
             else:
-                try:
-                    import tomllib
-                except ModuleNotFoundError:  # Python 3.10 with the TOML backport
-                    import tomli as tomllib
-                observer = tomllib.loads(raw)
+                observer = load_observer_toml(raw)
             installed = ordered_key(observer.get('domain_pubkey'))
             key = Path(observer.get('key_path') or key)
             node_id = ordered_key(cfg.get('node_id'))
