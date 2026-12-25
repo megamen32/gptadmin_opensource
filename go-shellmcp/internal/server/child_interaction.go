@@ -281,6 +281,7 @@ func (c childCall) follow(ctx context.Context, entry *childInteraction, peek boo
 	if peek {
 		deadline = time.Time{}
 	}
+	told := ""
 	for delay := time.Duration(0); ; {
 		if err := sleepContext(ctx, delay); err != nil {
 			if stopped.Load() {
@@ -346,6 +347,10 @@ func (c childCall) follow(ctx context.Context, entry *childInteraction, peek boo
 			}
 			return waitingChildResult(asked.ID, asked.Requests, ""), nil
 		case "working":
+			if note != "" && note != told {
+				told = note
+				mcpclient.ReportProgress(ctx, note)
+			}
 		default:
 			return nil, fmt.Errorf("mcp child: unknown Task status %v", status["status"])
 		}

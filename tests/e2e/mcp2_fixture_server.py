@@ -57,6 +57,8 @@ TOOLS = [
     tool("report", "Build a long report. Always runs as a Task.", {"seconds": {"type": "number"}}),
     tool("survey", "A Task that asks the person a question half way.", {}),
     tool("slow", "Report progress, then answer.", {"seconds": {"type": "number"}}),
+    tool("search", "Search several hosts and send what each of them found.",
+         {"hosts": {"type": "integer"}, "gap": {"type": "number"}, "size": {"type": "integer"}}, annotations={"readOnlyHint": True}),
     tool("panel", "Show a panel.", {}, _meta={"ui": {"resourceUri": VIEW}}),
 ]
 COLOUR = {"type": "object", "required": ["colour"],
@@ -186,6 +188,17 @@ def call(st, params, caps, notify, stopped):
             time.sleep(.2)
         st.did("slow")
         return text("Slow answer", steps=step)
+    if name == "search":
+        found, token = [], params["_meta"].get("progressToken")
+        for step in range(args.get("hosts", 3)):
+            if stopped():
+                return None
+            found.append(f"host{step}: " + "x" * args.get("size", 3))
+            if token is not None:
+                notify("notifications/progress", {"progressToken": token, "progress": step + 1, "total": args.get("hosts", 3), "message": found[-1],
+                                                  "_meta": {"fixture/partial": {"found": found[-1:]}}})
+            time.sleep(args.get("gap", .7))
+        return text("Search is done", found=len(found))
     if name == "panel":
         return text("Panel", ready=True)
     raise RpcError(-32602, "Unknown tool: " + str(name))
