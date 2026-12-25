@@ -818,6 +818,7 @@ type Server struct {
 	authMu                        sync.RWMutex
 	authState                     authSnapshotState
 	admissionState                atomic.Pointer[orderedObservation]
+	admissionCommitting           atomic.Pointer[orderedObservation]
 	authInitialized               bool
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock
@@ -2196,8 +2197,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/webhook-routes/", s.requireCtl(s.webhookRoutesEndpoint))
 	mux.HandleFunc("/admin/api/webhook-jobs", s.requireCtl(s.adminWebhookJobEndpoint))
 	mux.HandleFunc("/admin/api/webhook-jobs/", s.requireCtl(s.adminWebhookJobEndpoint))
-	mux.HandleFunc("/.well-known/oauth-protected-resource", s.oauthProtectedResource)
-	mux.HandleFunc("/.well-known/oauth-authorization-server", s.oauthAuthorizationServer)
+	mux.HandleFunc(oauthResourceMetadataPath, s.oauthProtectedResource)
+	mux.HandleFunc(oauthServerMetadataPath, s.oauthAuthorizationServer)
 	mux.HandleFunc("/register", s.oauthRegister)
 	mux.HandleFunc("/admin/api/oauth/recover-registration", s.requireCtl(s.adminRecoverOAuthRegistration))
 	mux.HandleFunc("/admin/api/oauth/registration-status", s.requireCtl(s.adminOAuthRegistrationStatus))

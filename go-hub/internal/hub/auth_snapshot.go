@@ -600,7 +600,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 			return err
 		}
 	}
-	s.markAuthPendingLocked()
+	defer s.beginAuthCommitLocked()()
 	if err := writeAccessStateJSON(s.authStatePath(), s.authState, 4096); err != nil {
 		return err
 	}
