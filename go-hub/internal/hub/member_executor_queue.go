@@ -276,25 +276,6 @@ func (s *Server) proxyMemberRequest(w http.ResponseWriter, r *http.Request, orig
 	s.proxyMemberRequestWithFallback(w, r, origin, executor, nil)
 }
 
-// The pinned 1228 writer predates the probe. Its ordinary member poll still
-// authenticates the node key and physical executor before leasing any work.
-func (s *Server) legacyOrderedWriter(ctx context.Context, origin string) bool {
-	if s.ordered == nil || s.quorumNode != nil || origin != s.memberPollOriginFallback() {
-		return false
-	}
-	data, err := doNodeJSONContext(ctx, s.memberQueuePeerClient(origin, true), http.MethodGet, origin+"/version", "", nil, nodeHeartbeatBodyLimit)
-	return err == nil && isLegacyOrderedWriter(data)
-}
-
-func isLegacyOrderedWriter(data []byte) bool {
-	var version struct {
-		Build  string `json:"build_version"`
-		Commit string `json:"git_commit"`
-	}
-	return len(data) <= nodeHeartbeatBodyLimit && json.Unmarshal(data, &version) == nil &&
-		version.Build == "1228" && version.Commit == "54761033ad31906d1729491d31ff68e74897c7c1"
-}
-
 // The proxy owns the outbound request. Retain the original body's ownership
 // only when a local destination has been offered and sending can be excluded.
 func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.Request, origin string, executor bool, fallback http.HandlerFunc) {
@@ -328,12 +309,6 @@ func (s *Server) proxyMemberRequestWithFallback(w http.ResponseWriter, r *http.R
 	}, ModifyResponse: func(resp *http.Response) error {
 		if executor {
 			s.durableProbeDiagnostic.denied(r, durableProbeForwardedResponse, durableProbeMemberCredential, resp.StatusCode)
-		}
-		if executor && resp.StatusCode == http.StatusForbidden && r.Method == http.MethodGet &&
-			strings.HasSuffix(r.URL.Path, "/durable-capability") && s.legacyOrderedWriter(r.Context(), origin) {
-			resp.Header.Set("X-GPTAdmin-Legacy-Ordered-Writer", "1228")
-		} else {
-			resp.Header.Del("X-GPTAdmin-Legacy-Ordered-Writer")
 		}
 		if resp.StatusCode >= 500 {
 			refusedPoll = executor && r.Method == http.MethodGet && resp.StatusCode == http.StatusServiceUnavailable

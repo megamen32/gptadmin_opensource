@@ -110,18 +110,10 @@ func TestPersonalCatalogOwnerEnrollment(t *testing.T) {
 	if beat() != 200 || pin("fixture-owner", "peer-identity", "owner-superuser") != 200 || pin("fixture-owner", "peer-identity", "other") == 200 || beat() != 200 {
 		t.Fatal("owner pin was not stable")
 	}
-	// Upgrade an existing installation, then switch to a clean replica. Only
-	// the administrator's owner pin can authorize the next private heartbeat.
+	// Switch to a clean replica. Only the administrator's owner pin can
+	// authorize the next private heartbeat.
 	orderedMemberFixtureView(t, s, "member-mesh")
 	if err := s.seedOrderedFromLocal(); err != nil {
-		t.Fatal(err)
-	}
-	legacy := enrollmentRows(persistentRegistryState{Agents: map[string]Agent{"shell:peer": *s.agents["shell:peer"]}})["shell:peer"]
-	delete(legacy.Agent.Meta, "membership_catalog_owners")
-	if _, err := s.ordered.Put(context.Background(), "enrollment", "shell:peer", orderedJSON(legacy), 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.reconcileOrderedAuthority(); err != nil {
 		t.Fatal(err)
 	}
 	replica := membershipWriterNode(t, "replica")

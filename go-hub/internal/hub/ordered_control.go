@@ -47,7 +47,6 @@ type orderedControl struct {
 	witnesses         singleflight.Group
 	sync              orderedSyncState
 	mirror            orderedMirror
-	ownerPinsMigrated bool // guarded by Server.mu
 	// observer names the supervised process that publishes the view:
 	// "meshd", "mesh-node", or empty when none could be started.
 	observer string

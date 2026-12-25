@@ -323,9 +323,6 @@ func (c *Client) probeDurableQueue(ctx context.Context, beat Beat, origin string
 		return false, err
 	}
 	defer resp.Body.Close()
-	if c.LocalReceipt != nil && origin == c.BaseURL && resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-GPTAdmin-Legacy-Ordered-Writer") == "1228" {
-		return false, nil
-	}
 	// Authentication is not an optional feature negotiation. Report the
 	// status without the raw body or request credentials and do not poll.
 	switch resp.StatusCode {
