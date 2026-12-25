@@ -308,7 +308,7 @@ func TestRewriteShellArgMarksMCPHelperStdin(t *testing.T) {
 
 func TestMarkUnknownErrorIsGeneric(t *testing.T) {
 	err := markUnknownError("foo")
-	want := "<secret:foo> is not a saved secret you can use. List yours with secret_status."
+	want := "<secret:foo> is not a saved secret you can use. Find yours with secret_status or secret_request with scope."
 	if err.Error() != want {
 		t.Fatalf("error = %q", err.Error())
 	}

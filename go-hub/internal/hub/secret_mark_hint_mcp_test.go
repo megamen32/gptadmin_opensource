@@ -28,8 +28,8 @@ func TestMCPToolsCallJobReadbackCarriesMarkHint(t *testing.T) {
 	if resp.Code != http.StatusOK || strings.Contains(body, markTestValue) || !strings.Contains(body, "<secret:router-admin>") {
 		t.Fatalf("readback must show the mark only: %d %s", resp.Code, body)
 	}
-	if strings.Count(body, secretMarkHint) != 2 || !strings.Contains(body, `"structuredContent"`) || !strings.Contains(body, `"secret_hint":"`+secretMarkHint+`"`) {
-		t.Fatalf("tools/call readback must carry the hint once as content and once as secret_hint: %s", body)
+	if strings.Count(body, secretMarkHint) != 1 || !strings.Contains(body, `"structuredContent"`) || !strings.Contains(body, `"secret_hint":"`+secretMarkHint+`"`) {
+		t.Fatalf("tools/call readback must carry the hint once, as secret_hint, and keep empty content empty: %s", body)
 	}
 }
 

@@ -62,7 +62,11 @@ func addMarkHintToResult(result map[string]any) (map[string]any, bool) {
 		return result, false
 	}
 	out := cloneMap(result)
-	out["content"] = append(append([]any{}, content...), map[string]any{"type": "text", "text": secretMarkHint})
+	// Clients show structuredContent only when content is empty: a lone hint
+	// there would hide the output.
+	if len(content) > 0 || !isObject {
+		out["content"] = append(append([]any{}, content...), map[string]any{"type": "text", "text": secretMarkHint})
+	}
 	if isObject {
 		withHint := cloneMap(structured)
 		withHint["secret_hint"] = secretMarkHint

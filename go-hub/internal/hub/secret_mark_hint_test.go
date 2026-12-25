@@ -107,3 +107,17 @@ func TestWithCodeModeSecretNotes(t *testing.T) {
 		})
 	}
 }
+
+// Clients show content when it is not empty and structuredContent otherwise, so
+// a hint placed alone in an empty content list would hide the real output.
+func TestSecretMarkHintKeepsEmptyContentEmpty(t *testing.T) {
+	out := secretMarkHintForRPC("tools/call", "exec", rpcWithResult(map[string]any{
+		"content": []any{}, "structuredContent": map[string]any{"stdout": "<secret:router>"}}))
+	result := mapValue(mapValue(out)["result"])
+	if len(contentItems(result)) != 0 {
+		t.Fatalf("empty content must stay empty: %v", result)
+	}
+	if mapValue(result["structuredContent"])["secret_hint"] != secretMarkHint {
+		t.Fatalf("structuredContent must carry the hint: %v", result)
+	}
+}
