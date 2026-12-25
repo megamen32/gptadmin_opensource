@@ -555,7 +555,7 @@ MCP	shell:local	mcp_manage remove	target/profile/action filtered	action!,code,co
 MCP	shell:local	mcp_manage restart	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
 MCP	shell:local	mcp_manage status	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	no verified counterpart
 MCP	shell:local	mcp_manage upsert	target/profile/action filtered	action!,code,config,error,expected_revision,redirect_uri,ref,state	8de169266841f015	related: child config
-MCP	shell:local	mcp_request	target/profile/action filtered	_connection_expires_at!,_connection_instance!,_connection_scope!,method!{"enum": ["resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"]},params,ref!	f9b46e70547e3e82	no verified counterpart
+MCP	shell:local	mcp_request	target/profile/action filtered	_connection_expires_at,_connection_instance,_connection_scope,method!{"enum": ["resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get", "completion/complete"]},params,ref!	c31e796784647789	no verified counterpart
 MCP	shell:local	mcp_tools	target/profile/action filtered	_connection_expires_at,_connection_instance,_connection_scope,_mcp_apps_meta,ref!	ad3ab0eddb7e74ef	related: local vs relay discovery
 MCP	shell:local	shell_exec	target/profile/action filtered	argv{"maxItems": 256, "minItems": 1},background,cmd,cwd,env,run_as_user,stdin,timeout	cd9292ea2124a84b	related: shell execution
 MCP	shell:local	system_info	target/profile/action filtered		fdca8d9bd184204b	related: local vs remote status

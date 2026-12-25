@@ -17,6 +17,7 @@ must update the relevant section here and the [Changelog](../CHANGELOG.md).
 | Deployment topology | [Topology roadmap](./TOPOLOGY_ROADMAP.md) and [Peer routing](./NODE_PEER_ROUTING.md) | Network links, delegated authority and acceptance status |
 | MCP clients | [Integrations](./INTEGRATIONS.md) | Codex, Claude-compatible clients and MCP connection flow |
 | Calling chat and connection | [Caller context](./CALLER_CONTEXT.md) | Unverified chat id from client metadata: what a child MCP and the call log receive |
+| New MCP servers, older clients | [Servers for older clients](./MCP_SERVERS_FOR_OLD_CLIENTS.md) | How a 2026-07-28-only child reaches Codex, OpenCode and scripts: questions, Tasks, continuation, limits |
 | Browser extension | [Extension SDK](./EXTENSION_SDK.md) and [Integrations](./INTEGRATIONS.md) | OAuth browser handoff and extension-facing MCP contract |
 | ChatGPT Custom GPT | [Integrations](./INTEGRATIONS.md) | Canonical `/actions/openapi.yaml`, `/mcp-relay/*`, OAuth/Bearer and external certification boundary |
 | Integration control contract | [Integration control](./INTEGRATION_CONTROL_CONTRACT.md) | Current discover/schema/execute mapping, policy and retry semantics |

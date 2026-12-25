@@ -91,7 +91,7 @@ func (b *codeModeBridge) prepareTool(this *qjs.This) (*qjs.Value, error) {
 		}
 		b.cachePreparedSchema(target, tool, schema)
 	}
-	if issue := validateMCPToolArguments(schema, schemaBusinessArguments(args)); issue != nil {
+	if issue := validateMCPToolArguments(schema, schemaBusinessArguments(args)); issue != nil && !isChildContinuation(args) {
 		if issue.Code == "invalid_arguments" {
 			// No MCP operation started: the model may fix this locally.
 			b.recordValidation(target, tool, issue, schema)

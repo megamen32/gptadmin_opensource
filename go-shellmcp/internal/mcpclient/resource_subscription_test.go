@@ -40,7 +40,7 @@ func TestResourceSubscriptionRejectsLegacyAndNonStream(t *testing.T) {
 		fmt.Fprint(w, `{"error":"unsupported"}`)
 	}))
 	defer server.Close()
-	agent := supervisor.Agent{Ref: "fixture", URL: server.URL, Transport: "streamable-http", Enabled: true}
+	agent := supervisor.Agent{Ref: "fixture", URL: server.URL, Transport: "streamable-http", ProtocolVersion: "legacy", Enabled: true}
 	session := &streamableSession{httpClient: server.Client(), agent: agent}
 	if _, _, err := session.openResourceSubscription(context.Background(), nil); err == nil || requests.Load() != 0 {
 		t.Fatal("legacy child must be rejected before dispatch")

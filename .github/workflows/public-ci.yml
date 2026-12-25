@@ -397,6 +397,7 @@ jobs:
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/bezhands-full-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
         python3 tests/e2e/node/mcp_release_run.py "$fixture/bin/gptadmin-node"
+        python3 -B tests/e2e/mcp2_bridge.py "$fixture/bin/gptadmin-node"
     - name: Gate publication on authority-store outage and same-credential recovery
       if: matrix.suite == 'general'
       timeout-minutes: 3
