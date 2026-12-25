@@ -27,7 +27,6 @@ SERVED_ARTIFACTS = {
     "/mcp-bridge.user.js": ROOT / "public" / "mcp-bridge.user.js",
     "/install_win.ps1": ROOT / "deploy" / "install_win.ps1",
     "/install.sh": ROOT / "deploy" / "install.sh",
-    "/install_shellmcp.sh": ROOT / "deploy" / "install_shellmcp.sh",
 }
 
 
@@ -60,10 +59,3 @@ def test_served_windows_installer_self_contained_or_self_enrolling() -> None:
     assert "function New-RandomToken" in served
     assert "[ValidateSet('', 'node', 'executor')]" in served
     assert "CredentialsFile: $CredentialsFile" in served
-
-
-def test_served_linux_agent_installer_self_enrolls() -> None:
-    """The Linux agent installer mints its own token when none is provided."""
-
-    served = _fetch("/install_shellmcp.sh").decode("utf-8", "utf-8")
-    assert "secrets.token_hex" in served

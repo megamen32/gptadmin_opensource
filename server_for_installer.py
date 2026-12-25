@@ -5,7 +5,6 @@ Clients can download the scripts from this service running on port 22554.
 
 Endpoints:
   * /install.sh        – hub installer
-  * /install_shellmcp.sh  – Linux agent installer
   * /install_win.ps1   – Windows agent installer
   * /api.json          – OpenAPI schema
 """
@@ -139,12 +138,6 @@ def load_script(path: Path) -> str:
 @app.api_route("/install.sh", methods=["GET", "HEAD"])
 async def get_install_sh():
     content = load_script(DEPLOY_DIR / "install.sh")
-    return Response(content, media_type="text/plain")
-
-
-@app.api_route("/install_shellmcp.sh", methods=["GET", "HEAD"])
-async def get_install_shellmcp_sh():
-    content = load_script(DEPLOY_DIR / "install_shellmcp.sh")
     return Response(content, media_type="text/plain")
 
 

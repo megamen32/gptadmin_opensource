@@ -74,7 +74,7 @@ def test_socket_deadline_rolls_back_with_verified_receipt(tmp_path,capsys,failed
         for key,value in [('socket_unit_ready_for',True),('socket_activation_enabled',True),('reconcile_stale_artifacts',None),
                           ('reconcile_release',{}),('release_slot',new),('canary_candidate',{}),
                           ('writer_handoff',{}),('sync_cpu_budget',None),('systemctl',None),
-                          ('restore_ordered_legacy',None),('verify_inherited_socket_for',{'pid':42,'handoff':{'state':'idle'}}),
+                          ('verify_inherited_socket_for',{'pid':42,'handoff':{'state':'idle'}}),
                           ('verify_inherited_socket',{'pid':42,'handoff':{'state':'idle'}}),
                           ('wait_ordered_observer',None),('http_json',(200,{'draining':False}))]:
             stack.enter_context(patch.object(m,key,return_value=value))

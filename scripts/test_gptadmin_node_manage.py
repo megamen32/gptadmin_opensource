@@ -70,10 +70,12 @@ def make_package(directory: Path, *, arch='amd64', commit='cafe1234abcd' * 3 + '
         'public/admin/index.html': b'<script src=\"assets/app.js\"></script>',
         'public/admin/assets/app.js': b'// asset fixture',
         'public/secret-input/index.html': b'<form method="post"><input type="password" name="value"></form>',
+        **{name: ELF_PAYLOAD for name in mgr.ORDERED_PACKAGE_FILES},
     }
     manifest = {
         'schema': mgr.PACKAGE_SCHEMA, 'git_commit': commit, 'build_version': version,
         'platform': 'linux', 'arch': arch, 'source_dirty': False,
+        'mesh_core_commit': 'c' * 40,
         'files': {name: {'sha256': hashlib.sha256(body).hexdigest(), 'size': len(body)}
                   for name, body in files.items()},
     }
