@@ -28,6 +28,8 @@ func TestChildMCPAppsResourceReadUnscoped(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
 		}
 		switch req["method"] {
+		case "server/discover":
+			w.WriteHeader(http.StatusBadRequest)
 		case "initialize":
 			advertised, _ = params["capabilities"].(map[string]any)
 			reply(map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{"resources": map[string]any{}}})

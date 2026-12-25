@@ -27,6 +27,8 @@ func TestHTTPListAndCall(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
+		case "server/discover":
+			http.Error(w, "unknown method", http.StatusBadRequest)
 		case "initialize":
 			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}}})
 		case "notifications/initialized":
@@ -155,6 +157,8 @@ func TestStreamableHTTPReadsUntilMatchingResponseID(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch req.Method {
+		case "server/discover":
+			http.Error(w, "unknown method", http.StatusBadRequest)
 		case "initialize":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": protocolVersion, "capabilities": map[string]any{}}})
@@ -194,6 +198,8 @@ func TestStreamableHTTPSessionIsReusedAndDeletedOnClose(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
+		case "server/discover":
+			http.Error(w, "unknown method", http.StatusBadRequest)
 		case "initialize":
 			initializes.Add(1)
 			w.Header().Set("Mcp-Session-Id", "strict-session")
@@ -333,6 +339,8 @@ func TestStreamableHTTPReinitializesAfterSessionNotFound(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
+		case "server/discover":
+			http.Error(w, "unknown method", http.StatusBadRequest)
 		case "initialize":
 			if sessionID := r.Header.Get("Mcp-Session-Id"); sessionID != "" {
 				t.Errorf("initialize retained expired session %q", sessionID)
@@ -814,7 +822,7 @@ done
 			done := make(chan error, 1)
 			go func() {
 				_, err := c.ListTools(ctx, supervisor.Agent{
-					Ref: "blocked", Transport: "stdio", Command: script, Enabled: true,
+					Ref: "blocked", Transport: "stdio", ProtocolVersion: "legacy", Command: script, Enabled: true,
 					Env: map[string]string{"BLOCK_METHOD": blockedMethod, "STARTED_FILE": started},
 				})
 				done <- err
@@ -854,7 +862,7 @@ done
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{started}, Enabled: true}
+	agent := supervisor.Agent{ProtocolVersion: "legacy", Ref: "browser", Transport: "stdio", Command: script, Args: []string{started}, Enabled: true}
 	c := New()
 	defer c.CloseAll()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -909,7 +917,7 @@ done
 			if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{started, starts}, Enabled: true}
+			agent := supervisor.Agent{ProtocolVersion: "legacy", Ref: "browser", Transport: "stdio", Command: script, Args: []string{started, starts}, Enabled: true}
 			c := New()
 			defer c.CloseAll()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -967,7 +975,7 @@ done
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	agent := supervisor.Agent{Ref: "browser", Transport: "stdio", Command: script, Args: []string{starts}, Enabled: true}
+	agent := supervisor.Agent{ProtocolVersion: "legacy", Ref: "browser", Transport: "stdio", Command: script, Args: []string{starts}, Enabled: true}
 	c := New()
 	defer c.CloseAll()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

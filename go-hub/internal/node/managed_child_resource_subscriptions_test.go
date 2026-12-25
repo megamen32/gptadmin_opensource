@@ -208,12 +208,12 @@ func TestManagedResourceChildProcess(t *testing.T) {
 				result = map[string]any{"resultType": "task", "taskId": "fixture-upstream-id", "status": "working", "createdAt": "2026-12-18T00:00:00Z", "lastUpdatedAt": "2026-12-18T00:00:00Z", "ttlMs": nil, "pollIntervalMs": 50}
 				break
 			}
-			if arguments, _ := req.Params["arguments"].(map[string]any); arguments["unsolicited_task"] == true {
+			if arguments, _ := req.Params["arguments"].(map[string]any); arguments["bridged_task"] == true {
 				meta, _ := req.Params["_meta"].(map[string]any)
 				caps, _ := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
 				extensions, _ := caps["extensions"].(map[string]any)
-				if _, optedIn := extensions["io.modelcontextprotocol/tasks"]; r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || optedIn {
-					http.Error(w, "fixture expected modern upstream transport without Tasks opt-in", http.StatusBadRequest)
+				if _, optedIn := extensions["io.modelcontextprotocol/tasks"]; r.Header.Get("MCP-Protocol-Version") != "2026-07-28" || !optedIn {
+					http.Error(w, "fixture expected modern upstream transport with Tasks opt-in", http.StatusBadRequest)
 					return
 				}
 				result = map[string]any{"resultType": "task", "taskId": "external-task-fixture-secret", "status": "working"}
@@ -221,6 +221,11 @@ func TestManagedResourceChildProcess(t *testing.T) {
 			}
 			result["content"] = []any{map[string]any{"type": "text", "text": "fixture task completed"}}
 		case "tasks/get":
+			if req.Params["taskId"] == "external-task-fixture-secret" {
+				result = map[string]any{"resultType": "complete", "taskId": "external-task-fixture-secret", "status": "completed",
+					"result": map[string]any{"content": []any{map[string]any{"type": "text", "text": "upstream task finished"}}}}
+				break
+			}
 			polls.Add(1)
 			if req.Params["taskId"] != "fixture-upstream-id" || r.Header.Get("Mcp-Name") != "fixture-upstream-id" || starts.Load() != 1 {
 				w.Header().Set("Content-Type", "application/json")
@@ -425,9 +430,8 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 	if bytes.Contains(initBody, []byte(`"error"`)) {
 		t.Fatalf("child initialize failed: %s", initBody)
 	}
-	// A legacy session must not see an upstream handle as a finished result.
-	// The child deliberately violates the Tasks opt-in while the bridge is not ready.
-	t.Run("legacy rejects unnegotiated upstream task", func(t *testing.T) {
+	// A legacy session gets the result of an upstream Task, never its handle.
+	t.Run("legacy gets the result of an upstream task", func(t *testing.T) {
 		stats := func() int {
 			r, err := client.Get(childURL + "/fixture-stats")
 			if err != nil {
@@ -453,9 +457,9 @@ func TestManagedResourceListenRealNode(t *testing.T) {
 			return string(body)
 		}
 		before := stats()
-		got := call(`{"jsonrpc":"2.0","id":"legacy-unnegotiated-task","method":"tools/call","params":{"name":"fixture_tool","arguments":{"unsolicited_task":true}}}`)
-		if !strings.Contains(got, "unnegotiated Tasks result") || strings.Contains(got, "external-task-fixture-secret") {
-			t.Fatalf("legacy caller treated an unnegotiated upstream Task as a successful result: %s", got)
+		got := call(`{"jsonrpc":"2.0","id":"legacy-bridged-task","method":"tools/call","params":{"name":"fixture_tool","arguments":{"bridged_task":true}}}`)
+		if !strings.Contains(got, "upstream task finished") || strings.Contains(got, "external-task-fixture-secret") {
+			t.Fatalf("legacy caller did not get the result of the upstream Task: %s", got)
 		}
 		if after := stats(); after != before+1 {
 			t.Fatalf("unexpected upstream attempts: %d → %d", before, after)

@@ -54,26 +54,31 @@ type Config struct {
 	outputLimitInvalid  bool
 	childLimitInvalid   bool
 	// Embedded executors are updated only with their containing node binary.
-	DisableSelfUpdate        bool
-	LocalAuthorityConfig     string
-	Addr                     string
-	Token                    string
-	LogLimit                 int64
-	ChildResponseLimit       int64
-	ExecTimeout              int
-	SpillDir                 string
-	Name                     string
-	BaseURL                  string
-	HubURL                   string
-	HubDNSServer             string
-	HubResolveTo             string
-	IdentityDir              string
-	HeartbeatEnabled         bool
-	HeartbeatInterval        time.Duration
-	QueueEnabled             bool
-	QueueTimeout             int
-	Mode                     string
-	OutboxDir                string
+	DisableSelfUpdate    bool
+	LocalAuthorityConfig string
+	Addr                 string
+	Token                string
+	LogLimit             int64
+	ChildResponseLimit   int64
+	ExecTimeout          int
+	SpillDir             string
+	Name                 string
+	BaseURL              string
+	HubURL               string
+	HubDNSServer         string
+	HubResolveTo         string
+	IdentityDir          string
+	HeartbeatEnabled     bool
+	HeartbeatInterval    time.Duration
+	QueueEnabled         bool
+	QueueTimeout         int
+	Mode                 string
+	OutboxDir            string
+	// ChildTaskWait is how long one call waits for a child's Task before it
+	// answers "still working"; the other two bound the calls left unfinished.
+	ChildTaskWait            time.Duration
+	ChildInteractionTTL      time.Duration
+	ChildInteractionsMax     int
 	ReplayWindow             time.Duration
 	DefaultUser              string
 	DefaultHome              string
@@ -160,7 +165,7 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, ChildTaskWait: parseSecondsEnvWithDefault("SHELLMCP_CHILD_TASK_WAIT_S", 25), ChildInteractionTTL: parseSecondsEnvWithDefault("SHELLMCP_CHILD_INTERACTION_TTL_S", 24*3600), ChildInteractionsMax: parseIntEnv("SHELLMCP_CHILD_INTERACTIONS_MAX", defaultChildInteractionLimit), DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
 }
 func (c Config) Validate() error {
 	if c.OriginalTransport.Enabled {
@@ -339,6 +344,7 @@ type Server struct {
 	callbackStopping         chan struct{} // closed once, when callbacks begin to stop
 
 	callbackCancels       map[string]context.CancelFunc
+	childInteractions     childInteractionTable
 	operationCallbacks    int
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
@@ -1899,6 +1905,7 @@ func (s *Server) cancelCallbackJob(jobID string) {
 	s.callbackMu.Unlock()
 	s.cancelDetachedWorkerByJob(jobID)
 	if cancel != nil {
+		s.childInteractions.stop(jobID)
 		cancel()
 	}
 	s.auditLog.Event(audit.PollJob, map[string]any{"job_id": jobID, "status": "cancel_requested"})

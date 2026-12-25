@@ -1253,7 +1253,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	if !prepared {
 		inputSchema, prepared = b.server.builtInInputSchemaForTarget(target, tool)
 	}
-	if prepared {
+	if prepared && !isChildContinuation(resolvedArgs) {
 		if issue := validateMCPToolArguments(inputSchema, schemaBusinessArguments(resolvedArgs)); issue != nil {
 			if issue.Code == "invalid_arguments" {
 				// No dispatch, approval, job or side effect occurred. Allow the
@@ -1463,13 +1463,14 @@ func codeModeUsableBody(response map[string]any, target, tool string) any {
 			if json.Unmarshal(encoded, &value) == nil {
 				business := mapValue(value)
 				structured := mapValue(business["structuredContent"])
+				wrapper := structured
 				if nested := mapValue(structured["result"]); len(nested) > 0 && firstString(structured, "server") != "" {
 					// This is the ShellMCP child-call transport envelope, whose
 					// result is an MCP response. Unwrap only this identified shape.
 					business = nested
 					structured = mapValue(nested["structuredContent"])
 					if firstString(structured, "name") != "" && firstString(structured, "ref") != "" {
-						business = mapValue(structured["result"])
+						wrapper, business = structured, mapValue(structured["result"])
 						structured = mapValue(business["structuredContent"])
 					}
 				}
@@ -1478,9 +1479,12 @@ func codeModeUsableBody(response map[string]any, target, tool string) any {
 				// already is, so every child call yields the child's own value.
 				if tool == "mcp_call" && firstString(structured, "name") != "" && firstString(structured, "ref") != "" {
 					if child := mapValue(structured["result"]); len(child) > 0 {
-						business = child
+						wrapper, business = structured, child
 						structured = mapValue(child["structuredContent"])
 					}
+				}
+				if waiting, ok := waitingChildCall(business); ok {
+					return waiting.scriptView(scriptChildTarget(target, tool, wrapper))
 				}
 				// ShellMCP's command envelope is stable and identifiable. Unwrap
 				// that known transport shape so short scripts can use r.stdout.

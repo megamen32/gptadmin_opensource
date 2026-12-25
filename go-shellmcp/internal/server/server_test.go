@@ -841,6 +841,8 @@ func TestChildMCPToolsAndCallThroughPublicTools(t *testing.T) {
 		method, _ := req["method"].(string)
 		id := req["id"]
 		switch method {
+		case "server/discover":
+			w.WriteHeader(http.StatusBadRequest)
 		case "initialize":
 			json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}}})
 		case "notifications/initialized":

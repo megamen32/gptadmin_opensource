@@ -107,7 +107,7 @@ func TestStreamableHTTPLateSessionResponsePreservesRecoveredSession(t *testing.T
 			defer c.CloseAll()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			agent := supervisor.Agent{Ref: "late-response", Transport: "streamable-http", URL: srv.URL, Enabled: true}
+			agent := supervisor.Agent{ProtocolVersion: "legacy", Ref: "late-response", Transport: "streamable-http", URL: srv.URL, Enabled: true}
 			if _, err := c.ListTools(ctx, agent); err != nil {
 				t.Fatal(err)
 			}
