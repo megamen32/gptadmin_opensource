@@ -98,9 +98,20 @@ A stopped disk is different: the Hub keeps answering its peers from memory while
 every request that needs its state hangs. Each member therefore measures how long
 its own state locks have been unavailable. Past 5 seconds a coordinator answers
 that it is not writable, so the entry serves the `independent` subset and refuses
-the rest at once. MeshD still names it coordinator: the role does not move until
-its Hub or machine is gone. Requests that were already inside it wait for the
-disk, because their effect is unknown.
+the rest at once. Requests that were already inside it wait for the disk, because
+their effect is unknown.
+
+Past 10 seconds the Hub asks its MeshD to withdraw the node from the succession
+(`POST /v1/withdraw`). Every member learns it from the next probe and the role
+goes to the next candidate, which still needs its majority before it writes. The
+withdrawal ends 5 minutes after the last sign of a stopped disk, so a series of
+pauses moves the role once. Shorter pauses never move it. While any live member
+runs a MeshD without this call, the role stays where it is.
+
+A change of rights that takes longer than a second asks the majority again before
+it counts. When the role moved meanwhile, the former coordinator puts its previous
+authority back and answers with an error. Its late write therefore never competes
+with a generation of its successor, and it catches up as an ordinary member.
 
 The final live coordinator check and nginx route for the agreed writer are both required.
 `tests/e2e/node/ordered_writer_restart.py`

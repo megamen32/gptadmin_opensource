@@ -46,9 +46,15 @@ func commitOnSlowDisk(t *testing.T, s *Server) (release func(), done chan error)
 
 func coordinatorServer(t *testing.T) *Server {
 	t.Helper()
+	s, _ := coordinatorMesh(t)
+	return s
+}
+
+func coordinatorMesh(t *testing.T) (*Server, *ingressMesh) {
+	t.Helper()
 	mesh := &ingressMesh{coordinator: "b", roster: ingressRoster, observations: map[string]orderedObservation{
 		"a": ingressReader, "c": {Node: "c", Writer: "b", Generation: 7, Digest: "digest", Receipts: "receipts"}}}
-	return ingressServer(t, mesh, "b", 7)
+	return ingressServer(t, mesh, "b", 7), mesh
 }
 
 // A coordinator writing new rights to a loaded disk is still the coordinator:

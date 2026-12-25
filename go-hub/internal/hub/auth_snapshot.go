@@ -600,6 +600,7 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 			return err
 		}
 	}
+	commit, previous := s.startAuthorityChange(reader), s.authState
 	defer s.beginAuthCommitLocked()()
 	if err := writeAccessStateJSON(s.authStatePath(), s.authState, 4096); err != nil {
 		return err
@@ -642,10 +643,9 @@ func (s *Server) writeAuthSnapshotLocked(bundle authSnapshot, reader bool) error
 		bundle.WriterID = s.orderedControlSourceID(bundle.WriterID)
 		next.Digest = authSnapshotDigest(bundle)
 	}
-	if err := writeAccessStateJSON(s.authStatePath(), next, 4096); err != nil {
+	if err := s.finishAuthorityChangeLocked(commit, previous, next); err != nil {
 		return err
 	}
-	s.authState = next
 	s.installAuthMapsLocked(bundle)
 	s.publishAdmissionLocked()
 	return nil

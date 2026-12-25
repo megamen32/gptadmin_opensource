@@ -128,6 +128,11 @@ func (o *orderedControl) confirmWrite(change string) error {
 }
 
 func (o *orderedControl) confirmWriteContext(parent context.Context, change string) error {
+	return o.confirmWriteAs(parent, change, o.admission)
+}
+
+// confirmWriteAs asks the majority with the authority that admission states.
+func (o *orderedControl) confirmWriteAs(parent context.Context, change string, admission func() *orderedObservation) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
@@ -170,8 +175,8 @@ func (o *orderedControl) confirmWriteContext(parent context.Context, change stri
 	}
 	vote := orderedWriteVote{Writer: writer, Roster: group.fingerprint, Challenge: rand.Text(), Change: change}
 	var state *orderedObservation
-	if o.admission != nil {
-		state = o.admission()
+	if admission != nil {
+		state = admission()
 		if state == nil {
 			return errors.New("ordered authority is not ready")
 		}
@@ -214,7 +219,7 @@ func (o *orderedControl) confirmWriteContext(parent context.Context, change stri
 		return errors.New("ordered majority unavailable")
 	}
 	current, owner, reason := o.liveElection(ctx)
-	if reason != "" || owner != writer || current.fingerprint != group.fingerprint || ctx.Err() != nil || (o.admission != nil && o.admission() != state) {
+	if reason != "" || owner != writer || current.fingerprint != group.fingerprint || ctx.Err() != nil || (admission != nil && admission() != state) {
 		return errors.New("ordered authority changed during majority confirmation")
 	}
 	if o.sequencePromotion != nil {
