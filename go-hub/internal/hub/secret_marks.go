@@ -78,6 +78,15 @@ func markUnknownError(key string) error {
 	return fmt.Errorf("<secret:%s> is not a saved secret you can use. Find yours with secret_status or secret_request with scope.", key)
 }
 
+// explicitReferenceError explains a missing secret behind secret_env or $secret.
+// It never repeats the reference: it may be a password typed there by mistake.
+func explicitReferenceError(err error) error {
+	if !errors.Is(err, ErrSecretNotFound) {
+		return err
+	}
+	return fmt.Errorf("%w: pass the name or secret_ref of a saved secret, not its value. List them with secret_status", err)
+}
+
 // markHostError refuses a mark whose secret belongs to another site.
 func markHostError(key, scopeHost, host string) error {
 	return fmt.Errorf("<secret:%s> belongs to %s, but this goes to %s. If that is intended, pass it explicitly with secret_env", key, scopeHost, host)

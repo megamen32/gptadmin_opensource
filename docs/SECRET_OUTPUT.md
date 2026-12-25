@@ -95,6 +95,16 @@ embedded filtering remains available only on the registered local executor
 with an in-process filter and receipt handler; access decisions remain those
 of `secret_status`, not an additional grant list.
 
+## Keeping a value out of the process list
+
+A mark in a command is safe for output and logs, but a program that takes a
+password as an argument still shows it to local users in the process list while
+it runs. Prefer standard input. `printf` is a shell builtin, so nothing appears
+in the list, and the value passes through any number of SSH hops:
+
+    printf %s <secret:router-admin> | curl --data-urlencode password@- https://router.example/login
+    printf '%s\n' <secret:host-admin> | ssh first ssh second 'sudo -S -p "" systemctl restart app'
+
 ## Synthetic verification
 
 From `go-hub`, run `go test ./internal/hub ./internal/node -run 'NativeVault|EmbeddedNativeSecret' -count=1`.

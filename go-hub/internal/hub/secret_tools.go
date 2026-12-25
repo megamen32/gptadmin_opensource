@@ -176,7 +176,8 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 		"file":       filepath.Join(s.cfg.SecretStoreDir, request.Ref+".json"),
 		"expires_at": request.ExpiresAt,
 		"use":        secretUseHint(request.Ref),
-		"next_step":  "Show input_url to the human as a link. After they submit, pass use where the value is needed.",
+		"next_step":  "Nothing is saved for this yet. Show input_url to the human as a link; after they submit, pass use where the value is needed. To only check what is saved, call secret_status.",
+		"found":      false,
 	}
 	if meta.Remember {
 		out["remember"] = true
@@ -283,6 +284,8 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		}
 		if _, fromMark := marked.env[envName]; fromMark || isMark {
 			err = markUnknownFor(ref, err)
+		} else {
+			err = explicitReferenceError(err)
 		}
 		if err != nil {
 			return nil, nil, err
@@ -411,7 +414,8 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
 		key, isMark := markReferenceKey(ref)
 		if !isMark {
-			return s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+			value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+			return value, explicitReferenceError(err)
 		}
 		value, err := s.secretStore.resolveVisible(key, secretOwners(r, owner), requestVaultUses(r))
 		return value, markUnknownFor(key, err)
