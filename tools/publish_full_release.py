@@ -2,6 +2,7 @@
 """Publish one verified full release from the tested sanitized public commit."""
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import re
@@ -15,6 +16,7 @@ try:
     from . import verify_desktop_installers as desktop
     from .wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
     from .publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+    from .publish_node_release import CHANNEL_REPOSITORY
     from .ci_node_acceptance import SUITES as CI_NODE_RUNTIME_SUITES
 except ImportError:
     import publish_node_release as node
@@ -22,10 +24,12 @@ except ImportError:
     import verify_desktop_installers as desktop
     from wait_ci_release import WORKFLOW_PATH, eligible_full_ci_ref
     from publisher_channel_cli import add_channel_store_argument, publisher_channel_head
+    from publish_node_release import CHANNEL_REPOSITORY
     from ci_node_acceptance import SUITES as CI_NODE_RUNTIME_SUITES
 
 
-REPOSITORY = 'megamen32/gptadmin_opensource'
+# A write to a renamed repository is not redirected: use the name of this run.
+REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'megamen32/bezhands'
 NODE_TARGETS = tuple((platform, arch) for platform in ('linux', 'darwin')
                      for arch in ('amd64', 'arm64'))
 CI_RELEASE_PAIRS = tuple(f'{platform}_{arch}'
@@ -349,7 +353,7 @@ def publish(directory: Path, source: str, private_source: str, version: int,
         raise ValueError('full release tag already exists; reconcile it without replay')
     if tag in before['releases']:
         raise ValueError('full release or draft already exists; reconcile it without replay')
-    pending_head = channel_head.begin(repository, 'fleet', version, tag, source) if channel_head else None
+    pending_head = channel_head.begin(CHANNEL_REPOSITORY, 'fleet', version, tag, source) if channel_head else None
     # Exact refs are created once. A failed/unknown mutation is never replayed.
     node.gh('api', f'repos/{repository}/git/refs', '--method', 'POST',
             '-f', 'ref=refs/tags/' + tag, '-f', 'sha=' + source)

@@ -245,8 +245,8 @@ jobs:
         python3 - "$SOURCE_SHA" "$CI_RUN_ID" "$CI_RUN_ATTEMPT" <<'PY'
         import sys
         from pathlib import Path
-        from tools.publish_full_release import verify_ci_release_artifacts
-        verify_ci_release_artifacts('megamen32/gptadmin_opensource', sys.argv[1],
+        from tools.publish_full_release import REPOSITORY, verify_ci_release_artifacts
+        verify_ci_release_artifacts(REPOSITORY, sys.argv[1],
                                     int(sys.argv[2]), int(sys.argv[3]),
                                     version=int(Path('VERSION').read_text().strip()))
         PY
@@ -271,7 +271,7 @@ jobs:
           --repository "$GITHUB_REPOSITORY" --repository-id "$CI_REPOSITORY_ID" \
           --source "$SOURCE_SHA" --run-id "$CI_RUN_ID" --attempt "$CI_RUN_ATTEMPT" \
           --timeout-seconds 30
-        python3 tools/publish_node_release.py --directory .tmp/node-packages --source "$SOURCE_SHA" --repository megamen32/gptadmin_opensource
+        python3 tools/publish_node_release.py --directory .tmp/node-packages --source "$SOURCE_SHA" --repository "$GITHUB_REPOSITORY"
     - name: Publish the verified full release without changing latest
       if: steps.current.outputs.current == 'true' && steps.scope.outputs.changed == 'true'
       env:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Publish accepted public Node artifacts without changing the legacy latest release."""
+import os
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
@@ -11,7 +12,10 @@ import struct
 import tarfile
 import time
 
-REPOSITORY = 'megamen32/gptadmin_opensource'
+# Installed Nodes compare the channel's own identity: it keeps the original name.
+CHANNEL_REPOSITORY = 'megamen32/gptadmin_opensource'
+# A write to a renamed repository is not redirected: use the name of this run.
+REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'megamen32/bezhands'
 EXECUTABLES = ('bin/gptadmin-node', 'bin/gptadmin-mcp-bridge')
 COMMON_FILES = {*EXECUTABLES, 'cli.py', 'public/secret-input/index.html',
                 'scripts/gptadmin_node_manage.py', 'scripts/gptadmin_node_probe.py',
@@ -265,7 +269,7 @@ def publish(directory, source, repository, *, channel_head=None):
     version = manifests[0]['build_version']
     tag = 'node-v' + str(version) + '-' + source[:12]
     assets = [p for path in packages for p in (path, path.with_name(path.name + '.sha256'))]
-    pending_head = channel_head.begin(repository, 'stable', version, tag, source) if channel_head else None
+    pending_head = channel_head.begin(CHANNEL_REPOSITORY, 'stable', version, tag, source) if channel_head else None
     mirror_commit = tag_commit(repository, tag, allow_missing=True)
     if mirror_commit is None:
         mirror_commit = public_mirror_commit(repository, source)

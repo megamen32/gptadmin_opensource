@@ -259,17 +259,17 @@ def test_channel_head_is_pending_during_full_publish_and_confirmed_after(monkeyp
     pointer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
     def gh(*args):
         if '--method' in args:
-            current = store.read(release.REPOSITORY, 'fleet')
+            current = store.read(release.CHANNEL_REPOSITORY, 'fleet')
             assert current['state'] == 'pending'
-            assert pointer.observe(release.REPOSITORY, 'fleet') is None
+            assert pointer.observe(release.CHANNEL_REPOSITORY, 'fleet') is None
         response = real(*args)
         if 'PATCH' in args:
             return json.dumps(json.loads(response) | {'prerelease': False, 'published_at': '2026-01-01T00:00:00Z'}).encode()
         return response
     monkeypatch.setattr(release.node, 'gh', gh)
     publish(tmp_path, channel_head=pointer)
-    assert pointer.observe(release.REPOSITORY, 'fleet')['version'] == 1078
-    assert pointer.observe(release.REPOSITORY, 'stable') is None
+    assert pointer.observe(release.CHANNEL_REPOSITORY, 'fleet')['version'] == 1078
+    assert pointer.observe(release.CHANNEL_REPOSITORY, 'stable') is None
 
 
 class ChannelStore:
@@ -292,7 +292,7 @@ def test_channel_head_unknown_patch_keeps_old_head_hidden(monkeypatch, tmp_path)
     real = release.node.gh
     store = ChannelStore()
     pointer = release_channel_head.Producer(store, now=lambda: 100, validity_seconds=30)
-    older = pointer.begin(release.REPOSITORY, 'fleet', 1077, 'v1077', SOURCE)
+    older = pointer.begin(release.CHANNEL_REPOSITORY, 'fleet', 1077, 'v1077', SOURCE)
     old_receipt = {'tag_name': 'v1077', 'draft': False, 'prerelease': False,
                    'published_at': '2026-01-01T00:00:00Z',
                    'assets': [{'name': item.name} for item in assets]}
@@ -304,9 +304,9 @@ def test_channel_head_unknown_patch_keeps_old_head_hidden(monkeypatch, tmp_path)
     monkeypatch.setattr(release.node, 'gh', gh)
     with pytest.raises(OSError, match='outcome unknown'):
         publish(tmp_path, channel_head=pointer)
-    assert pointer.observe(release.REPOSITORY, 'fleet') is None
+    assert pointer.observe(release.CHANNEL_REPOSITORY, 'fleet') is None
     with pytest.raises(ValueError, match='already pending'):
-        pointer.begin(release.REPOSITORY, 'fleet', 1079, 'v1079', SOURCE)
+        pointer.begin(release.CHANNEL_REPOSITORY, 'fleet', 1079, 'v1079', SOURCE)
 
 
 def test_historical_node_publisher_uses_same_protocol_without_advancing_fleet(monkeypatch, tmp_path):
@@ -326,21 +326,23 @@ def test_historical_node_publisher_uses_same_protocol_without_advancing_fleet(mo
     monkeypatch.setattr(node, 'public_mirror_commit', lambda *_: NODE_SOURCE)
     monkeypatch.setattr(node, 'verify_tag', lambda *_: None)
     def gh(*args):
-        assert pointer.observe(release.REPOSITORY, 'stable') is None
-        assert store.read(release.REPOSITORY, 'stable')['state'] == 'pending'
+        assert pointer.observe(release.CHANNEL_REPOSITORY, 'stable') is None
+        assert store.read(release.CHANNEL_REPOSITORY, 'stable')['state'] == 'pending'
         if 'PATCH' in args:
             return json.dumps(fixture | {'draft': False, 'prerelease': False,
                                          'published_at': '2026-01-01T00:00:00Z'}).encode()
         return json.dumps([fixture]).encode()
     monkeypatch.setattr(node, 'gh', gh)
     node.publish(tmp_path, NODE_SOURCE, release.REPOSITORY, channel_head=pointer)
-    assert pointer.observe(release.REPOSITORY, 'stable')['version'] == 1253
-    assert pointer.observe(release.REPOSITORY, 'fleet') is None
+    assert pointer.observe(release.CHANNEL_REPOSITORY, 'stable')['version'] == 1253
+    assert pointer.observe(release.CHANNEL_REPOSITORY, 'fleet') is None
 
 
 def test_channel_head_monotonic_and_stale_observation(monkeypatch, tmp_path):
     from tools import release_channel_head
-    repo = release.REPOSITORY
+    # Installed Nodes check this name: a repository rename must not change it.
+    assert release_channel_head.REPOSITORY == release.CHANNEL_REPOSITORY == 'megamen32/gptadmin_opensource'
+    repo = release.CHANNEL_REPOSITORY
     store = ChannelStore()
     clock = [100]
     pointer = release_channel_head.Producer(store, now=lambda: clock[0], validity_seconds=30)
@@ -387,7 +389,7 @@ def test_full_cli_records_pending_and_exact_confirmed_snapshot(monkeypatch, tmp_
     store = ChannelGitRepository(authority, page_size=20)
     clock = lambda: int(time.time())
     writer = Producer(store, now=clock, validity_seconds=900)
-    old = writer.begin(release.REPOSITORY, 'fleet', 1077, 'v1077', 'c' * 40)
+    old = writer.begin(release.CHANNEL_REPOSITORY, 'fleet', 1077, 'v1077', 'c' * 40)
     writer.confirm(old, {'tag_name': 'v1077', 'draft': False, 'prerelease': False,
                          'published_at': '2026-01-01T00:00:00Z',
                          'assets': [{'name': p.name, 'size': p.stat().st_size,
@@ -417,7 +419,7 @@ def test_full_cli_records_pending_and_exact_confirmed_snapshot(monkeypatch, tmp_
         with pytest.raises(OSError, match='synthetic unknown publish outcome'):
             release.main()
         assert channel_read_response(store, path + 'head.json', now=clock())[0] == 503
-        assert store.read(release.REPOSITORY, 'fleet')['state'] == 'pending'
+        assert store.read(release.CHANNEL_REPOSITORY, 'fleet')['state'] == 'pending'
         return
     release.main()
     status, current = channel_read_response(store, path + 'head.json', now=clock())
