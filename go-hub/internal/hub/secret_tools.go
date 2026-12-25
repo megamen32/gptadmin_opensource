@@ -98,12 +98,12 @@ func secretUseHint(ref string) map[string]any {
 }
 
 var secretRequestArgs = map[string]bool{"label": true, "name": true, "scope": true, "account": true, "remember": true,
-	"env_name": true, "ttl_seconds": true, "single_use": true}
+	"env_name": true, "ttl_seconds": true, "single_use": true, "generate": true, "promote": true}
 
 func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[string]any) map[string]any {
 	for key := range args {
 		if !secretRequestArgs[key] {
-			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds and single_use"}
+			return map[string]any{"status": "failed", "error": "secret_request accepts only label, name, scope, account, remember, env_name, ttl_seconds, single_use, generate and promote"}
 		}
 	}
 	scope, ok := secretScopeArg(args["scope"])
@@ -112,6 +112,16 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	}
 	meta := SecretRequestMeta{Name: strings.TrimSpace(firstString(args, "name")), Scope: scope, Account: strings.TrimSpace(firstString(args, "account"))}
 	meta.Remember = meta.Name != "" || len(normalizeSecretScopes(scope)) > 0
+	if _, supplied := args["promote"]; supplied {
+		return s.promoteSecretForOwner(r, owner, args, meta.Name)
+	}
+	generateOpts, wantGenerate, err := parseGenerateArg(args["generate"])
+	if err != nil {
+		return failedSecretResult(err)
+	}
+	if wantGenerate {
+		return s.generateSecretForOwner(r, owner, args, meta, generateOpts)
+	}
 	if raw, supplied := args["remember"]; supplied {
 		value, valid := raw.(bool)
 		if !valid {
@@ -316,7 +326,7 @@ func secretHubTools() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "secret_request",
-			"description": "Need a password, token or key from the user? " + secretRequestExample + " reuses a saved one or returns input_url. Pass the returned use as a tool argument.",
+			"description": "Need a password, token or key? " + secretRequestExample + " reuses one or returns input_url. generate:true makes a new one; promote:true makes it current.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"label":       map[string]any{"type": "string", "minLength": 1, "description": "Shown to the human"},
 				"name":        map[string]any{"type": "string", "description": "Stable name for reuse"},
@@ -326,6 +336,8 @@ func secretHubTools() []map[string]any {
 				"env_name":    map[string]any{"type": "string"},
 				"single_use":  map[string]any{"type": "boolean", "description": "Retire the reference on first resolution for execution."},
 				"ttl_seconds": map[string]any{"type": "integer", "minimum": 60, "maximum": 3600},
+				"generate":    map[string]any{"description": "true or {length 12-128, symbols}: new random password"},
+				"promote":     map[string]any{"type": "boolean", "description": "With name: NAME.new becomes current"},
 			}, "additionalProperties": false},
 			"annotations": map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
 		},
