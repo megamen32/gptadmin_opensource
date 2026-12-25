@@ -99,78 +99,12 @@ func hasVisibleMark(text string) bool {
 
 // shellMarkArgs is the rewritten shell_exec argument set.
 type shellMarkArgs struct {
-	args    map[string]any
-	env     map[string]string // environment name -> mark key, for rewritten marks
-	display string            // the cmd as the caller wrote it, when a mark was rewritten
-	notes   []string
-	changed bool
-}
-
-// rewriteShellArgMarks rewrites the marks of shell_exec arguments: cmd always,
-// and stdin only for the mcp.sh helper argv. On a Windows executor nothing is
-// rewritten and every mark is listed in notes.
-func rewriteShellArgMarks(args map[string]any, windows bool) (shellMarkArgs, error) {
-	cmdKey := "cmd"
-	cmd, hasCmd := args["cmd"].(string)
-	if !hasCmd {
-		cmdKey = "command"
-		cmd, hasCmd = args["command"].(string)
-	}
-	stdin, hasStdin := args["stdin"].(string)
-	stdinMarks := hasStdin && isMCPShHelperArgv(args["argv"])
-	if !hasCmd && !stdinMarks {
-		return shellMarkArgs{args: args}, nil
-	}
-	if windows {
-		var notes []string
-		if hasCmd {
-			notes = append(notes, scanShellMarks(cmd, cmd, 1, false).left...)
-		}
-		if stdinMarks {
-			notes = append(notes, scanShellMarks(stdin, stdin, 1, false).left...)
-		}
-		return shellMarkArgs{args: args, notes: dedupeStrings(notes)}, nil
-	}
-	reserved := strings.Join(append([]string{cmd, stdin}, mapKeys(mapValue(args["env"]))...), "\x00")
-	out := cloneMap(args)
-	var env map[string]string
-	var notes []string
-	first := 1
-	if hasCmd {
-		scan := scanShellMarks(cmd, reserved, first, true)
-		out[cmdKey], env, notes, first = scan.out, scan.env, scan.left, scan.next
-	}
-	if stdinMarks {
-		scan := scanShellMarks(stdin, reserved, first, true)
-		out["stdin"] = scan.out
-		for name, key := range scan.env {
-			if env == nil {
-				env = map[string]string{}
-			}
-			env[name] = key
-		}
-		notes = append(notes, scan.left...)
-	}
-	if len(env) == 0 {
-		return shellMarkArgs{args: args, notes: dedupeStrings(notes)}, nil
-	}
-	secretEnv := map[string]any{}
-	if raw, present := args["secret_env"]; present {
-		existing, ok := raw.(map[string]any)
-		if !ok {
-			return shellMarkArgs{}, errSecretMarkEnvironment
-		}
-		secretEnv = cloneMap(existing)
-	}
-	for name, key := range env {
-		secretEnv[name] = key
-	}
-	out["secret_env"] = secretEnv
-	display := ""
-	if hasCmd && out[cmdKey] != cmd {
-		display = cmd
-	}
-	return shellMarkArgs{args: out, env: env, display: display, notes: dedupeStrings(notes), changed: true}, nil
+	args        map[string]any
+	env         map[string]string // environment name -> mark key, for rewritten marks
+	display     string            // the cmd as the caller wrote it, when a mark was rewritten
+	displayArgs map[string]any    // the caller's shell arguments, nil when nothing was rewritten
+	notes       []string
+	changed     bool
 }
 
 var mcpShHelperArgv = []string{"bash", "-c", "IFS= read -r -d \"\" __gptadmin_source || :; eval -- \"unset __gptadmin_source\n$__gptadmin_source\" </dev/null"}

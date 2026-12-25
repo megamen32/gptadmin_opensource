@@ -256,7 +256,7 @@ func TestRewriteShellArgMarks(t *testing.T) {
 		{"no marks untouched", map[string]any{"cmd": "echo hi"}, false, "echo hi", nil, "", 0, false, false},
 		{"windows leaves text and lists", map[string]any{"cmd": "echo <secret:k>"}, true, "echo <secret:k>", nil, "", 1, false, false},
 		{"hidden listed not rewritten", map[string]any{"cmd": "echo <secret:hidden>"}, false, "echo <secret:hidden>", nil, "", 1, false, false},
-		{"stdin untouched without helper argv", map[string]any{"cmd": "echo hi", "argv": []any{"python3", "-"}, "stdin": "print(<secret:k>)"}, false, "echo hi", nil, "", 0, false, false},
+		{"stdin outside helper stays text and is noted", map[string]any{"cmd": "echo hi", "argv": []any{"python3", "-"}, "stdin": "print(<secret:k>)"}, false, "echo hi", nil, "", 1, false, false},
 		{"command alias", map[string]any{"command": "echo <secret:k>"}, false, `echo "${GPTADMIN_MARK_1}"`, map[string]any{"GPTADMIN_MARK_1": "k"}, "echo <secret:k>", 0, true, false},
 	}
 	for _, tt := range tests {

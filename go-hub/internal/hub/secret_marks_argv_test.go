@@ -40,7 +40,7 @@ func TestShellScriptIndex(t *testing.T) {
 	}{
 		{"bash -c", []string{"bash", "-c", "x"}, 2, true},
 		{"absolute sh -lc", []string{"/usr/bin/sh", "-lc", "x"}, 2, true},
-		{"dash -euc", []string{"dash", "-euc", "x"}, 3, true},
+		{"dash -euc", []string{"dash", "-euc", "x"}, 2, true},
 		{"zsh with -o pipefail before", []string{"zsh", "-o", "pipefail", "-c", "x"}, 4, true},
 		{"bash -e then -c", []string{"bash", "-e", "-c", "x"}, 3, true},
 		{"no script word", []string{"bash", "-c"}, 0, false},
@@ -99,7 +99,7 @@ func TestRewriteArgvMarksTable(t *testing.T) {
 		{"positional mark after script uses quoting", []string{"sh", "-c", `echo "$1"`, "x", "<secret:" + k + ">"}, "", 1,
 			[]string{"sh", "-c", `exec 'sh' '-c' 'echo "$1"' 'x' ''"${GPTADMIN_MARK_1}"''`}, map[string]string{"GPTADMIN_MARK_1": k}, nil},
 		{"script and positional marks share numbering", []string{"bash", "-c", `echo <secret:a> "$0"`, "<secret:b>"}, "", 1,
-			[]string{"bash", "-c", `exec 'bash' '-c' 'echo "${GPTADMIN_MARK_1}" "$0"' ''"${GPTADMIN_MARK_2}"''`},
+			[]string{"sh", "-c", `exec 'bash' '-c' 'echo "${GPTADMIN_MARK_1}" "$0"' ''"${GPTADMIN_MARK_2}"''`},
 			map[string]string{"GPTADMIN_MARK_1": "a", "GPTADMIN_MARK_2": "b"}, nil},
 		{"hidden placeholder stays text", []string{"echo", "<secret:hidden>"}, "", 1,
 			[]string{"echo", "<secret:hidden>"}, map[string]string{}, []string{markNoteHidden()}},
