@@ -61,8 +61,8 @@ def test_userscript_supported_sites():
     content = USERSCRIPT.read_text()
     for site in ["chatgpt.com", "deepseek.com", "chat.z.ai", "qwen.ai", "alice.yandex.ru"]:
         assert site in content, f"expected @match for {site} not found"
-    assert "@downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js" in content
-    assert "@updateURL    https://raw.githubusercontent.com/megamen32/bezhands/mcp-bridge/public/mcp-bridge.user.js" in content
+    assert "@downloadURL  https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
+    assert "@updateURL    https://raw.githubusercontent.com/megamen32/bezhands/main/public/mcp-bridge.user.js" in content
     assert "// @connect      mcp.bezrabotnyi.com" in content
 
 
