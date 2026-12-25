@@ -75,7 +75,8 @@ const shellCommand = (target, command, options={}) => {
   if (opts.timeout !== undefined && (!Number.isSafeInteger(opts.timeout) || opts.timeout < 1)) throw new TypeError('shell timeout must be a positive integer number of seconds');
   if (opts.full !== undefined && typeof opts.full !== 'boolean') throw new TypeError('shell full must be a boolean');
   if (opts.stdin !== undefined) {
-    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1 || opts.stdin.length > 1048576) throw new TypeError('shell stdin must be UTF-8 text without NUL and at most 1048576 bytes');
+    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1) throw new TypeError('shell stdin must be UTF-8 text without NUL');
+    if (opts.stdin.length > 1048576) throw new TypeError("shell stdin is over 1048576 bytes. Do not split it: put the data into a file on the target with file_share, which has no size limit, and pass the path");
     args.stdin=opts.stdin;
   }
   if (opts.cwd !== undefined) args.cwd=opts.cwd;
@@ -1317,8 +1318,8 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		// A refused call is a policy refusal, not a runtime fault: it is
 		// reported as forbidden so the caller can tell the two apart.
 		code := firstString(payload, "status")
-		if offlineShellMCP(b.request) && firstString(mapValue(response["error"]), "code") == "task_outcome_unknown" {
-			code = "task_outcome_unknown"
+		if outcomeUnknown(response, firstString(payload, "detail")) {
+			code = outcomeUnknownCode
 		}
 		if typed := firstString(mapValue(payload["validation"]), "code"); typed == "invalid_arguments" || typed == "invalid_tool_schema" {
 			code = typed
@@ -1780,7 +1781,7 @@ func codeModeCallPayload(response map[string]any, status int, target, tool strin
 		payload["job_id"] = jobID
 	}
 	// A pending approval is a real outcome the script must stop on, not success.
-	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_target", "owner_endpoint", "outcome", "retry_policy", "repeated_call"} {
+	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_id", "owner_target", "owner_endpoint", "outcome", "retry_policy", "repeated_call"} {
 		if value, ok := response[key]; ok {
 			payload[key] = value
 		}

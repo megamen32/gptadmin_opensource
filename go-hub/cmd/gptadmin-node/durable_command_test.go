@@ -84,7 +84,7 @@ func startRestartableNode(t *testing.T, extra ...string) *restartableNode {
 	t.Helper()
 	root := t.TempDir()
 	program := filepath.Join(root, "gptadmin-node")
-	if out, err := exec.Command("go", "build", "-o", program, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-ldflags", "-X github.com/megamen32/gptadmin/go-shellmcp/internal/server.BuildVersion=1278", "-o", program, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -107,9 +107,13 @@ func startRestartableNode(t *testing.T, extra ...string) *restartableNode {
 	return n
 }
 
-func (n *restartableNode) submit(command string) string {
+func (n *restartableNode) submit(command string, stdin ...string) string {
 	n.t.Helper()
-	body := map[string]any{"target": "shell:fixture", "tool": "shell_exec", "background": true, "args": map[string]any{"cmd": command, "timeout": 60}}
+	args := map[string]any{"cmd": command, "timeout": 60}
+	if len(stdin) > 0 {
+		args["stdin"] = stdin[0]
+	}
+	body := map[string]any{"target": "shell:fixture", "tool": "shell_exec", "background": true, "args": args}
 	status, out := n.request("/mcp-relay/call", body)
 	if status == http.StatusPreconditionRequired {
 		raw, _ := json.Marshal(out)
@@ -203,5 +207,24 @@ func TestInterruptedCommandWithoutWorkerIsUnknown(t *testing.T) {
 	// The orphaned shell may still reach its end; a second start may not appear.
 	if strings.Count(n.effect(), "start") != 1 {
 		t.Fatalf("interrupted command ran again: %q", n.effect())
+	}
+}
+
+// The separate process receives the whole admitted stdin, and the command with
+// it does not start again after the restart.
+func TestLargeStdinSurvivesNodeRestart(t *testing.T) {
+	t.Parallel()
+	n := startRestartableNode(t, "SHELLMCP_DURABLE_WORKER=1")
+	job := n.submit("echo start >> effect; sleep 3; wc -c; echo end >> effect", strings.Repeat("<", 1<<20))
+	n.awaitEffect("start")
+	n.stop(syscall.SIGKILL)
+	n.start()
+	out := n.finished(job)
+	raw, _ := json.Marshal(out)
+	if out["status"] != "completed" || !strings.Contains(string(raw), "1048576") {
+		t.Fatalf("answer lost: %.600s", raw)
+	}
+	if n.effect() != "start end" {
+		t.Fatalf("command ran %q, want exactly once to the end", n.effect())
 	}
 }

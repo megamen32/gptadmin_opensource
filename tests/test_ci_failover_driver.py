@@ -37,6 +37,23 @@ sys.exit(71)
     assert "fixture scenario" in result.stdout
 
 
+def test_stalled_cache_does_not_hold_a_passed_scenario(tmp_path):
+    docker = tmp_path / "docker"
+    docker.write_text("#!" + sys.executable + "\n" + """import signal, sys, time
+if sys.argv[1] == 'buildx':
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(30)
+""")
+    docker.chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+               GITHUB_SHA="1" * 40, RUNNER_TEMP=str(tmp_path),
+               ACTIONS_RUNTIME_TOKEN="fixture-job-token", CI_CACHE_GRACE_SECONDS="1")
+    result = subprocess.run(["bash", str(ROOT / "tools/ci_failover.sh"), "quorum-storage"],
+                            env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "stalled" in result.stdout
+
+
 def test_unknown_suite_fails_before_docker(tmp_path):
     env = dict(os.environ, GITHUB_SHA="1" * 40, RUNNER_TEMP=str(tmp_path))
     result = subprocess.run(["bash", str(ROOT / "tools/ci_failover.sh"), "unknown"],

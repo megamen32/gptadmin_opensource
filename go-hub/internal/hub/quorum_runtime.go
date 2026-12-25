@@ -546,7 +546,10 @@ func (s *Server) withQuorumAdmission(next http.Handler) http.Handler {
 						writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "current quorum leader is unreachable from this fenced node", "code": "quorum_leader_unreachable", "retryable": true, "executed": false})
 						return
 					}
-					writeJSON(w, http.StatusBadGateway, map[string]any{"detail": "current quorum leader delivery was not confirmed", "code": "quorum_delivery_unknown", "outcome": "unknown", "retryable": false, "executed": false})
+					payload := map[string]any{"detail": "current quorum leader delivery was not confirmed", "code": "quorum_delivery_unknown", "outcome": "unknown", "retryable": false}
+					if !watchDelivery || !writeUnconfirmedToolCall(w, delivery.sent(), payload) {
+						writeJSON(w, http.StatusBadGateway, payload)
+					}
 				}
 				proxy.ServeHTTP(w, r)
 				return

@@ -42,7 +42,9 @@ by the embedded Node.
 Storage of a finished command is removed as soon as the journal slot holds the
 receipt and the worker has released its lock. The sweep repeats every
 15 seconds and also finishes an interrupted removal. Unknown outcomes stay for
-7 days, directories without a slot for at least a day. At most 128 commands may
+7 days; `SHELLMCP_UNKNOWN_EVIDENCE_SECS` sets another period in seconds, and a
+wrong value is logged and the 7 days stay in force. The command is refused
+forever either way. Directories without a slot stay for at least a day. At most 128 commands may
 be open at once; finished ones no longer count.
 
 `go test ./cmd/gptadmin-node -run 'Command'` in `go-hub` restarts a real Node

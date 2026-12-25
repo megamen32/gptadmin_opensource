@@ -68,6 +68,12 @@ func receiptCancelled(receipt hub.TaskResult) bool {
 	return parts[0].Code == "cancelled" || parts[1].Error == "cancelled" || parts[2].Error == "cancelled"
 }
 
+func (s *Server) callbackActive(id string) bool {
+	s.callbackMu.Lock()
+	defer s.callbackMu.Unlock()
+	return s.callbackCancels[id] != nil
+}
+
 // resumeClaimedOffer settles an accepted offer whose command a previous daemon
 // already claimed. The journal decides alone: the Hub that accepted the command
 // may be gone, and asking it again must not be a condition for the answer.
@@ -77,10 +83,7 @@ func (s *Server) resumeClaimedOffer(q hub.QueueJob, now time.Time) bool {
 	if !valid {
 		return false
 	}
-	s.callbackMu.Lock()
-	active := s.callbackCancels[q.ID] != nil
-	s.callbackMu.Unlock()
-	if active {
+	if s.callbackActive(q.ID) {
 		return true
 	}
 	state := func() (claimed, open bool) {

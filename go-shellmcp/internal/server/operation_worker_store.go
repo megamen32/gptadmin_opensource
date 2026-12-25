@@ -17,7 +17,7 @@ import (
 const (
 	maxWorkerFrame = 64 << 10
 	// An accepted offer plus the daemon's own environment.
-	maxWorkerIntent = 4 << 20
+	maxWorkerIntent = maxOfferBytes + 4<<20
 	// Two sealed streams at their ceiling, encoded twice, plus the plain copy
 	// for the executor's own history.
 	maxWorkerResult = 80 << 20
