@@ -7,14 +7,23 @@ import (
 	"unicode/utf8"
 )
 
+// The refusal comes from the executor, which may be the previous version, so
+// the text names the limits of both.
+const oversizedOfferMessage = "the command with all its input (cmd, argv, stdin, env, tool arguments) is larger than this executor accepts in one call; nothing ran. The limit is 8 MB, and 16 KB on an executor older than 1278. Do not split the data: put it into a file on the target with file_share, which has no size limit, and pass the path"
+
+const oversizedStdinMessage = "shell_exec stdin is over 1048576 bytes; nothing ran. Do not split the data: put it into a file on the target with file_share, which has no size limit, and pass the path"
+
 // validateShellExecArguments protects the queue before a task is persisted.
 // cmd retains the legacy shell command contract. argv always means direct
 // process execution and is never converted to a shell command string.
 func validateShellExecArguments(args map[string]any) error {
 	if raw, present := args["stdin"]; present {
 		source, ok := raw.(string)
-		if !ok || len(source) > 1<<20 || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
-			return errors.New("shell_exec stdin must be valid UTF-8 without NUL, up to 1048576 bytes")
+		if len(source) > 1<<20 {
+			return errors.New(oversizedStdinMessage)
+		}
+		if !ok || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
+			return errors.New("shell_exec stdin must be valid UTF-8 without NUL")
 		}
 	}
 	raw, hasArgv := args["argv"]

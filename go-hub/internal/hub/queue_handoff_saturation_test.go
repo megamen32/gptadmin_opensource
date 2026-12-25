@@ -147,7 +147,7 @@ func TestPublicHubRestart301(t *testing.T) {
 		}
 		pending[got] = true
 	}
-	large := submit("oversize", "touch oversized; #"+strings.Repeat("x", 17000))
+	large := submit("oversize", "touch oversized; #"+strings.Repeat("x", 9<<20))
 	counts := map[string]int{}
 	deadline = time.Now().Add(300 * time.Second)
 	for len(pending) > 0 && time.Now().Before(deadline) {
