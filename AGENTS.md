@@ -85,3 +85,7 @@ Infer the current work's owning project from the conversation and files being
 changed. Keep its ToDo/tasks under that project's `.agents/`, even when this
 session was opened elsewhere. Do not require a project-selection ritual.
 <!-- last-human-commit:end -->
+
+## Требования владельца — в WISHES.md
+
+Услышал требование владельца об этом проекте — в том же ходу допиши его в [WISHES.md](WISHES.md) и доведи коммит до основной ветки. Свои предложения пиши туда же, в отдельный раздел с именем автора. Репозиторий публичный: без секретов, адресов и личного. Roadmap строится из этого файла.
