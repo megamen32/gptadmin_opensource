@@ -597,7 +597,7 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
 
 
 # Releases stay compatible with the previous one only, so a later Full may rely
-# on what this one migrated. Raise it with every release.
+# on what this one migrated. Raise it with every release; a test compares it with VERSION.
 OLDEST_UPDATABLE_BUILD = 1277
 
 
