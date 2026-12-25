@@ -5053,6 +5053,16 @@ def require_planned_argument_pair(args):
         raise UsageError('planned updates require both --planned-profile and --planned-receipt')
 
 
+def require_startable_with_leftovers(runner: Runner, unit: str) -> None:
+    """Agent commands outlive the Node, and systemd never starts a unit with
+    SendSIGKILL=no while one of them is alive: neither the new release nor the
+    previous one would come up. Refuse while the current Node still serves."""
+    result = runner.run(['systemctl', 'show', unit, '-p', 'SendSIGKILL', '--value'], timeout=10)
+    if not result.returncode and (result.stdout or '').strip() == 'no':
+        raise PreflightError(f'{unit} has SendSIGKILL=no, so it would not start again while agent commands run: '
+                             'remove that setting from its drop-ins and run systemctl daemon-reload')
+
+
 def cmd_update(args, layout: Layout, runner: Runner) -> None:
     require_planned_argument_pair(args)
     if getattr(args, 'package', None) is None:
@@ -5112,6 +5122,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     if current is None:
         raise PreflightError('no current version installed; run install first')
     previous_manifest = manifest_summary(current) or {}
+    require_startable_with_leftovers(runner, layout.unit_instance(name))
     arch = host_arch()
     check_disk_floor(layout.opt_root, 'install root')
 
@@ -5359,6 +5370,7 @@ def rollback_locked(args, layout, runner):
     current = current_target(layout)
     if current is None:
         raise PreflightError('no current version installed; nothing to roll back')
+    require_startable_with_leftovers(runner, layout.unit_instance(name))
     previous = layout.previous_link()
     if not args.to and previous.is_symlink() and previous.resolve() != current:
         target = previous.resolve(strict=True)
