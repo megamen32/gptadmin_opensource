@@ -97,6 +97,9 @@ Every refusal says `executed: false`.
 - Direct `POST /exec` calls do not use the queue and keep their own admission.
 - The executor check needs a system with POSIX file permissions; Windows
   executors keep the previous admission and must not set the key.
+- Saved secrets are a separate matter. A node uses its own secret store first
+  and asks the leader for the rest, so while the leader is down a command whose
+  secret is saved only on the leader fails with "secret not found".
 - While the network is split, two nodes can lead at once. Each side then follows
   the decisions of its own leader until the network is whole.
 

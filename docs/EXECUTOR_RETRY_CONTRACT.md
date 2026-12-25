@@ -24,8 +24,9 @@ forms carry no time and are protected only for the replay window.
 ## Commands without a number
 
 The Hub issues the number itself. The same command, with the same target, tool
-and arguments, from the same connection counts as a repeat only while the client
-has not received the answer to the first one:
+and arguments, from the same connection and the same chat counts as a repeat only
+while the client has not received the answer to the first one. ChatGPT and Claude
+name the chat in the call metadata; without it the whole connection is one chat.
 
 - the client's connection closed before the Hub answered, or the Hub died: for
   5 minutes the next equal command gets the first one's result, marked

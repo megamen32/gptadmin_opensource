@@ -66,7 +66,9 @@ the relay call endpoint and server inventory, nginx can instead select the
 local Node in restricted `independent` mode. The Node checks the actual path,
 method and bounded body before normal snapshot, credential and profile checks.
 This permits MCP discovery, initialization, tool listings, server inventory and
-an argument-free `system_resource_summary` on a pinned local shell. Other
+an argument-free `system_resource_summary` on a pinned local shell. A GET of
+either OAuth discovery document is answered too: both are built from
+configuration alone. Other
 calls return 503 before execution. A token that requires online verification
 does not gain offline privileges. Install both upgraded Nodes before enabling
 the snippets. Never route a failed or uncertain upstream request a second time.
@@ -83,7 +85,14 @@ instead of guessing.
 
 The resolver asks the signed roster, ignoring the legacy fixed `peer` selector.
 It retries a failed read of the nominated writer once within the existing witness
-deadline. A conflicting observation is not retried. The final live coordinator
+deadline, and asks a writer that said nothing again while its budget lasts
+(`writer_unanswered`). A conflicting observation is not retried.
+
+A member writes several files when rights change, and a loaded disk can hold
+that for seconds. Meanwhile it states the authority being replaced, for routing
+only, so neither the coordinator nor the member that owns the entry closes it. The destination fence still requires the finished commit and
+waits up to 10 seconds for it before the request runs. A failed commit is
+neither routed nor served. The final live coordinator
 check and nginx route for the agreed writer are both required.
 `tests/e2e/node/ordered_writer_restart.py`
 measures three members through the production resolver: a Hub restarted within
@@ -139,6 +148,8 @@ other processes, but a blocked disk no longer makes this Hub refuse admission.
 `sudo unshare -n python3 tests/e2e/node/ordered_sync_traffic.py NODE MESH_BIN_DIR`
 counts the traffic of three idle members and times one change. Add
 `--old-node NODE --old-member a` to check a domain with two releases.
+`ordered_slow_commit.py` beside it, run the same way, slows one member's disk while
+rights change and fails on any refusal at the public entry.
 
 ## Development acceptance
 

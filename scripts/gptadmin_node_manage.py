@@ -18,6 +18,7 @@ import threading
 import hashlib
 from http.client import HTTPException
 import ipaddress
+import importlib
 import json
 import os
 from pathlib import Path
@@ -3461,6 +3462,24 @@ def ordered_key(value) -> str:
     return value.strip()
 
 
+def load_observer_toml(raw: str) -> dict:
+    """Read meshd.toml. Python before 3.11 has no TOML reader of its own (Ubuntu
+    22.04), and only the plain top-level strings of this file are used here."""
+    for reader in ('tomllib', 'tomli'):
+        try:
+            return importlib.import_module(reader).loads(raw)
+        except ModuleNotFoundError:
+            continue
+    values = {}
+    for line in raw.splitlines():
+        if line.lstrip().startswith('['):
+            break
+        match = re.fullmatch(r'\s*([A-Za-z0-9_-]+)\s*=\s*("(?:[^"\\]|\\.)*")\s*(?:#.*)?', line)
+        if match:
+            values[match[1]] = json.loads(match[2])
+    return values
+
+
 def ordered_settings(config: Path, supplied: str | None, env: dict):
     pin, key, node_id, _ = ordered_installation(config, supplied, env)
     return pin, key, node_id
@@ -3493,11 +3512,7 @@ def ordered_installation(config: Path, supplied: str | None, env: dict):
             if raw.lstrip().startswith('{'):
                 observer = json.loads(raw)
             else:
-                try:
-                    import tomllib
-                except ModuleNotFoundError:  # Python 3.10 with the TOML backport
-                    import tomli as tomllib
-                observer = tomllib.loads(raw)
+                observer = load_observer_toml(raw)
             installed = ordered_key(observer.get('domain_pubkey'))
             key = Path(observer.get('key_path') or key)
             node_id = ordered_key(cfg.get('node_id'))
@@ -5053,6 +5068,16 @@ def require_planned_argument_pair(args):
         raise UsageError('planned updates require both --planned-profile and --planned-receipt')
 
 
+def require_startable_with_leftovers(runner: Runner, unit: str) -> None:
+    """Agent commands outlive the Node, and systemd never starts a unit with
+    SendSIGKILL=no while one of them is alive: neither the new release nor the
+    previous one would come up. Refuse while the current Node still serves."""
+    result = runner.run(['systemctl', 'show', unit, '-p', 'SendSIGKILL', '--value'], timeout=10)
+    if not result.returncode and (result.stdout or '').strip() == 'no':
+        raise PreflightError(f'{unit} has SendSIGKILL=no, so it would not start again while agent commands run: '
+                             'remove that setting from its drop-ins and run systemctl daemon-reload')
+
+
 def cmd_update(args, layout: Layout, runner: Runner) -> None:
     require_planned_argument_pair(args)
     if getattr(args, 'package', None) is None:
@@ -5112,6 +5137,7 @@ def update_with_budget(args, layout: Layout, runner: Runner, budget: UpdateBudge
     if current is None:
         raise PreflightError('no current version installed; run install first')
     previous_manifest = manifest_summary(current) or {}
+    require_startable_with_leftovers(runner, layout.unit_instance(name))
     arch = host_arch()
     check_disk_floor(layout.opt_root, 'install root')
 
@@ -5359,6 +5385,7 @@ def rollback_locked(args, layout, runner):
     current = current_target(layout)
     if current is None:
         raise PreflightError('no current version installed; nothing to roll back')
+    require_startable_with_leftovers(runner, layout.unit_instance(name))
     previous = layout.previous_link()
     if not args.to and previous.is_symlink() and previous.resolve() != current:
         target = previous.resolve(strict=True)

@@ -819,6 +819,7 @@ type Server struct {
 	authMu                        sync.RWMutex
 	authState                     authSnapshotState
 	admissionState                atomic.Pointer[orderedObservation]
+	admissionCommitting           atomic.Pointer[orderedObservation]
 	authInitialized               bool
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock
@@ -1027,7 +1028,7 @@ func New(cfg Config) *Server {
 	s.meshCore, s.meshCoreErr = meshroute.New(cfg.MeshCoreSocket, cfg.MeshCoreHostID)
 	s.nodePeerClient = newNodePeerClient(cfg.DefaultTimeout + 10*time.Second)
 	s.nodeBearerAdmissionClient = newNodeBearerAdmissionClient(cfg.NodeWriterConnectTo)
-	s.nodeBearerAdmissionSlots = make(chan struct{}, 8)
+	s.nodeBearerAdmissionSlots = make(chan struct{}, nodeBearerAdmissionSlotCount)
 	s.nodePeerPinnedClients = map[nodePeerRoute]*http.Client{}
 	s.initNodeMembership()
 	for _, route := range s.nodePeers {
@@ -2197,8 +2198,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/webhook-routes/", s.requireCtl(s.webhookRoutesEndpoint))
 	mux.HandleFunc("/admin/api/webhook-jobs", s.requireCtl(s.adminWebhookJobEndpoint))
 	mux.HandleFunc("/admin/api/webhook-jobs/", s.requireCtl(s.adminWebhookJobEndpoint))
-	mux.HandleFunc("/.well-known/oauth-protected-resource", s.oauthProtectedResource)
-	mux.HandleFunc("/.well-known/oauth-authorization-server", s.oauthAuthorizationServer)
+	mux.HandleFunc(oauthResourceMetadataPath, s.oauthProtectedResource)
+	mux.HandleFunc(oauthServerMetadataPath, s.oauthAuthorizationServer)
 	mux.HandleFunc("/register", s.oauthRegister)
 	mux.HandleFunc("/admin/api/oauth/recover-registration", s.requireCtl(s.adminRecoverOAuthRegistration))
 	mux.HandleFunc("/admin/api/oauth/registration-status", s.requireCtl(s.adminOAuthRegistrationStatus))
@@ -13789,7 +13790,15 @@ func (s *Server) verifyJWTForRequest(r *http.Request, token string) (map[string]
 			if decision == admissionGranted {
 				return local, nil
 			}
-			delegated, err := s.verifyNodeWriterBearer(r, token)
+			// Only the leader's answer now can outweigh a known revocation, not
+			// what it confirmed some minutes ago.
+			ask := s.verifyNodeWriterBearer
+			if decision == admissionRevoked {
+				ask = func(r *http.Request, token string) (map[string]any, error) {
+					return s.verifyNodeWriterBearerAttempt(r, token, true)
+				}
+			}
+			delegated, err := ask(r, token)
 			if err == nil {
 				return delegated, nil
 			}
