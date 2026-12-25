@@ -46,6 +46,10 @@ func Enable() error {
 			return fmt.Errorf("shared CPU quota on %s; migrate the Node service before starting", dir)
 		}
 	}
+	cores, err := leafCores(os.Getenv("GOMAXPROCS"), os.Getenv("GPTADMIN_NODE_WORK_CPUS"))
+	if err != nil {
+		return err
+	}
 	for _, leaf := range []string{"hub", "work"} {
 		if err := os.Mkdir(filepath.Join(base, leaf), 0755); err != nil && !os.IsExist(err) {
 			return err
@@ -53,7 +57,7 @@ func Enable() error {
 	}
 	for _, step := range []struct{ file, value string }{
 		{"hub/cgroup.procs", "0"}, {"cgroup.subtree_control", "+cpu +memory"},
-		{"hub/cpu.max", "100000 100000"}, {"work/cpu.max", "100000 100000"},
+		{"hub/cpu.max", cpuQuota(cores.hub)}, {"work/cpu.max", cpuQuota(cores.work)},
 		{"hub/cpu.weight", "1000"},
 		{"hub/memory.max", "1073741824"}, {"hub/memory.swap.max", "0"},
 	} {

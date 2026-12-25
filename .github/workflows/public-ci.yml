@@ -444,9 +444,13 @@ jobs:
           sudo unshare -n python3 tests/e2e/node/ordered_writer_restart.py \
             "$fixture/bin/gptadmin-node" "$fixture/bin" --scenario $scenario
         done
+    - name: Gate installed updater history selection through isolated HTTPS and package verification
+      if: matrix.suite == 'restart-upgrade'
+      timeout-minutes: 2
+      run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_release_history.py --hosted
     - name: Gate publication on rolling upgrade from the previous published Node
       if: matrix.suite == 'restart-upgrade'
-      timeout-minutes: 10
+      timeout-minutes: 15
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -462,6 +466,8 @@ jobs:
           "https://github.com/megamen32/gptadmin_opensource/releases/download/$tag/$archive" \
           --output "$old/previous.tar.gz"
         printf '%s  %s\n' "$sha" "$old/previous.tar.gz" | sha256sum --check
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/e2e/node/autoupdate_verified_retry.py \
+          "$old/previous.tar.gz" .tmp/node-packages/bezhands-full-linux-amd64.tar.gz
         sudo python3 -B tests/e2e/node/update_continuity.py \
           .tmp/node-packages/bezhands-full-linux-amd64.tar.gz "$old/previous.tar.gz"
         # Restore the previous runtime with its own roster verifier and observer.
@@ -1033,12 +1039,12 @@ jobs:
     with:
       candidate_packages: true
     secrets:
-      MACOS_CERTIFICATE_P12_BASE64: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_P12_BASE64 || '' }}
-      MACOS_CERTIFICATE_PASSWORD: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
-      MACOS_SIGNING_IDENTITY: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
-      APPLE_ID: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_ID || '' }}
-      APPLE_TEAM_ID: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_TEAM_ID || '' }}
-      APPLE_NOTARY_PASSWORD: ${{ github.repository == 'megamen32/gptadmin_opensource' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_NOTARY_PASSWORD || '' }}
+      MACOS_CERTIFICATE_P12_BASE64: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_P12_BASE64 || '' }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+      MACOS_SIGNING_IDENTITY: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.MACOS_SIGNING_IDENTITY || '' }}
+      APPLE_ID: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_ID || '' }}
+      APPLE_TEAM_ID: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_TEAM_ID || '' }}
+      APPLE_NOTARY_PASSWORD: ${{ github.repository_id == '1235588595' && github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.APPLE_NOTARY_PASSWORD || '' }}
   ci-gate:
     name: Public product CI gate
     if: always()

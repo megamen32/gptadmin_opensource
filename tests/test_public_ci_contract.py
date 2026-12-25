@@ -15,7 +15,7 @@ SIGNING_SECRETS = (
     'APPLE_ID', 'APPLE_TEAM_ID', 'APPLE_NOTARY_PASSWORD',
 )
 TRUSTED_SIGNING_SOURCE = (
-    "github.repository == 'megamen32/gptadmin_opensource' && "
+    "github.repository_id == '1235588595' && "
     "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 )
 SIGNING_BINDINGS = {

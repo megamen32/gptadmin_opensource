@@ -2,6 +2,7 @@
 """Read-only waits for one trusted CI attempt's artifacts or successful finish."""
 from __future__ import annotations
 
+import os
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -19,7 +20,8 @@ try:
 except ImportError:
     import verify_desktop_installers as desktop
 
-PUBLIC_REPOSITORY = "megamen32/gptadmin_opensource"
+# A write to a renamed repository is not redirected: use the name of this run.
+PUBLIC_REPOSITORY = os.environ.get('GITHUB_REPOSITORY') or 'megamen32/bezhands'
 WORKFLOW_PATH = ".github/workflows/public-ci.yml"
 FULL_PAIRS = tuple(f"{platform}_{arch}" for platform in
                    ("linux", "darwin", "windows", "android") for arch in ("amd64", "arm64"))
@@ -36,7 +38,7 @@ class Identity:
     attempt: int
 
     def __post_init__(self):
-        if self.repository != PUBLIC_REPOSITORY:
+        if self.repository not in (PUBLIC_REPOSITORY, "megamen32/gptadmin_opensource"):
             raise ValueError("only the public product repository is authorized")
         if not re.fullmatch(r"[0-9a-f]{40}", self.source):
             raise ValueError("source must be an exact commit SHA")

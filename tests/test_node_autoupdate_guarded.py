@@ -26,10 +26,10 @@ DIGEST='c'*64
 PACKAGE_URL='https://github.com/'+update.REPOSITORY+'/releases/download/'+TAG_NEW+'/'+ASSET
 
 _real_stat=pathlib.Path.stat
-def _root_stat(self,*,follow_symlinks=True):
-    """Show updater-controlled fixtures as root-owned without running as root."""
-    st=_real_stat(self,follow_symlinks=follow_symlinks)
-    if st.st_uid==REAL_EUID:
+def _root_stat(path,root,*,follow_symlinks=True):
+    """Adapt only fixture-owned UID; preserve type, mode and no-follow semantics."""
+    st=_real_stat(path,follow_symlinks=follow_symlinks)
+    if path.is_relative_to(root) and st.st_uid==REAL_EUID:
         fields=list(st);fields[4]=0
         st=os.stat_result(fields)
     return st
@@ -47,7 +47,7 @@ class _FakeSpec:
         pass
 
 
-def fake_manager():
+def fake_manager(candidate_source=NEW_SOURCE, candidate_version=1248):
     """The installed manager surface main() reads; verify extracts real helper files."""
     module=types.ModuleType('node_manager')
     module.DEFAULT_LAYOUT=object()
@@ -62,7 +62,7 @@ def fake_manager():
         scripts.mkdir(parents=True,exist_ok=True)
         for name in ('manage','probe','autoupdate'):
             (scripts/('gptadmin_node_%s.py'%name)).write_text('# verified helper\n')
-        return {'source_dirty':False,'git_commit':NEW_SOURCE,'build_version':1248}
+        return {'source_dirty':False,'git_commit':candidate_source,'build_version':candidate_version}
     module.verify_and_extract=verify_and_extract
     return module
 
@@ -105,14 +105,16 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.helpers=self.root/'helpers';self.helpers.mkdir()
         self.manager_path=self.root/'installed-manager.py'
         self.manager_path.write_text('# installed manager\n')
+        self.manager_path.chmod(0o600)
         self.hub_calls=[]
         self.downloads=[]
 
-    def run_main(self,names,rows,results,resolve=NEW_SOURCE,live=False,**kwargs):
+    def run_main(self,names,rows,results,resolve=NEW_SOURCE,live=False,candidate_version=1248,**kwargs):
         """Run update.main() over staged public metadata and scripted manager calls."""
         config=self.root/'autoupdate.json'
         config.write_text(json.dumps({'enabled':True,'names':names,
                                       'minimum_build_version':0,'minimum_sources':[]}))
+        config.chmod(0o600)
         units=''.join('gptadmin-node@%s.service loaded active running node\n'%n for n in names)
 
         def fake_run(argv,stdout=None,stderr=None,timeout=None,check=False):
@@ -131,13 +133,15 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         try:
             with patch('os.geteuid',return_value=0), \
                  patch('sys.argv',['gptadmin_node_autoupdate.py']), \
-                 patch.object(pathlib.Path,'stat',_root_stat), \
+                 patch.object(pathlib.Path,'stat',lambda path,*,follow_symlinks=True: \
+                     _root_stat(path,self.root,follow_symlinks=follow_symlinks)), \
+                 patch.object(pathlib.Path,'lstat',lambda path:_root_stat(path,self.root,follow_symlinks=False)), \
                  patch.object(update,'CONFIG',config), \
                  patch.object(update,'MANAGER',self.manager_path), \
                  patch.object(update,'STATE',self.state), \
                  patch.object(update,'HELPER_INSTALL_DIR',self.helpers), \
                  patch('importlib.util.spec_from_file_location',
-                       lambda name,path:_FakeSpec(fake_manager())), \
+                       lambda name,path:_FakeSpec(fake_manager(resolve,candidate_version))), \
                  patch.object(update,'get_release_index',return_value=json.dumps(rows).encode()), \
                  patch.object(update,'resolve_tag',return_value=resolve), \
                  patch.object(update,'get',side_effect=fake_get), \
@@ -216,11 +220,176 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.assertTrue(receipt['updated'])
         self.assertFalse((self.state/'hold.json').exists())
 
+    def test_safe_retry_is_persisted_and_backed_off_between_timer_runs(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        now = [1_800_000_000.0]
+        names = ['writer-a']
+        def refusal():
+            return subprocess.CompletedProcess([], 1, b'', b'not ready')
+        with patch.object(update.time, 'time', side_effect=lambda: now[0]):
+            self.run_main(names, rows, [refusal()])
+            self.assertEqual(len(self.hub_calls), 1)
+            first = json.loads((self.state / 'last-deferred.json').read_text())
+            self.run_main(names, rows, [refusal()])
+            self.assertEqual(len(self.hub_calls), 1, 'same release must not retry before due time')
+            self.assertEqual(len(self.downloads), 1, 'cooldown must precede package download')
+            self.assertEqual(first['attempt'], 1)
+            self.assertGreater(first['next_retry_at'], now[0])
+            self.assertFalse((self.state / 'hold.json').exists())
+            now[0] = first['next_retry_at']
+            self.run_main(names, rows, [refusal()])
+            second = json.loads((self.state / 'last-deferred.json').read_text())
+            self.assertEqual(len(self.hub_calls), 2)
+            self.assertEqual(second['attempt'], 2)
+            self.assertGreater(second['next_retry_at'] - now[0],
+                               first['next_retry_at'] - 1_800_000_000.0)
+            self.assertFalse((self.state / 'hold.json').exists())
+
+    def test_unknown_hold_is_not_reclassified_even_with_new_release(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        self.state.mkdir(mode=0o700)
+        hold = self.state / 'hold.json'
+        hold.write_text(json.dumps({'complete': False, 'reason': 'unknown',
+                                    'source': OLD_SOURCE, 'instance': 'writer-a'}))
+        hold.chmod(0o600)
+        before = hold.read_bytes()
+        with self.assertRaisesRegex(RuntimeError, 'previous manager failure'):
+            self.run_main(['writer-a'], rows, [])
+        self.assertEqual(hold.read_bytes(), before)
+        self.assertEqual(self.hub_calls, [])
+        self.assertEqual(self.downloads, [])
+
+    def test_new_release_ignores_previous_release_cooldown(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        now = 1_800_000_000.0
+        refusal = lambda: subprocess.CompletedProcess([], 1, b'', b'not ready')
+        newer = '3' * 40
+        newer_tag = 'node-v1249-' + newer[:12]
+        with patch.object(update.time, 'time', return_value=now):
+            self.run_main(['writer-a'], rows, [refusal()])
+            self.run_main(['writer-a'], [release_row(newer_tag,newer[:12]), release_row(TAG_OLD,OLD_SHORT)],
+                          [refusal()], resolve=newer, candidate_version=1249)
+        self.assertEqual(len(self.hub_calls), 2)
+        receipt = json.loads((self.state / 'last-deferred.json').read_text())
+        self.assertEqual((receipt['source'], receipt['attempt']), (newer, 1))
+
+    def test_confirmed_deadline_rollback_retries_only_with_fresh_previous_proof(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        proof = json.dumps({'ok': False, 'command': 'update', 'name': 'node-100',
+                            'reason': 'verified_deadline_rollback', 'target_commit': NEW_SOURCE,
+                            'restored_commit': OLD_SOURCE, 'version_dir': 'old-slot',
+                            'rollback_verified': True}).encode()
+        with patch.object(update, 'verify_completed_manager_runtime', return_value=True) as verify:
+            self.run_main(['node-100'], rows, [subprocess.CompletedProcess([],4,proof,b'operation deadline')],
+                          admitted_voter=('node-100',OLD_SOURCE))
+        verify.assert_called_once()
+        self.assertFalse((self.state / 'hold.json').exists())
+        receipt = json.loads((self.state / 'last-deferred.json').read_text())
+        self.assertEqual(receipt['reason'], 'verified_deadline_rollback')
+        self.assertEqual(receipt['attempt'], 1)
+        self.assertEqual(len(self.hub_calls),1)
+
+    def test_unverified_deadline_rollback_keeps_hold(self):
+        rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
+        proof = json.dumps({'ok': False, 'command': 'update', 'name': 'node-100',
+                            'reason': 'verified_deadline_rollback', 'target_commit': NEW_SOURCE,
+                            'restored_commit': OLD_SOURCE, 'version_dir': 'old-slot',
+                            'rollback_verified': True}).encode()
+        with patch.object(update, 'verify_completed_manager_runtime', return_value=False):
+            with self.assertRaisesRegex(RuntimeError,'native Node update failed'):
+                self.run_main(['node-100'], rows, [subprocess.CompletedProcess([],4,proof,b'operation deadline')],
+                              admitted_voter=('node-100',OLD_SOURCE))
+        hold = json.loads((self.state / 'hold.json').read_text())
+        self.assertEqual(hold['reason'], 'manager_update_failed_review_required')
+        self.assertFalse((self.state / 'retry.json').exists())
+
+    def test_retry_state_survives_fresh_process_and_delay_is_capped(self):
+        import sys
+        rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
+        now=1000
+        with patch.object(update.time,'time',return_value=now):
+            self.run_main(['writer-a'],rows,[subprocess.CompletedProcess([],1,b'',b'not ready')])
+        probe=("import json,sys; from pathlib import Path; "
+               "from scripts import gptadmin_node_autoupdate as u; "
+               "u.STATE=Path(sys.argv[1]); v=u.read_retry_state(); "
+               "print(json.dumps([v['attempt'],u.retry_is_due(v,sys.argv[2],1001)]))")
+        self.assertEqual(json.loads(subprocess.check_output([sys.executable,'-c',probe,str(self.state),NEW_SOURCE])),
+                         [1,False])
+        old=None
+        for i in range(10):
+            old=update.retry_state_after_deferral(old,NEW_SOURCE,'site_upgrade_plan_refused',now)
+            delay=old['next_retry_at']-now
+            self.assertEqual(delay,min(21600,600*(2**i)))
+            now=old['next_retry_at']
+        self.assertTrue(update.retry_is_due(old,NEW_SOURCE,now))
+
+    def test_corrupt_retry_state_does_not_run_manager_or_clear_hold(self):
+        rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
+        self.state.mkdir(mode=0o700)
+        p=self.state/'retry.json'
+        p.write_text('{"unknown":"disposition"}')
+        p.chmod(0o600)
+        before=p.read_bytes()
+        with self.assertRaisesRegex(RuntimeError,'native retry state is invalid'):
+            self.run_main(['writer-a'],rows,[])
+        self.assertEqual(p.read_bytes(),before)
+        self.assertEqual(self.hub_calls,[])
+        self.assertEqual(self.downloads,[])
+
+    def test_retry_state_rejects_symlink_and_group_readable_file(self):
+        rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
+        self.state.mkdir(mode=0o700)
+        p=self.state/'retry.json'
+        other=self.root/'foreign-retry.json'
+        payload=json.dumps(update.retry_state_after_deferral(None,NEW_SOURCE,'site_upgrade_plan_refused',1000))
+        other.write_text(payload)
+        other.chmod(0o600)
+        p.symlink_to(other)
+        with self.assertRaisesRegex(RuntimeError,'native retry state is not protected'):
+            self.run_main(['writer-a'],rows,[])
+        self.assertTrue(p.is_symlink())
+        self.assertEqual(other.read_text(),payload)
+        p.unlink()
+        p.write_text(payload)
+        p.chmod(0o640)
+        with self.assertRaisesRegex(RuntimeError,'native retry state is not protected'):
+            self.run_main(['writer-a'],rows,[])
+        self.assertEqual(p.read_text(),payload)
+        self.assertEqual(self.hub_calls,[])
+        self.assertEqual(self.downloads,[])
+
+    def test_fixture_stat_preserves_foreign_owner_and_file_type(self):
+        import stat
+        p=self.root/'retry.json'
+        p.write_text('fixture')
+        link=self.root/'retry-link'
+        link.symlink_to(p)
+        self.assertTrue(stat.S_ISLNK(_root_stat(link,self.root,follow_symlinks=False).st_mode))
+        self.assertTrue(stat.S_ISREG(_root_stat(link,self.root,follow_symlinks=True).st_mode))
+        actual=_real_stat(p,follow_symlinks=False)
+        foreign_uid=REAL_EUID+1
+        fields=list(actual);fields[4]=foreign_uid
+        with patch(__name__+'._real_stat',return_value=os.stat_result(fields)):
+            self.assertEqual(_root_stat(p,self.root,follow_symlinks=False).st_uid,foreign_uid)
+        self.assertEqual(_root_stat(p,self.root/'unrelated').st_uid,actual.st_uid)
+
+    def test_already_current_is_not_hidden_by_retry_cooldown(self):
+        self.state.mkdir(mode=0o700)
+        p=self.state/'retry.json'
+        p.write_text(json.dumps(update.retry_state_after_deferral(None,OLD_SOURCE,'site_upgrade_plan_refused',1000)))
+        p.chmod(0o600)
+        with patch.object(update.time,'time',return_value=1001):
+            self.run_main(['writer-a'],[release_row(TAG_OLD,OLD_SHORT)],[],resolve=OLD_SOURCE,live=True)
+        self.assertFalse(p.exists())
+        self.assertEqual(json.loads((self.state/'last-update.json').read_text())['reason'],'already_current')
+        self.assertEqual(self.hub_calls,[])
+
     def test_next_timer_recovers_after_read_only_plan_deferral(self):
         rows = [release_row(TAG_NEW, NEW_SHORT), release_row(TAG_OLD, OLD_SHORT)]
         clock = [1000.0]
         names = ['writer-a']
-        with patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]):
+        with patch.object(update.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(update.time, 'time', side_effect=lambda: clock[0]):
             # A native admission gate observes the protected hold at the start of
             # every invocation. It does not open or auto-clear an existing hold.
             try:
@@ -237,6 +406,7 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
                 'complete': False, 'updated': False, 'deferred': True,
                 'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
                 'retryable': True, 'retry': 'next_timer',
+                'attempt': 1, 'last_attempt_at': 1000, 'next_retry_at': 1600,
             })
 
             clock[0] += 6 * 60 * 60
@@ -258,7 +428,8 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
                 b'Traceback (most recent call last):\ngptadmin_node_manage.PreflightError: '
                 b'writer drain status is unreachable; refusing to upgrade without a verified fence')
         rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
-        self.run_main(NAMES,rows,[refusal()])
+        with patch.object(update.time,'time',return_value=1000):
+            self.run_main(NAMES,rows,[refusal()])
         self.assertEqual(len(self.hub_calls),1)
         self.assertEqual(self.hub_calls[0][2:4],['site-upgrade','--dry-run'])
         self.assertEqual(self.downloads,[PACKAGE_URL])
@@ -266,24 +437,31 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         receipt = json.loads((self.state/'last-deferred.json').read_text())
         self.assertEqual(receipt, {'complete': False, 'updated': False, 'deferred': True,
                                    'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
-                                   'retryable': True, 'retry': 'next_timer'})
+                                   'retryable': True, 'retry': 'next_timer',
+                                   'attempt': 1, 'last_attempt_at': 1000, 'next_retry_at': 1600})
         self.assertFalse((self.state/'last-update.json').exists())
         self.assertFalse((self.state/'partial-update.json').exists())
-        # Retryable: another tick may repeat the read-only plan, not an update.
-        self.run_main(NAMES,rows,[refusal()])
+        # Retryable: a due tick may repeat the read-only plan, not an update.
+        with patch.object(update.time,'time',return_value=1599):
+            self.run_main(NAMES,rows,[refusal()])
+        self.assertEqual(len(self.hub_calls),1)
+        with patch.object(update.time,'time',return_value=1600):
+            self.run_main(NAMES,rows,[refusal()])
         self.assertEqual(len(self.hub_calls),2)
         self.assertEqual(self.downloads,[PACKAGE_URL,PACKAGE_URL])
 
     def test_unparsable_plan_records_retryable_deferral_without_update(self):
         rows=[release_row(TAG_NEW,NEW_SHORT),release_row(TAG_OLD,OLD_SHORT)]
-        self.run_main(NAMES,rows,[subprocess.CompletedProcess([],0,b'not-json\n',b'')])
+        with patch.object(update.time,'time',return_value=1000):
+            self.run_main(NAMES,rows,[subprocess.CompletedProcess([],0,b'not-json\n',b'')])
         self.assertEqual(len(self.hub_calls),1)
         self.assertEqual(self.hub_calls[0][2:4],['site-upgrade','--dry-run'])
         self.assertFalse((self.state/'hold.json').exists())
         receipt = json.loads((self.state/'last-deferred.json').read_text())
         self.assertEqual(receipt, {'complete': False, 'updated': False, 'deferred': True,
                                    'source': NEW_SOURCE, 'reason': 'site_upgrade_plan_refused',
-                                   'retryable': True, 'retry': 'next_timer'})
+                                   'retryable': True, 'retry': 'next_timer',
+                                   'attempt': 1, 'last_attempt_at': 1000, 'next_retry_at': 1600})
         self.assertFalse((self.state/'last-update.json').exists())
 
 

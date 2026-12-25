@@ -5022,7 +5022,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			change := s.beginTaskMutationLocked(job.ID)
 			job.Status = "failed"
 			job.DoneAt = nowFloat()
-			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "operation exceeds durable handoff limit", "executed": false}
+			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "command and arguments exceed 16 KB or env exceeds 64 KB; nothing ran. Send large data through stdin or file_share", "executed": false}
 			job.ClientHistory = false // Refused before the executor accepted the offer.
 			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
 			if err := change.commit(); err != nil {

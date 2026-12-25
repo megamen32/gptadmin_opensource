@@ -20,6 +20,9 @@ def release_fixture(target, commit, build):
     for name in sorted(names):
         path = target / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Package fixtures must be safe regardless of the invoking process umask.
+        for relative_directory in Path(name).parents:
+            (target / relative_directory).chmod(0o755)
         raw = (build_node.ROOT / name).read_bytes() if name.startswith('scripts/') else name.encode()
         path.write_bytes(raw)
         path.chmod(0o755 if name.startswith('bin/') else 0o644)
@@ -28,7 +31,9 @@ def release_fixture(target, commit, build):
                 'git_commit': commit, 'build_version': build, 'source_dirty': False, 'files': files}
     if build >= 1271:
         manifest['mesh_core_commit'] = build_node.MESH_COMMIT
-    (target / 'manifest.json').write_text(json.dumps(manifest))
+    manifest_path = target / 'manifest.json'
+    manifest_path.write_text(json.dumps(manifest))
+    manifest_path.chmod(0o644)
     return manager.checked_release(target)
 
 

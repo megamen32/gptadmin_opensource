@@ -4,8 +4,12 @@
 
 Use cgroup v2 with `Delegate=cpu memory` and `GPTADMIN_NODE_BUDGET=1`.
 The managed service and its slices must have unlimited CPU bandwidth. Each
-leaf gets `cpu.max=100000 100000`; Hub and meshd share `hub`, with weight
-1000. `work` is independently capped at one core. Plan for two cores total.
+leaf gets `cpu.max=100000 100000` by default; Hub and meshd share `hub`, with
+weight 1000. `hub` follows `GOMAXPROCS`: a writer that serves the fleet needs
+2 or 3 cores, otherwise the kernel stops the whole Hub inside every 100 ms
+period and members time out. `work` is capped separately by
+`GPTADMIN_NODE_WORK_CPUS` (default 1 core), shared by all shell commands.
+Check `nr_throttled` in `cpu.stat` of each leaf: it should barely grow.
 The service memory and task limits still apply to both leaves together.
 Check the running PID's `hub` leaf, not the aggregate systemd unit:
 `memory.max=1073741824`, `memory.swap.max=0`. Go targets at most 640 MiB.

@@ -213,7 +213,14 @@ class SiteUpgradeOrderTests(SiteUpgradeBase):
         self.patched()
         self.run_cli(self.argv(), layout, runner)
         self.assertEqual(self.cas_seen, [OLD, CAND])
-        self.assertEqual((node.manifest_summary(node.current_target(layout)) or {}).get('git_commit'), CAND)
+        current = node.current_target(layout)
+        self.assertEqual((node.manifest_summary(current) or {}).get('git_commit'), CAND)
+        # Reader already activated the shared immutable candidate. Writer must
+        # activate those exact bytes without another slot or losing old anchor.
+        self.assertEqual(list(layout.versions_root().glob(CAND + '-*')), [current])
+        self.assertEqual(layout.previous_link().resolve(), self.old)
+        self.assertEqual(runner.running['gptadmin-node@b.service'],
+                         runner.running['gptadmin-node@a.service'])
 
     def test_c_target_pin_mismatch_refused_before_mutation(self):
         hub, layout, runner = self.harness()
@@ -373,3 +380,79 @@ class SiteUpgradeRollbackScopeTests(SiteUpgradeBase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class GuardedCurrentActivationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root=pathlib.Path(self.tmp.name)
+        self.layout=node.Layout(opt_root=root/'opt', state_root=root/'state', config_root=root/'conf',
+                                unit_path=root/'units/template.service')
+        self.old=self.layout.versions_root()/(OLD+'-1')
+        release_fixture(self.old, OLD, 1270)
+        self.current=self.layout.versions_root()/(CAND+'-1')
+        self.manifest=release_fixture(self.current, CAND, 1271)
+        node.switch_current(self.layout,self.current)
+        node.atomic_link(self.layout.previous_link(),self.old)
+
+    def test_guarded_current_activation_requires_exact_manifest_and_cas(self):
+        self.assertEqual(node.verified_site_current_slot(self.layout,self.manifest,CAND),self.current)
+        with self.assertRaisesRegex(node.PreflightError,'target CAS'):
+            node.verified_site_current_slot(self.layout,self.manifest,OLD)
+        changed=dict(self.manifest, fixture_different_build=True)
+        with self.assertRaisesRegex(node.PreflightError,'exact verified package'):
+            node.verified_site_current_slot(self.layout,changed,CAND)
+        (self.current/'bin/gptadmin-node').write_bytes(b'changed')
+        with self.assertRaises(node.PreflightError):
+            node.verified_site_current_slot(self.layout,self.manifest,CAND)
+        self.assertEqual(node.current_target(self.layout),self.current)
+        self.assertEqual(self.layout.previous_link().resolve(),self.old)
+
+    def test_generic_failed_slot_reuse_does_not_allow_current_slot(self):
+        with patch.object(node,'release_process_paths',return_value=[]):
+            with self.assertRaisesRegex(node.PreflightError,'current, rollback-protected or in use'):
+                node.reusable_release_slot(self.layout,'one',self.manifest)
+
+    def test_incomplete_guarded_socket_activation_is_not_automatic_recovery(self):
+        node.write_release_receipt(self.layout,{'phase':'starting','activation_only':True,
+            'previous_dir':self.current.name,'previous_commit':CAND,
+            'target_dir':self.current.name,'target_commit':CAND})
+        with self.assertRaisesRegex(node.RuntimeFailure,'manual recovery'):
+            node.reconcile_release(self.layout,object())
+        self.assertEqual(self.layout.previous_link().resolve(),self.old)
+        self.assertEqual(node.current_target(self.layout),self.current)
+
+    def test_socket_activation_preserves_prior_anchor_on_success_and_failure(self):
+        import itertools
+        for name,failed in itertools.product(('primary','one'),(False,True)):
+            with self.subTest(name=name,failed=failed):
+                with ExitStack() as stack:
+                    for key,value in [('socket_unit_ready_for',True),('socket_activation_enabled',True),
+                                      ('reconcile_stale_artifacts',None),('reconcile_release',{}),
+                                      ('canary_candidate',{}),('writer_handoff',{}),
+                                      ('sync_cpu_budget',None),('systemctl',None),('restore_ordered_legacy',None),
+                                      ('verify_inherited_socket_for',{'pid':42,'handoff':{'state':'idle'}}),
+                                      ('verify_inherited_socket',{'pid':42,'handoff':{'state':'idle'}}),
+                                      ('wait_ordered_observer',None)]:
+                        stack.enter_context(patch.object(node,key,return_value=value))
+                    health = [{'git_commit':CAND}] if not failed else [
+                        node.UpdateDeadlineExceeded('fixture deadline'),{'git_commit':CAND}]
+                    stack.enter_context(patch.object(node,'wait_healthy',side_effect=health))
+                    stdout=StringIO()
+                    with redirect_stdout(stdout):
+                        arguments=dict(name=name,staging=self.current,manifest=self.manifest,
+                            env={'GPTADMIN_HUB_PORT':'1'},token='fixture',expected_revision=CAND,
+                            rollback=True,site_current_activation=True)
+                        if failed:
+                            with self.assertRaisesRegex(node.RuntimeFailure,'manual recovery'):
+                                node.update_socket_controller(self.layout,node.Runner(),**arguments)
+                        else:
+                            receipt=node.update_socket_controller(self.layout,node.Runner(),**arguments)
+                            self.assertTrue(receipt['ok'])
+                    self.assertNotIn('verified_deadline_rollback',stdout.getvalue())
+                receipt=json.loads(self.layout.release_receipt('primary').read_text())
+                self.assertEqual(receipt['phase'],'manual-required' if failed else 'committed')
+                self.assertIs(receipt['activation_only'],True)
+                self.assertEqual(node.current_target(self.layout),self.current)
+                self.assertEqual(self.layout.previous_link().resolve(),self.old)
