@@ -46,7 +46,8 @@ func (s *Server) generateSecretForOwner(r *http.Request, owner string, args map[
 	if err != nil {
 		return failedSecretResult(err)
 	}
-	return generatedSecretAnswer(outcome, s.callerSecretNames(r, owner))
+	answer := generatedSecretAnswer(outcome, s.callerSecretNames(r, owner))
+	return s.withSavedForSite(r, owner, answer, meta, outcome.Ref, outcome.CurrentRef)
 }
 
 // promoteSecretForOwner makes NAME.new current. Other arguments are ignored.

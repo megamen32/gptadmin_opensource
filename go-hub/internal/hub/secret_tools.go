@@ -181,7 +181,7 @@ func (s *Server) secretRequestForOwner(r *http.Request, owner string, args map[s
 	if meta.Remember {
 		out["remember"] = true
 	}
-	return out
+	return s.withSavedForSite(r, owner, out, meta, request.Ref)
 }
 
 // secretStatusForOwner reads one secret's status, forgets it (forget:true), or,

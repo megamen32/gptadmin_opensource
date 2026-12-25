@@ -2,6 +2,7 @@ package hub
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -80,6 +81,9 @@ func parseGenerateArg(raw any) (generateOptions, bool, error) {
 
 func wholeNumber(value any) (int, bool) {
 	switch typed := value.(type) {
+	case json.Number: // arguments of a code_mode script
+		whole, err := typed.Int64()
+		return int(whole), err == nil && whole == int64(int(whole))
 	case int:
 		return typed, true
 	case int64:

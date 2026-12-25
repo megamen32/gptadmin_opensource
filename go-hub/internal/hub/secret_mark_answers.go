@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 )
 
 // Answers of secret_request and secret_status carry the mark an agent writes
@@ -47,4 +48,26 @@ func (s *Server) callerSecretNames(r *http.Request, owner string) []string {
 		}
 	}
 	return names
+}
+
+// withSavedForSite adds saved_for_site: the marks of other saved secrets of the
+// requested site and account. An agent that asked for a name of its own then
+// sees the secret it probably meant.
+func (s *Server) withSavedForSite(r *http.Request, owner string, answer map[string]any, meta SecretRequestMeta, own ...string) map[string]any {
+	found := s.lookupBeforeRequest(r, owner, SecretRequestMeta{Scope: meta.Scope, Account: meta.Account})
+	if marks := otherMarks(found, own, s.callerSecretNames(r, owner)); len(marks) > 0 {
+		answer["saved_for_site"] = marks
+	}
+	return answer
+}
+
+// otherMarks lists the marks of the found secrets whose refs are not in own.
+func otherMarks(found []SecretMeta, own, visibleNames []string) []string {
+	var marks []string
+	for _, meta := range found {
+		if !slices.Contains(own, meta.Ref) {
+			marks = append(marks, secretMarkFor(meta.Ref, meta.Name, visibleNames))
+		}
+	}
+	return marks
 }
