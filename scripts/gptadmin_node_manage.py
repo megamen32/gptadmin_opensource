@@ -595,6 +595,19 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     return manifest
 
 
+# Releases stay compatible with the previous one only, so a later Full may rely
+# on what this one migrated. Raise it with every release.
+OLDEST_UPDATABLE_BUILD = 1276
+
+
+def update_path_refusal(installed, candidate: int) -> str | None:
+    """Why an installed Full of this build may not move straight to the candidate."""
+    if type(installed) is int and installed < OLDEST_UPDATABLE_BUILD < candidate:
+        return (f'installed build {installed} cannot update straight to {candidate}: '
+                f'install v{OLDEST_UPDATABLE_BUILD} first, then repeat this update')
+    return None
+
+
 def verify_and_extract(package: Path, expected_arch: str, dest: Path, *,
                        layout=None, only=None, staging_owner=None) -> dict:
     """Verify every manifest digest, then extract only the whitelisted tree into dest."""
@@ -624,6 +637,11 @@ def verify_and_extract(package: Path, expected_arch: str, dest: Path, *,
         except (ValueError, OSError) as error:
             raise PreflightError(f'manifest.json is not valid JSON: {type(error).__name__}') from None
         verify_manifest_schema(manifest, expected_arch)
+        if layout is not None:
+            refusal = update_path_refusal(_manifest_for_dir(current_target(layout)).get('build_version'),
+                                          manifest['build_version'])
+            if refusal:
+                raise PreflightError(refusal)
         listed = manifest['files']
         if set(members) != set(listed) | {'manifest.json'}:
             raise PreflightError('node archive members do not exactly match the manifest closure')

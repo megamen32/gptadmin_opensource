@@ -93,12 +93,14 @@ have python3 || err "python3 required"
 
 # The moving GitHub Latest may be a historical Node-only release. Keep both
 # bootstrap layouts on the same numeric Full selector before reading a matrix.
+# $1: build of the managed Full on this host. It moves to the next published
+# release, not to the newest one: a release accepts only its predecessor.
 resolve_default_full_release() {
-  local _repo _version
+  local _repo _version _newest
   _repo=https://github.com/megamen32/gptadmin_opensource
-  _version=$(python3 - "$_repo" "$TMP_DIR" <<'PY'
+  _version=$(python3 - "$_repo" "$TMP_DIR" "${1:-0}" <<'PY'
 import itertools, json, pathlib, re, subprocess, sys, xml.etree.ElementTree as ET
-repo, tmp = sys.argv[1:]
+repo, tmp, installed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 base = repo + '/releases'
 bundles = {f'bezhands-{os}-{arch}-{edition}.{ext}'
            for os, ext in [('windows','zip'), ('macos','tar.gz'), ('ubuntu','tar.gz'), ('android','tar.gz')]
@@ -116,6 +118,11 @@ def read(url, limit=8*1024*1024):
 
 def stable(tag, title):
     return re.fullmatch(r'v[1-9][0-9]*', tag) and title == 'Bez Hands ' + tag
+
+def next_version(versions):
+    """The release after the installed one; the newest one when there is no such."""
+    newer = [v for v in versions if v > installed]
+    return min(newer) if installed and newer else max(versions, default=None)
 
 def api_versions():
     for page in itertools.count(1):
@@ -139,7 +146,9 @@ def feed_versions():
     for entry in root.findall(ns + 'entry'):
         match = re.fullmatch(r'tag:github[.]com,[0-9]+:Repository/[0-9]+/(v[1-9][0-9]*)', entry.findtext(ns + 'id', ''))
         if match and stable(match[1], entry.findtext(ns + 'title')): tags.add(match[1])
-    for tag in sorted(tags, key=lambda t: int(t[1:]), reverse=True):
+    order = sorted((int(tag[1:]) for tag in tags), reverse=True)
+    if installed: order = sorted(v for v in order if v > installed) + [v for v in order if v <= installed]
+    for tag in (f'v{v}' for v in order):
         html = read(base + '/tag/' + tag).decode()
         if '/releases/expanded_assets/' + tag + '"' not in html or re.search(r'>\s*Pre-?release\s*<', html, re.I): continue
         assets = read(base + '/expanded_assets/' + tag).decode()
@@ -148,9 +157,10 @@ def feed_versions():
             return
 
 try:
-    version = max(api_versions(), default=None)
+    published = set(api_versions())
+    version, newest = next_version(published), max(published, default=0)
 except subprocess.CalledProcessError:
-    version = next(feed_versions(), None)
+    version, newest = next(feed_versions(), None), 0
 if version is None: sys.exit('No published full release was found')
 data = read(f'{base}/download/v{version}/bezhands-release-matrix.json', 4*1024*1024)
 matrix = json.loads(data)
@@ -163,9 +173,14 @@ for key, names in [('artifacts', bundles), ('node_artifacts', nodes)]:
             or any(not re.fullmatch('[0-9a-f]{64}', e.get('sha256', '')) for e in entries)):
         sys.exit('Invalid full release matrix: ' + key)
 pathlib.Path(tmp, 'matrix.json').write_bytes(data)
-print(version)
+print(version, newest)
 PY
   )
+  _newest=${_version#* }
+  _version=${_version%% *}
+  if [ -n "${1:-}" ] && [ "$_newest" -gt "$_version" ]; then
+    echo "Ставлю v$_version: версии обновляются по одной. Затем повторите команду, последняя версия v$_newest."
+  fi
   RELEASES_URL="$_repo/releases/download/v$_version"
   _resolved_full_version="$_version"
 }
@@ -188,7 +203,17 @@ if [ ! -f "$ENV_FILE" ] && [ -x "${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current
   esac
   _resolved_full_version=''
   if [ "$RELEASES_URL" = "$_default_releases_url" ]; then
-    resolve_default_full_release
+    _node_bin="${GPTADMIN_NODE_BIN:-/opt/gptadmin-node/current/bin/gptadmin-node}"
+    _installed_build="$(python3 - "${_node_bin%/bin/*}/manifest.json" <<'PY'
+import json, sys
+try:
+    build = json.load(open(sys.argv[1], encoding='utf-8')).get('build_version')
+except (OSError, ValueError, AttributeError):
+    build = None
+if type(build) is int and build > 0: print(build)
+PY
+)"
+    resolve_default_full_release "$_installed_build"
   else
     download_file "$RELEASES_URL/bezhands-release-matrix.json" "$TMP_DIR/matrix.json" || err "download failed: $RELEASES_URL/bezhands-release-matrix.json"
   fi
