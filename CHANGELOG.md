@@ -5,6 +5,12 @@ All notable changes to Bez Hands are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.7.8] — не выпущен
+
+### Изменено
+
+- Обновиться на 1278 можно только с 1277: сервер постарше получит понятный отказ, а команда установки проведёт его по одной версии.
+
 ## [1.2.7.7] — не выпущен
 
 ### Добавлено

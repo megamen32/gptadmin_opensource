@@ -1,5 +1,6 @@
 """Contract: a candidate consumes one of five distinct complete releases."""
 import tarfile
+from pathlib import Path
 
 import pytest
 from scripts.test_gptadmin_node_manage import make_package
@@ -241,9 +242,17 @@ def full_package(directory, commit, version):
                         manifest_mutator=lambda manifest: manifest.update(mesh_core_commit='c' * 40))
 
 
+PREVIOUS = int((Path(__file__).resolve().parents[1] / 'VERSION').read_text()) - 1
+NEXT = PREVIOUS + 1
+
+
+def test_oldest_updatable_build_is_the_previous_release():
+    assert node.OLDEST_UPDATABLE_BUILD == PREVIOUS
+
+
 @pytest.mark.parametrize(('installed', 'candidate', 'refused'), [
-    (1273, 1277, True), (1275, 1277, True), (1273, 1276, False), (1276, 1277, False),
-    (1277, 1277, False), (1277, 1276, False), (None, 1277, False)])
+    (PREVIOUS - 3, NEXT, True), (PREVIOUS - 1, NEXT, True), (PREVIOUS - 3, PREVIOUS, False),
+    (PREVIOUS, NEXT, False), (NEXT, NEXT, False), (NEXT, PREVIOUS, False), (None, NEXT, False)])
 def test_update_from_before_the_previous_release_is_refused_untouched(tmp_path, installed, candidate, refused):
     layout = node.Layout(tmp_path/'opt', tmp_path/'state', tmp_path/'config', tmp_path/'units/node.service')
     root = layout.versions_root()
@@ -258,7 +267,7 @@ def test_update_from_before_the_previous_release_is_refused_untouched(tmp_path, 
     package = full_package(tmp_path, 'b' * 40, candidate)
     with node.lifecycle_lock(layout):
         if refused:
-            with pytest.raises(node.PreflightError, match='install v1276 first'):
+            with pytest.raises(node.PreflightError, match=f'install v{PREVIOUS} first'):
                 node.verify_and_extract(package, 'amd64', staging, layout=layout)
             assert sorted(root.iterdir()) == before
         else:
