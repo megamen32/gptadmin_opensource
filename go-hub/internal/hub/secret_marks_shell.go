@@ -102,7 +102,7 @@ func (sc *markScanner) single() {
 		sc.i += n
 		return
 	}
-	sc.write(string(c))
+	sc.out.WriteByte(c)
 	sc.i++
 }
 
@@ -123,7 +123,7 @@ func (sc *markScanner) ansi() {
 		sc.i += n
 		return
 	}
-	sc.write(string(c))
+	sc.out.WriteByte(c)
 	sc.i++
 }
 
@@ -154,7 +154,7 @@ func (sc *markScanner) double() {
 			sc.i += n
 			return
 		}
-		sc.write(string(c))
+		sc.out.WriteByte(c)
 		sc.i++
 	}
 }
@@ -169,7 +169,7 @@ func (sc *markScanner) comment() {
 		sc.i += n
 		return
 	}
-	sc.write(string(c))
+	sc.out.WriteByte(c)
 	sc.i++
 }
 
@@ -238,7 +238,7 @@ func (sc *markScanner) code() {
 		sc.i += n
 		return
 	}
-	sc.write(string(c))
+	sc.out.WriteByte(c)
 	sc.i++
 }
 
