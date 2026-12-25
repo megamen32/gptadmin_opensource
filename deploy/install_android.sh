@@ -116,15 +116,18 @@ TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [[ -z "$PACKAGE_URL" ]]; then
-  # GitHub "Latest" is not the newest full release: pick the highest published vN.
-  releases=https://github.com/megamen32/bezhands/releases
-  version=$(curl -fsSL "https://api.github.com/repos/megamen32/bezhands/releases?per_page=100" \
-    | sed -n 's/^ *"tag_name": *"v\([1-9][0-9]*\)",*$/\1/p' | sort -rn | sed -n 1p)
+  # GitHub "Latest" may be a release without phone packages: take the highest vN that has one.
+  asset=bezhands-android-arm64-client.tar.gz
+  version=$(curl -fsSL "https://api.github.com/repos/megamen32/bezhands/releases?per_page=30" \
+    | awk -F'"' -v asset="$asset" '
+        $2 == "tag_name" { tag = $4 }
+        $2 == "name" && $4 == asset && tag ~ /^v[1-9][0-9]*$/ { print substr(tag, 2) }' \
+    | sort -rn | sed -n 1p)
   if [[ -z "$version" ]]; then
-    echo "ERROR: cannot find the newest Bez Hands release on GitHub; set PACKAGE_URL and rerun." >&2
+    echo "ERROR: cannot find a Bez Hands release with the Android package on GitHub; set PACKAGE_URL and rerun." >&2
     exit 1
   fi
-  PACKAGE_URL=$releases/download/v$version/bezhands-android-arm64-client.tar.gz
+  PACKAGE_URL=https://github.com/megamen32/bezhands/releases/download/v$version/$asset
 fi
 echo "Downloading $PACKAGE_URL"
 curl -fsSL "$PACKAGE_URL" -o "$TMP_DIR/bezhands-android-arm64-client.tar.gz"

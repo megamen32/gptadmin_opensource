@@ -933,16 +933,18 @@ def test_android_installer_fails_closed_without_registered_hub_credential():
     assert "openssl rand -hex 16" not in source
 
 
-def test_android_installer_takes_newest_full_release_not_github_latest(tmp_path):
-    """GitHub "Latest" may be a Node-only release, and dev builds are not for phones."""
+def test_android_installer_takes_newest_release_with_its_package(tmp_path):
+    """GitHub "Latest" and even the highest number may be Node-only; dev builds are not for phones."""
     bindir = tmp_path / 'bin'
     bindir.mkdir()
     curl = bindir / 'curl'
     curl.write_text("""#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$REQUESTS"
 case "$*" in *api.github.com*)
-  for tag in node-v1300-aaaaaaaaaaaa v999 v1278-dev.1-aaaaaaaaaaaa v1277 v1276; do
-    printf '    "tag_name": "%s",\\n' "$tag"
+  for row in node-v1301-aaaaaaaaaaaa:bezhands-android-arm64-client.tar.gz v1300:bezhands-full-linux-amd64.tar.gz \\
+      v999:bezhands-android-arm64-client.tar.gz v1278-dev.1-aaaaaaaaaaaa:bezhands-android-arm64-client.tar.gz \\
+      v1277:bezhands-android-arm64-client.tar.gz v1276:bezhands-android-arm64-client.tar.gz; do
+    printf '    "tag_name": "%s",\\n        "name": "%s",\\n' "${row%%:*}" "${row#*:}"
   done ;;
 *) exit 22 ;; esac
 """)

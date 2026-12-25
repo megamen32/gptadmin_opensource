@@ -1,32 +1,40 @@
 """`bezhands status` reads what systemctl answers instead of letting it print past the table."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 
 import pytest
 
-import cli
+CLI = Path(__file__).resolve().parents[1] / 'cli.py'
+
+
+def status(tmp_path, systemctl):
+    home, tools = tmp_path / 'home', tmp_path / 'bin'
+    unit = home / '.config/systemd/user/gptadmin-hub.service'
+    unit.parent.mkdir(parents=True)
+    unit.write_text('[Service]\nExecStart=/bin/true\n')
+    tools.mkdir()
+    fake = tools / 'systemctl'
+    fake.write_text('#!/bin/sh\n' + systemctl)
+    fake.chmod(0o755)
+    env = {'PATH': f"{tools}:{os.environ['PATH']}", 'HOME': str(home), 'NO_COLOR': '1',
+           'GPTADMIN_INSTALL_MODE': 'user', 'LANG': 'C.UTF-8'}
+    result = subprocess.run([sys.executable, str(CLI), 'status'], env=env, cwd=tmp_path,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return [line for line in result.stdout.splitlines() if 'PID' in line], result.stdout.splitlines()
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='systemd layout')
-def test_service_table_shows_real_state_and_pid(tmp_path, monkeypatch, capfd):
-    systemctl = tmp_path / 'systemctl'
-    systemctl.write_text('#!/bin/sh\ncase "$*" in *is-active*) echo active ;; *is-enabled*) echo enabled ;; '
-                         '*MainPID*) echo 4321 ;; esac\necho noise >&2\n')
-    systemctl.chmod(0o755)
-    monkeypatch.setenv('PATH', f"{tmp_path}:{os.environ['PATH']}")
-    unit = tmp_path / 'hub.service'
-    unit.touch()
-    cli.svc_status_multi([('hub', unit)])
-    lines = capfd.readouterr().out.strip().splitlines()
-    assert len(lines) == 1
-    assert 'active' in lines[0] and '4321' in lines[0] and 'unknown' not in lines[0]
+def test_status_shows_real_state_and_pid(tmp_path):
+    rows, lines = status(tmp_path, 'case "$*" in *is-active*) echo active ;; *is-enabled*) echo enabled ;; '
+                                   '*MainPID*) echo 4321 ;; esac\n')
+    assert len(rows) == 1 and 'active' in rows[0] and '4321' in rows[0] and 'enabled' in rows[0]
+    assert '4321' not in [line.strip() for line in lines]
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='systemd layout')
-def test_silent_systemctl_is_reported_as_unknown(tmp_path, monkeypatch, capfd):
-    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout='', stderr=''))
-    unit = tmp_path / 'hub.service'
-    unit.touch()
-    cli.svc_status_multi([('hub', unit)])
-    assert 'unknown' in capfd.readouterr().out
+def test_status_says_unknown_when_systemctl_gives_no_answer(tmp_path):
+    rows, _ = status(tmp_path, 'exit 1\n')
+    assert len(rows) == 1 and 'unknown' in rows[0]
