@@ -10073,7 +10073,7 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.oauthAuthorizePost(w, r)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 	}
 }
 
@@ -10099,32 +10099,32 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 			s.renderRegistrationRecovery(w, r, q, resource)
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
 	connectionID := q.Get("connection_id")
 	if s.cfg.AdminPassword != "" && !s.authenticatedAdminCookie(r) {
 		if connectionID != "" {
-			writeJSON(w, 403, map[string]any{"error": "access_denied"})
+			writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 			return
 		}
 	}
 	if connectionID != "" && !s.oauthConnectionBelongs(q.Get("client_id"), connectionID) {
-		writeJSON(w, 400, map[string]any{"error": "invalid_request", "error_description": "connection does not belong to this registration"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 400, map[string]any{"error": "invalid_request", "error_description": "connection does not belong to this registration"})
 		return
 	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
 	if registeredClient && !registeredRedirect {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && !validPKCEParameters(q.Get("code_challenge"), q.Get("code_challenge_method"), redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
 	}
 	hidden := ""
@@ -10224,11 +10224,13 @@ func (s *Server) oauthConsentToken(form url.Values) string {
 }
 
 func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
-	if !s.authWriterHTTP(w) {
+	if !s.authWriterHTTPWithResponse(w, func(w http.ResponseWriter, status int, fields map[string]any) {
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, status, fields)
+	}) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	if r.Form.Get("oauth_step") == oauthLoginStep {
@@ -10238,7 +10240,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	sessionConsent := s.authenticatedAdminCookie(r) && hmac.Equal([]byte(r.Form.Get("consent")), []byte(s.oauthConsentToken(r.Form)))
 	if !sessionConsent && !s.adminPasswordOK(r.Form.Get("password")) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid password", "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "invalid password"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "invalid password"})
 		return
 	}
 	redirectURI := r.Form.Get("redirect_uri")
@@ -10249,33 +10251,33 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(r.Form.Get("client_id"), redirectURI)
 	if !registeredClient || !s.oauthRegistrationValid(r.Form.Get("client_id")) {
 		s.auditMissingOAuthRegistration(r)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
 	if sessionConsent && oauthOnboardingPKCE(r.Form) && !s.oauthConsentSameOrigin(r) {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if (r.Form.Has("reconnect_action") || r.Form.Get("connection_id") != "") && (!sessionConsent || !oauthOnboardingPKCE(r.Form)) {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if id := r.Form.Get("connection_id"); id != "" && !s.oauthConnectionBelongs(r.Form.Get("client_id"), id) {
-		writeJSON(w, 400, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 400, map[string]any{"error": "invalid_request"})
 		return
 	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
 	if registeredClient && !registeredRedirect {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && !validPKCEParameters(r.Form.Get("code_challenge"), r.Form.Get("code_challenge_method"), redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
 	}
 	sent := &oauthSubmission{}
@@ -10296,7 +10298,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	var err error
 	connectionID := r.Form.Get("connection_id")
 	if r.Form.Has("reconnect_action") != (connectionID != "") {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if connectionID == "" && sessionConsent && oauthOnboardingPKCE(r.Form) {
@@ -10322,13 +10324,13 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 			s.renderOAuthAuthorize(w, r, copyOAuthForm(r.Form), oauthDenialText(err))
 			return
 		}
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
 		return
 	}
 	s.mu.Lock()
 	if reconnect != nil && !s.useOAuthReconnectChoiceLocked(reconnect) {
 		s.mu.Unlock()
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
 		return
 	}
 	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: alias, RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
@@ -10346,20 +10348,22 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
-	if !s.authWriterHTTP(w) {
+	if !s.authWriterHTTPWithResponse(w, func(w http.ResponseWriter, status int, fields map[string]any) {
+		writeOAuthJSON(w, oauthDiagnosticToken, status, fields)
+	}) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	grantType := strings.TrimSpace(r.Form.Get("grant_type"))
 	if grantType != "" && grantType != "authorization_code" && grantType != "refresh_token" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
 		return
 	}
 	if path := s.managedMCPStatePath(); path != "" {
@@ -10369,7 +10373,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			s.oauthTokenGrant(w, r, grantType)
 			return nil
 		}); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
+			writeOAuthJSON(w, oauthDiagnosticToken, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
 		}
 		return
 	}
@@ -10393,22 +10397,22 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	}
 	if !ok || time.Since(data.Created) > oauthCodeLifetime || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "code not found, expired, or resource mismatch", "resource": resource, "stored_resource": data.Resource, "code_found": ok, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
 		return
 	}
 	clientID, clientIDOK := oauthTokenClientID(r)
 	if !clientIDOK || clientID != data.ClientID || !oauthRedirectMatches(data.RedirectURI, r.Form.Get("redirect_uri")) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "client or redirect mismatch", "client_id": data.ClientID, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client or redirect mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client or redirect mismatch"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && data.Challenge != "" && !pkceOK(r.Form.Get("code_verifier"), data.Challenge) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "PKCE verification failed", "client_id": data.ClientID, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 		return
 	}
 	if (data.Onboarding != nil || data.Reconnect != nil || data.ConnectionID != "") && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
 		return
 	}
 	complete := s.completeOAuthOnboarding
@@ -10418,13 +10422,13 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		var err error
 		replacement, err = s.prepareOAuthRefreshReplacement(data, resource)
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": "invalid_grant", "error_description": "Grant lineage unavailable; authorize a new connection"})
+			writeOAuthJSON(w, oauthDiagnosticToken, 400, map[string]any{"error": "invalid_grant", "error_description": "Grant lineage unavailable; authorize a new connection"})
 			return
 		}
 		complete = s.completeOAuthReconnect
 	}
 	if err := complete(data); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
 		return
 	}
 	redirect := ""
@@ -10434,10 +10438,10 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	refreshToken, refreshRecord, err := s.issueOAuthConnectionRefresh(data, resource, redirect, replacement)
 	if err != nil {
 		if errors.Is(err, errOAuthRefreshAmbiguous) || errors.Is(err, errAccessStateConflict) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
+			writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	token, err := s.issueOAuthConnectionToken(refreshRecord)
@@ -10450,7 +10454,7 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_token_ok", r, map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource, "access_token": s.secretForAudit(token), "jwt_claims": decodeJWTClaimsUnverified(token), "form": s.formForAudit(r)})
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
+	writeOAuthJSON(w, oauthDiagnosticToken, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
 }
 
 // oauthTokenClientID accepts the two OAuth token endpoint client-identification
@@ -10500,7 +10504,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	resource := strings.TrimRight(r.Form.Get("resource"), "/")
 	clientID, validClient := oauthTokenClientID(r)
 	if !validClient {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client identification mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client identification mismatch"})
 		return
 	}
 	refreshToken := strings.TrimSpace(r.Form.Get("refresh_token"))
@@ -10510,7 +10514,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lookupErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
 		return
 	}
 	accessToken, err := s.issueOAuthConnectionToken(record)
@@ -10520,7 +10524,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 	newRefreshToken, newRecord, err := newOAuthRefreshToken(record.ClientID, record.Audience, record.Scope, s.now())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	if err := s.commitOAuthRefresh(r.Context(), refreshToken, record, &newRecord); err != nil {
@@ -10531,7 +10535,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		newRefreshToken = s.refreshSuccessor(refreshToken, refreshStep{ID: newRecord.ID, Issued: newRecord.IssuedAt, Expires: newRecord.ExpiresAt})
 	}
 	s.authAudit("oauth_refresh_ok", r, map[string]any{"client_id": record.ClientID, "resource": record.Audience, "scope": record.Scope, "refresh_token": s.secretForAudit(refreshToken)})
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
+	writeOAuthJSON(w, oauthDiagnosticToken, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
 }
 
 func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string, error) {

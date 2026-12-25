@@ -49,7 +49,7 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request) {
 // authorize request, which now renders the rights screen.
 func (s *Server) oauthAuthorizeLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.oauthConsentSameOrigin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "request origin is not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "request origin is not allowed"})
 		return
 	}
 	if !s.adminCredentialOK(r, r.PostForm.Get("password"), r.PostForm.Get("mfa_code")) {
