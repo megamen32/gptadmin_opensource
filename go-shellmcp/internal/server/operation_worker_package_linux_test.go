@@ -47,7 +47,7 @@ func testNativePackagedShellMCPWorker(t *testing.T, sequenced bool) {
 	driver := filepath.Join(filepath.Dir(cli), "tests/e2e/node/shellmcp_user_package_fixture.py")
 	modes := []string{"update", "rollback"}
 	if !sequenced && os.Getenv("GPTADMIN_RESOURCE_BENCH") == "1" {
-		modes = []string{"default", "opt-in"}
+		modes = []string{"separate"}
 	}
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
@@ -145,10 +145,7 @@ func testNativePackagedShellMCPWorker(t *testing.T, sequenced bool) {
 					t.Fatal(err)
 				}
 			}
-			env := fmt.Sprintf("INSTALL_HUB=false\nINSTALL_SHELLMCP=true\nINSTALL_GREPMESH=false\nGPTADMIN_AUTO_UPDATE=false\nSHELLMCP_AUTO_UPDATE=0\nSHELLMCP_SELF_REPAIR_DISABLE=1\nSHELLMCP_DURABLE_LINUX_WORKER=1\nSHELLMCP_QUEUE=1\nSHELLMCP_IDENTITY_DIR=%s\nSHELLMCP_OUTBOX_DIR=%s\nSHELLMCP_SPOOL_DIR=%s\nSHELLMCP_NAME=fixture-package\nLOG_LIMIT_B=1024\nHUB_URL=%s\nSHELL_HOST=127.0.0.1\nSHELL_PORT=%s\n", filepath.Join(d, "identity"), filepath.Join(d, "out"), filepath.Join(d, "spill"), srv.URL, strings.Split(addr, ":")[1])
-			if mode == "default" {
-				env = strings.ReplaceAll(env, "SHELLMCP_DURABLE_LINUX_WORKER=1", "SHELLMCP_DURABLE_LINUX_WORKER=0")
-			}
+			env := fmt.Sprintf("INSTALL_HUB=false\nINSTALL_SHELLMCP=true\nINSTALL_GREPMESH=false\nGPTADMIN_AUTO_UPDATE=false\nSHELLMCP_AUTO_UPDATE=0\nSHELLMCP_SELF_REPAIR_DISABLE=1\nSHELLMCP_QUEUE=1\nSHELLMCP_IDENTITY_DIR=%s\nSHELLMCP_OUTBOX_DIR=%s\nSHELLMCP_SPOOL_DIR=%s\nSHELLMCP_NAME=fixture-package\nLOG_LIMIT_B=1024\nHUB_URL=%s\nSHELL_HOST=127.0.0.1\nSHELL_PORT=%s\n", filepath.Join(d, "identity"), filepath.Join(d, "out"), filepath.Join(d, "spill"), srv.URL, strings.Split(addr, ":")[1])
 			if sequenced {
 				env += "SHELLMCP_OPERATION_SEQUENCE_V1=1\n"
 			}
@@ -168,23 +165,20 @@ func testNativePackagedShellMCPWorker(t *testing.T, sequenced bool) {
 			}
 			oldPID := waitFixturePackageProcess(t, control, unit, a, d, "12601")
 			waitFixtureFile(t, filepath.Join(d, "ready"))
-			if mode == "default" || mode == "opt-in" {
+			if mode == "separate" {
 				daemonRSS := benchmarkFixtureProcessRSS(t, fmt.Sprint(oldPID))
-				var workerRSS string
-				if mode == "opt-in" {
-					s := New(Config{Name: "fixture-package", IdentityDir: filepath.Join(d, "identity"), OutboxDir: filepath.Join(d, "out")})
-					defer s.Close()
-					plan, err := s.findBoundDetachedOperation(op, job)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() { _, _ = control("stop", plan.Unit) })
-					out, err := control("show", plan.Unit, "-p", "MainPID", "--value")
-					if err != nil {
-						t.Fatal(err)
-					}
-					workerRSS = benchmarkFixtureProcessRSS(t, out)
+				s := New(Config{Name: "fixture-package", IdentityDir: filepath.Join(d, "identity"), OutboxDir: filepath.Join(d, "out")})
+				defer s.Close()
+				plan, err := s.findBoundDetachedOperation(op, job)
+				if err != nil {
+					t.Fatal(err)
 				}
+				t.Cleanup(func() { _, _ = control("stop", plan.Unit) })
+				out, err := control("show", plan.Unit, "-p", "MainPID", "--value")
+				if err != nil {
+					t.Fatal(err)
+				}
+				workerRSS := benchmarkFixtureProcessRSS(t, out)
 				readyObserved := time.Now()
 				if err := os.WriteFile(filepath.Join(d, "release"), nil, 0600); err != nil {
 					t.Fatal(err)

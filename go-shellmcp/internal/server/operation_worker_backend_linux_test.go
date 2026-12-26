@@ -12,13 +12,26 @@ func TestWorkerSliceNamesEveryLimit(t *testing.T) {
 		limits nodebudget.Limits
 		want   []string
 	}{
-		{nodebudget.Limits{CPUPercent: 150, MemoryBytes: 2 << 30}, []string{"CPUQuota=150%", "MemoryMax=2147483648", "MemorySwapMax=0"}},
-		{nodebudget.Limits{CPUPercent: 50}, []string{"CPUQuota=50%", "MemoryMax=infinity", "MemorySwapMax=infinity"}},
-		{nodebudget.Limits{MemoryBytes: 1}, []string{"CPUQuota=", "MemoryMax=1", "MemorySwapMax=0"}},
+		{nodebudget.Limits{CPUPercent: 150, MemoryBytes: 2 << 30, MemoryHigh: 1 << 30, Tasks: 1024}, []string{"CPUQuota=150%", "MemoryMax=2147483648", "MemorySwapMax=0", "MemoryHigh=1073741824", "TasksMax=1024"}},
+		{nodebudget.Limits{CPUPercent: 50}, []string{"CPUQuota=50%", "MemoryMax=infinity", "MemorySwapMax=infinity", "MemoryHigh=infinity", "TasksMax=infinity"}},
+		{nodebudget.Limits{MemoryBytes: 1}, []string{"CPUQuota=", "MemoryMax=1", "MemorySwapMax=0", "MemoryHigh=infinity", "TasksMax=infinity"}},
 	} {
 		if got := workerSliceProperties(c.limits); !slices.Equal(got, c.want) {
 			t.Errorf("%+v: %v", c.limits, got)
 		}
+	}
+}
+
+func TestResourceLimitsOfACommand(t *testing.T) {
+	limits := commandResourceLimits()
+	if len(limits) != len(resourceLimitNumbers) || limits["Max open files"][1] == 0 {
+		t.Fatalf("limits not read: %v", limits)
+	}
+	if got := parseResourceLimits("Limit                     Soft Limit           Hard Limit           Units     \nMax open files            1024                 unlimited            files     \nMax else                  1                    1                    x\n"); len(got) != 1 || got["Max open files"] != [2]uint64{1024, ^uint64(0)} {
+		t.Fatalf("%v", got)
+	}
+	if err := applyResourceLimits(limits); err != nil {
+		t.Fatal(err)
 	}
 }
 

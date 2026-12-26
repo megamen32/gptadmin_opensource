@@ -36,14 +36,16 @@ func serviceLimits(dir string, read func(string) ([]byte, error)) Limits {
 	}
 	var found Limits
 	for {
-		cpu, _ := read(filepath.Join(dir, "cpu.max"))
-		memory, _ := read(filepath.Join(dir, "memory.max"))
-		next := parseLimits(string(cpu), string(memory))
-		if next.CPUPercent > 0 && (found.CPUPercent == 0 || next.CPUPercent < found.CPUPercent) {
-			found.CPUPercent = next.CPUPercent
+		text := func(name string) string {
+			raw, _ := read(filepath.Join(dir, name))
+			return string(raw)
 		}
-		if next.MemoryBytes > 0 && (found.MemoryBytes == 0 || next.MemoryBytes < found.MemoryBytes) {
-			found.MemoryBytes = next.MemoryBytes
+		next := parseLimits(text("cpu.max"), text("memory.max"), text("memory.high"), text("pids.max"))
+		found = Limits{
+			CPUPercent:  tighter(found.CPUPercent, next.CPUPercent),
+			MemoryBytes: tighter(found.MemoryBytes, next.MemoryBytes),
+			MemoryHigh:  tighter(found.MemoryHigh, next.MemoryHigh),
+			Tasks:       tighter(found.Tasks, next.Tasks),
 		}
 		if dir == service {
 			return found

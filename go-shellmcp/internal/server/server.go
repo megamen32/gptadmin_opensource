@@ -27,6 +27,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/job"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
@@ -50,9 +51,12 @@ type Config struct {
 	// ConnectionRightsKey is the pinned public key that signs access decisions
 	// for ordinary queued commands. Empty keeps the previous admission.
 	ConnectionRightsKey string
-	OutputFilter        func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
-	outputLimitInvalid  bool
-	childLimitInvalid   bool
+	// OutputFilter masks what the containing Hub knows as secret. The values that
+	// OutputSecrets named at the start of a command are passed back to it.
+	OutputFilter       func(jobID string, attached ...string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	OutputSecrets      func(jobID string) []string                                                                              `json:"-"`
+	outputLimitInvalid bool
+	childLimitInvalid  bool
 	// Embedded executors are updated only with their containing node binary.
 	DisableSelfUpdate    bool
 	LocalAuthorityConfig string
@@ -343,8 +347,9 @@ type Server struct {
 	detachedWorkerExecutable string
 	detachedWorkerPausedTo   atomic.Int64 // Unix time; set after a launch that never began
 	detachedWorkerFallbacks  atomic.Int64
-	detachedPending          sync.Map      // job IDs whose command runs in a worker of an earlier daemon
-	callbackStopping         chan struct{} // closed once, when callbacks begin to stop
+	detachedWorkerBudget     atomic.Pointer[nodebudget.Limits] // set on the commands' slice
+	detachedPending          sync.Map                          // job IDs whose command runs in a worker of an earlier daemon
+	callbackStopping         chan struct{}                     // closed once, when callbacks begin to stop
 
 	callbackCancels       map[string]context.CancelFunc
 	childInteractions     childInteractionTable
@@ -2003,17 +2008,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 		}
 	}
 	s.auditLog.Event(audit.ExecEnd, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "return_code": res.ReturnCode, "elapsed_ms": res.DurationMS})
-	out := hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}
-	if p := req.ReceiptRedaction; p != nil {
-		out.Result = nil
-		filtered, err := p.Result(res, req.Env)
-		if err != nil {
-			out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
-		} else {
-			out.Result = filtered
-		}
-		out.RedactionVersion = receiptredaction.Version
-	}
+	out := redactShellReceipt(hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}, req)
 	if len(req.OutputKey) != 0 && out.Result != nil {
 		payload := out.Result
 		if len(res.ProtectedStreams) != 0 && req.ReceiptRedaction == nil {
@@ -2031,6 +2026,20 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 			out.SealedOutput = sealed
 		}
 	}
+	return out
+}
+
+func redactShellReceipt(out hub.TaskResult, req shell.Request) hub.TaskResult {
+	p := req.ReceiptRedaction
+	if p == nil {
+		return out
+	}
+	filtered, err := p.Result(out.Result, req.Env)
+	if err != nil {
+		filtered = nil
+		out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
+	}
+	out.Result, out.RedactionVersion = filtered, receiptredaction.Version
 	return out
 }
 

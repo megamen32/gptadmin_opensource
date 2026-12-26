@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -162,7 +163,7 @@ func TestCommandAnswerSurvivesNodeRestart(t *testing.T) {
 	for _, signal := range []syscall.Signal{syscall.SIGKILL, syscall.SIGTERM} {
 		t.Run(signal.String(), func(t *testing.T) {
 			t.Parallel()
-			n := startRestartableNode(t, "SHELLMCP_DURABLE_WORKER=1")
+			n := startRestartableNode(t)
 			job := n.submit(interruptedCommand)
 			n.awaitEffect("start")
 			n.stop(signal)
@@ -190,14 +191,15 @@ func TestCommandAnswerSurvivesNodeRestart(t *testing.T) {
 	}
 }
 
-// Without the separate worker the outcome cannot be known. It must say so
+// With its own process gone too, the outcome cannot be known. It must say so
 // instead of failing forever, and the command must not start again.
-func TestInterruptedCommandWithoutWorkerIsUnknown(t *testing.T) {
+func TestCommandKilledWithItsProcessIsUnknown(t *testing.T) {
 	t.Parallel()
 	n := startRestartableNode(t)
 	job := n.submit(interruptedCommand)
 	n.awaitEffect("start")
 	n.stop(syscall.SIGKILL)
+	n.killWorkers()
 	n.start()
 	raw, _ := json.Marshal(n.finished(job))
 	if !strings.Contains(string(raw), "task_outcome_unknown") {
@@ -210,11 +212,31 @@ func TestInterruptedCommandWithoutWorkerIsUnknown(t *testing.T) {
 	}
 }
 
+// killWorkers ends the separate command processes of this node only.
+func (n *restartableNode) killWorkers() {
+	n.t.Helper()
+	out, err := exec.Command("ps", "-axww", "-o", "pid=,command=").Output()
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	killed := 0
+	for _, line := range strings.Split(string(out), "\n") {
+		pid, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if id, err := strconv.Atoi(pid); err == nil && strings.HasPrefix(strings.TrimSpace(command), n.program+" --internal-detached-operation") {
+			_ = syscall.Kill(id, syscall.SIGKILL)
+			killed++
+		}
+	}
+	if killed == 0 {
+		n.t.Fatalf("no separate command process found: %s", out)
+	}
+}
+
 // The separate process receives the whole admitted stdin, and the command with
 // it does not start again after the restart.
 func TestLargeStdinSurvivesNodeRestart(t *testing.T) {
 	t.Parallel()
-	n := startRestartableNode(t, "SHELLMCP_DURABLE_WORKER=1")
+	n := startRestartableNode(t)
 	job := n.submit("echo start >> effect; sleep 3; wc -c; echo end >> effect", strings.Repeat("<", 1<<20))
 	n.awaitEffect("start")
 	n.stop(syscall.SIGKILL)
@@ -226,5 +248,48 @@ func TestLargeStdinSurvivesNodeRestart(t *testing.T) {
 	}
 	if n.effect() != "start end" {
 		t.Fatalf("command ran %q, want exactly once to the end", n.effect())
+	}
+}
+
+// The separate process may not cost a byte of output: a long one is kept whole,
+// as without that process, whether or not the node restarts under the command.
+func TestLongOutputIsKeptWhole(t *testing.T) {
+	t.Parallel()
+	const lines = 1_500_000
+	var whole bytes.Buffer
+	for i := 1; i <= lines; i++ {
+		fmt.Fprintln(&whole, i)
+	}
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
+			t.Parallel()
+			n := startRestartableNode(t)
+			job := n.submit(fmt.Sprintf("echo start >> effect; seq 1 %d; echo tail >&2; sleep 3; echo end >> effect", lines))
+			n.awaitEffect("start")
+			if restart {
+				n.stop(syscall.SIGKILL)
+				n.start()
+			}
+			out := n.finished(job)
+			raw, _ := json.Marshal(out)
+			if inner, ok := out["result"].(map[string]any); ok {
+				out["stdout"], out["stderr"], out["stdout_path"] = inner["stdout"], inner["stderr"], inner["stdout_path"]
+			}
+			path, _ := out["stdout_path"].(string)
+			if out["status"] != "completed" || path == "" {
+				t.Fatalf("long output lost: %.600s", raw)
+			}
+			kept, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(kept, whole.Bytes()) {
+				t.Fatalf("kept %d of %d bytes: %v", len(kept), whole.Len(), err)
+			}
+			shown, _ := out["stdout"].(string)
+			if len(shown) < 4096 || !strings.Contains(whole.String()[whole.Len()-(64<<10):], shown) || out["stderr"] != "tail\n" {
+				t.Fatalf("answer without its tail: %.300q %q", shown, out["stderr"])
+			}
+			if n.effect() != "start end" {
+				t.Fatalf("command ran %q, want exactly once to the end", n.effect())
+			}
+		})
 	}
 }
