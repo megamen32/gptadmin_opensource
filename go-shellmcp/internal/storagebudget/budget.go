@@ -12,23 +12,6 @@ import (
 
 const maxBudgetBytes int64 = 500 << 20
 
-type Result struct {
-	LimitBytes      int64
-	RemovedFiles    int
-	RemovedBytes    int64
-	RemainingBytes  int64
-	ProtectedBytes  int64
-	OverBudgetBytes int64
-	RootBytes       map[string]int64 // what remains under each outermost root
-}
-
-type fileEntry struct {
-	path string
-	root string
-	size int64
-	mod  int64
-}
-
 func LimitForCapacity(capacity int64) int64 {
 	if capacity <= 0 {
 		return maxBudgetBytes
@@ -40,94 +23,65 @@ func LimitForCapacity(capacity int64) int64 {
 	return maxBudgetBytes
 }
 
-// EnforceRoots applies one filesystem-derived allowance across every supplied
+// RootsLimit is one filesystem-derived allowance for every supplied
 // ShellMCP-owned root. The smallest underlying-filesystem allowance wins so a
 // split audit/spool layout cannot consume a full allowance on each path.
-func EnforceRoots(ctx context.Context, roots []string, protected map[string]bool) (Result, error) {
-	normalized := normalizeRoots(roots)
+func RootsLimit(roots []string) (int64, error) {
 	limit := maxBudgetBytes
-	for _, root := range normalized {
+	for _, root := range normalizeRoots(roots) {
 		rootLimit, err := FilesystemLimit(root)
 		if err != nil {
-			return Result{}, err
+			return 0, err
 		}
-		if rootLimit < limit {
-			limit = rootLimit
-		}
+		limit = min(limit, rootLimit)
 	}
-	return EnforceRootsLimit(ctx, normalized, limit, protected)
+	return limit, nil
 }
 
-// EnforceRootsLimit is the deterministic form used by tests and callers that
-// already resolved a capacity limit. Nested roots are collapsed before the
-// walk so an outbox inside a spool directory is counted exactly once.
-func EnforceRootsLimit(ctx context.Context, roots []string, limit int64, protected map[string]bool) (Result, error) {
-	limit = max(limit, 0)
-	result := Result{LimitBytes: limit, RootBytes: map[string]int64{}}
-	keep := map[string]bool{}
-	for path, yes := range protected {
-		if abs, err := filepath.Abs(path); yes && err == nil {
-			keep[abs] = true
+// Measure counts the stored bytes and removes nothing: only the owner of a kind
+// of data knows which files belong together. Every file is counted once, for the
+// innermost root that holds it.
+func Measure(ctx context.Context, roots []string) (map[string]int64, error) {
+	bytes := map[string]int64{}
+	var owners []string
+	for _, root := range roots {
+		if abs, err := filepath.Abs(root); err == nil && root != "" {
+			owners = append(owners, abs)
+			bytes[abs] = 0
 		}
 	}
-	var files []fileEntry
-	var dirs []string
 	for _, root := range normalizeRoots(roots) {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
-			if err = errors.Join(err, ctx.Err()); err != nil {
+			if err = errors.Join(err, ctx.Err()); err != nil || d.IsDir() {
 				return err
 			}
-			kept := pathProtected(path, keep)
-			if d.IsDir() {
-				if !kept && path != root {
-					dirs = append(dirs, path)
-				}
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil {
-				return nil
-			}
-			result.RemainingBytes += info.Size()
-			result.RootBytes[root] += info.Size()
-			if kept {
-				result.ProtectedBytes += info.Size()
-			} else {
-				files = append(files, fileEntry{path: path, root: root, size: info.Size(), mod: info.ModTime().UnixNano()})
+			if info, err := d.Info(); err == nil {
+				bytes[innermost(path, owners)] += info.Size()
 			}
 			return nil
 		})
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].mod == files[j].mod {
-			return files[i].path < files[j].path
+	return bytes, nil
+}
+
+func innermost(path string, owners []string) string {
+	owner := ""
+	for _, root := range owners {
+		if len(root) > len(owner) && inside(path, root) {
+			owner = root
 		}
-		return files[i].mod < files[j].mod
-	})
-	for _, entry := range files {
-		if result.RemainingBytes <= limit {
-			break
-		}
-		if err := os.Remove(entry.path); err != nil {
-			continue
-		}
-		result.RemovedFiles++
-		result.RemovedBytes += entry.size
-		result.RemainingBytes -= entry.size
-		result.RootBytes[entry.root] -= entry.size
 	}
-	// The walk names a directory before what is in it; only empty ones go.
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i])
-	}
-	result.OverBudgetBytes = max(result.RemainingBytes-limit, 0)
-	return result, nil
+	return owner
+}
+
+func inside(path, root string) bool {
+	return path == root || strings.HasPrefix(path, root+string(os.PathSeparator))
 }
 
 func normalizeRoots(roots []string) []string {
@@ -155,7 +109,7 @@ func normalizeRoots(roots []string) []string {
 	for _, candidate := range normalized {
 		nested := false
 		for _, root := range outer {
-			if candidate == root || strings.HasPrefix(candidate, root+string(os.PathSeparator)) {
+			if inside(candidate, root) {
 				nested = true
 				break
 			}
@@ -165,14 +119,4 @@ func normalizeRoots(roots []string) []string {
 		}
 	}
 	return outer
-}
-
-// Protection applies to entire subtrees, including files created during a sweep.
-func pathProtected(path string, protected map[string]bool) bool {
-	for root, yes := range protected {
-		if yes && (path == root || strings.HasPrefix(path, root+string(os.PathSeparator))) {
-			return true
-		}
-	}
-	return false
 }

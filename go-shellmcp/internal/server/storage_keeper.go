@@ -23,6 +23,8 @@ type storageKeeper struct {
 	settled atomic.Bool   // the Hub has sent the limits to apply
 	bytes   atomic.Int64
 	spool   atomic.Int64
+
+	historyOver atomic.Int64 // history above its room, for pruneHistory
 }
 
 // storageIdle bounds how long expired history stays on an idle executor.
@@ -109,27 +111,35 @@ func (s *Server) storageRoots() []string {
 	return roots
 }
 
-// Spills may be referenced by a pending receipt or a delivered receipt still in
-// Hub history. Without a reference index neither age nor budget proves them disposable.
+// enforceStorage measures the executor's files and reclaims file copies that do
+// not fit; pruneHistory then reclaims receipts by historyOver. Spills, pending
+// receipts and the audit stay: a spill may be referenced by a pending receipt or
+// by one in Hub history, and without a reference index neither age nor budget
+// proves it disposable.
 func (s *Server) enforceStorage(ctx context.Context) error {
-	keep := map[string]bool{}
-	for _, path := range []string{s.cfg.SpillDir, s.cfg.OutboxDir, s.cfg.AuditLog} {
-		if strings.TrimSpace(path) != "" {
-			keep[path] = true
+	limit := s.storageLimit.Load()
+	if limit <= 0 {
+		var err error
+		if limit, err = storagebudget.RootsLimit(s.storageRoots()); err != nil {
+			return err
 		}
 	}
-	var result storagebudget.Result
-	var err error
-	if limit := s.storageLimit.Load(); limit > 0 {
-		result, err = storagebudget.EnforceRootsLimit(ctx, s.storageRoots(), limit, keep)
-	} else {
-		result, err = storagebudget.EnforceRoots(ctx, s.storageRoots(), keep)
-	}
+	use, err := s.measureStorage(ctx)
 	if err != nil {
 		return err
 	}
+	if room := use.copiesRoom(limit); use.copies > room {
+		err = s.reclaimCopies(room)
+		again, measureErr := s.measureStorage(ctx)
+		if measureErr != nil {
+			return errors.Join(err, measureErr)
+		}
+		use = again
+	}
+	total := use.mandatory + use.history + use.copies
+	over := max(total-limit, 0)
 	// Receipts kept aside lie beside the outbox: stored bytes all the same.
-	stored := result.RemainingBytes
+	stored := total
 	if dead := outboxDeadDir(s.cfg.OutboxDir); s.cfg.OutboxDir != "" && !insideStorageRoots(dead, s.storageRoots()) {
 		walkStorageBatched(dead, "", func(_ string, d os.DirEntry) {
 			if info, err := d.Info(); err == nil {
@@ -138,27 +148,63 @@ func (s *Server) enforceStorage(ctx context.Context) error {
 		})
 	}
 	s.storage.bytes.Store(stored)
-	s.storage.spool.Store(spoolBytes(s.cfg.SpillDir, result.RootBytes))
-	s.storageProtectedBytes.Store(result.ProtectedBytes)
-	s.storageEffectiveLimit.Store(result.LimitBytes)
-	previous := s.storageOverflowBytes.Swap(result.OverBudgetBytes)
-	if result.OverBudgetBytes > 0 && previous != result.OverBudgetBytes {
-		log.Printf("storage mandatory data retained: protected_bytes=%d remaining_bytes=%d limit_bytes=%d over_budget_bytes=%d", result.ProtectedBytes, result.RemainingBytes, result.LimitBytes, result.OverBudgetBytes)
+	s.storage.spool.Store(use.spool)
+	s.storage.historyOver.Store(max(use.history-use.historyRoom(limit), 0))
+	s.storageProtectedBytes.Store(total - use.copies)
+	s.storageEffectiveLimit.Store(limit)
+	if previous := s.storageOverflowBytes.Swap(over); over > 0 && previous != over {
+		log.Printf("storage mandatory data retained: protected_bytes=%d remaining_bytes=%d limit_bytes=%d over_budget_bytes=%d", total-use.copies, total, limit, over)
 	}
-	return nil
+	return err
 }
 
-func spoolBytes(spill string, roots map[string]int64) int64 {
-	abs, err := filepath.Abs(spill)
-	if spill == "" || err != nil {
-		return 0
+// storageUse is what the executor's files take, by who may remove them.
+type storageUse struct {
+	mandatory, history, copies int64
+	spool                      int64 // everything below the spill directory
+}
+
+// File copies and history each keep a share of the limit that mandatory data
+// cannot take: a large audit used to erase every backup and leave one hour of
+// answers. Above its share a kind uses only what is free, and history yields to
+// copies first: a lost backup cannot be made again.
+func (u storageUse) copiesRoom(limit int64) int64 {
+	return max(limit-u.mandatory-min(u.history, historyShare(limit)), limit/5)
+}
+
+func (u storageUse) historyRoom(limit int64) int64 {
+	return max(limit-u.mandatory-u.copies, historyShare(limit))
+}
+
+func historyShare(limit int64) int64 { return 2 * limit / 5 }
+
+func (s *Server) measureStorage(ctx context.Context) (use storageUse, err error) {
+	history := ""
+	if s.cfg.OutboxDir != "" {
+		history = s.historyDir()
 	}
-	for root, size := range roots {
-		if insideStorageRoots(abs, []string{root}) {
-			return size
+	bytes, err := storagebudget.Measure(ctx, append(s.storageRoots(), history))
+	for root, size := range bytes {
+		switch {
+		case insideStorageRoots(root, []string{absolute(history)}):
+			use.history += size
+		case insideStorageRoots(root, []string{absolute(s.fileBackupRoot()), absolute(s.fileCheckpointRoot())}):
+			use.copies += size
+		default:
+			use.mandatory += size
+		}
+		if s.cfg.SpillDir != "" && insideStorageRoots(root, []string{absolute(s.cfg.SpillDir)}) {
+			use.spool += size
 		}
 	}
-	return 0
+	return use, err
+}
+
+func absolute(path string) string {
+	if abs, err := filepath.Abs(path); err == nil && path != "" {
+		return abs
+	}
+	return "\x00" // no root is inside an unset directory
 }
 
 type shellStorageStats struct {

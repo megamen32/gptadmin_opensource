@@ -78,7 +78,7 @@ func (s *Server) pruneHistory(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer dir.Close()
-	over := s.storageOverflowBytes.Load()
+	over := s.storage.historyOver.Load()
 	initial := over
 	type candidate struct {
 		id       string

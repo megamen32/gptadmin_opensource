@@ -22,8 +22,14 @@ size makes it disposable. Consequently:
   just its current command's output.
 - Queue-poll age cleanup no longer deletes spills. The existing retention setting
   does not authorize deletion of mandatory output.
-- Audit/backup/checkpoint budget sweeps can reclaim other disposable owned files.
-  Explicit owner file-management operations are not automatic retention.
+- File backups and checkpoints have their own share, a fifth of the allowance, and
+  delivered history two fifths. Mandatory data cannot take these shares: a large
+  audit costs neither the copy made before an edit nor the answers of the last
+  days. Above its share a kind uses what is free, and history yields to copies.
+- A backup or checkpoint goes whole, the oldest first. The newest one stays even
+  when it alone exceeds the share. A backup without `meta.json` is still being
+  written, or after an hour is what an interrupted one left.
+- Explicit owner file-management operations are not automatic retention.
 
 Small, non-spilled capture files are removed only after their full output is
 contained in the receipt. Retry metadata uses a0600 temporary file, file fsync,
@@ -38,7 +44,8 @@ reserved receipt capacity or stop new executions when storage is exhausted.
 The automatic shared allowance remains `min(5% filesystem capacity, 500 MiB)`;
 an explicit Hub `shell_storage_max_mb` overrides it. Mandatory files count
 against this allowance, but are never evicted to satisfy it. Thus it is a
-reclamation target, not a hard disk-usage ceiling. Retaining all spills can grow
+reclamation target, not a hard disk-usage ceiling: with much mandatory data the
+shares of copies and history come on top of it. Retaining all spills can grow
 without bound until reference-aware reclamation or explicit operator cleanup
 is available.
 
