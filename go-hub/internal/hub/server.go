@@ -39,7 +39,6 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshlink"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
-	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
@@ -4336,6 +4335,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	runtimeSettings := s.shellRuntimeSettingsLocked()
 	s.mu.Unlock()
+	s.announceRevocations(runtimeSettings)
 	s.refreshSearchCatalogHeartbeat(agentID)
 	responseStatus := "registered"
 	if !approved {
@@ -4502,9 +4502,6 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		"desired_build_version":        desired,
 		"release_repo":                 "megamen32/gptadmin_opensource",
 	}
-	if revoked := s.connectionRights.revocations(); len(revoked) > 0 {
-		settings[connectionrights.UpdatesField] = revoked
-	}
 	return settings
 }
 
@@ -4580,7 +4577,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		if s.stoppingPolls && !embedded {
-			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 			return
 		}
 		if !s.touchShellPollLocked(name, r) {
@@ -4703,11 +4700,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				if choice.NeedsDurableAcceptance {
 					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "executor requires recoverable acceptance support", "retryable": true, "executed": false})
 				} else if choice.NeedsReceiptRedaction {
-					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked(), "required_receipt_redaction": 1})
+					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r), "required_receipt_redaction": 1})
 				} else if choice.Oversized {
 					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "queue payload exceeds agent response limit; job remains queued; update agent"})
 				} else {
-					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 				}
 				return
 			}
@@ -4775,7 +4772,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			if !embedded && s.localExecutors["shell:"+name] == nil {
 				s.markIdleQueueRouteLocked(w, r)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 			return
 		}
 		waitCond(s.cond, minDuration(remaining, time.Second))
@@ -5073,7 +5070,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			change := s.beginTaskMutationLocked(job.ID)
 			job.Status = "failed"
 			job.DoneAt = nowFloat()
-			job.Error = map[string]any{"code": "durable_offer_too_large", "message": oversizedOfferMessage, "executed": false}
+			job.Error = map[string]any{"code": "durable_offer_too_large", "message": oversizedOfferText(job, s.shellRuntimeSettingsLocked()), "executed": false}
 			job.ClientHistory = false // Refused before the executor accepted the offer.
 			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
 			if err := change.commit(); err != nil {
