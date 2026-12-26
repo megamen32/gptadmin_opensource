@@ -10530,7 +10530,7 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refreshToken := strings.TrimSpace(r.Form.Get("refresh_token"))
-	record, lookupErr := s.lookupOAuthRefresh(r.Context(), refreshToken, clientID, resource)
+	record, lookupErr := s.lookupOAuthRefresh(refreshToken, clientID, resource)
 	if errors.Is(lookupErr, errOAuthClientStateUnavailable) {
 		writeOAuthAccessIssueFailure(w, lookupErr)
 		return
@@ -10549,12 +10549,9 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.commitOAuthRefresh(r.Context(), refreshToken, record, &newRecord); err != nil {
+	if err := s.commitOAuthRefresh(refreshToken, record, &newRecord); err != nil {
 		writeOAuthAccessIssueFailure(w, err)
 		return
-	}
-	if s.ordered != nil && s.ordered.mesh != nil {
-		newRefreshToken = s.refreshSuccessor(refreshToken, refreshStep{ID: newRecord.ID, Issued: newRecord.IssuedAt, Expires: newRecord.ExpiresAt})
 	}
 	s.authAudit("oauth_refresh_ok", r, map[string]any{"client_id": record.ClientID, "resource": record.Audience, "scope": record.Scope, "refresh_token": s.secretForAudit(refreshToken)})
 	writeOAuthJSON(w, oauthDiagnosticToken, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
@@ -10637,11 +10634,11 @@ func oauthRefreshWithID(id, clientID, resource, scope string, now time.Time) (st
 }
 
 func (s *Server) oauthRefreshTokenRecord(token, clientID, resource string) (managedMCPToken, bool) {
-	record, err := s.lookupOAuthRefresh(context.Background(), token, clientID, resource)
+	record, err := s.lookupOAuthRefresh(token, clientID, resource)
 	return record, err == nil
 }
 
-func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resource string) (managedMCPToken, error) {
+func (s *Server) lookupOAuthRefresh(token, clientID, resource string) (managedMCPToken, error) {
 	parts := strings.SplitN(token, "_", 3)
 	if len(parts) != 3 || parts[0] != "gptr" || parts[1] == "" || parts[2] == "" || clientID == "" {
 		return managedMCPToken{}, errOAuthConnectionInactive
@@ -10655,7 +10652,7 @@ func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resour
 	if s.oauthClients[clientID].Revoked || s.oauthClients[clientID].FirstGrant {
 		return managedMCPToken{}, errOAuthConnectionInactive
 	}
-	if err := s.advanceRefreshLocked(ctx, clientID); err != nil {
+	if s.learnRefreshesLocked(clientID) != nil {
 		return managedMCPToken{}, errOAuthClientStateUnavailable
 	}
 	now := s.now().Unix()
@@ -10676,10 +10673,10 @@ func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resour
 }
 
 func (s *Server) rotateOAuthRefreshToken(token string, oldRecord, newRecord managedMCPToken) bool {
-	return s.commitOAuthRefresh(context.Background(), token, oldRecord, &newRecord) == nil
+	return s.commitOAuthRefresh(token, oldRecord, &newRecord) == nil
 }
 
-func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord managedMCPToken, newRecord *managedMCPToken) error {
+func (s *Server) commitOAuthRefresh(token string, oldRecord managedMCPToken, newRecord *managedMCPToken) error {
 	digest := sha256.Sum256([]byte(token))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -10701,9 +10698,6 @@ func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord
 			return errOAuthConnectionInactive
 		}
 	}
-	if err := s.confirmRefresh(ctx, token, stored, newRecord); err != nil {
-		return err
-	}
 	if _, exists := s.managedMCP[newRecord.ID]; exists {
 		return errOAuthClientStateUnavailable
 	}
@@ -10712,11 +10706,14 @@ func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord
 	newRecord.OAuthRedirectDigest = stored.OAuthRedirectDigest
 	newRecord.ConnectionID = stableManagedConnectionID(stored)
 	newRecord.OAuthBindingID = stored.OAuthBindingID
+	// Two refreshes within one second must still have an order on other Hubs.
+	newRecord.IssuedAt = max(newRecord.IssuedAt, stored.IssuedAt+1)
 	s.managedMCP[stored.ID] = stored
 	s.managedMCP[newRecord.ID] = *newRecord
 	if err := s.saveManagedMCPStateLocked(); err != nil {
 		return errOAuthClientStateUnavailable
 	}
+	s.shareRefresh(*newRecord)
 	return nil
 }
 
