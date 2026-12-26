@@ -117,7 +117,7 @@ func (s *stdioClient) handshake(ctx context.Context, agent supervisor.Agent, wir
 		if err := send(1, "initialize", initializeParams()); err != nil {
 			return err
 		}
-		reply, err := s.readReply(1)
+		reply, err := s.readReply(1, nil)
 		if err != nil {
 			return err
 		}
@@ -127,7 +127,7 @@ func (s *stdioClient) handshake(ctx context.Context, agent supervisor.Agent, wir
 		if err := send(1, "server/discover", modernRequestParams("server/discover", nil)); err != nil {
 			return err
 		}
-		reply, err := s.readReply(1)
+		reply, err := s.readReply(1, nil)
 		if err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func (s *stdioClient) handshake(ctx context.Context, agent supervisor.Agent, wir
 	read := func() {
 		frame, err := readStdioResponse(s.dec, s.responseReader, s.responseLimit, func(id json.RawMessage) (bool, bool) {
 			return responseIDMatches(id, probeID) || responseIDMatches(id, 1), false
-		})
+		}, nil)
 		replies <- stdioReply{frame, err}
 	}
 	go read()

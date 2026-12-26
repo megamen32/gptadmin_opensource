@@ -547,6 +547,16 @@ func (c *Client) PostStarted(ctx context.Context, name, id string, process Launc
 	return c.postQueueEvent(ctx, name, id, "/progress", body)
 }
 
+// PostPartial hands over what a running call has answered so far. It is only a
+// preview: the result holds everything, so a lost part is never sent again.
+func (c *Client) PostPartial(ctx context.Context, name, id string, parts any) error {
+	body, err := json.Marshal(map[string]any{"id": id, "partial": parts})
+	if err != nil {
+		return err
+	}
+	return c.postQueueEvent(ctx, name, id, "/progress", body)
+}
+
 func (c *Client) AcceptQueueJob(ctx context.Context, name, id string) (bool, error) {
 	body, err := json.Marshal(map[string]string{"id": id})
 	if err != nil {

@@ -20,6 +20,9 @@ func codeModeRunningReceipt(response map[string]any, target, tool string) map[st
 	if note, ok := response["repeated_call"]; ok {
 		receipt["repeated_call"] = note
 	}
+	if partial, ok := response["partial"]; ok {
+		receipt["partial"] = partial
+	}
 	return receipt
 }
 
