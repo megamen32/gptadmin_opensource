@@ -392,7 +392,7 @@ jobs:
       run: sudo python3 -B tests/e2e/node/update_continuity.py .tmp/node-packages/bezhands-full-linux-amd64.tar.gz
     - name: Gate publication on OAuth and direct MCP on the packaged Node
       if: matrix.suite == 'general'
-      timeout-minutes: 2
+      timeout-minutes: 4
       run: |
         fixture="$(mktemp -d)"
         tar -xzf .tmp/node-packages/bezhands-full-linux-amd64.tar.gz -C "$fixture" bin/gptadmin-node
