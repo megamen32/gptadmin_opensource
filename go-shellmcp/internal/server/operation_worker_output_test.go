@@ -263,7 +263,7 @@ func TestCommandProcessLeavesStorageToTheDaemon(t *testing.T) {
 	if _, err := os.Stat(backup); err != nil {
 		t.Fatal(err)
 	}
-	keepStorage(t, s) // only the daemon runs this
+	t.Cleanup(s.keepStorage(t.Context())) // only the daemon runs this
 	s.storageUrgent()
 	eventually(t, "the daemon did not enforce its limit", func() bool {
 		_, err := os.Stat(backup)

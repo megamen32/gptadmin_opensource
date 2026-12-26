@@ -54,6 +54,15 @@ func (s *Server) storageGrew(size int64) {
 	s.storageChanged()
 }
 
+// keepStorage runs storageLoop for as long as this process serves commands. The
+// returned function stops it and waits for the walk in progress.
+func (s *Server) keepStorage(parent context.Context) (stop func()) {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() { defer close(done); s.storageLoop(ctx) }()
+	return func() { cancel(); <-done }
+}
+
 func (s *Server) storageLoop(ctx context.Context) {
 	idle := time.NewTicker(storageIdle)
 	defer idle.Stop()

@@ -2,11 +2,19 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
 )
 
 func TestStoragePauseGrowsWithTheWalk(t *testing.T) {
@@ -72,14 +80,6 @@ func keeperServer(t *testing.T, change func(*Config)) *Server {
 	return s
 }
 
-func keepStorage(t *testing.T, s *Server) {
-	t.Helper()
-	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); s.storageLoop(ctx) }()
-	t.Cleanup(func() { stop(); <-done })
-}
-
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
@@ -96,7 +96,7 @@ func TestExpiredHistoryGoesByItself(t *testing.T) {
 	if err := os.WriteFile(fresh, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	keepStorage(t, s)
+	t.Cleanup(s.keepStorage(t.Context()))
 	s.storageChanged()
 	eventually(t, "expired history stays", func() bool {
 		left, err := os.ReadDir(s.historyDir())
@@ -108,7 +108,7 @@ func TestExpiredHistoryGoesByItself(t *testing.T) {
 func TestBackupOverTheLimitDoesNotWaitForThePause(t *testing.T) {
 	home := t.TempDir()
 	s := keeperServer(t, func(c *Config) { c.DefaultHome = home; c.StorageLimitBytes = 100 << 10 })
-	keepStorage(t, s)
+	t.Cleanup(s.keepStorage(t.Context()))
 	s.storageChanged()
 	eventually(t, "the first walk never came", func() bool { return s.storageEffectiveLimit.Load() > 0 })
 	big := filepath.Join(home, "big")
@@ -132,4 +132,84 @@ func TestBackupOverTheLimitDoesNotWaitForThePause(t *testing.T) {
 		})
 		return size <= 100<<10
 	})
+}
+
+// Without a Hub the executor talks over stdio. Nobody else walks there.
+func TestStdioExecutorKeepsStorageToo(t *testing.T) {
+	s := keeperServer(t, func(c *Config) { c.SpoolRetention = time.Hour })
+	fillHistory(t, s, 40, 2*time.Hour)
+	in, client := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- s.ServeMCPStdio(t.Context(), in, io.Discard) }()
+	s.storageChanged()
+	eventually(t, "nobody accounts for storage over stdio", func() bool {
+		left, err := os.ReadDir(s.historyDir())
+		return err == nil && len(left) == 0
+	})
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An executor with its own signed authority serves HTTP before any Hub loop.
+func TestStandaloneExecutorKeepsStorageToo(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := security.LoadIdentity(dir, "kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, ownerKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := authority.Policy{Owner: "owner", Executor: identity.ServerID, Subject: "client", Version: 1, Rights: []string{"shell.exec"}}
+	fence := authority.Fence{Owner: "owner", Executor: identity.ServerID, Coordinator: "one", Epoch: 1}
+	policyBytes, policyErr := authority.PolicySigningBytes(policy)
+	fenceBytes, fenceErr := authority.FenceSigningBytes(fence)
+	if err := errors.Join(policyErr, fenceErr); err != nil {
+		t.Fatal(err)
+	}
+	config, bundle := filepath.Join(dir, "authority.json"), filepath.Join(dir, "signed-state.json")
+	for path, value := range map[string]any{
+		config: map[string]any{"owner": "owner", "executor": identity.ServerID, "subject": "client",
+			"owner_public_key": security.B64(owner), "coordinators": []string{"one"}, "legacy_coordinator": "one",
+			"signed_state_file": bundle, "ordered_file_root": t.TempDir()},
+		bundle: map[string]any{"policy": authority.SignedPolicy{Record: policy, Signature: ed25519.Sign(ownerKey, policyBytes)},
+			"fence": authority.SignedFence{Record: fence, Signature: ed25519.Sign(ownerKey, fenceBytes)}},
+	} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := keeperServer(t, func(c *Config) {
+		c.SpoolRetention, c.Addr, c.IdentityDir, c.LocalAuthorityConfig = time.Hour, "127.0.0.1:0", dir, config
+		c.HubPublicKey = security.B64(hubKey)
+	})
+	fillHistory(t, s, 40, 2*time.Hour)
+	ctx, stop := context.WithCancel(t.Context())
+	served := make(chan error, 1)
+	go func() { served <- s.serveExecutor(ctx) }()
+	s.storageChanged()
+	eventually(t, "nobody accounts for storage", func() bool {
+		left, err := os.ReadDir(s.historyDir())
+		return err == nil && len(left) == 0
+	})
+	stop()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
 }
