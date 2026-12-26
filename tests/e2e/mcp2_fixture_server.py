@@ -54,7 +54,7 @@ TOOLS = [
     tool("order", "Order an item. Asks the person for a colour first.", {"item": {"type": "string"}}, ["item"]),
     tool("order_twice", "Order an item. Asks two questions one after another.", {"item": {"type": "string"}}, ["item"]),
     tool("link", "Connect an account. Asks the person to open a page.", {}),
-    tool("report", "Build a long report. Always runs as a Task.", {"seconds": {"type": "number"}}),
+    tool("report", "Build a long report. Always runs as a Task.", {"seconds": {"type": "number"}, "fail": {"type": "boolean"}}),
     tool("survey", "A Task that asks the person a question half way.", {}),
     tool("slow", "Report progress, then answer.", {"seconds": {"type": "number"}}),
     tool("search", "Search several hosts and send what each of them found.",
@@ -150,6 +150,8 @@ def task_view(st, ident):
         return {**out, "status": "completed", "result": text("Survey says " + str(said), answer=said)}
     if time.time() - task["start"] < task["seconds"]:
         return {**out, "statusMessage": "Still building"}
+    if task["fail"]:
+        return {**out, "status": "failed", "error": {"code": -32000, "message": "The disk is full"}}
     if not task.get("counted"):
         task["counted"] = True
         st.did("report")
@@ -172,7 +174,7 @@ def call(st, params, caps, notify, stopped):
     if name in ("report", "survey"):
         need(caps, "extensions", TASKS)
         ident = f"fixture-{len(st.tasks) + 1}"
-        st.tasks[ident] = {"name": name, "start": time.time(), "seconds": args.get("seconds", 1),
+        st.tasks[ident] = {"name": name, "start": time.time(), "seconds": args.get("seconds", 1), "fail": args.get("fail"),
                            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         return {**task_view(st, ident), "resultType": "task"}
     if name == "slow":

@@ -4,9 +4,11 @@ package hub
 // second job queue. A start still traverses ordinary dispatch authorization,
 // approval, schema validation, audit, idempotency and drain controls.
 import (
+	"context"
 	"encoding/json"
 	"github.com/fastschema/qjs"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -88,7 +90,8 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	if b.readOnly && (action == "cancel" || action == "update") {
 		return nil, b.fail("forbidden", "read-only execution cannot modify tasks", nil)
 	}
-	read := func() (map[string]any, error) {
+	reachable := true
+	read := func(left time.Duration) (map[string]any, error) {
 		// Controls keep their original local authorization and mutation path.
 		var task map[string]any
 		if action == "cancel" || action == "update" {
@@ -106,6 +109,9 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		}
 		progress := mapValue(mapValue(task["_meta"])["io.gptadmin/taskProgress"])
 		b.recordOrigin(firstString(progress, "target"), firstString(progress, "tool", "method"))
+		if action != "cancel" && action != "update" {
+			task, reachable = b.followChildTask(request, task, left)
+		}
 		return task, nil
 	}
 	if action == "cancel" {
@@ -119,7 +125,21 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 			return b.jsonValue(this, result), nil
 		}
 	}
-	task, readErr := read()
+	millis := 0
+	if action == "wait" {
+		millis = 30000
+		if raw, ok := args["timeout_ms"]; ok {
+			millis = intFromAny(raw)
+			if millis < 0 {
+				return nil, b.fail("invalid_arguments", "task wait timeout_ms must be >= 0", nil)
+			}
+			// Larger waits are clamped to what is left of this run (below),
+			// not refused: the wait is bounded by the explicit exec run budget.
+		}
+	}
+	budget := min(time.Duration(millis)*time.Millisecond, remaining-100*time.Millisecond)
+	until := time.Now().Add(budget)
+	task, readErr := read(budget)
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -128,7 +148,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		return b.jsonValue(this, scriptTaskView(task)), nil
 	}
 	if action == "result" {
-		if firstString(task, "status") != "completed" {
+		if status := firstString(task, "status"); status != "completed" && (status != "input_required" || task["result"] == nil) {
 			return nil, b.fail("task_not_completed", "task result is available only after successful completion", map[string]any{"taskId": id, "status": task["status"]})
 		}
 		b.recordToolCall("hub", "tasks/result", "completed")
@@ -138,7 +158,17 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		// Reuse native mutation logic only after the native receipt authorization
 		// above; knowing a task ID never grants control of another caller's task.
 		var result, rpcErr any
-		if action == "cancel" {
+		if waiting, child, tool, ok := waitingChildTask(task); ok && action == "update" {
+			// A script is shown the questions with one complete call that
+			// answers them, not the native keys that tasks/update takes.
+			rpcErr = map[string]any{"message": "answer the questions of this task with result.next_call from mcp.tasks.get"}
+		} else if ok {
+			// The Hub job is over; what still works is the child.
+			result = map[string]any{"resultType": "complete"}
+			if _, failure := b.continueChildTask(request, child, tool, waiting.ID, "cancel", b.server.cfg.DefaultTimeout); failure != "" {
+				rpcErr = map[string]any{"message": failure}
+			}
+		} else if action == "cancel" {
 			result, rpcErr = b.server.mcpTaskCancel(id, "")
 		} else {
 			result, rpcErr = b.server.mcpTaskUpdate(request, id, mapValue(args["inputResponses"]), "")
@@ -152,25 +182,16 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	// A bounded, single connector wait performs protocol-cadenced reads inside
 	// the server. It never resubmits the operation, consumes model turns, or
 	// changes the command's own runtime deadline. Expiry returns the live Task.
-	millis := 30000
-	if raw, ok := args["timeout_ms"]; ok {
-		millis = intFromAny(raw)
-		if millis < 0 {
-			return nil, b.fail("invalid_arguments", "task wait timeout_ms must be >= 0", nil)
-		}
-		// Larger waits are clamped to what is left of this run (below),
-		// not refused: the wait is bounded by the explicit exec run budget.
-	}
-	budget := time.Duration(millis) * time.Millisecond
-	if cap := remaining - 100*time.Millisecond; budget > cap {
-		budget = cap
-	}
-	until := time.Now().Add(budget)
-	for shown := 0; firstString(task, "status") == "working" && time.Now().Before(until); {
+	for shown, childLooks := 0, 0; firstString(task, "status") == "working" && reachable && time.Now().Before(until); {
 		shown = b.server.forwardPartial(request, id, shown)
 		delay := time.Duration(intFromAny(task["pollIntervalMs"])) * time.Millisecond
 		if delay <= 0 {
 			delay = time.Second
+		}
+		if _, _, _, waits := waitingChildTask(task); waits {
+			// Every look is a job of the node, so they grow rarer.
+			delay = max(delay, time.Second<<min(childLooks, 3))
+			childLooks++
 		}
 		left := time.Until(until)
 		if delay > left {
@@ -183,7 +204,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 			return b.jsonValue(this, waitedTaskView(task, lookupHint(args))), nil
 		case <-timer.C:
 		}
-		task, readErr = read()
+		task, readErr = read(time.Until(until))
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -203,6 +224,10 @@ func scriptTaskView(task map[string]any) map[string]any {
 	}
 	progress := mapValue(mapValue(task["_meta"])["io.gptadmin/taskProgress"])
 	out := cloneMap(task)
+	if firstString(task, "status") == "working" {
+		delete(out, "result") // a child that still works, see followChildTask
+		return out
+	}
 	value := codeModeUsableValueForTool(envelope, firstString(progress, "target"), firstString(progress, "tool", "method"))
 	out["result"] = value
 	if failed := mapValue(value); truthyAny(failed["isError"]) {
@@ -222,4 +247,81 @@ func childErrorText(value map[string]any) string {
 	}
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
+}
+
+// continueChildTask asks the node about a waiting call. failure is empty when
+// the child itself answered.
+func (b *codeModeBridge) continueChildTask(r *http.Request, child, tool, id, ask string, timeout time.Duration) (answer map[string]any, failure string) {
+	next := map[string]any{"id": id}
+	if ask != "" {
+		next[ask] = true
+	}
+	answer, status := b.dispatchMode(r, child, tool, map[string]any{childContinueArgument: next}, nil, timeout, "", false)
+	if status < 400 && firstString(answer, "status") == "completed" && answer["response"] != nil {
+		return answer, childFailureText(childMCPResponse(answer))
+	}
+	for _, value := range []map[string]any{{"error": answer["error"]}, mapValue(answer["error"]), answer} {
+		if failure = firstString(value, "error", "message", "detail", "code"); failure != "" {
+			return answer, failure
+		}
+	}
+	return answer, "the node did not answer"
+}
+
+// waitingChildTask finds in a finished Hub job a child call that is not over,
+// with the address and the tool that take its continuation.
+func waitingChildTask(task map[string]any) (waiting waitingChild, child, tool string, ok bool) {
+	call := childMCPResponse(mapValue(mapValue(task["result"])["structuredContent"]))
+	if waiting, ok = waitingChildCall(mapValue(call["result"])); !ok {
+		return waiting, "", "", false
+	}
+	progress := mapValue(mapValue(task["_meta"])["io.gptadmin/taskProgress"])
+	child, tool = scriptChildTarget(firstString(progress, "target"), firstString(progress, "tool", "method"), call)
+	return waiting, child, tool, strings.HasPrefix(child, "mcp:") && tool != ""
+}
+
+// childNodeWait is a little more than the time a node itself waits for the work
+// of a child before it answers "still working" (SHELLMCP_CHILD_TASK_WAIT_S).
+const childNodeWait = 27 * time.Second
+
+// followChildTask lets the Task of a script last as long as the child's own
+// work: the Hub job ends already when the node says that the child goes on. With
+// enough time left the node waits for the work, otherwise it only looks. The
+// second result is false when nothing could be learned now.
+func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, left time.Duration) (map[string]any, bool) {
+	waiting, child, tool, ok := waitingChildTask(task)
+	if firstString(task, "status") != "completed" || !ok {
+		return task, true
+	}
+	if b.readOnly {
+		// Reading a Task is allowed in ro, and this look is a part of that read:
+		// the node named the id itself and starts nothing. The caller's rights
+		// on the child are checked as for any call.
+		r = r.WithContext(context.WithValue(r.Context(), readOnlyExecContextKey{}, false))
+	}
+	ask, timeout := "peek", b.server.cfg.DefaultTimeout
+	if left >= childNodeWait {
+		ask, timeout = "", left
+	}
+	answer, failure := b.continueChildTask(r, child, tool, waiting.ID, ask, timeout)
+	out := cloneMap(task)
+	if strings.HasPrefix(failure, "mcp child: ") {
+		// The node's words for the outcome of the work itself.
+		delete(out, "result")
+		out["status"], out["error"] = "failed", map[string]any{"code": -32000, "message": failure}
+		return out, true
+	}
+	if failure != "" {
+		waiting.Message = failure
+	} else {
+		out["result"] = map[string]any{"structuredContent": answer}
+		if waiting, _, _, ok = waitingChildTask(out); !ok {
+			return out, true
+		}
+	}
+	out["status"] = waiting.Status
+	if waiting.Message != "" {
+		out["statusMessage"] = waiting.Message
+	}
+	return out, failure == ""
 }

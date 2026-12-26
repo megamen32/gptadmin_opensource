@@ -99,9 +99,9 @@ class Lab:
         with response:
             return json.loads(response.read())
 
-    def script(self, code):
+    def script(self, code, tool="exec"):
         """What a model gets from exec, the way every old client works."""
-        out = self.rpc("/mcp", "tools/call", {"name": "exec", "arguments": {"code": code}})["result"]["structuredContent"]
+        out = self.rpc("/mcp", "tools/call", {"name": tool, "arguments": {"code": code}})["result"]["structuredContent"]
         return out.get("result", out)
 
     def child(self, ref, tool, args=None):
@@ -171,6 +171,44 @@ def long_task(lab, ref):
         assert time.monotonic() < end, waiting
         waiting = lab.script(follow(waiting))
     assert waiting == {"pages": 3} and lab.effects(ref, "report") == before + 1, waiting
+
+
+def script_task(lab, ref):
+    """mcp.tasks.start in a script: its Task lasts as long as the tool's own work."""
+    def start(tool, args, target=f"mcp:shell:lab:{ref}", name=None):
+        return lab.script(f"return (await mcp.tasks.start({json.dumps(target)}, {json.dumps(name or tool)}, {json.dumps(args)})).taskId")
+
+    def wait(task, ms):
+        return lab.script(f"return await mcp.tasks.wait('{task}', {{timeout_ms:{ms}}})")
+    before = lab.effects(ref, "report")
+    for call in (["report", {"seconds": 6}], ["report", {"ref": ref, "name": "report", "arguments": {"seconds": 6}}, "control:lab", "mcp_call"]):
+        task = start(*call)
+        state = wait(task, 3500)  # longer than the node itself waits for the work
+        assert state["status"] == "working", state
+        early = lab.script(f"return await mcp.tasks.result('{task}')")
+        assert "task_not_completed" in json.dumps(early), early
+        state = lab.script(state["next_call"]["arguments"]["code"], state["next_call"]["name"])
+        assert state["status"] == "completed" and state["result"] == {"pages": 3}, state
+        assert lab.script(f"return await mcp.tasks.result('{task}')") == {"pages": 3}
+    assert lab.effects(ref, "report") == before + 2, "the tool ran twice"
+
+    task = start("survey", {})
+    asked = wait(task, 10000)
+    assert asked["status"] == "input_required" and asked["result"]["questions"], asked
+    refused = lab.script(f"return await mcp.tasks.update('{task}', {{colour: 'red'}})")
+    assert "next_call" in json.dumps(refused), refused
+    assert lab.script(follow(asked["result"], colour="red")) == {"answer": "red"}
+    assert wait(task, 10000)["result"] == {"answer": "red"}
+
+    task, stopped = start("report", {"seconds": 60}), lab.seen(ref, "tasks/cancel")
+    assert wait(task, 3500)["status"] == "working"
+    lab.script(f"return await mcp.tasks.cancel('{task}')")
+    assert lab.seen(ref, "tasks/cancel") == stopped + 1, "the server's work was not stopped"
+    ended = wait(task, 10000)
+    assert ended["ok"] is False and "asked to stop" in ended["error"], ended
+
+    ended = wait(start("report", {"seconds": 4, "fail": True}), 20000)
+    assert ended["status"] == "failed" and "The disk is full" in ended["error"]["message"], ended
 
 
 def task_that_asks(lab, ref):
@@ -277,7 +315,7 @@ def survives_restart(lab, ref):
     assert lab.effects(ref, "order bell") == 1
 
 
-CHECKS = [plain_tools, question_in_script, two_questions, refusal, long_task, task_that_asks, old_client_on_direct_endpoint,
+CHECKS = [plain_tools, question_in_script, two_questions, refusal, long_task, script_task, task_that_asks, old_client_on_direct_endpoint,
           native_question, native_task, cancelled_task, resources_and_prompts, foreign_question]
 
 

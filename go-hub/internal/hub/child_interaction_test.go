@@ -67,11 +67,18 @@ func TestWaitingChildScriptView(t *testing.T) {
 	if !ok {
 		t.Fatal("a waiting call was not recognised")
 	}
-	target, tool := scriptChildTarget("control:lab", "mcp_call", map[string]any{"ref": "shop", "name": "order"})
-	view := waiting.scriptView(target, tool)
-	code := firstString(mapValue(mapValue(view["next_call"])["arguments"]), "code")
-	if want := `return await mcp.call("mcp:shell:lab:shop", "order", {"bezhands_continue":{"answers":{"a":"<red|green>"},"id":"q_1"}})`; code != want {
-		t.Fatalf("code %s", code)
+	var view map[string]any
+	// shell:<host> is how the job of a child call is recorded for mcp.tasks.
+	for _, recorded := range []string{"control:lab", "shell:lab"} {
+		target, tool := scriptChildTarget(recorded, "mcp_call", map[string]any{"ref": "shop", "name": "order"})
+		view = waiting.scriptView(target, tool)
+		code := firstString(mapValue(mapValue(view["next_call"])["arguments"]), "code")
+		if want := `return await mcp.call("mcp:shell:lab:shop", "order", {"bezhands_continue":{"answers":{"a":"<red|green>"},"id":"q_1"}})`; code != want {
+			t.Fatalf("%s: code %s", recorded, code)
+		}
+	}
+	if target, tool := scriptChildTarget("shell:lab", "mcp_call", nil); target != "shell:lab" || tool != "mcp_call" {
+		t.Fatalf("an address without a server was made up: %s %s", target, tool)
 	}
 	if view["message"] != "Not sent." || !strings.Contains(firstString(view, "next_action"), "Ask the person") {
 		t.Fatalf("view %v", view)
