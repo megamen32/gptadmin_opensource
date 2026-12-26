@@ -605,9 +605,10 @@
     const nextHigh=Math.max(high,0,...(rows || []).map(row=>row.key));
     return {high:nextHigh, invalid:Boolean(pending && (!latest || latest.key!==pending.assistantKey || nextHigh>pending.assistantKey))};
   }
-  function trustedAutoMode({requested,existing,affirmed,selected,shown,contextMatches}) {
+  function trustedAutoMode({requested,existing,affirmed,selected,shown,contextMatches,scopeSelected}) {
     if (!requested || !contextMatches) return null;
-    if (affirmed && shown===selected && ['hub-ro','granted-tools'].includes(selected)) return selected;
+    const reduction=scopeSelected && existing==='granted-tools' && selected==='hub-ro';
+    if ((affirmed || reduction) && shown===selected && ['hub-ro','granted-tools'].includes(selected)) return selected;
     return existing || null;
   }
   function autoOriginMatches(origin, generation, rows, raw) {
@@ -694,7 +695,15 @@
 
   function setAutoExecute(enabled, mode = 'hub-ro') {
     if (!enabled) { autoScope = null; updateAutoIndicator(); return false; }
-    if (activeAutoScope()?.mode === mode) return true;
+    const active=activeAutoScope();
+    if (active?.mode === mode) return true;
+    // Reducing an existing grant never depends on an idle chat. Disarm any
+    // unadmitted turn and invalidate an in-flight result's automatic follow-up;
+    // the already dispatched call is not repeated or represented as cancelled.
+    if (active?.mode==='granted-tools' && mode==='hub-ro') {
+      active.mode=mode; active.intent=null; active.generation++;
+      updateAutoIndicator(); return true;
+    }
     if (!['hub-ro','granted-tools'].includes(mode)) return false;
     const chat = autoChatKey(), token = accessToken(), rows = deepSeekTurns();
     if (!chat || !token || !rows || !deepSeekComposerIdle()) {
@@ -1411,7 +1420,7 @@
     const checkbox=panel.querySelector('#mcp-cfg-autoexecute');
     const selector=panel.querySelector('#mcp-cfg-autoscope');
     const initialChat=autoChatKey(), initialToken=accessToken(), initialHub=hubUrl();
-    let affirmed=false, selected=activeAutoScope()?.mode || 'hub-ro';
+    let affirmed=false, scopeSelected=false, selected=activeAutoScope()?.mode || 'hub-ro';
     // Programmatic checkbox .click() can yield trusted input/change events.
     // Require the trusted pointer/key activation, then the trusted click.
     let checkboxActivation=false, selectorActivation=false;
@@ -1433,7 +1442,7 @@
       if (event.isTrusted && ['ArrowDown','ArrowUp','Home','End',' ','Enter'].includes(event.key)) selectorActivation=true;
     });
     selector.addEventListener('change',event=>{
-      if (selectorActivation && event.isTrusted && ['hub-ro','granted-tools'].includes(selector.value)) selected=selector.value;
+      if (selectorActivation && event.isTrusted && ['hub-ro','granted-tools'].includes(selector.value)) { selected=selector.value; scopeSelected=true; }
       selectorActivation=false;
     });
     selector.addEventListener('blur',()=>{selectorActivation=false;});
@@ -1446,7 +1455,7 @@
       const requestedAuto=checkbox.checked;
       if (event.isTrusted) {
         const existing=activeAutoScope()?.mode;
-        const mode=trustedAutoMode({requested:requestedAuto,existing,affirmed,selected,shown:selector.value,
+        const mode=trustedAutoMode({requested:requestedAuto,existing,affirmed,selected,shown:selector.value,scopeSelected,
           contextMatches:initialChat===autoChatKey() && initialToken===accessToken() && initialHub===hubUrl()});
         if (!requestedAuto || !mode) setAutoExecute(false);
         else setAutoExecute(true,mode);

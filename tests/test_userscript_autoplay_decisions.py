@@ -41,13 +41,15 @@ for(const value of [{structuredContent:{status:'completed',result:'ok'}},{conten
 for(const value of [{},{status:'completed',server_id:'fixture',response:{}},{status:'running',server_id:'fixture',response:{result:'ok'}},{status:'completed',server_id:'fixture',response:{content:[{}]}},{status:'completed',server_id:'fixture',response:{structuredContent:{status:'running',job_id:'fixture'}}},{status:'completed',server_id:'fixture',response:{isError:true,content:[{type:'text',text:'failure'}]}}])assert(!validRelayReceipt(value));
 assert(validRelayReceipt({status:'completed',server_id:'fixture',response:{content:[{type:'text',text:'ok'}]}}));
 assert(validRelayReceipt({status:'completed',server_id:'control:fixture',response:{tools:[]}}));
-const consent={requested:true,existing:null,affirmed:false,selected:'hub-ro',shown:'hub-ro',contextMatches:true};
+const consent={requested:true,existing:null,affirmed:false,selected:'hub-ro',shown:'hub-ro',contextMatches:true,scopeSelected:false};
 assert.equal(trustedAutoMode(consent),null);
 assert.equal(trustedAutoMode({...consent,affirmed:true}),'hub-ro');
 assert.equal(trustedAutoMode({...consent,affirmed:true,shown:'granted-tools'}),null);
 assert.equal(trustedAutoMode({...consent,existing:'hub-ro',shown:'granted-tools'}),'hub-ro');
 assert.equal(trustedAutoMode({...consent,affirmed:true,selected:'granted-tools',shown:'granted-tools'}),'granted-tools');
 assert.equal(trustedAutoMode({...consent,affirmed:true,contextMatches:false}),null);
+const downgrade={...consent,existing:'granted-tools',scopeSelected:true};
+for(const [input,expected] of [[downgrade,'hub-ro'],[{...downgrade,scopeSelected:false},'granted-tools'],[{...downgrade,shown:'granted-tools'},'granted-tools'],[{...downgrade,contextMatches:false},null],[{...downgrade,requested:false},null],[{...consent,scopeSelected:true},null],[{...consent,existing:'hub-ro',scopeSelected:true,selected:'granted-tools',shown:'granted-tools'},'hub-ro']]) assert.equal(trustedAutoMode(input),expected);
 const origin={...decide().origin,generation:1};
 assert(autoOriginMatches(origin,1,rows,command));
 for(const [generation,actual,raw] of [[2,rows,command],[1,[...rows,{key:7,role:'user',text:'new'},{key:8,role:'assistant',completed:true}],command],[1,[{...rows[0],text:'changed'},rows[1]],command],[1,rows,'other'],[1,[rows[0],{...rows[1],completed:false}],command]])assert(!autoOriginMatches(origin,generation,actual,raw));

@@ -496,6 +496,71 @@ def test_trusted_ordinary_save_cannot_enable_or_escalate_synthetic_settings(brid
     assert page.evaluate("calls.length") == 0, "ordinary save escalated readonly grant"
 
 
+def select_mode_without_checkbox(page, key):
+    page.keyboard.press("Alt+k")
+    assert page.locator("#mcp-cfg-autoexecute").is_checked()
+    page.locator("#mcp-cfg-autoscope").focus()
+    page.keyboard.press(key)
+    page.keyboard.press("Tab")
+    page.locator("#mcp-cfg-save").click()
+
+
+def test_trusted_save_reduces_granted_mode_without_new_checkbox_consent(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    select_mode_without_checkbox(page,"Home")
+    page.keyboard.press("Alt+k")
+    assert page.locator("#mcp-cfg-autoexecute").is_checked(), "downgrade must not disable an idle readonly scope"
+    assert page.locator("#mcp-cfg-autoscope").input_value() == "hub-ro", "trusted readonly choice was ignored"
+    page.locator("#mcp-cfg-save").click()
+    select_mode_without_checkbox(page,"End") # increasing still requires affirmation
+    page.keyboard.press("Alt+k")
+    assert page.locator("#mcp-cfg-autoscope").input_value() == "hub-ro"
+    page.locator("#mcp-cfg-save").click()
+    turn(page,5,4,"synthetic readonly",COMMAND)
+    page.wait_for_function("calls.length===1 && document.querySelector('textarea').value.includes('fixture-result')")
+    turn(page,7,6,"synthetic write denied",'{"target":"hub","tool":"exec","args":{"code":"return 1"}}')
+    page.wait_for_function("calls.length>1 || document.querySelector('#mcp-auto-status').textContent.includes('paused')")
+    assert page.evaluate("calls.map(c=>c.request.params.name)") == ["ro"], "write dispatched after readonly downgrade"
+
+
+def test_trusted_downgrade_is_effective_during_streaming_turn(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    page.locator("textarea").fill("synthetic streaming write")
+    page.locator("#send").click()
+    page.evaluate("arg=>{addUser(5,'synthetic streaming write');addAssistant(4,arg,false);}",'{"target":"hub","tool":"exec","args":{"code":"return 1"}}')
+    select_mode_without_checkbox(page,"Home")
+    page.keyboard.press("Alt+k")
+    assert page.locator("#mcp-cfg-autoscope").input_value() == "hub-ro", "busy chat retained the broader grant"
+    page.locator("#mcp-cfg-save").click()
+    page.evaluate("finishAssistant(4)")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("calls.length") == 0
+    turn(page,7,6,"next readonly",COMMAND)
+    page.wait_for_function("calls.length===1 && document.querySelector('textarea').value.includes('fixture-result')")
+    assert page.evaluate("calls.map(c=>c.request.params.name)") == ["ro"]
+
+
+def test_readonly_downgrade_holds_already_admitted_result_without_replay(bridge_page):
+    page=bridge_page
+    page.evaluate("arg=>{settings.auto_enter=true;addUser(2,'old');addAssistant(2,arg,true);holdNext=true;}",COMMAND)
+    install(page);enable(page,"granted-tools")
+    turn(page,5,4,"synthetic already admitted",'{"target":"hub","tool":"exec","args":{"code":"return 1"}}')
+    page.wait_for_function("calls.length===1 && pendingMcp!==null")
+    select_mode_without_checkbox(page,"Home")
+    page.evaluate("releaseMcp()")
+    page.locator("#mcp-auto-held-result").wait_for(state="visible")
+    assert page.evaluate("submitted") == ["synthetic already admitted"]
+    assert page.evaluate("calls.length") == 1
+    page.locator("#mcp-auto-held-result").click()
+    assert "fixture-result" in page.locator("#mcp-held-result-dialog pre").inner_text()
+    page.locator("#mcp-held-result-dialog button").click()
+    assert page.evaluate("calls.length") == 1
+
+
 def test_legitimate_granted_relay_terminal_receipt_can_be_inserted(bridge_page):
     page=bridge_page
     page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);replyOverride={status:'completed',server_id:'fixture',response:{content:[{type:'text',text:'valid relay'}]}};}",COMMAND)
