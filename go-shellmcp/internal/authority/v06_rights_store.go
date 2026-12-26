@@ -194,7 +194,15 @@ func (s *V06RightsStore) readStateLocked() (v06RightsDisk, error) {
 	}
 	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, maxStateBytes+1))
-	if err != nil || len(raw) > maxStateBytes {
+	if err != nil {
+		return state, ErrDenied
+	}
+	return s.decodeState(raw)
+}
+
+func (s *V06RightsStore) decodeState(raw []byte) (v06RightsDisk, error) {
+	var state v06RightsDisk
+	if len(raw) > maxStateBytes {
 		return state, ErrDenied
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))

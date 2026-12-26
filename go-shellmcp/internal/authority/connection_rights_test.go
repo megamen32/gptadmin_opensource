@@ -208,3 +208,42 @@ func TestConnectionsWorkAfterCrashDuringSave(t *testing.T) {
 		}
 	})
 }
+
+// Too many open files or a disk error says nothing about the content.
+func TestFailedReadKeepsRevocations(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	store := f.open()
+	grant := f.record("gone", 1, time.Hour, "*")
+	if err := f.admit(store, f.record("gone", 2, time.Hour)); err == nil {
+		t.Fatal("a revoked connection was admitted")
+	}
+	rights := filepath.Join(f.dir, v06RightsDirectory)
+	if err := os.WriteFile(filepath.Join(rights, guardName), []byte{dirtyGuard}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A link to itself cannot be opened, also not by root.
+	path, aside := filepath.Join(rights, stateName), filepath.Join(rights, "aside")
+	if err := os.Rename(path, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("chat", 1, time.Hour, "*")); err == nil {
+		t.Fatal("a command was admitted without the saved decisions")
+	}
+	if _, err := OpenConnectionRights(f.dir, f.anchor); err == nil {
+		t.Fatal("an unreadable memory was replaced")
+	}
+	if err := os.Rename(aside, path); err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range map[string]*ConnectionRights{"same process": store, "restarted": f.open()} {
+		if err := f.admit(store, grant); err == nil {
+			t.Fatalf("%s: a failed read lost a revocation", name)
+		}
+		if err := f.admit(store, f.record("chat", 1, time.Hour, "*")); err != nil {
+			t.Fatalf("%s: a permitted connection is refused: %v", name, err)
+		}
+	}
+}

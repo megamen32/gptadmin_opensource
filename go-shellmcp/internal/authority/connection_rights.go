@@ -52,7 +52,8 @@ func OpenConnectionRights(dir string, anchor originalenvelope.Anchor) (*Connecti
 	files := localStore{dir: filepath.Join(dir, v06RightsDirectory)}
 	access := &ConnectionRights{store: &V06RightsStore{files: files, anchor: anchor}}
 	if info, err := os.Lstat(files.dir); err == nil && info.IsDir() {
-		if err := access.locked((*flock.Flock).TryLockContext, access.repair); err != nil {
+		err := access.locked((*flock.Flock).TryLockContext, func() error { _, err := access.load(); return err })
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -68,11 +69,19 @@ func OpenConnectionRights(dir string, anchor originalenvelope.Anchor) (*Connecti
 // shows that no writer is alive. The file is only ever replaced as a whole, so
 // it holds the state before or after the cut update, and no command was
 // admitted on an update that did not finish: the Hub brings that decision
-// again. An unreadable file starts empty, as on a new machine.
+// again. Only a missing file or one read in full and found damaged starts
+// empty. A failed read keeps it for the next attempt.
 func (c *ConnectionRights) repair() error {
 	files := c.store.files
-	if _, err := c.store.readStateLocked(); err != nil {
-		log.Printf("saved access decisions are unreadable and start empty: %v", err)
+	saved, err := os.ReadFile(c.statePath())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		_, err = c.store.decodeState(saved)
+	}
+	if err != nil {
+		log.Printf("saved access decisions are damaged and start empty: %v", err)
 		raw, err := json.Marshal(v06RightsDisk{v06RightsSchema, c.store.anchor, map[string]originalenvelope.InstalledRights{}})
 		if err != nil {
 			return err
@@ -94,6 +103,9 @@ func (c *ConnectionRights) repair() error {
 
 // load reads the memory under the exclusive lock.
 func (c *ConnectionRights) load() (v06RightsDisk, error) {
+	if state, err := c.store.readLocked(); err == nil {
+		return state, nil
+	}
 	if err := c.repair(); err != nil {
 		return v06RightsDisk{}, err
 	}
