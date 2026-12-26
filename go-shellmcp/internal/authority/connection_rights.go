@@ -37,20 +37,23 @@ const (
 // not wait for each other's journal writes.
 type ConnectionRights struct {
 	store  *V06RightsStore
+	allows func(originalenvelope.SignedRights) bool
 	mu     sync.RWMutex
 	state  v06RightsDisk
 	loaded os.FileInfo
 }
 
-func OpenConnectionRights(dir string, anchor originalenvelope.Anchor) (*ConnectionRights, error) {
-	if !filepath.IsAbs(dir) {
+// OpenConnectionRights opens the memory of one signing key. allows tells
+// whether a decision admits work on this machine.
+func OpenConnectionRights(dir string, anchor originalenvelope.Anchor, allows func(originalenvelope.SignedRights) bool) (*ConnectionRights, error) {
+	if !filepath.IsAbs(dir) || allows == nil {
 		return nil, ErrDenied
 	}
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
 	files := localStore{dir: filepath.Join(dir, v06RightsDirectory)}
-	access := &ConnectionRights{store: &V06RightsStore{files: files, anchor: anchor}}
+	access := &ConnectionRights{store: &V06RightsStore{files: files, anchor: anchor}, allows: allows}
 	if info, err := os.Lstat(files.dir); err == nil && info.IsDir() {
 		err := access.locked((*flock.Flock).TryLockContext, func() error { _, err := access.load(); return err })
 		if err != nil {
@@ -222,7 +225,7 @@ func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.S
 			delete(state.Rights, other)
 		}
 	}
-	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects && !forgetIdleGrant(state) {
+	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects && !c.forgetIdleGrant(state) {
 		return errConnectionCapacity
 	}
 	prior, existed := state.Rights[key]
@@ -248,11 +251,12 @@ func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.S
 }
 
 // forgetIdleGrant drops the grant that ends first. Its connection brings a
-// decision with its next command; revocations are never dropped this way.
-func forgetIdleGrant(state v06RightsDisk) bool {
+// decision with its next command. A decision that refuses this machine is never
+// dropped this way, or an older grant could come back.
+func (c *ConnectionRights) forgetIdleGrant(state v06RightsDisk) bool {
 	idle := ""
 	for key, record := range state.Rights {
-		if !record.Conflict && len(record.Record.Allow) > 0 && record.Record.NotAfter != nil &&
+		if !record.Conflict && record.Record.NotAfter != nil && c.allows(record.SignedRights) &&
 			(idle == "" || record.Record.NotAfter.Before(*state.Rights[idle].Record.NotAfter)) {
 			idle = key
 		}
@@ -261,16 +265,17 @@ func forgetIdleGrant(state v06RightsDisk) bool {
 	return idle != ""
 }
 
-// RevokedAfter reports whether a revocation newer than version is known. An
-// unreadable memory answers no: the caller asks its own store as well.
-func (c *ConnectionRights) RevokedAfter(subject originalenvelope.PublicKey, version uint64) bool {
-	revoked := false
+// NewerThan returns the decision known for subject if it is newer than version.
+// An unreadable memory knows none: the caller asks its own store as well.
+func (c *ConnectionRights) NewerThan(subject originalenvelope.PublicKey, version uint64) (newer originalenvelope.SignedRights, known bool) {
 	_ = c.read(func(state v06RightsDisk) error {
-		installed, known := state.Rights[subjectIndex(subject)]
-		revoked = known && len(installed.Record.Allow) == 0 && installed.CurrentVersion > version
+		installed, exists := state.Rights[subjectIndex(subject)]
+		if exists && installed.CurrentVersion > version {
+			newer, known = cloneV06Rights(installed.SignedRights), true
+		}
 		return nil
 	})
-	return revoked
+	return newer, known
 }
 
 func (c *ConnectionRights) statePath() string { return filepath.Join(c.store.files.dir, stateName) }

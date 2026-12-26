@@ -88,7 +88,8 @@ were signed with the former secret.
 
 - A node with the former secret takes the new key from its leader's next set.
 - An executor accepts the replaced key for two more minutes, for commands that
-  were already queued. A revocation known under either key applies to both.
+  were already queued. A decision that refuses this machine, known under
+  either key, applies to both.
 - A set with another key and an older access state is ignored, so a leader that
   was cut off with the former secret cannot bring old access back.
 - A separate executor with a pinned key needs the new value at the same moment.
@@ -120,7 +121,7 @@ Every refusal says `executed: false`.
   then refuses all but short ones until the revocations end.
 - An executor remembers up to 128 connections with unexpired decisions. When
   the memory is full, a new connection takes the place of the grant that ends
-  first; a remembered revocation keeps its place.
+  first. A decision that refuses this machine keeps its place.
   Announced revocations of connections that never worked on this machine take
   at most half of that room. Such a connection still brings its own newest
   decision with its first command.

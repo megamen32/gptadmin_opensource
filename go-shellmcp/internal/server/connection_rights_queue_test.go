@@ -322,6 +322,8 @@ func TestNodeExecutorFollowsChangedKeyUnderLoad(t *testing.T) {
 	f.changeSecret("fourth secret")
 	held.Store(f.key())
 	f.expect("job-0003", true, queued, "")
+	f.expect("job-0008", true, f.record(uint64(time.Now().UnixNano()), time.Hour, "machine-b"), "access_machine_denied")
+	f.expect("job-0009", true, queued, "access_machine_denied")
 	f.expect("job-0004", true, f.record(uint64(time.Now().UnixNano()), time.Hour), "access_revoked")
 	f.expect("job-0005", true, queued, "access_revoked")
 	f.server.connectionAccess.mu.Lock()

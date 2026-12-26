@@ -136,7 +136,9 @@ func (s *Server) openConnectionAccess() {
 		if err != nil {
 			return nil, err
 		}
-		return authority.OpenConnectionRights(filepath.Join(s.cfg.IdentityDir, "connection-rights-"+connectionrights.KeyID(key)), anchor)
+		return authority.OpenConnectionRights(filepath.Join(s.cfg.IdentityDir, "connection-rights-"+connectionrights.KeyID(key)), anchor, func(record connectionrights.Record) bool {
+			return connectionrights.AllowsMachine(record, s.cfg.Name)
+		})
 	}}
 	s.connectionAccess.trusted()
 }
@@ -198,9 +200,16 @@ func (s *Server) connectionClaim(ctx context.Context, claim func() error) error 
 	}
 	signed := signedWith(keys, record)
 	for _, k := range keys {
-		// One leader may know of a revocation that the other one missed.
-		if k.text != signed.text && k.rights != nil && k.rights.RevokedAfter(record.Record.Subject, record.Record.Version) {
+		if k.text == signed.text || k.rights == nil {
+			continue
+		}
+		// One leader may know of a refusal that the other one missed.
+		newer, known := k.rights.NewerThan(record.Record.Subject, record.Record.Version)
+		if known && connectionrights.Revoked(newer) {
 			return errConnectionRevoked
+		}
+		if known && !connectionrights.AllowsMachine(newer, s.cfg.Name) {
+			return errConnectionMachine
 		}
 	}
 	var claimed bool
