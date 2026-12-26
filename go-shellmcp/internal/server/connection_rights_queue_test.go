@@ -330,3 +330,54 @@ func TestNodeExecutorFollowsChangedKeyUnderLoad(t *testing.T) {
 	f.expect("job-0006", true, queued, "access_rights_invalid")
 	f.expect("job-0007", true, f.record(uint64(time.Now().UnixNano()), time.Hour, "machine-a"), "")
 }
+
+// The disk refuses the write in the middle of saving a decision, as a full disk
+// or a crash does. Afterwards permitted commands run and the revocation holds,
+// in the same process and after a restart.
+func TestInterruptedSaveKeepsCommandsAndRevocations(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to a directory without write permission")
+	}
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted=%v", restarted), func(t *testing.T) {
+			f := newRightsFixture(t)
+			stop := f.start(f.key())
+			version := uint64(time.Now().UnixNano())
+			granted := f.record(version, time.Hour, "machine-a")
+			f.expect("job-0001", true, granted, "")
+			f.expect("job-0002", true, f.record(version+1, time.Hour), "access_revoked")
+
+			chat := f.subject
+			f.subject = connectionrights.SubjectOf(connectionrights.KindOAuth, "another chat")
+			another := f.record(version, time.Hour, "machine-a")
+			var folders []string
+			_ = filepath.WalkDir(filepath.Join(f.dir, "state"), func(path string, entry os.DirEntry, err error) error {
+				if err == nil && entry.IsDir() && strings.Contains(path, "connection-rights-") {
+					folders = append(folders, path)
+				}
+				return nil
+			})
+			mode := func(mode os.FileMode) {
+				for _, folder := range folders {
+					if err := os.Chmod(folder, mode); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			mode(0500)
+			t.Cleanup(func() { mode(0700) })
+			if code, ran := f.run("job-0003", true, another); ran {
+				t.Fatalf("a command ran although its access was not saved: %q", code)
+			}
+			mode(0700)
+
+			if restarted {
+				stop()
+				f.start(f.key())
+			}
+			f.expect("job-0004", true, another, "")
+			f.subject = chat
+			f.expect("job-0005", true, granted, "access_revoked")
+		})
+	}
+}
