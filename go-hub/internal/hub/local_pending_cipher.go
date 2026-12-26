@@ -16,6 +16,10 @@ func (s *Server) sealPendingValue(namespace, id string, plain []byte) (json.RawM
 	if s.quorumNode != nil && !s.quorumControlOnly() {
 		return s.quorumNode.SealExternalValue(namespace, id, 1, plain)
 	}
+	return s.sealLocalPendingValue(namespace, id, plain)
+}
+
+func (s *Server) sealLocalPendingValue(namespace, id string, plain []byte) (json.RawMessage, error) {
 	if s.secretStore == nil || s.secretStoreErr != nil {
 		return nil, errors.New("pending local cipher unavailable")
 	}

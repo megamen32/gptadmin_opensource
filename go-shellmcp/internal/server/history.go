@@ -61,7 +61,7 @@ func quotaMayEvictHistory(now, modified time.Time, over int64) bool {
 
 // Reclaim only history pairs. Pending delivery and replay journals have their
 // own lifetimes. Keep at most one directory batch of quota candidates in RAM.
-func (s *Server) pruneHistory(now time.Time) error {
+func (s *Server) pruneHistory(ctx context.Context, now time.Time) error {
 	s.historyCleanupMu.Lock()
 	defer s.historyCleanupMu.Unlock()
 	s.callbackMu.Lock()
@@ -78,11 +78,6 @@ func (s *Server) pruneHistory(now time.Time) error {
 		return err
 	}
 	defer dir.Close()
-	if s.storageOverflowBytes.Load() > 0 {
-		if err := s.enforceStorage(nil); err != nil {
-			return err
-		}
-	}
 	over := s.storageOverflowBytes.Load()
 	initial := over
 	type candidate struct {
@@ -109,6 +104,9 @@ func (s *Server) pruneHistory(now time.Time) error {
 	const batch = 128
 	var oldest []candidate
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		entries, readErr := dir.ReadDir(batch)
 		for _, entry := range entries {
 			id, ok := strings.CutSuffix(entry.Name(), ".meta")
@@ -175,7 +173,7 @@ func (s *Server) pruneHistory(now time.Time) error {
 		}
 	}
 	if initial > 0 && over < initial {
-		return s.enforceStorage(nil)
+		return s.enforceStorage(ctx)
 	}
 	return nil
 }

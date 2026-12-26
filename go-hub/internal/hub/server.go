@@ -863,6 +863,7 @@ type Server struct {
 	telemetryExporter             *telemetryExporter
 	secretStore                   *SecretStore
 	secretStoreErr                error
+	typedSecrets                  typedSecrets
 	audit                         []auditEvent
 	authRate                      map[string]authRateWindow
 	failover                      FailoverConfig
@@ -1078,6 +1079,9 @@ func New(cfg Config) *Server {
 		s.secretStoreErr = secretStoreErr
 		if secretStoreErr != nil {
 			log.Printf("secret ingress store unavailable: %v", secretStoreErr)
+		} else if err := s.loadTypedSecrets(); err != nil {
+			s.typedSecrets.unreadable = err
+			log.Printf("SECURITY passwords typed in the browser before this start are not masked in output: %v", err)
 		}
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -6441,6 +6445,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		args = markedArgs
 		if containsSecretPlaceholder(args) {
 			resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
+			if errors.Is(err, ErrSecretNotFound) {
+				if filled, values, askErr := s.substituteBrowserSecret(r, target, toolName, args); askErr == nil || browserSecretRefusal(askErr) {
+					resolvedArgs, resolvedSecrets, err = filled, values, explainBrowserSecret(firstKey, askErr)
+				}
+			}
 			if err != nil {
 				err = markUnknownFor(firstKey, err)
 				s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)

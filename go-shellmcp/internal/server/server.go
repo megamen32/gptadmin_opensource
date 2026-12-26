@@ -33,7 +33,6 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/sshexec"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/system"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -327,6 +326,7 @@ type Server struct {
 	mcpManageMu           sync.Mutex
 	connectionInstance    string
 	storageLimit          atomic.Int64
+	storage               storageKeeper
 	storageProtectedBytes atomic.Int64
 	storageOverflowBytes  atomic.Int64
 	storageEffectiveLimit atomic.Int64
@@ -347,7 +347,6 @@ type Server struct {
 	detachedWorkerExecutable string
 	detachedWorkerPausedTo   atomic.Int64 // Unix time; set after a launch that never began
 	detachedWorkerFallbacks  atomic.Int64
-	commandWorker            bool                              // this process runs one command; the daemon accounts for the files
 	detachedWorkerBudget     atomic.Pointer[nodebudget.Limits] // set on the commands' slice
 	detachedPending          sync.Map                          // job IDs whose command runs in a worker of an earlier daemon
 	callbackStopping         chan struct{}                     // closed once, when callbacks begin to stop
@@ -541,6 +540,7 @@ func New(cfg Config) *Server {
 		callbackCancels:    map[string]context.CancelFunc{},
 		callbackCancelled:  map[string]bool{},
 		callbackStopping:   make(chan struct{}),
+		storage:            storageKeeper{changed: make(chan struct{}, 1), urgent: make(chan struct{}, 1)},
 	}
 	if cfg.V06AuthorityAnchor != "" && cfg.LocalAuthorityConfig == "" && (cfg.OperationSequenceV1 || cfg.V06RightsSync != "") && !server.usesSSH() {
 		store, err := server.openExplicitV06Rights(cfg.V06AuthorityAnchor)
@@ -560,65 +560,10 @@ func New(cfg Config) *Server {
 		if cfg.OutputFilter != nil {
 			auditLog.Filter = func(v any) (any, error) { return server.filterOutput(v, "") }
 		}
-		auditLog.SetAfterWrite(func() {
-			protected := map[string]bool{}
-			if cfg.AuditLog != "" {
-				protected[cfg.AuditLog] = true
-			}
-			_ = server.enforceStorage(protected)
-		})
+		auditLog.SetAfterWrite(server.storageChanged)
 	}
 	server.storageLimit.Store(cfg.StorageLimitBytes)
 	return server
-}
-
-func (s *Server) storageRoots() []string {
-	roots := make([]string, 0, 4)
-	for _, root := range []string{s.cfg.SpillDir, s.cfg.OutboxDir, s.cfg.AuditLog} {
-		if strings.TrimSpace(root) != "" {
-			roots = append(roots, root)
-		}
-	}
-	if s.cfg.DefaultHome != "" || os.Getenv("SHELLMCP_FILE_BACKUP_ROOT") != "" || os.Getenv("GPTADMIN_FILE_BACKUP_ROOT") != "" {
-		roots = append(roots, s.fileBackupRoot())
-	}
-	if s.cfg.DefaultHome != "" || os.Getenv("SHELLMCP_FILE_CHECKPOINT_ROOT") != "" || os.Getenv("GPTADMIN_FILE_CHECKPOINT_ROOT") != "" {
-		roots = append(roots, s.fileCheckpointRoot())
-	}
-	return roots
-}
-
-// Spills may be referenced by a pending receipt or a delivered receipt still in
-// Hub history. Without a reference index neither age nor budget proves them disposable.
-func (s *Server) enforceStorage(protected map[string]bool) error {
-	if s.commandWorker {
-		return nil
-	}
-	keep := make(map[string]bool, len(protected)+3)
-	for path, yes := range protected {
-		keep[path] = yes
-	}
-	for _, path := range []string{s.cfg.SpillDir, s.cfg.OutboxDir, s.cfg.AuditLog} {
-		if strings.TrimSpace(path) != "" {
-			keep[path] = true
-		}
-	}
-	var result storagebudget.Result
-	var err error
-	if limit := s.storageLimit.Load(); limit > 0 {
-		result, err = storagebudget.EnforceRootsLimit(s.storageRoots(), limit, keep)
-	} else {
-		result, err = storagebudget.EnforceRoots(s.storageRoots(), keep)
-	}
-	if err == nil {
-		s.storageProtectedBytes.Store(result.ProtectedBytes)
-		s.storageEffectiveLimit.Store(result.LimitBytes)
-		previous := s.storageOverflowBytes.Swap(result.OverBudgetBytes)
-		if result.OverBudgetBytes > 0 && previous != result.OverBudgetBytes {
-			log.Printf("storage mandatory data retained: protected_bytes=%d remaining_bytes=%d limit_bytes=%d over_budget_bytes=%d", result.ProtectedBytes, result.RemainingBytes, result.LimitBytes, result.OverBudgetBytes)
-		}
-	}
-	return err
 }
 
 // Close releases server resources and active child MCP protocol sessions.
@@ -710,9 +655,11 @@ func (s *Server) serveExecutor(ctx context.Context) error {
 	outboxCtx, cancelOutbox := context.WithCancel(ctx)
 	outboxDone := make(chan struct{})
 	handoffDone := make(chan struct{})
+	storageDone := make(chan struct{})
 	go func() { defer close(outboxDone); s.outboxLoop(outboxCtx) }()
 	go func() { defer close(handoffDone); s.queueHandoffLoop(outboxCtx) }()
-	defer func() { cancelOutbox(); <-outboxDone; <-handoffDone }()
+	go func() { defer close(storageDone); s.storageLoop(outboxCtx) }()
+	defer func() { cancelOutbox(); <-outboxDone; <-handoffDone; <-storageDone }()
 	if !s.needsLocalListener() {
 		s.queueLoopBeat.Store(time.Now().Unix())
 		if s.hub != nil && s.hub.LocalQueue != nil {
@@ -832,121 +779,6 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "time": time.Now().Unix(), "jobs": len(s.jobs.List()), "name": s.cfg.Name, "heartbeat": s.cfg.HeartbeatEnabled, "queue": s.cfg.QueueEnabled, "mode": s.cfg.Mode, "default_user": s.cfg.DefaultUser, "default_home": s.cfg.DefaultHome, "default_cwd": s.cfg.DefaultCwd})
 }
 
-type shellStorageStats struct {
-	StorageBytes        int64
-	SpoolBytes          int64
-	OutboxDepth         int
-	OutboxDrainPending  int
-	OutboxRetryAttempts int
-	OutboxDeadDepth     int
-}
-
-func (s *Server) storageStats() shellStorageStats {
-	stats := shellStorageStats{}
-	now := time.Now()
-	spillAbs, _ := filepath.Abs(s.cfg.SpillDir)
-	outboxAbs, _ := filepath.Abs(s.cfg.OutboxDir)
-	roots := s.storageRoots()
-	if s.cfg.OutboxDir != "" && !insideStorageRoots(outboxDeadDir(s.cfg.OutboxDir), roots) {
-		// The dead-letter directory sits beside the outbox and is not always
-		// inside a walked root: its receipts are stored bytes all the same.
-		roots = append(roots, outboxDeadDir(s.cfg.OutboxDir))
-	}
-	var bases []string
-	for _, root := range roots {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		base := root
-		if info, err := os.Stat(root); err == nil && !info.IsDir() {
-			base = filepath.Dir(root)
-		}
-		abs, e := filepath.Abs(base)
-		if e != nil {
-			continue
-		}
-		bases = append(bases, filepath.Clean(abs))
-	}
-	for i, base := range bases {
-		skip := false
-		for j, other := range bases {
-			if i != j && (base == other && j < i || base != other && strings.HasPrefix(base, other+string(os.PathSeparator))) {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
-		walkStorageBatched(base, func(abs string, d os.DirEntry) {
-			info, e := d.Info()
-			if e != nil {
-				return
-			}
-			stats.StorageBytes += info.Size()
-			if spillAbs != "" && (abs == spillAbs || strings.HasPrefix(abs, spillAbs+string(os.PathSeparator))) {
-				stats.SpoolBytes += info.Size()
-			}
-			if outboxAbs != "" && strings.HasPrefix(abs, outboxAbs+string(os.PathSeparator)) && strings.HasSuffix(abs, ".json") {
-				stats.OutboxDepth++
-				attempts, _, _ := outboxSchedule(abs)
-				stats.OutboxRetryAttempts += attempts
-				// Only an entry the flush loop picks up can deliver. A file of another
-				// name or in a subdirectory is not a receipt of this executor, and one
-				// it cannot deliver is evidence that must not hold a drain.
-				if id, ok := outboxEntryID(d.Name(), d.Type()); ok && filepath.Dir(abs) == outboxAbs {
-					// The same key the flush loop uses, whatever the form of the outbox path.
-					own := s.outboxOwnReceipt(filepath.Join(s.cfg.OutboxDir, d.Name()), id, info)
-					if outboxHoldsDrain(attempts, now.Sub(info.ModTime()), own) {
-						stats.OutboxDrainPending++
-					}
-				}
-			}
-		})
-	}
-	if s.cfg.OutboxDir != "" {
-		// The depth of the dead-letter directory is counted here; the walk above
-		// reaches it only when it lies inside one of the roots.
-		if f, err := os.Open(outboxDeadDir(s.cfg.OutboxDir)); err == nil {
-			defer f.Close()
-			for {
-				entries, readErr := f.ReadDir(256)
-				for _, entry := range entries {
-					if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
-						stats.OutboxDeadDepth++
-					}
-				}
-				if readErr != nil {
-					break
-				}
-			}
-		}
-	}
-	return stats
-}
-
-func walkStorageBatched(root string, visit func(string, os.DirEntry)) {
-	f, err := os.Open(root)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	for {
-		entries, e := f.ReadDir(128)
-		for _, entry := range entries {
-			path := filepath.Join(root, entry.Name())
-			if entry.IsDir() {
-				walkStorageBatched(path, visit)
-			} else {
-				visit(path, entry)
-			}
-		}
-		if e != nil {
-			return
-		}
-	}
-}
-
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	stats := s.storageStats()
 	limit := s.storageLimit.Load()
@@ -1044,7 +876,7 @@ func (s *Server) sshBackendError(req shell.Request) error {
 // runShell dispatches a synchronous exec to the configured backend. Local
 // execution is available only when no SSH configuration was requested.
 func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
-	defer func() { _ = s.enforceStorage(nil) }()
+	defer s.storageChanged()
 	if err := s.sshBackendError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
@@ -1076,7 +908,7 @@ func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
 // shell.RunLive path emits (stdout/stderr "chunk" events + final
 // "exit") so the SSE / NDJSON response shape is unchanged.
 func (s *Server) runShellStream(ctx context.Context, req shell.Request, emit func(shell.Event)) shell.Result {
-	defer func() { _ = s.enforceStorage(nil) }()
+	defer s.storageChanged()
 	if err := s.sshBackendError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
@@ -1642,7 +1474,6 @@ func (s *Server) queueLoop(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
-	initialCleanup := true
 	for ctx.Err() == nil {
 		if !s.beginQueuePoll() {
 			select {
@@ -1667,13 +1498,6 @@ func (s *Server) queueLoop(ctx context.Context) {
 		}
 		if err == nil {
 			s.applyHubRuntimeSettings(q.RuntimeSettings)
-			s.cleanupSpoolByAge()
-			if initialCleanup {
-				initialCleanup = false
-				if err := s.pruneHistory(time.Now()); err != nil {
-					log.Printf("initial history cleanup: %v", err)
-				}
-			}
 		}
 		if errors.Is(err, hub.ErrInvalidQueueEnv) && ctx.Err() == nil {
 			if rejectionErr := s.rejectInvalidQueueEnvironment(ctx, q); rejectionErr == nil {
@@ -2108,8 +1932,10 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	}
 	s.callbackMu.Unlock()
 	if n := intAny(v["storage_max_mb"]); n >= 0 && n <= 10240 {
-		s.storageLimit.Store(int64(n) << 20)
-		_ = s.enforceStorage(nil)
+		if limit := int64(n) << 20; !s.storage.settled.Swap(true) || s.storageLimit.Load() != limit {
+			s.storageLimit.Store(limit)
+			s.storageUrgent()
+		}
 	}
 	if enabled, ok := v["self_repair_enabled"].(bool); ok {
 		s.selfRepairPolicySeen.Store(true)
@@ -2131,11 +1957,6 @@ func intAny(v any) int {
 		return n
 	}
 	return 0
-}
-func (s *Server) cleanupSpoolByAge() {
-	// Age is not proof of receipt delivery or expiry. Retain all spills until a
-	// reference-aware reclamation policy exists; still reclaim disposable roots.
-	_ = s.enforceStorage(nil)
 }
 
 // computeOutboxBackoff returns the wait time for the given attempt number

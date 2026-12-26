@@ -85,7 +85,6 @@ func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
 		return true, errors.New("invalid detached worker operation")
 	}
 	s := New(Config{IdentityDir: args[1], Name: args[4], AuditLog: args[5], OutboxDir: args[6], SpillDir: args[7], LogLimit: limit})
-	s.commandWorker = true
 	defer s.Close()
 	root, err := s.openWorkerOperationStorage(plan.Operation, false)
 	if err != nil {

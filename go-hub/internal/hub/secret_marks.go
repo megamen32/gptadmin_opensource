@@ -76,9 +76,16 @@ func markNoteWindows(key string) string {
 
 // markUnknownError refuses a mark that is not a secret this caller can use. It
 // is the same for a foreign and a missing secret, so it reveals neither.
-func markUnknownError(key string) error {
-	return fmt.Errorf("<secret:%s> is not a saved secret you can use. Find yours with secret_status or secret_request with scope.", key)
+func markUnknownError(key string) error { return unknownMark(key) }
+
+// unknownMark is still a missing secret for the code that asks another store.
+type unknownMark string
+
+func (key unknownMark) Error() string {
+	return fmt.Sprintf("<secret:%s> is not a saved secret you can use. Find yours with secret_status or secret_request with scope.", string(key))
 }
+
+func (unknownMark) Is(target error) bool { return target == ErrSecretNotFound }
 
 // explicitReferenceError explains a missing secret behind secret_env or $secret.
 // It never repeats the reference: it may be a password typed there by mistake.

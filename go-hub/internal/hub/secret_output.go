@@ -161,6 +161,14 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 			}
 		}
 	}
+	for _, value := range s.typedSecrets.values() {
+		if slices.Contains(attached, value) {
+			continue // already there, with the name the caller used
+		}
+		if err := add(value, secretMarkText(hiddenMarkKey)); err != nil {
+			return nil, err
+		}
+	}
 	for ref, entry := range store.requests {
 		if entry.Status != "ready" {
 			continue

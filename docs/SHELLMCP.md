@@ -306,3 +306,11 @@ See [Security](./SECURITY_DOCS.md).
 - [Server](./HUB.md) — what the agent talks to
 - [Install Paths](./INSTALL_PATHS.md) — where it lives on each OS
 - [Configuration](./CONFIGURATION.md) — full env-var reference
+
+## Environment of stdio connectors
+
+A connector inherits the ordinary variables of the node, but not the variables
+the node itself signs in with (`CTL_TOKEN`, `SHELL_TOKEN`, `OAUTH_CLIENT_SECRET`,
+`ADMIN_PASSWORD`, `*_MCP_BEARER` and the others listed in
+`go-shellmcp/internal/supervisor/own_environment.go`). If a connector needs one
+of them, name it in that connector's `env`: `{"CTL_TOKEN": "${CTL_TOKEN}"}`.

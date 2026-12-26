@@ -649,7 +649,7 @@ func startStdioProcess(ctx context.Context, agent supervisor.Agent, frozenEnv []
 	}
 	cmd.Env = frozenEnv
 	if frozenEnv == nil {
-		cmd.Env = os.Environ()
+		cmd.Env = supervisor.InheritedEnvironment(os.Environ())
 		if agent.EnvCredential != "" {
 			cmd.Env = protectedStdioParentEnvironment(cmd.Env)
 		}

@@ -50,7 +50,6 @@ type fileBackupMeta struct {
 }
 
 func (s *Server) mcpFileBackup(args map[string]any) (map[string]any, error) {
-	defer func() { _ = s.enforceStorage(nil) }()
 	var req fileBackupArgs
 	b, _ := json.Marshal(args)
 	if err := json.Unmarshal(b, &req); err != nil {
@@ -66,6 +65,7 @@ func (s *Server) mcpFileBackup(args map[string]any) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		s.storageGrew(meta.SizeBytes)
 		return mcpText("file_backup created "+meta.BackupID, map[string]any{"ok": true, "action": "backup", "backup": meta, "backup_id": meta.BackupID, "artifact": meta.Artifact, "backup_path": meta.BackupPath}), nil
 	case "list":
 		items, err := s.fileBackupList(req.Limit)
