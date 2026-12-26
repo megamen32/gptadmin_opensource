@@ -1,22 +1,23 @@
 # Native executor restart: 1260 acceptance and transport boundary
 
-A command can run in a process of its own, so that restarting, updating or
-killing the executor neither stops it nor loses its answer. This is off by
-default. Turn it on with `SHELLMCP_DURABLE_WORKER=1` in the environment of the
-standalone executor or of the Node (`SHELLMCP_DURABLE_LINUX_WORKER=1` is the
-older name and still works). Remove the line and restart to go back.
+Every queued command runs in a process of its own, so that restarting, updating
+or killing the executor neither stops it nor loses its answer. There is no
+setting for it: `SHELLMCP_DURABLE_WORKER` and `SHELLMCP_DURABLE_LINUX_WORKER`
+of 1277 are ignored. A command runs inside the executor only where a separate
+process is impossible or did not start, and the program decides that itself.
 
 | Installation | How the command is separated |
 | --- | --- |
-| Linux service with systemd, run as root | a transient unit. If the service has a CPU or memory limit, the units share the same limit in `gptadmin-commands.slice` |
+| Linux service with systemd, run as root | a transient unit. If the service has a CPU, memory or task limit, the units share the same limit in `system-gptadmin\x2dcommands.slice` |
 | Linux user service, or a system service with `User=` | a transient unit of that user's own manager. A system service needs that manager running: `loginctl enable-linger USER`. Without it commands take the ordinary path |
 | macOS, Linux without systemd, or an executor started by hand | a new session. It survives the death of the executor process. A service manager that kills the whole control group still kills it |
 | SSH executor, Windows | not supported; commands take the ordinary path |
 
-The worker keeps the user, groups, capabilities, `NoNewPrivileges`, seccomp and
-namespaces of the executor. If it would get different ones, it refuses before
-the command starts, the command takes the ordinary path, and new commands do so
-for five minutes.
+The worker keeps the user, groups, resource limits, capabilities,
+`NoNewPrivileges`, seccomp and namespaces of the executor. If it would get
+different ones, for example under `PrivateTmp=yes`, it refuses before the
+command starts, the command takes the ordinary path, and new commands do so for
+five minutes.
 
 After a restart the executor reads the original answer and publishes it in its
 history, where the client finds it under the same job ID. There are three
@@ -24,20 +25,27 @@ outcomes and none starts the command again:
 
 - **answer:** the worker finished; output and exit status are the real ones;
 - **`not_started`, `executed:false`:** the launch was fenced before the command;
-- **`task_outcome_unknown`:** the worker died too, or the mode is off.
+- **`task_outcome_unknown`:** the worker died too, for example with the machine,
+  or the command ran inside the executor.
 
-An update from one build with this mode to another keeps the running command and
-its answer. Leaving a build without it cancels the command, as before. Going back
-to such a build during a command lets it finish once, but that build cannot read
-the answer.
+An update from 1278 to a later build keeps the running command and its answer.
+Leaving 1277 or 1278-dev.1 cancels the command one last time. Going back to them
+during a command lets it finish once, but the old build cannot read the output
+and answers `operation_completed_result_unavailable`.
 
 A Hub and an executor of different builds work together. The executor alone
 decides whether the answer survives its own restart, the Hub alone recognizes a
 repeat without a number.
 
-Output is sealed for the Hub while the mode is on. A stream over 8 MiB keeps
-only its size, as on remote executors, and is no longer spilled whole to a file
-by the embedded Node.
+The answer does not depend on the separate process. The worker of an embedded
+Node keeps raw output only in records encrypted with the executor's key; the
+Node that reads them applies the same secret mask, tail and spill file as for a
+command it ran itself, also after a restart. A remote executor seals output for
+the Hub as before, where a stream over 8 MiB keeps only its size.
+
+A command costs one disk flush more than inside the executor. The worker's own
+records are not flushed: they serve processes of the same boot, and after a
+power cut a missing record means an unknown outcome, never "did not run".
 
 Storage of a finished command is removed as soon as the journal slot holds the
 receipt and the worker has released its lock. The sweep repeats every
@@ -55,7 +63,7 @@ under a running command, with SIGKILL and SIGTERM.
 - The shipped systemd unit has the default `KillMode=control-group`, and the
   shell reads output through daemon-owned pipes. Putting the child in its own
   process group is not an escape from that service's cgroup.
-- The opt-in native red test dispatches through the real operation journal in
+- The separately started native red test dispatches through the real operation journal in
   a disposable systemd user unit. It stops that unit after the command reaches
   its ready marker. A new executor tries the same operation and receives
   `task_outcome_unknown`; the planned effect never reached its marker.
@@ -111,11 +119,9 @@ unprivileged worker feature.
 ## Integration gates
 
 1. Probe the manager in the same privilege context as the supported executor;
-   do not require new privileges. Keep the path opt-in and limited initially
-   to authenticated, claimed, local jobs with an implementation that preserves
-   the existing run-as and authorization checks. Do not use shell-built
-   system-manager arguments, and do not send command arguments or environment
-   through transient unit display properties or journal output.
+   do not require new privileges. Do not use shell-built system-manager
+   arguments, and do not send command arguments or environment through transient
+   unit display properties or journal output.
 2. Persist an intent bound to the existing journal before dispatch and then
    attach the original worker identity (unit, boot, invocation). Reconcile a
    lost dispatch acknowledgement without launching twice. The recovery
@@ -134,9 +140,9 @@ unprivileged worker feature.
 
 ## Small Linux package resource sample
 
-Five paired runs used the same already-built Linux x86-64 package from `fedd939a` with equivalent finite protected commands, first in default mode and then with the worker opt-in. The measurement did not restart or replace the daemon in its timed portion. RSS is sampled from the actual daemon and active worker, not from the test driver.
+Five paired runs used the same already-built Linux x86-64 package from `fedd939a` with equivalent finite protected commands, first inside the executor and then with the worker, which had a switch at that time. The measurement did not restart or replace the daemon in its timed portion. RSS is sampled from the actual daemon and active worker, not from the test driver.
 
-| Median over five runs per mode | Default | Worker opt-in |
+| Median over five runs per mode | Inside the executor | Worker |
 | --- | ---: | ---: |
 | Daemon RSS | 21.61 MiB | 21.86 MiB |
 | Separate active worker RSS | not applicable | 14.22 MiB |
@@ -147,7 +153,7 @@ RSS is not unique memory and should not be summed as PSS. Observed readiness inc
 
 An opt-in fixture also counted request and response bodies for the one offered
 job, acceptance and result, excluding all headers, TLS, startup and idle polls.
-Three paired runs returned 957 bytes each in default mode; the opt-in worker
+Three paired runs returned 957 bytes each inside the executor; the worker
 returned 956, 957 and 957. Each case accepted the task once.
 Use `GPTADMIN_RESOURCE_BENCH=1 GPTADMIN_BENCH_HTTP_BODIES=1` with the existing
 disposable package fixture. This is not a network bandwidth measurement.

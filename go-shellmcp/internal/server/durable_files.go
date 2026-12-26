@@ -18,6 +18,19 @@ func writeOutboxFile(path string, data []byte) error {
 	return writeDurableFiles(filepath.Dir(path), durableFile{filepath.Base(path), data})
 }
 
+// replaceWholeFile leaves either the old or the new content after a power cut,
+// without waiting for the disk to record which. It costs one flush, not two.
+func replaceWholeFile(path string, data []byte) error {
+	staged, err := stageDurableFile(filepath.Dir(path), data)
+	if err == nil {
+		err = os.Rename(staged, path)
+	}
+	if err != nil && staged != "" {
+		_ = os.Remove(staged)
+	}
+	return err
+}
+
 // writeDurableFiles replaces files of one directory in the given order, after
 // the content of all of them is on the disk. The disk is waited for twice, not
 // twice per file. After a power cut any of the names may still be the old one.

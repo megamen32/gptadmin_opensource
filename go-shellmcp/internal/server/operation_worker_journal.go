@@ -86,10 +86,7 @@ func reserveWorkerOperationStorage(base, op string) error {
 	if live := len(workerOperationNames(items)); live >= maxWorkerOperationDirectories {
 		return errors.New("detached worker capacity exhausted")
 	}
-	if err = root.Mkdir(op, 0700); err != nil {
-		return err
-	}
-	return dir.Sync()
+	return root.Mkdir(op, 0700)
 }
 
 func tryLockDetachedWorker(root *os.Root) (*os.File, error) {
@@ -134,7 +131,9 @@ func (s *Server) bindDetachedOperation(planned workerRunIdentity, deadline time.
 		return errors.New("invalid worker operation identity")
 	}
 	bound := false
-	err := s.operationLocationShard(location, false, func(_ string, b *operationShard) (bool, error) {
+	// A power cut may bring back the slot without this mark. The command then
+	// reads as unknown, which is all that is known without the mark too.
+	err := s.rewriteOperationShard(location, false, func(_ string, b *operationShard) (bool, error) {
 		for i, r := range b.Slots {
 			if r.Key != planned.Operation || r.Job != planned.Job || r.Expires != 0 {
 				continue
@@ -147,7 +146,7 @@ func (s *Server) bindDetachedOperation(planned workerRunIdentity, deadline time.
 			return true, nil
 		}
 		return false, nil
-	})
+	}, replaceWholeFile)
 	if err == nil && !bound {
 		return errors.New("original execution lease was not reserved")
 	}
@@ -183,6 +182,10 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 	if plan.Operation != record.Key || plan.Job != record.Job || record.Worker.StartDeadline <= 0 {
 		return empty, workerOutcomeUnknown, errors.New("invalid worker journal reservation")
 	}
+	if boot, err := currentWorkerBoot(); err == nil && boot != plan.Boot {
+		payload, state := s.reconcileAfterReboot(plan)
+		return payload, state, nil
+	}
 	root, err := s.openWorkerOperationStorage(plan.Operation, false)
 	if err != nil {
 		return empty, workerOutcomeUnknown, err
@@ -210,8 +213,8 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 	}
 	f, lockErr := tryLockDetachedWorker(root)
 	if errors.Is(lockErr, syscall.EWOULDBLOCK) {
-		if boot, err := currentWorkerBoot(); err != nil || boot != plan.Boot {
-			return empty, workerOutcomeUnknown, errors.New("worker boot identity unavailable")
+		if _, err := currentWorkerBoot(); err != nil {
+			return empty, workerOutcomeUnknown, err
 		}
 		return empty, workerAwaitRunning, nil
 	}
@@ -249,6 +252,34 @@ func (s *Server) reconcileDetachedOperation(record operationRecord, now time.Tim
 		return empty, workerOutcomeUnknown, err
 	}
 	return empty, workerNeverStarted, nil
+}
+
+// reconcileAfterReboot decides about a worker that ended with its machine. The
+// disk may have lost any of its records, so a missing one proves nothing.
+func (s *Server) reconcileAfterReboot(plan workerRunIdentity) (workerTerminalPayload, workerRecovery) {
+	var empty workerTerminalPayload
+	root, err := s.openWorkerOperationStorage(plan.Operation, false)
+	if err != nil {
+		return empty, workerOutcomeUnknown
+	}
+	defer root.Close()
+	a, err := s.handoffCipher()
+	if err != nil {
+		return empty, workerOutcomeUnknown
+	}
+	claim, err := readDetachedLaunchClaim(root, a, plan)
+	if err != nil {
+		return empty, workerOutcomeUnknown
+	}
+	if claim.Abandoned {
+		return empty, workerNeverStarted
+	}
+	plan.Invocation = claim.Invocation
+	payload, err := s.readDetachedWorkerTerminal(root, plan)
+	if err != nil {
+		return empty, workerOutcomeUnknown
+	}
+	return payload, workerReplayTerminal
 }
 
 func (s *Server) findBoundDetachedOperation(op, job string) (workerRunIdentity, error) {

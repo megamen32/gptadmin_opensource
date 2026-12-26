@@ -25,7 +25,7 @@ func TestOperationReplayKeepsOriginalOutputProtection(t *testing.T) {
 	defer owner.Close()
 	dir := t.TempDir()
 	cfg := Config{IdentityDir: dir, OutboxDir: filepath.Join(dir, "out"), HubURL: owner.URL}
-	cfg.OutputFilter = func(id string) (func(string, bool) (string, int), func(any) (any, error), error) {
+	cfg.OutputFilter = func(id string, _ ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) {
 		if id == "first" {
 			return nil, func(any) (any, error) { return "masked", nil }, nil
 		}
