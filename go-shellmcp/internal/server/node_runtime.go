@@ -130,11 +130,44 @@ func (s *Server) callbackResultContext() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// ActiveCallbacks reports in-flight executor callbacks under callbackMu.
+// ActiveCallbacks reports the executor callbacks a planned stop waits for. One
+// that only follows a separate command worker does not count: the command goes
+// on without this process, and its successor delivers the answer.
 func (s *Server) ActiveCallbacks() int {
 	s.callbackMu.Lock()
 	defer s.callbackMu.Unlock()
-	return len(s.callbackCancels) + s.queuePollsInFlight
+	return len(s.callbackCancels) - len(s.callbackDetached) + s.queuePollsInFlight
+}
+
+// DetachedCommands names the commands that run in a separate worker now, those
+// of a previous daemon included.
+func (s *Server) DetachedCommands() map[string]bool {
+	found := map[string]bool{}
+	s.callbackMu.Lock()
+	for id := range s.callbackDetached {
+		found[id] = true
+	}
+	s.callbackMu.Unlock()
+	s.detachedPending.Range(func(id, _ any) bool {
+		found[id.(string)] = true
+		return true
+	})
+	return found
+}
+
+// followDetachedCallback marks a registered callback until the returned call.
+func (s *Server) followDetachedCallback(id string) func() {
+	s.callbackMu.Lock()
+	defer s.callbackMu.Unlock()
+	if s.callbackCancels[id] == nil {
+		return func() {}
+	}
+	s.callbackDetached[id] = true
+	return func() {
+		s.callbackMu.Lock()
+		delete(s.callbackDetached, id)
+		s.callbackMu.Unlock()
+	}
 }
 
 // DirectChildTools reads a child MCP schema without enqueueing a ShellMCP

@@ -25,6 +25,12 @@ limit of the commands. Cancelling the command or its timeout stops the command's
 process group; a program started with `setsid` is outside it. If the worker
 itself dies or hangs, everything the command started is stopped with it.
 
+A planned update does not wait for a command in a process of its own: the Node
+stops while the command goes on. It still waits for a command inside the
+executor, on another machine or in a connected MCP, and for an answer that is
+being delivered. After the restart `mcp.tasks.cancel` and the admin page still
+cancel the command.
+
 After a restart the executor reads the original answer and publishes it in its
 history, where the client finds it under the same job ID. There are three
 outcomes and none starts the command again:

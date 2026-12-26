@@ -726,6 +726,7 @@ type Server struct {
 	unanswered                *unansweredOperations
 
 	stoppingPolls        bool            // guarded by mu
+	drainingPolls        bool            // guarded by mu
 	stopSubscriptions    <-chan struct{} // set before serving; ordinary calls keep their shutdown grace
 	schemaResources      mcpSchemaResourceCache
 	instructionReceiptMu sync.Mutex
@@ -4560,7 +4561,8 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
 		localWindow, remoteSeconds = memberFallbackPollWindows(timeout)
 	}
-	deadline := time.Now().Add(localWindow)
+	pollStarted := time.Now()
+	deadline := pollStarted.Add(localWindow)
 	var fairUntil time.Time
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
@@ -4771,6 +4773,17 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		remaining := time.Until(deadline)
+		if s.drainingPolls && s.memberParkedPolls[name] == nil && s.localExecutors["shell:"+name] != nil &&
+			(embedded || tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
+			// An update counts the idle poll of its own executor as work and
+			// refuses new calls meanwhile: do not let it wait a full long poll.
+			// A cancelled task or pending work still gets this last second.
+			remaining = min(remaining, time.Until(pollStarted.Add(time.Second)))
+			if remaining <= 0 {
+				writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
+				return
+			}
+		}
 		// The role can change while this poll waits on its local queue. A
 		// newly elected coordinator must not use the former writer snapshot.
 		if remaining <= 0 && fallbackOrigin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
@@ -11658,7 +11671,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 				return map[string]any{"resultType": "complete"}, err, false
 			}
 		}
-		result, err := s.mcpTaskCancel(firstString(params, "taskId"), agent.AgentID)
+		result, err := s.mcpTaskCancelForRequest(r, firstString(params, "taskId"), agent.AgentID, nil)
 		return result, err, false
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {

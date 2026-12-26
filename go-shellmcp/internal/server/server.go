@@ -360,6 +360,7 @@ type Server struct {
 	callbackStopping         chan struct{}                     // closed once, when callbacks begin to stop
 
 	callbackCancels       map[string]context.CancelFunc
+	callbackDetached      map[string]bool // callbacks that only follow a separate worker
 	childInteractions     childInteractionTable
 	operationCallbacks    int
 	pendingClaim          *pendingDispatchClaim
@@ -543,6 +544,7 @@ func New(cfg Config) *Server {
 		oauthManager:       oauthManager,
 		connectionInstance: connectionInstance,
 		callbackCancels:    map[string]context.CancelFunc{},
+		callbackDetached:   map[string]bool{},
 		callbackCancelled:  map[string]bool{},
 		callbackStopping:   make(chan struct{}),
 		storage:            storageKeeper{changed: make(chan struct{}, 1), urgent: make(chan struct{}, 1)},

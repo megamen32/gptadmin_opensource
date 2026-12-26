@@ -13,7 +13,7 @@ import (
 // The owner re-authorizes the caller; this hub grants nothing by forwarding.
 func (s *Server) taskControlAtOwner(r *http.Request, taskID string, hint ownerHint) (any, any) {
 	if _, rpcErr := s.mcpTaskGetForRequest(r, taskID, ""); rpcErr == nil {
-		return s.mcpTaskCancel(taskID, "")
+		return s.mcpTaskCancelForRequest(r, taskID, "", nil)
 	}
 	q := ownerRead{Action: "task", ID: taskID, Hint: hint}
 	if q.validate() != nil {
