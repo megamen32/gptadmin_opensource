@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 )
@@ -79,6 +80,21 @@ const codeMethodMissing = -32601
 func MethodMissing(err error) bool {
 	var application *rpcApplicationError
 	return errors.As(err, &application) && application.code == codeMethodMissing
+}
+
+// NotOffered reports a list that the child does not have, or keeps from this
+// caller with HTTP 403. Clients ask for these lists unasked on connecting. A
+// refused read or call stays an error with its reason.
+func NotOffered(method string, err error) bool {
+	if MethodMissing(err) {
+		return true
+	}
+	switch method {
+	case "prompts/list", "resources/list", "resources/templates/list", "completion/complete":
+		var status *httpStatusError
+		return errors.As(err, &status) && status.status == http.StatusForbidden && !IsAuthorizationRequired(err)
+	}
+	return false
 }
 
 // lacksFeature spares a stdio child a request that it never declared: some
