@@ -515,7 +515,7 @@ func (m *Manager) Start(ref string) error {
 	if a.Cwd != "" {
 		cmd.Dir = a.Cwd
 	}
-	cmd.Env = mergeChildEnv(os.Environ(), a.Env, runtime.GOOS)
+	cmd.Env = mergeChildEnv(InheritedEnvironment(os.Environ()), a.Env, runtime.GOOS)
 	if err := nodebudget.Start(cmd); err != nil {
 		return fmt.Errorf("supervisor: start %q: %w", ref, err)
 	}
