@@ -1090,6 +1090,59 @@ jobs:
         - 3
         - 4
         - 5
+  browser-acceptance:
+    needs: [release-platform-critical]
+    name: Real browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        persist-credentials: false
+    - name: Setup Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+      with:
+        go-version: 1.27.2
+        cache: false
+    - name: Setup uv
+      uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39
+      with:
+        enable-cache: true
+        cache-dependency-glob: uv.lock
+    - name: Prepare Chromium and the hub
+      timeout-minutes: 8
+      run: |
+        # The runner image carries a Microsoft package source that at times answers 403; it is not needed here.
+        sudo find /etc/apt/sources.list.d -maxdepth 1 -iname '*microsoft*' -delete 2>/dev/null || true
+        uv sync
+        uv run python -m playwright install --with-deps chromium
+        # Two of the tests build the hub themselves with a two-minute limit.
+        # Building it here once leaves them a warm compiler cache.
+        (cd go-hub && go build -buildvcs=false -o /dev/null ./cmd/gptadmin-hub)
+    - name: Run every browser test, none skipped
+      timeout-minutes: 6
+      env:
+        GPTADMIN_BROWSER_TESTS: '1'
+      run: |
+        GPTADMIN_CI_BROWSER_EXECUTABLE="$(uv run python -c 'from playwright.sync_api import sync_playwright as p; print(p().start().chromium.executable_path)')"
+        export GPTADMIN_CI_BROWSER_EXECUTABLE
+        test -x "$GPTADMIN_CI_BROWSER_EXECUTABLE"
+        mapfile -t files < <(uv run python -c 'from tools.ci_test_shards import BROWSER_TEST_FILES as f; print(*sorted(f), sep="\n")')
+        test "${#files[@]}" -gt 0
+        uv run python tools/ci_test_shards.py pytest --browser-ci --index 0 --count 1 -- "${files[@]}" -v --durations=10 --junitxml="$RUNNER_TEMP/browser.xml"
+        uv run python - "$RUNNER_TEMP/browser.xml" "${files[@]}" <<'PY'
+        import sys
+        import xml.etree.ElementTree as ET
+        cases = list(ET.parse(sys.argv[1]).iter('testcase'))
+        skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
+        assert not skipped, f'browser tests were skipped: {skipped}'
+        for path in sys.argv[2:]:
+            module = path.removesuffix('.py').replace('/', '.')
+            ran = sum(case.get('classname', '').startswith(module) for case in cases)
+            assert ran, f'no test ran from {path}'
+            print(path, ran, 'tests ran')
+        PY
   desktop-installers:
     if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) }}
     name: Desktop installers
@@ -1123,6 +1176,7 @@ jobs:
     - windows-shellmcp
     - desktop-installers
     - public-python
+    - browser-acceptance
     - release-platform-critical
     - release-platform-android
     - release-platform

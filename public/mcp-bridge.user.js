@@ -1775,7 +1775,8 @@ async function injectAll() {
     panel.classList.add('open');
     setTimeout(() => {
       const connectButton = document.getElementById('mcp-connect');
-      if (connectButton) connectButton.focus();
+      // Only a starting point: never take the focus from a control already in use.
+      if (connectButton && !panel.contains(document.activeElement)) connectButton.focus();
     }, 50);
   }
 

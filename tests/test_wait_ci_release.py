@@ -380,8 +380,9 @@ def test_initial_ci_wave_leaves_capacity_for_early_publisher():
         for child in children:
             matrix = child.get("strategy", {}).get("matrix", {})
             expanded_jobs += len(matrix["include"]) if "include" in matrix else math.prod(len(values) for values in matrix.values())
-    # 49 before splitting Node acceptance into three separate exact-artifact shards.
-    assert expanded_jobs == 52
+    # 49 before splitting Node acceptance into three separate exact-artifact shards,
+    # 52 before the browser tests got a job of their own.
+    assert expanded_jobs == 53
 
     visiting, visited = set(), set()
 
