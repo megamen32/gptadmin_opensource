@@ -411,12 +411,12 @@ func (a *Account) SharedLogin(t *testing.T, id, name, password, host string) map
 func Accounts(t *testing.T) []*Account {
 	t.Helper()
 	legacy := Build(t, Config{
-		Name: "legacy", Email: "legacy@example.test", Password: "legacy-master-pass",
+		Name: "legacy", Email: "legacy@example.test", Password: "example-legacy-pass",
 		ClientID: "organization.legacy", ClientSecret: "legacy-secret-value",
 		KDF: bitwarden.Kdf{Type: bitwarden.KdfPBKDF2, Iterations: 5000},
 	})
 	cose := Build(t, Config{
-		Name: "cose", Email: "cose@example.test", Password: "cose-master-pass",
+		Name: "cose", Email: "cose@example.test", Password: "example-cose-pass",
 		ClientID: "organization.cose", ClientSecret: "cose-secret-value", COSE: true,
 		KDF: bitwarden.Kdf{Type: bitwarden.KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
 	})
