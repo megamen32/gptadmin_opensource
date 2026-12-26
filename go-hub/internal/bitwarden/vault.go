@@ -22,6 +22,7 @@ const (
 var (
 	errSyncFormat = errors.New("bitwarden: malformed sync response")
 	errUnlock     = errors.New("bitwarden: cannot open the account keys with this password")
+	errUserKey    = errors.New("bitwarden: the account key has an unsupported format")
 	errOrgKey     = errors.New("bitwarden: cannot open an organisation key")
 	errNoOrgKey   = errors.New("bitwarden: no key for the organisation of this item")
 	errNoItemKey  = errors.New("bitwarden: no key for this login")
@@ -91,6 +92,7 @@ type decryptionDoc struct {
 
 type unlockDoc struct {
 	KDF                       kdfDoc `json:"kdf"`
+	Salt                      string `json:"salt"`
 	MasterKeyEncryptedUserKey string `json:"masterKeyEncryptedUserKey"`
 }
 
@@ -125,25 +127,25 @@ type uriDoc struct {
 
 // unlockFromSync picks where the user key and the KDF come from: the newer
 // masterPasswordUnlock block when it is present, else the profile fields of
-// the older format.
-func unlockFromSync(doc syncDoc) (string, Kdf, error) {
+// the older format. The salt is empty when the account uses its address.
+func unlockFromSync(doc syncDoc) (userKey, salt string, kdf Kdf, err error) {
 	p := doc.Profile
 	if doc.Decryption != nil && doc.Decryption.MasterPasswordUnlock != nil {
 		u := doc.Decryption.MasterPasswordUnlock
 		kdf, err := kdfFromFields(u.KDF.Type, u.KDF.Iterations, u.KDF.Memory, u.KDF.Parallelism)
 		if err != nil || u.MasterKeyEncryptedUserKey == "" {
-			return "", Kdf{}, errSyncFormat
+			return "", "", Kdf{}, errSyncFormat
 		}
-		return u.MasterKeyEncryptedUserKey, kdf, nil
+		return u.MasterKeyEncryptedUserKey, u.Salt, kdf, nil
 	}
 	if p.Key == nil || *p.Key == "" {
-		return "", Kdf{}, errSyncFormat
+		return "", "", Kdf{}, errSyncFormat
 	}
-	kdf, err := kdfFromFields(p.KdfType, p.KdfIterations, p.KdfMemory, p.KdfParallel)
+	kdf, err = kdfFromFields(p.KdfType, p.KdfIterations, p.KdfMemory, p.KdfParallel)
 	if err != nil {
-		return "", Kdf{}, errSyncFormat
+		return "", "", Kdf{}, errSyncFormat
 	}
-	return *p.Key, kdf, nil
+	return *p.Key, "", kdf, nil
 }
 
 // kdfFromFields builds a Kdf from optional JSON fields. A missing field is an
@@ -284,14 +286,17 @@ func OpenVault(syncJSON []byte, email, password string) (Vault, error) {
 	if err := json.Unmarshal(syncJSON, &doc); err != nil {
 		return Vault{}, errSyncFormat
 	}
-	userKeyEnc, kdf, err := unlockFromSync(doc)
+	userKeyEnc, salt, kdf, err := unlockFromSync(doc)
 	if err != nil {
 		return Vault{}, err
+	}
+	if salt == "" {
+		salt = email
 	}
 	if err := validateKdf(kdf); err != nil {
 		return Vault{}, err
 	}
-	master, err := MasterKey(password, email, kdf)
+	master, err := MasterKey(password, salt, kdf)
 	if err != nil {
 		return Vault{}, errUnlock
 	}
@@ -305,7 +310,7 @@ func OpenVault(syncJSON []byte, email, password string) (Vault, error) {
 	}
 	userKey, err := ParseKey(userRaw)
 	if err != nil {
-		return Vault{}, errUnlock
+		return Vault{}, errUserKey
 	}
 	orgKeys, err := openOrgKeys(doc.Profile, userKey)
 	if err != nil {

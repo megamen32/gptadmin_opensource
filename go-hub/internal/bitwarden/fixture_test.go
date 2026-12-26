@@ -132,7 +132,9 @@ func cborJoin(major byte, items [][]byte) []byte {
 // coseKey encodes a symmetric XChaCha20 COSE_Key.
 func coseKey(key, kid []byte) []byte {
 	return cborMap(cborInt(1), cborInt(4), cborInt(2), cborBytes(kid),
-		cborInt(3), cborInt(-70000), cborInt(-1), cborBytes(key))
+		cborInt(3), cborInt(-70000),
+		cborInt(4), cborArray(cborInt(4), cborInt(3), cborInt(5), cborInt(6)), // key_ops, as the clients write them
+		cborInt(-1), cborBytes(key))
 }
 
 // encAES makes a type 2 EncString: AES-256-CBC, then HMAC-SHA256 over iv and data.
@@ -195,7 +197,11 @@ func stretch(t *testing.T, master []byte) ([]byte, []byte) {
 
 func buildAccount(t *testing.T, cfg accountConfig) *account {
 	t.Helper()
-	master, err := bitwarden.MasterKey(cfg.password, cfg.email, cfg.kdf)
+	salt := cfg.email
+	if cfg.cose {
+		salt = "salt-from-the-server" // a new account has its own salt
+	}
+	master, err := bitwarden.MasterKey(cfg.password, salt, cfg.kdf)
 	check(t, err)
 	stretchEnc, stretchMac := stretch(t, master)
 
@@ -250,7 +256,7 @@ func buildAccount(t *testing.T, cfg accountConfig) *account {
 		acc.userDecryption = map[string]any{
 			"masterPasswordUnlock": map[string]any{
 				"kdf":                       map[string]any{"kdfType": int(cfg.kdf.Type), "iterations": cfg.kdf.Iterations, "memory": cfg.kdf.Memory, "parallelism": cfg.kdf.Parallelism},
-				"salt":                      cfg.email,
+				"salt":                      salt,
 				"masterKeyEncryptedUserKey": userEnc,
 			},
 		}

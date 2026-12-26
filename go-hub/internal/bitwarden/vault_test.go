@@ -37,18 +37,20 @@ func TestSkipReasonTable(t *testing.T) {
 func TestUnlockFromSyncTable(t *testing.T) {
 	pbkdf := func(n int) *int { return &n }
 	tests := []struct {
-		name    string
-		p       profileDoc
-		d       *decryptionDoc
-		wantKey string
-		wantKdf Kdf
-		wantErr bool
+		name     string
+		p        profileDoc
+		d        *decryptionDoc
+		wantKey  string
+		wantSalt string
+		wantKdf  Kdf
+		wantErr  bool
 	}{
 		{
 			name: "newer masterPasswordUnlock block wins",
-			p:    profileDoc{Key: strp("2.old"), KdfType: pbkdf(0), KdfIterations: pbkdf(5000)}, d: &decryptionDoc{MasterPasswordUnlock: &unlockDoc{KDF: kdfDoc{Type: pbkdf(1), Iterations: pbkdf(2), Memory: pbkdf(16), Parallelism: pbkdf(1)}, MasterKeyEncryptedUserKey: "2.new"}},
-			wantKey: "2.new",
-			wantKdf: Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
+			p:    profileDoc{Key: strp("2.old"), KdfType: pbkdf(0), KdfIterations: pbkdf(5000)}, d: &decryptionDoc{MasterPasswordUnlock: &unlockDoc{KDF: kdfDoc{Type: pbkdf(1), Iterations: pbkdf(2), Memory: pbkdf(16), Parallelism: pbkdf(1)}, Salt: "s", MasterKeyEncryptedUserKey: "2.new"}},
+			wantSalt: "s",
+			wantKey:  "2.new",
+			wantKdf:  Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
 		},
 		{
 			name:    "older profile fields",
@@ -64,14 +66,14 @@ func TestUnlockFromSyncTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			key, kdf, err := unlockFromSync(syncDoc{Profile: tt.p, Decryption: tt.d})
+			key, salt, kdf, err := unlockFromSync(syncDoc{Profile: tt.p, Decryption: tt.d})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 			if tt.wantErr {
 				return
 			}
-			if key != tt.wantKey || !reflect.DeepEqual(kdf, tt.wantKdf) {
+			if key != tt.wantKey || salt != tt.wantSalt || !reflect.DeepEqual(kdf, tt.wantKdf) {
 				t.Errorf("key=%q kdf=%+v, want %q %+v", key, kdf, tt.wantKey, tt.wantKdf)
 			}
 		})
