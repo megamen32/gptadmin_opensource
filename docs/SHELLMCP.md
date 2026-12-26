@@ -309,8 +309,7 @@ See [Security](./SECURITY_DOCS.md).
 
 ## Environment of stdio connectors
 
-A connector inherits the ordinary variables of the node, but not the variables
-the node itself signs in with (`CTL_TOKEN`, `SHELL_TOKEN`, `OAUTH_CLIENT_SECRET`,
-`ADMIN_PASSWORD`, `*_MCP_BEARER` and the others listed in
-`go-shellmcp/internal/supervisor/own_environment.go`). If a connector needs one
-of them, name it in that connector's `env`: `{"CTL_TOKEN": "${CTL_TOKEN}"}`.
+A connector inherits the ordinary variables of the node, but not the keys the
+node itself signs in with. If a connector needs one of those variables, name it
+in that connector's `env`: `{"NAME": "${NAME}"}`. The list of names is in
+`go-shellmcp/internal/supervisor/own_environment.go`.
