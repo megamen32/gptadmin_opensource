@@ -215,21 +215,22 @@ missing set on that node to clear the entry.
 ## OAuth consent through the reader
 
 `oauth_writer_return.py NODE MESH_BIN_DIR --third-writer` uses one browser consent,
-then rotates on A, C, B and A again through the same TLS address. With A offline,
-the fixture signs a new priority order to keep C available as B's witness. The
-first handoff waits for the actual grant on both readers, not just a generation
-counter. On C the test drops B's first positive acknowledgement after persistence.
-The writer retries the same receipt and transport ID once on a transport error,
-within the original deadline. A negative vote is final. The return does not wait
-for a test-side snapshot copy.
+then refreshes on A, C, B and A again through the same TLS address. With A offline,
+the fixture signs a new priority order to keep C available as B's witness.
 
-For a multi-member MeshD roster the coordinator asks peers to persist an
-authenticated successor digest before returning a refresh response. The proof
-binds the public origin and resource. The receipt contains neither bearer nor
-profile. A returning writer can follow the chain only from an existing active
-grant, inheriting its local scope and connection. This does not bootstrap a
-missing registration. During mixed-version updates a lack of compatible
-witnesses returns `temporarily_unavailable`.
+A refresh token is an ordinary control record. The coordinator saves it under the
+same majority check as any access change and asks its peers nothing about the token.
+The access snapshot goes only from the enrolled writer to its readers, so the last
+refresh of each connection is also a shared record (`oauth_refresh`): token ID,
+digest, issue and expiry time, never the bearer. A Hub that takes the role follows
+that record from an existing active grant, inheriting its local scope and
+connection. A connection revoked there stays revoked, and a missing registration
+is not bootstrapped. If the coordinator dies before the record reaches a peer,
+usually well under two seconds, that one application signs in again.
+
+A 1278 Hub still answers the agreement rounds of a coordinator of the previous
+version, tells it about a refresh it missed, and turns the steps in its own
+`oauth-rotation` folder into shared records at start. All of it goes in 1279.
 
 The public Node artifact gate runs `ordered_mesh.py --member-recovery --ws-recovery --client-access`.
 The browser enters through TLS and reader-side nginx. The consent request, code exchange,
