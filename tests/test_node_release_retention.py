@@ -1,4 +1,5 @@
 """Contract: a candidate consumes one of five distinct complete releases."""
+import json
 from pathlib import Path
 
 import pytest
@@ -262,3 +263,42 @@ def test_update_from_before_the_previous_release_is_refused_untouched(tmp_path, 
         else:
             node.verify_and_extract(package, 'amd64', staging, layout=layout)
             assert staging.is_dir()
+
+
+def test_releases_from_before_the_mesh_pin_do_not_stop_an_update(tmp_path, monkeypatch):
+    """Live 2026-12-26: folders of builds 1248 and 1260 made both servers refuse
+    1278-dev.2. They stay readable for the inventory, never as a package."""
+    layout = node.Layout(tmp_path/'opt', tmp_path/'state', tmp_path/'config', tmp_path/'units/node.service')
+    root = layout.versions_root()
+    root.mkdir(parents=True)
+    if node.os.geteuid() != 0:
+        monkeypatch.setattr(node, 'release_process_paths', lambda: [])
+    def stage(letter, index, version):
+        path = root / f'.staging-{index:024x}'
+        with node.lifecycle_lock(layout):
+            node.verify_and_extract(make_package(tmp_path, commit=letter * 40, version=version),
+                                    'amd64', path, layout=layout)
+            return node.release_slot(layout, path, letter * 40, False)
+    oldest, pinned, middle, previous, current = [
+        stage(letter, i, version) for i, (letter, version) in enumerate(
+            [('a', 1248), ('b', 1260), ('c', PREVIOUS), ('d', PREVIOUS), ('e', NEXT)])]
+    for slot in (oldest, pinned):
+        manifest = json.loads((slot/'manifest.json').read_text())
+        del manifest['mesh_core_commit']
+        (slot/'manifest.json').write_text(json.dumps(manifest))
+        with pytest.raises(node.PreflightError, match='requires pinned meshd'):
+            node.checked_release(slot)
+    node.atomic_link(layout.current_link(), current)
+    node.atomic_link(layout.previous_link(), previous)
+    pins = layout.opt_root/'pins'
+    pins.mkdir()
+    for slot in (pinned, middle):
+        (pins/slot.name).symlink_to(slot)
+    candidate = stage('f', 6, NEXT)
+    assert {pinned, middle, previous, current, candidate} == set(root.iterdir())
+    # An interrupted removal of such a folder is finished by the next update.
+    identity = node.release_identity(json.loads((pinned/'manifest.json').read_text()))
+    (pins/pinned.name).unlink()
+    pinned.rename(root/f'.pruning-{identity}-{pinned.name}')
+    following = stage('9', 7, NEXT)
+    assert {middle, previous, current, candidate, following} == set(root.iterdir())

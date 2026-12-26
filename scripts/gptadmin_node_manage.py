@@ -547,7 +547,9 @@ def host_arch() -> str:
     return arch
 
 
-def verify_manifest_schema(manifest, expected_arch: str) -> dict:
+def verify_manifest_schema(manifest, expected_arch: str, *, stored: bool = False) -> dict:
+    """A stored release was accepted by the rules of its own time: builds before
+    1271 name no mesh commit. Only the retention inventory may read them so."""
     if not isinstance(manifest, dict):
         raise PreflightError('manifest.json is not a JSON object')
     if manifest.get('schema') != PACKAGE_SCHEMA:
@@ -573,7 +575,7 @@ def verify_manifest_schema(manifest, expected_arch: str) -> dict:
     if any(not isinstance(name, str) for name in names):
         raise PreflightError('manifest package path is not a string')
     route_names = names & PROXY_ROUTE_PACKAGE_VARIANTS.keys()
-    if expected_arch == 'amd64' or names & ORDERED_PACKAGE_FILES:
+    if not stored and (expected_arch == 'amd64' or names & ORDERED_PACKAGE_FILES):
         if not ORDERED_PACKAGE_FILES <= names or not re.fullmatch('[0-9a-f]{40}', str(manifest.get('mesh_core_commit', ''))):
             raise PreflightError('Full package requires pinned meshd, mesh-node and mesh-roster together')
     ui_names = names - FIXED_PACKAGE_FILES - route_names - ORDERED_PACKAGE_FILES
@@ -900,7 +902,7 @@ def release_protections(layout, versions):
     return protected
 
 
-def checked_release(path, partial=False, allow_adoption=False):
+def checked_release(path, partial=False, allow_adoption=False, stored=False):
     manifest_path = path/'manifest.json'
     if path.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
         raise PreflightError('unverified release directory')
@@ -911,7 +913,7 @@ def checked_release(path, partial=False, allow_adoption=False):
         adoption = (allow_adoption and isinstance(manifest, dict) and isinstance(manifest.get('files'), dict)
                     and set(manifest['files']) in ({'bin/gptadmin-node'}, {'bin/gptadmin-node'} | ORDERED_PACKAGE_FILES))
         if not adoption:
-            verify_manifest_schema(manifest, host_arch())
+            verify_manifest_schema(manifest, host_arch(), stored=stored)
     except ValueError:
         raise PreflightError('invalid release manifest') from None
     files = manifest['files']
@@ -971,7 +973,7 @@ def reserve_release(layout, candidate):
         name = path.name
         if not re.fullmatch(r'[0-9a-f]{40}-[1-9][0-9]*|\.staging-[0-9a-f]{24}|\.bootstrap-staging-[\w.-]+', name):
             raise PreflightError('unknown release slot')
-        manifest = checked_release(path, allow_adoption=True)
+        manifest = checked_release(path, allow_adoption=True, stored=True)
         if manifest is None:
             versions[name] = 'adoption:' + name
             protected.add(name)
@@ -988,7 +990,7 @@ def reserve_release(layout, candidate):
     for name in planned:
         path = root/name
         identity = versions[name]
-        if release_identity(checked_release(path)) != identity or name in release_protections(layout, versions):
+        if release_identity(checked_release(path, stored=True)) != identity or name in release_protections(layout, versions):
             raise PreflightError('release changed or became protected')
         trash = root/f'.pruning-{identity}-{name}'
         if os.path.lexists(trash):
@@ -1003,7 +1005,7 @@ def finish_release_cleanup(layout, trash):
         raise PreflightError('invalid release cleanup record')
     identity, original = match.groups()
     if any(trash.iterdir()):
-        record = checked_release(trash, partial=True)
+        record = checked_release(trash, partial=True, stored=True)
         if release_identity(record) != identity or (not original.startswith('.') and not original.startswith(record['git_commit']+'-')):
             raise PreflightError('cleanup manifest changed')
     if release_protections(layout, {original, trash.name}):
