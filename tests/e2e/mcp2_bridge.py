@@ -52,6 +52,7 @@ class Lab:
         for name, exits in (("silent", False), ("exits", True)):
             (root / f"{name}.py").write_text(OLD_SERVER % exits)
             agents.append({"ref": name, "transport": "stdio", "command": sys.executable, "args": [str(root / f"{name}.py")]})
+        agents.append({"ref": "narrow", "transport": "streamable-http", "url": f"http://127.0.0.1:{child}/narrow/mcp"})
         agents.append({"ref": "gone", "transport": "streamable-http", "url": f"http://127.0.0.1:{free_port()}/mcp"})
         (root / "agents.json").write_text(json.dumps(agents))
         base = str(root)
@@ -300,6 +301,18 @@ def broken_server(lab, _ref):
         assert "error" in answer, f"{method} of a stopped server looks empty: {answer}"
 
 
+def refused_lists(lab, _ref):
+    # A client asks for these lists on connecting. A server that keeps them
+    # from this caller has nothing to offer it, and its tools still work.
+    for method, field in (("prompts/list", "prompts"), ("resources/templates/list", "resourceTemplates")):
+        answer = lab.direct("narrow", method)
+        assert answer.get("result", {}).get(field) == [], f"{method}: {answer}"
+    assert lab.direct("narrow", "resources/list")["error"]["code"] == -32601
+    refused = lab.direct("narrow", "prompts/get", {"name": "greet"})
+    assert "403" in refused["error"]["message"], f"a refused prompt must say why: {refused}"
+    assert "error" not in lab.direct("narrow", "tools/list")
+
+
 def foreign_question(lab, ref):
     asked = lab.child(ref, "order", {"item": "bowl"})
     code = follow(asked, colour="red")
@@ -372,6 +385,7 @@ def main(binary):
             one(old_servers, "")
             one(broken_server, "")
             one(silent_server, "")
+            one(refused_lists, "")
             for ref in ("stdio", "http"):
                 one(survives_restart, ref)
             for ref in ("stdio", "http"):

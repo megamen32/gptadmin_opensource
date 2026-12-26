@@ -1306,7 +1306,7 @@ func (s *Server) mcpChildRequest(ctx context.Context, args map[string]any) (map[
 	}
 	defer cancel()
 	result, err := s.childMCP.RequestScoped(callCtx, agent, scope, method, params)
-	if mcpclient.MethodMissing(err) {
+	if mcpclient.NotOffered(method, err) {
 		return mcpText("This MCP server does not offer "+method, map[string]any{"ref": ref, "method": method, "unsupported": true}), nil
 	}
 	if err != nil {

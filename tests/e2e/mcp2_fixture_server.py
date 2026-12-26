@@ -311,6 +311,13 @@ def serve_http(st, port):
         def do_POST(self):
             frame = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             params = frame.get("params") or {}
+            # Some servers give a caller a few methods and refuse the rest
+            # with a bare 403, before they look at the message.
+            if self.path.startswith("/narrow/") and frame["method"].split("/")[0] not in ("initialize", "server", "tools", "tasks"):
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             named = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri", "tasks/get": "taskId",
                      "tasks/update": "taskId", "tasks/cancel": "taskId"}.get(frame.get("method"))
             version = (params.get("_meta") or {}).get(P + "protocolVersion")
