@@ -244,3 +244,30 @@ func TestWorkerSpoolRefusesCutOrMovedPieces(t *testing.T) {
 		}
 	}
 }
+
+// The process of one command knows neither the limit set for the daemon nor
+// what it protects, so it must not count or delete the executor's files.
+func TestCommandProcessLeavesStorageToTheDaemon(t *testing.T) {
+	backups := t.TempDir()
+	t.Setenv("SHELLMCP_FILE_BACKUP_ROOT", backups)
+	backup := filepath.Join(backups, "old")
+	if err := os.WriteFile(backup, make([]byte, 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{Name: "fixture", SpillDir: t.TempDir(), StorageLimitBytes: 1})
+	defer s.Close()
+	s.commandWorker = true
+	if err := s.enforceStorage(nil); err != nil || s.storageEffectiveLimit.Load() != 0 {
+		t.Fatalf("the command's process counted the files: %v", err)
+	}
+	if _, err := os.Stat(backup); err != nil {
+		t.Fatal(err)
+	}
+	s.commandWorker = false
+	if err := s.enforceStorage(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backup); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the daemon did not enforce its limit: %v", err)
+	}
+}
