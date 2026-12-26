@@ -263,6 +263,22 @@ def check_background(pid, path):
     assert Path(group).parent == COMMANDS, group
 
 
+def leave_command(hub, folder):
+    """A command that ends only on request must neither hold the update nor notice it."""
+    path = shlex.quote(str(folder))
+    script = f'echo start | tee -a {path}/runs; while [ ! -e {path}/finish ]; do sleep .2; done; echo end | tee -a {path}/runs; exit 7'
+    args = json.dumps({'cmd': script, 'timeout': 900, 'run_as_user': 'root'})
+    return rpc(hub, 3, 'exec', f'return await mcp.tasks.start("shell:{hub.name}","shell_exec",{args})')['taskId']
+
+
+def finish_command(hub, folder, task):
+    (folder / 'finish').touch()
+    answer = rpc(hub, 4, 'exec', f'return await mcp.tasks.wait({json.dumps(task)},{{timeout_ms:20000}})')
+    result = answer['result']
+    assert answer['status'] == 'completed' and result['stdout'].split() == ['start', 'end'] and result['returncode'] == 7, answer
+    assert (folder / 'runs').read_text().split() == ['start', 'end'], 'command ran again'
+
+
 def socket_preflight(root, service_root):
     socket = (root / 'ordered-mesh').resolve() / 'core.sock'
     if len(os.fsencode(socket)) >= 108:
@@ -365,7 +381,7 @@ def run(package, previous=None):
         runner = node.Runner()
         sock = node.socket_unit_path(name)
         drop = sock.parent / (unit + '.d')
-        background = None
+        background = command = None
         assert not any(p.exists() for p in (sock, service, drop))
         try:
             node.write_unit_template(layout)
@@ -382,6 +398,8 @@ def run(package, previous=None):
                 saturation(hub, pid, call, writes)
                 background = leave_background(hub, root / 'background')
                 check_background(background, root / 'background')
+                (root / 'command').mkdir()
+                command = leave_command(hub, root / 'command')
             all_writes = []
             for direction in ('upgrade', 'rollback'):
                 stage = root / direction
@@ -433,6 +451,8 @@ def run(package, previous=None):
                     assert record['path'].read_text() == record['content'], record['path']
                 if previous and direction == 'upgrade':
                     saturation(hub, pid, call, writes)
+            if command:
+                finish_command(hub, root / 'command', command)
             node.remove_node_socket_activation(runner, name, hub.env)
             assert not any(path.exists() for path in node.node_socket_files(name, hub.env))
         finally:

@@ -197,7 +197,9 @@ func (s *Server) awaitDetachedOperation(ctx context.Context, root *os.Root, out 
 			return operationFailure(out, "task_outcome_unknown"), true
 		}
 		if !started {
-			started = s.reportDetachedStart(ctx, root, record)
+			if started = s.reportDetachedStart(ctx, root, record); started {
+				defer s.followDetachedCallback(record.Job)()
+			}
 		}
 		wait := time.NewTimer(detachedPollInterval(time.Since(begin)))
 		select {

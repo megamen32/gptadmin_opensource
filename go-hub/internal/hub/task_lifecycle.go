@@ -248,6 +248,39 @@ func (s *Server) mcpTaskCancel(taskID, owner string) (any, any) {
 	return s.mcpTaskCancelAtRevision(taskID, owner, nil)
 }
 
+// mcpTaskCancelForRequest also cancels a command that outlived the Node that
+// admitted it: only its executor knows it then.
+func (s *Server) mcpTaskCancelForRequest(r *http.Request, taskID, owner string, expectedRevision *int64) (any, any) {
+	s.routeSurvivingCommand(r, taskID, owner)
+	return s.mcpTaskCancelAtRevision(taskID, owner, expectedRevision)
+}
+
+// routeSurvivingCommand restores the route of a running command from the record
+// of its executor, which also proves that this caller may see it.
+func (s *Server) routeSurvivingCommand(r *http.Request, taskID, owner string) {
+	s.mu.Lock()
+	known := s.refreshTaskRecordsLocked(taskID) != nil || s.shellJobs[taskID] != nil || s.relayJobs[taskID] != nil
+	s.mu.Unlock()
+	if known {
+		return
+	}
+	j, _ := s.clientHistoryTask(r, taskID, owner)
+	if j == nil || j.Status != "running" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shellJobs[taskID] != nil || s.relayJobs[taskID] != nil {
+		return
+	}
+	id, err := s.ensureTaskOwnerLocked()
+	if err != nil {
+		return
+	}
+	j.OwnerID, j.ClientHistory = id, true
+	s.shellJobs[taskID] = j
+}
+
 func (s *Server) mcpTaskCancelAtRevision(taskID, owner string, expectedRevision *int64) (any, any) {
 	if taskID == "" {
 		return nil, map[string]any{"code": -32602, "message": "taskId is required"}

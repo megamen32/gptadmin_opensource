@@ -68,3 +68,31 @@ func TestDrainPreservesDurableQueueAndClosesPollGate(t *testing.T) {
 		t.Fatal("cancel did not reopen admission")
 	}
 }
+
+type separateCommands struct {
+	pendingDrainGate
+	running map[string]bool
+}
+
+func (g *separateCommands) DetachedCommands() map[string]bool { return g.running }
+
+func TestDrainWaitsOnlyForCommandsThatDieWithTheNode(t *testing.T) {
+	s := drainTestHub(t, nil)
+	drainLocalExecutor(t, s)
+	gate := &separateCommands{running: map[string]bool{"separate": true}}
+	s.SetNodeRuntimeCounters(gate)
+	s.mu.Lock()
+	s.shellJobs["separate"] = &shellJob{ID: "separate", Server: "local", Status: "running"}
+	s.shellJobs["elsewhere"] = &shellJob{ID: "elsewhere", Server: "remote", Status: "running"}
+	s.mu.Unlock()
+	s.EnableNodeDrain("update")
+	if status := s.NodeDrainStatus(); status.ReadyToStop || status.Counters.UnfinishedExecutions != 1 {
+		t.Fatalf("a command without a separate worker must hold the stop: %+v", status)
+	}
+	s.mu.Lock()
+	delete(s.shellJobs, "elsewhere")
+	s.mu.Unlock()
+	if status := s.NodeDrainStatus(); !status.ReadyToStop || gate.pending {
+		t.Fatalf("a separate command holds the stop: %+v", status)
+	}
+}
