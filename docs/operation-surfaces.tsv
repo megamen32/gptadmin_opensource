@@ -282,7 +282,7 @@ HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/enable	s.requireCtl(s.admin
 HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/probe	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/proxy-route/reconcile	s.requireCtl(s.adminProxyRoute))	admin_proxy_route.go:adminProxyRoute	a77636c5a827f0d9	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/registry-maintenance	s.requireCtl(s.adminRegistryMaintenance))	server.go:adminRegistryMaintenance	c4b2b334137b3ff5	related: cleanup
-HTTP	go-hub/internal/hub	POST /admin/api/secrets	s.adminSecrets)	admin_secrets.go:adminSecrets	ba7f544995f24200	no verified counterpart
+HTTP	go-hub/internal/hub	POST /admin/api/secrets	s.adminSecrets)	admin_secrets.go:adminSecrets	b04c94130ae75488	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/heartbeat	s.requireCtl(s.adminSecurityHeartbeat))	server.go:adminSecurityHeartbeat	5b7dfe5977873d80	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/enroll	s.requireCtl(s.adminTOTPEnroll))	security_settings.go:adminTOTPEnroll	14946e5b40f4b0a3	no verified counterpart
 HTTP	go-hub/internal/hub	POST /admin/api/security/mfa/totp/verify	s.requireCtl(s.adminTOTPVerify))	security_settings.go:adminTOTPVerify	936991660148971c	no verified counterpart
