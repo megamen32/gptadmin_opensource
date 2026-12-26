@@ -186,3 +186,17 @@ func sameOriginRedirect(req *http.Request, via []*http.Request) error {
 	}
 	return nil
 }
+
+// RevisionDate returns the account revision, a number that changes whenever an
+// item of the account changes. It is cheaper than a full sync.
+func (c Client) RevisionDate(ctx context.Context, tok Token) (int64, error) {
+	body, err := c.do(ctx, "revision date", http.MethodGet, c.APIURL+"/accounts/revision-date", nil, "", tok)
+	if err != nil {
+		return 0, err
+	}
+	var rev int64
+	if err := json.Unmarshal(body, &rev); err != nil || rev <= 0 {
+		return 0, errResponseFormat
+	}
+	return rev, nil
+}

@@ -1,4 +1,4 @@
-package bitwarden_test
+package bitwardentest
 
 import (
 	"encoding/json"
@@ -10,32 +10,34 @@ import (
 	"testing"
 )
 
-// fakeBitwarden answers the identity and API paths the client uses. It checks
+// Fake answers the identity and API paths the client uses. It checks
 // the client headers on every request and keeps the ciphers that a PUT changes.
-type fakeBitwarden struct {
-	mu          sync.Mutex
-	accounts    map[string]*account // by client id
-	tokens      map[string]*account // by access token
-	badHeaders  int
-	tokenStatus int    // non-zero: the token endpoint fails with this status
-	syncStatus  int    // non-zero: GET /sync fails with this status
-	truncate    bool   // GET /sync returns half a JSON document
-	redirectTo  string // non-empty: GET /sync redirects to this URL
-	server      *httptest.Server
+type Fake struct {
+	Mu          sync.Mutex
+	accounts    map[string]*Account // by client id
+	tokens      map[string]*Account // by access token
+	BadHeaders  int
+	TokenStatus int    // non-zero: the token endpoint fails with this status
+	SyncStatus  int    // non-zero: GET /sync fails with this status
+	Truncate    bool   // GET /sync returns half a JSON document
+	RedirectTo  string // non-empty: GET /sync redirects to this URL
+	Revision    int64  // the account revision date, in milliseconds
+	Calls       int    // every request the fake answered
+	Server      *httptest.Server
 }
 
-func newFakeBitwarden(t *testing.T, accounts ...*account) *fakeBitwarden {
+func New(t *testing.T, accounts ...*Account) *Fake {
 	t.Helper()
-	f := &fakeBitwarden{accounts: map[string]*account{}, tokens: map[string]*account{}}
+	f := &Fake{accounts: map[string]*Account{}, tokens: map[string]*Account{}, Revision: FakeRevision}
 	for _, a := range accounts {
-		f.accounts[a.clientID] = a
+		f.accounts[a.ClientID] = a
 	}
-	f.server = httptest.NewServer(f)
-	t.Cleanup(f.server.Close)
+	f.Server = httptest.NewServer(f)
+	t.Cleanup(f.Server.Close)
 	return f
 }
 
-func (f *fakeBitwarden) url() string { return f.server.URL }
+func (f *Fake) URL() string { return f.Server.URL }
 
 func writeError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
@@ -43,18 +45,21 @@ func writeError(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
 }
 
-func (f *fakeBitwarden) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Calls++
 	if r.Header.Get("Device-Type") != "23" || r.Header.Get("Bitwarden-Client-Name") != "cli" ||
 		r.Header.Get("Bitwarden-Client-Version") != "2026.11.2" {
-		f.badHeaders++
+		f.BadHeaders++
 		writeError(w, http.StatusBadRequest, "version_header_missing")
 		return
 	}
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/connect/token":
 		f.token(w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/accounts/revision-date":
+		f.revisionDate(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/sync":
 		f.sync(w, r)
 	case strings.HasPrefix(r.URL.Path, "/ciphers/"):
@@ -64,13 +69,13 @@ func (f *fakeBitwarden) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeBitwarden) token(w http.ResponseWriter, r *http.Request) {
+func (f *Fake) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_form")
 		return
 	}
-	if f.tokenStatus != 0 {
-		writeError(w, f.tokenStatus, "rejected")
+	if f.TokenStatus != 0 {
+		writeError(w, f.TokenStatus, "rejected")
 		return
 	}
 	form := r.PostForm
@@ -80,31 +85,31 @@ func (f *fakeBitwarden) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	acc, ok := f.accounts[form.Get("client_id")]
-	if !ok || acc.clientSecret != form.Get("client_secret") {
+	if !ok || acc.ClientSecret != form.Get("client_secret") {
 		writeError(w, http.StatusBadRequest, "invalid_client")
 		return
 	}
-	token := "token-" + acc.clientID
+	token := "token-" + acc.ClientID
 	f.tokens[token] = acc
 	writeJSON(w, map[string]any{"access_token": token, "expires_in": 3600, "token_type": "Bearer"})
 }
 
-func (f *fakeBitwarden) authorized(r *http.Request) *account {
+func (f *Fake) authorized(r *http.Request) *Account {
 	return f.tokens[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 }
 
-func (f *fakeBitwarden) sync(w http.ResponseWriter, r *http.Request) {
+func (f *Fake) sync(w http.ResponseWriter, r *http.Request) {
 	acc := f.authorized(r)
 	if acc == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	if f.syncStatus != 0 {
-		writeError(w, f.syncStatus, "throttled")
+	if f.SyncStatus != 0 {
+		writeError(w, f.SyncStatus, "throttled")
 		return
 	}
-	if f.redirectTo != "" {
-		http.Redirect(w, r, f.redirectTo, http.StatusTemporaryRedirect)
+	if f.RedirectTo != "" {
+		http.Redirect(w, r, f.RedirectTo, http.StatusTemporaryRedirect)
 		return
 	}
 	body, err := json.Marshal(map[string]any{"object": "sync", "profile": acc.profile, "ciphers": acc.ciphers, "userDecryption": acc.userDecryption})
@@ -112,14 +117,14 @@ func (f *fakeBitwarden) sync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "marshal")
 		return
 	}
-	if f.truncate {
+	if f.Truncate {
 		body = body[:len(body)/2]
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
 }
 
-func (f *fakeBitwarden) cipher(w http.ResponseWriter, r *http.Request, id string) {
+func (f *Fake) cipher(w http.ResponseWriter, r *http.Request, id string) {
 	acc := f.authorized(r)
 	if acc == nil {
 		writeError(w, http.StatusUnauthorized, "unauthorized")
@@ -169,4 +174,12 @@ func storeLogin(c map[string]any) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (f *Fake) revisionDate(w http.ResponseWriter, r *http.Request) {
+	if f.authorized(r) == nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	writeJSON(w, f.Revision)
 }

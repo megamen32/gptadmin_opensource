@@ -44,6 +44,7 @@ const (
 	ErrSecretInvalidOwner       SecretStoreError = "secret owner is invalid"
 	ErrSecretInvalidToken       SecretStoreError = "secret token is invalid"
 	ErrSecretStoreCorrupt       SecretStoreError = "secret store is corrupt"
+	ErrSecretSynced             SecretStoreError = "this secret comes from Bitwarden; delete it there and it disappears here within minutes"
 )
 
 // ErrSecretInvalidEnvName is kept as a descriptive alias for HTTP/MCP callers.
@@ -88,6 +89,13 @@ type persistedSecretRequest struct {
 	// Digests of the generate call that made this secret, for its retries.
 	GenerateKey     string `json:"generate_key,omitempty"`
 	GenerateRequest string `json:"generate_request,omitempty"`
+	// Bitwarden link. External is "bitwarden:<item id>". ExternalHash is the
+	// HMAC of the value both sides held at the last sync. ExternalOld marks
+	// NAME.old of a synced secret. SyncProblem tells the human why a sync waits.
+	External     string `json:"external,omitempty"`
+	ExternalHash string `json:"external_hash,omitempty"`
+	ExternalOld  bool   `json:"external_old,omitempty"`
+	SyncProblem  string `json:"sync_problem,omitempty"`
 }
 
 type persistedSecretState struct {
@@ -226,6 +234,8 @@ func (s *SecretStore) createNamedRequest(ownerFingerprint, label, envName string
 		Scope:            normalizeSecretScopes(meta.Scope),
 		Account:          strings.TrimSpace(meta.Account),
 		Remember:         meta.Remember,
+		External:         meta.External,
+		ExternalHash:     meta.ExternalHash,
 		Ref:              ref,
 		TokenHash:        hashSecretToken(rawToken),
 		OwnerFingerprint: ownerFingerprint,
@@ -286,6 +296,9 @@ func (s *SecretStore) consumeRequest(rawToken, value string, expected *string) (
 		if !matched {
 			return SecretReference{}, ErrSecretRequestConsumed
 		}
+	}
+	if request.Remember && request.External == "" && replacesSynced(s.requests, request) {
+		return SecretReference{}, ErrSecretSynced
 	}
 	if err := s.writeEncryptedRecord(ref, []byte(value)); err != nil {
 		return SecretReference{}, err

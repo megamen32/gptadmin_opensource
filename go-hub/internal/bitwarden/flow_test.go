@@ -26,14 +26,14 @@ const (
 func accounts(t *testing.T) []*account {
 	t.Helper()
 	legacy := buildAccount(t, accountConfig{
-		name: "legacy", email: "legacy@example.test", password: "legacy-master-pass",
-		clientID: "organization.legacy", clientSecret: "legacy-secret-value",
-		kdf: bitwarden.Kdf{Type: bitwarden.KdfPBKDF2, Iterations: 5000},
+		Name: "legacy", Email: "legacy@example.test", Password: "legacy-master-pass",
+		ClientID: "organization.legacy", ClientSecret: "legacy-secret-value",
+		KDF: bitwarden.Kdf{Type: bitwarden.KdfPBKDF2, Iterations: 5000},
 	})
 	cose := buildAccount(t, accountConfig{
-		name: "cose", email: "cose@example.test", password: "cose-master-pass",
-		clientID: "organization.cose", clientSecret: "cose-secret-value", cose: true,
-		kdf: bitwarden.Kdf{Type: bitwarden.KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
+		Name: "cose", Email: "cose@example.test", Password: "cose-master-pass",
+		ClientID: "organization.cose", ClientSecret: "cose-secret-value", COSE: true,
+		KDF: bitwarden.Kdf{Type: bitwarden.KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
 	})
 	return []*account{legacy, cose}
 }
@@ -43,16 +43,16 @@ func setup(t *testing.T, accs ...*account) (*fakeBitwarden, bitwarden.Client) {
 	t.Helper()
 	f := newFakeBitwarden(t, accs...)
 	t.Cleanup(func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.badHeaders != 0 {
-			t.Errorf("client sent %d requests without the required headers", f.badHeaders)
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		if f.BadHeaders != 0 {
+			t.Errorf("client sent %d requests without the required headers", f.BadHeaders)
 		}
 	})
 	return f, bitwarden.Client{
-		HTTP:        f.server.Client(),
-		IdentityURL: f.url(),
-		APIURL:      f.url(),
+		HTTP:        f.Server.Client(),
+		IdentityURL: f.URL(),
+		APIURL:      f.URL(),
 		DeviceID:    fakeDeviceID,
 	}
 }
@@ -62,9 +62,9 @@ func intPtr(n int) *int { return &n }
 func TestOpenVaultReadsLoginsInBothFormats(t *testing.T) {
 	ctx := context.Background()
 	for _, acc := range accounts(t) {
-		t.Run(acc.name, func(t *testing.T) {
+		t.Run(acc.Name, func(t *testing.T) {
 			_, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +72,7 @@ func TestOpenVaultReadsLoginsInBothFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v, err := bitwarden.OpenVault(raw, acc.email, acc.password)
+			v, err := bitwarden.OpenVault(raw, acc.Email, acc.Password)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,9 +116,9 @@ func TestWrongPasswordFailsWithoutSecrets(t *testing.T) {
 	ctx := context.Background()
 	const wrong = "not-the-master-password"
 	for _, acc := range accounts(t) {
-		t.Run(acc.name, func(t *testing.T) {
+		t.Run(acc.Name, func(t *testing.T) {
 			_, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,11 +126,11 @@ func TestWrongPasswordFailsWithoutSecrets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = bitwarden.OpenVault(raw, acc.email, wrong)
+			_, err = bitwarden.OpenVault(raw, acc.Email, wrong)
 			if err == nil {
 				t.Fatal("OpenVault with a wrong password succeeded")
 			}
-			for _, secret := range []string{wrong, acc.password, acc.clientSecret, fakeTokenPrefix + acc.clientID, "shared-old-pass"} {
+			for _, secret := range []string{wrong, acc.Password, acc.ClientSecret, fakeTokenPrefix + acc.ClientID, "shared-old-pass"} {
 				if strings.Contains(err.Error(), secret) {
 					t.Errorf("error text contains a secret: %q", err.Error())
 				}
@@ -156,7 +156,7 @@ func TestWithPasswordRoundTrip(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			acc := accounts(t)[tc.acc]
 			_, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +164,7 @@ func TestWithPasswordRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v, err := bitwarden.OpenVault(before, acc.email, acc.password)
+			v, err := bitwarden.OpenVault(before, acc.Email, acc.Password)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,7 +189,7 @@ func TestWithPasswordRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			v2, err := bitwarden.OpenVault(after, acc.email, acc.password)
+			v2, err := bitwarden.OpenVault(after, acc.Email, acc.Password)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -279,36 +279,36 @@ func TestHTTPErrorsCarryStatusOnly(t *testing.T) {
 	for _, acc := range accounts(t)[:1] {
 		t.Run("token refused", func(t *testing.T) {
 			f, c := setup(t, acc)
-			f.tokenStatus = 400
-			_, err := c.Login(ctx, acc.clientID, acc.clientSecret)
-			assertHTTPStatus(t, err, 400, acc.clientSecret)
+			f.TokenStatus = 400
+			_, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
+			assertHTTPStatus(t, err, 400, acc.ClientSecret)
 		})
 		t.Run("rate limited", func(t *testing.T) {
 			f, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.syncStatus = 429
+			f.SyncStatus = 429
 			_, err = c.Sync(ctx, tok)
 			assertHTTPStatus(t, err, 429, tok.String())
 		})
 		t.Run("truncated sync body", func(t *testing.T) {
 			f, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.truncate = true
+			f.Truncate = true
 			raw, err := c.Sync(ctx, tok)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = bitwarden.OpenVault(raw, acc.email, acc.password)
+			_, err = bitwarden.OpenVault(raw, acc.Email, acc.Password)
 			if err == nil {
 				t.Fatal("truncated JSON was accepted")
 			}
-			for _, s := range []string{acc.password, acc.clientSecret, tok.String()} {
+			for _, s := range []string{acc.Password, acc.ClientSecret, tok.String()} {
 				if strings.Contains(err.Error(), s) {
 					t.Errorf("error text contains a secret: %q", err.Error())
 				}
@@ -318,11 +318,11 @@ func TestHTTPErrorsCarryStatusOnly(t *testing.T) {
 			other := httptest.NewServer(nil)
 			t.Cleanup(other.Close)
 			f, c := setup(t, acc)
-			tok, err := c.Login(ctx, acc.clientID, acc.clientSecret)
+			tok, err := c.Login(ctx, acc.ClientID, acc.ClientSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.redirectTo = other.URL + "/sync"
+			f.RedirectTo = other.URL + "/sync"
 			if _, err := c.Sync(ctx, tok); err == nil {
 				t.Fatal("sync followed a redirect to another host")
 			}

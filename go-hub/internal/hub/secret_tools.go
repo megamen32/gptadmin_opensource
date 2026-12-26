@@ -209,7 +209,11 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 	if ref == "" {
 		found := s.secretStore.findVisible(secretOwners(r, owner), SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
 			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
-		return map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
+		out := map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
+		if sync := s.bitwardenStatusFor(); sync != nil {
+			out["bitwarden_sync"] = sync
+		}
+		return out
 	}
 	secret, err := s.secretStore.Status(ref, s.secretStore.visibleOwner(ref, secretOwners(r, owner)))
 	if err != nil {

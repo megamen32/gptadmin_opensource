@@ -220,6 +220,9 @@ type promotePlan struct {
 	Current  string
 	Next     string
 	Previous string
+	// Synced is true when the current secret came from Bitwarden. Its new
+	// value then goes to Bitwarden on the next sync.
+	Synced   bool
 	Requests map[string]persistedSecretRequest
 }
 
@@ -233,7 +236,8 @@ func planPromote(requests map[string]persistedSecretRequest, visible func(persis
 	if !hasCurrent {
 		return promotePlan{Refusal: "no saved secret named " + name}
 	}
-	if requests[current].OwnerFingerprint != owner {
+	synced := isSyncedCurrent(requests[current])
+	if requests[current].OwnerFingerprint != owner && !synced {
 		return promotePlan{Refusal: "only the owner of this secret can promote it; shared and set secrets cannot be promoted"}
 	}
 	next, hasNext := findVisibleNamed(requests, ownedBy(owner), owner, replacement)
@@ -246,6 +250,9 @@ func planPromote(requests map[string]persistedSecretRequest, visible func(persis
 		out[ref] = request
 	}
 	plan := promotePlan{Current: current, Next: next, Requests: out}
+	if synced {
+		return planPromoteSynced(requests, plan, previousName)
+	}
 	if hasPrevious {
 		delete(out, previous)
 		plan.Previous = previous
@@ -347,4 +354,39 @@ func firstNonEmptyText(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// isSyncedCurrent is true for a shared secret that Bitwarden supplies. Any
+// caller that sees it may promote it.
+func isSyncedCurrent(r persistedSecretRequest) bool {
+	return r.OwnerFingerprint == sharedVault && r.External != "" && !r.ExternalOld
+}
+
+// planPromoteSynced moves the caller's NAME.new into the synced NAME. The old
+// synced NAME becomes NAME.old and stays shared. An earlier NAME.old of the same
+// Bitwarden item is removed; other NAME.old records are left alone.
+func planPromoteSynced(requests map[string]persistedSecretRequest, plan promotePlan, previousName string) promotePlan {
+	out := plan.Requests
+	old := requests[plan.Current]
+	for _, ref := range sortedRefs(requests) {
+		r := requests[ref]
+		if ref != plan.Current && r.OwnerFingerprint == sharedVault && r.ExternalOld && r.External == old.External && strings.EqualFold(r.Name, previousName) {
+			delete(out, ref)
+			plan.Previous = ref
+			break
+		}
+	}
+	demoted := out[plan.Current]
+	demoted.Name, demoted.ExternalOld = previousName, true
+	out[plan.Current] = demoted
+
+	promoted := out[plan.Next]
+	promoted.OwnerFingerprint = sharedVault
+	promoted.Name = old.Name
+	promoted.External, promoted.ExternalHash = old.External, old.ExternalHash
+	promoted.Label, promoted.Account = old.Label, old.Account
+	promoted.Scope = append([]string(nil), old.Scope...)
+	out[plan.Next] = promoted
+	plan.Synced = true
+	return plan
 }

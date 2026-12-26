@@ -67,15 +67,22 @@ func (s *Server) promoteSecretForOwner(r *http.Request, owner string, name strin
 	if err != nil {
 		return failedSecretResult(err)
 	}
+	if outcome.Synced {
+		s.kickBitwardenSync()
+	}
 	names := s.callerSecretNames(r, owner)
 	previousName := outcome.Name + previousSecretSuffix
 	currentMark := secretMarkFor(outcome.Ref, outcome.Name, names)
 	previousMark := secretMarkFor(outcome.PreviousRef, previousName, names)
+	nextStep := "The new value is now " + currentMark + ". The old one stays as " + previousMark + " for rollback."
+	if outcome.Synced {
+		nextStep = "The new value is now " + currentMark + ". The new password goes to Bitwarden by itself within a minute. The old one stays as " + previousMark + " for rollback."
+	}
 	return map[string]any{
 		"status":    "ready",
 		"promoted":  true,
 		"current":   map[string]any{"secret_ref": outcome.Ref, "name": outcome.Name, "mark": currentMark},
 		"previous":  map[string]any{"secret_ref": outcome.PreviousRef, "name": previousName, "mark": previousMark},
-		"next_step": "The new value is now " + currentMark + ". The old one stays as " + previousMark + " for rollback.",
+		"next_step": nextStep,
 	}
 }
