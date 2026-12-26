@@ -188,6 +188,9 @@ type Config struct {
 	SecretStoreKeyFile         string
 	SecretIngressStateFile     string
 	SecretIngressTTL           time.Duration
+	BitwardenSecretRef         string
+	BitwardenIdentityURL       string
+	BitwardenAPIURL            string
 	WebhookRoutes              []WebhookRoute
 	ExistingMCPBearers         map[string]string
 }
@@ -302,6 +305,7 @@ func FromEnv() Config {
 		SecretStoreKeyFile:         env("GPTADMIN_SECRET_STORE_KEY_FILE", filepath.Join(cfgDir, "secret-store.key")),
 		SecretIngressStateFile:     env("GPTADMIN_SECRET_INGRESS_STATE_FILE", filepath.Join(cfgDir, "secrets", "requests.json")),
 		SecretIngressTTL:           time.Duration(secretTTL) * time.Second,
+		BitwardenSecretRef:         strings.TrimSpace(env("GPTADMIN_BITWARDEN_SECRET", "")),
 		ExistingMCPBearers:         configuredMCPBearerEnv(),
 	}
 	cfg.OperationSequenceExecutorPins = parseSequenceExecutorPins(os.Getenv("GPTADMIN_OPERATION_SEQUENCE_EXECUTOR_PINS"))
@@ -863,6 +867,7 @@ type Server struct {
 	telemetryExporter             *telemetryExporter
 	secretStore                   *SecretStore
 	secretStoreErr                error
+	bitwarden                     *bitwardenSync
 	typedSecrets                  typedSecrets
 	audit                         []auditEvent
 	authRate                      map[string]authRateWindow

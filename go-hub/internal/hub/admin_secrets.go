@@ -86,13 +86,13 @@ func (s *SecretStore) resolveVisible(key string, owners []string, uses *vaultUse
 }
 
 type vaultAction struct {
-	Password, Code string
-	Assertion json.RawMessage `json:"assertion"`
-	Sets                                                 []string `json:"sets"`
-	ConnectionID                                         string   `json:"connection_id"`
-	SecretSet                                            string   `json:"secret_set"`
-	InstructionSet                                       string   `json:"instruction_set"`
-	Revision                                             *uint64  `json:"binding_revision"`
+	Password, Code                                       string
+	Assertion                                            json.RawMessage `json:"assertion"`
+	Sets                                                 []string        `json:"sets"`
+	ConnectionID                                         string          `json:"connection_id"`
+	SecretSet                                            string          `json:"secret_set"`
+	InstructionSet                                       string          `json:"instruction_set"`
+	Revision                                             *uint64         `json:"binding_revision"`
 	Action, Name, Scope, Account, Ref, Value, Visibility string
 	ProfileID                                            string `json:"profile_id"`
 	Confirm                                              bool
@@ -157,7 +157,7 @@ func (s *Server) adminSecrets(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{}
 	switch in.Action {
 	case "reveal_begin", "reveal":
-		s.vaultReveal(w,r,in)
+		s.vaultReveal(w, r, in)
 		return
 	case "history":
 		s.vaultHistory(w, in.Ref)
@@ -255,6 +255,9 @@ func (s *SecretStore) changeRemembered(in vaultAction, profiles map[string]Acces
 			return 409
 		}
 		if in.Action == "delete" {
+			if old.External != "" {
+				return 409
+			}
 			_, err := s.forget(in.Ref, owner, true)
 			if err != nil {
 				return 503
@@ -268,6 +271,7 @@ func (s *SecretStore) changeRemembered(in vaultAction, profiles map[string]Acces
 			}
 		}
 		meta.Name, meta.Scope, meta.Account, label = old.Name, old.Scope, old.Account, old.Label
+		meta.External, meta.ExternalHash = old.External, old.ExternalHash
 	}
 	if in.Value == "" {
 		return 400
@@ -295,7 +299,7 @@ func (s *SecretStore) updateRemembered(in vaultAction, meta SecretRequestMeta) i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, ok := s.requests[in.Ref]
-	if !ok || !old.Remember || old.Status != "ready" || !(old.OwnerFingerprint == sharedVault || strings.HasPrefix(old.OwnerFingerprint, setVault)) {
+	if !ok || !old.Remember || old.Status != "ready" || !(old.OwnerFingerprint == sharedVault || strings.HasPrefix(old.OwnerFingerprint, setVault)) || old.External != "" {
 		return 409
 	}
 	owner := sharedVault

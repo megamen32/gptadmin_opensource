@@ -38,6 +38,9 @@ type SecretMeta struct {
 	Account   string    `json:"account,omitempty"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`
+	// Source is "bitwarden" for a secret synced from Bitwarden.
+	Source      string `json:"source,omitempty"`
+	SyncProblem string `json:"sync_problem,omitempty"`
 }
 
 // SecretRequestMeta carries the optional naming fields of a new request.
@@ -46,6 +49,9 @@ type SecretRequestMeta struct {
 	Scope    []string
 	Account  string
 	Remember bool
+	// External and ExternalHash are kept when a synced secret is replaced.
+	External     string
+	ExternalHash string
 }
 
 // normalizeSecretScope reduces a URL or host to a lowercase host without "www.";
@@ -146,6 +152,16 @@ func retireReplacedSecrets(requests map[string]persistedSecretRequest, next pers
 	return out
 }
 
+// replacesSynced is true when next would retire a secret synced from Bitwarden.
+func replacesSynced(requests map[string]persistedSecretRequest, next persistedSecretRequest) bool {
+	for ref, old := range requests {
+		if ref != next.Ref && old.External != "" && replaces(next, old) {
+			return true
+		}
+	}
+	return false
+}
+
 func replaces(next, old persistedSecretRequest) bool {
 	if old.OwnerFingerprint != next.OwnerFingerprint || !old.Remember || old.Status != "ready" {
 		return false
@@ -157,8 +173,20 @@ func replaces(next, old persistedSecretRequest) bool {
 }
 
 func secretMetaFromPersisted(request persistedSecretRequest) SecretMeta {
-	return SecretMeta{Ref: request.Ref, Name: request.Name, Label: request.Label, Scope: append([]string(nil), request.Scope...),
-		Account: request.Account, Status: request.Status, CreatedAt: time.Unix(0, request.CreatedAt).UTC()}
+	meta := SecretMeta{Ref: request.Ref, Name: request.Name, Label: request.Label, Scope: append([]string(nil), request.Scope...),
+		Account: request.Account, Status: request.Status, CreatedAt: time.Unix(0, request.CreatedAt).UTC(),
+		SyncProblem: request.SyncProblem}
+	if request.External != "" {
+		meta.Source = syncSource
+	}
+	return meta
+}
+
+// removeWrittenLocked deletes records that a failed save wrote and no state refers to.
+func (s *SecretStore) removeWrittenLocked(refs []string) {
+	for _, ref := range refs {
+		_ = os.Remove(s.recordPath(ref))
+	}
 }
 
 func (s *SecretStore) removeRetiredRecordsLocked(previous map[string]persistedSecretRequest) {
@@ -219,6 +247,9 @@ func (s *SecretStore) forget(refOrName, owner string, exactRemembered bool) (Sec
 	request := s.requests[ref]
 	if exactRemembered && (ref != refOrName || !request.Remember || request.Status != "ready") {
 		return SecretMeta{}, ErrSecretNotFound
+	}
+	if request.External != "" {
+		return SecretMeta{}, ErrSecretSynced
 	}
 	delete(s.requests, ref)
 	if err := s.saveStateLocked(); err != nil {

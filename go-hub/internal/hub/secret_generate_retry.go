@@ -52,7 +52,7 @@ func planGenerateReplay(requests map[string]persistedSecretRequest, owner string
 		return generatedPlan{}, false
 	}
 	for ref, request := range requests {
-		if request.OwnerFingerprint != owner || request.GenerateKey != operation.Key || !readyRemembered(request) {
+		if firstNonEmptyText(request.GeneratedBy, request.OwnerFingerprint) != owner || request.GenerateKey != operation.Key || !readyRemembered(request) {
 			continue
 		}
 		if request.GenerateRequest != operation.Request {
