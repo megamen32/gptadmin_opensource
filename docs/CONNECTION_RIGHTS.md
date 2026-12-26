@@ -45,6 +45,11 @@ until the former leader returns or the connection is revoked again.
 An executor remembers a revocation across restarts. An older grant from a Hub
 that missed the revocation does not restore access.
 
+A crash or a full disk while an executor saves a decision does not lock it. It
+continues from the last complete file. If the file itself is damaged, it starts
+empty and logs `saved access decisions are damaged`; the Hub sends current
+decisions with the next commands.
+
 ## Settings
 
 | Setting | Where | Default | Purpose |
