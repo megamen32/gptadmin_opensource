@@ -561,6 +561,16 @@ def test_readonly_downgrade_holds_already_admitted_result_without_replay(bridge_
     assert page.evaluate("calls.length") == 1
 
 
+def test_opening_settings_does_not_take_focus_from_a_control_in_use(bridge_page):
+    page=bridge_page
+    install(page)
+    page.keyboard.press("Alt+k")
+    page.wait_for_function("document.activeElement.id==='mcp-connect'")
+    page.evaluate("document.activeElement.blur();document.dispatchEvent(new KeyboardEvent('keydown',{key:'k',altKey:true}));document.querySelector('#mcp-cfg-autoscope').focus()")
+    page.wait_for_timeout(200)
+    assert page.evaluate("document.activeElement.id") == "mcp-cfg-autoscope"
+
+
 def test_legitimate_granted_relay_terminal_receipt_can_be_inserted(bridge_page):
     page=bridge_page
     page.evaluate("arg=>{addUser(2,'old');addAssistant(2,arg,true);replyOverride={status:'completed',server_id:'fixture',response:{content:[{type:'text',text:'valid relay'}]}};}",COMMAND)
