@@ -229,8 +229,8 @@ is not bootstrapped. If the coordinator dies before the record reaches a peer,
 usually well under two seconds, that one application signs in again.
 
 A 1278 Hub still answers the agreement rounds of a coordinator of the previous
-version, and turns the steps in its `oauth-rotation` folder into shared records at
-start. Both go in 1279.
+version, tells it about a refresh it missed, and turns the steps in its own
+`oauth-rotation` folder into shared records at start. All of it goes in 1279.
 
 The public Node artifact gate runs `ordered_mesh.py --member-recovery --ws-recovery --client-access`.
 The browser enters through TLS and reader-side nginx. The consent request, code exchange,

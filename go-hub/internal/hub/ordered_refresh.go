@@ -49,7 +49,7 @@ func (s *Server) learnRefreshesLocked(client string) error {
 			continue
 		}
 		next, ok := s.sharedRefresh(stableManagedConnectionID(old))
-		if _, known := s.managedMCP[next.ID]; !ok || known || next.Issued <= old.IssuedAt || next.Issued >= old.ExpiresAt {
+		if _, known := s.managedMCP[next.ID]; !ok || known || next.Issued <= old.IssuedAt {
 			continue
 		}
 		fresh := old

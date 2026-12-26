@@ -290,3 +290,63 @@ func TestPreviousCoordinatorStillGetsItsAnswers(t *testing.T) {
 		t.Fatal("a Hub that does not lead got a vote")
 	}
 }
+
+// The enrolled writer can still run the previous version when it returns. It
+// learns a refresh only from a certificate, which it checks field by field.
+func TestPreviousWriterLearnsARefreshItMissed(t *testing.T) {
+	const client = "qa"
+	writer, temporary, first := refreshPair(t, client)
+	missed, err := writer.lookupOAuthRefresh(first, client, writer.cfg.MCPResource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := refreshOnce(t, temporary, client, refreshOnce(t, temporary, client, first))
+	group, leader, reason := temporary.ordered.liveElection(context.Background())
+	if reason != "" {
+		t.Fatal(reason)
+	}
+	temporary.ordered.id = "mesh-b"
+	read := func(previous string) *refreshCertificate {
+		t.Helper()
+		reply, ok := temporary.answerPreviousRefresh(leader, refreshRequest{Phase: "read", Challenge: "c",
+			Proposal: refreshProposal{Roster: group.fingerprint, Writer: leader, Members: group.ids, Step: refreshStep{Previous: previous}}}).(refreshReply)
+		if !ok {
+			t.Fatal("no answer")
+		}
+		return reply.State.Commit
+	}
+	c := read(missed.TokenDigest)
+	if c == nil || c.Proposal.Step.Previous != missed.TokenDigest || c.Proposal.Step.Digest != sha256Hex([]byte(last)) ||
+		c.Proposal.Step.Expires <= c.Proposal.Step.Issued || c.Proposal.Ballot == "" || c.Proposal.Writer != leader || len(c.Votes) != len(group.ids) {
+		t.Fatalf("the missed refresh is not named: %+v", c)
+	}
+	for id, vote := range c.Votes {
+		if !hmac.Equal(vote, writer.refreshMAC("accepted", id, c.Proposal)) {
+			t.Fatalf("the vote of %s does not hold", id)
+		}
+	}
+	if c := read(sha256Hex([]byte(last))); c != nil {
+		t.Fatalf("the last token has a successor: %+v", c)
+	}
+}
+
+// The expiry of the first token says nothing about the later ones.
+func TestSharedRefreshOutlivesTheFirstToken(t *testing.T) {
+	const client = "qa"
+	writer, temporary, first := refreshPair(t, client)
+	last := refreshOnce(t, temporary, client, refreshOnce(t, temporary, client, first))
+	writer.mu.Lock()
+	for id, record := range writer.managedMCP {
+		record.ExpiresAt = record.IssuedAt + 1
+		writer.managedMCP[id] = record
+	}
+	err := writer.saveManagedMCPStateLocked()
+	writer.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchangeRecords(t, writer, temporary)
+	if _, err := writer.lookupOAuthRefresh(last, client, writer.cfg.MCPResource); err != nil {
+		t.Fatalf("a valid sign-in was refused: %v", err)
+	}
+}

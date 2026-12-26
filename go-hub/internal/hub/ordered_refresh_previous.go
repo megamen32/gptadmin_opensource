@@ -71,7 +71,9 @@ func (s *Server) answerPreviousRefresh(peer string, q refreshRequest) any {
 	}
 	var reply refreshReply
 	switch q.Phase {
-	case "read", "prepare":
+	case "read":
+		reply.State.Commit = s.previousCertificate(q.Proposal)
+	case "prepare":
 	case "accept":
 		reply.Vote = s.refreshMAC("accepted", s.ordered.id, q.Proposal)
 	case "commit":
@@ -82,6 +84,30 @@ func (s *Server) answerPreviousRefresh(peer string, q refreshRequest) any {
 	}
 	reply.Proof = s.refreshMAC("reply", s.ordered.id, q, reply.State, reply.Vote)
 	return reply
+}
+
+// previousCertificate tells a returning coordinator of the previous version
+// about a refresh it missed, in the only form it reads. Its votes prove nothing
+// more than the shared secret does: every Hub of the mesh holds that secret.
+func (s *Server) previousCertificate(p refreshProposal) *refreshCertificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, record := range s.managedMCP {
+		if record.TokenKind != "oauth_refresh" || record.TokenDigest != p.Step.Previous {
+			continue
+		}
+		last, ok := s.sharedRefresh(stableManagedConnectionID(record))
+		if !ok || last.Issued <= record.IssuedAt {
+			return nil
+		}
+		p.Ballot, p.Step = "1", refreshStep{record.TokenDigest, last.ID, last.Digest, last.Issued, last.Expires}
+		votes := make(map[string][]byte, len(p.Members))
+		for _, id := range p.Members {
+			votes[id] = s.refreshMAC("accepted", id, p)
+		}
+		return &refreshCertificate{p, votes}
+	}
+	return nil
 }
 
 // importPreviousRefreshes turns agreed steps into shared records, so that a
