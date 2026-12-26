@@ -153,7 +153,7 @@ func (s *Server) fileBackupCreate(req fileBackupArgs) (fileBackupMeta, error) {
 			return fileBackupMeta{}, err
 		}
 	}
-	meta := fileBackupMeta{BackupID: id, Path: abs, BackupPath: dir, Artifact: artifact, Kind: kind, Label: req.Label, Host: host, UseSudo: req.UseSudo, SizeBytes: info.Size(), Mode: uint32(info.Mode().Perm()), CreatedAt: now.Format(time.RFC3339)}
+	meta := fileBackupMeta{BackupID: id, Path: abs, BackupPath: dir, Artifact: artifact, Kind: kind, Label: req.Label, Host: host, UseSudo: req.UseSudo, SizeBytes: info.Size(), Mode: uint32(info.Mode().Perm()), CreatedAt: now.Format(time.RFC3339Nano)}
 	if ttl > 0 {
 		meta.ExpiresAt = now.Add(time.Duration(ttl) * 24 * time.Hour).Format(time.RFC3339)
 	}

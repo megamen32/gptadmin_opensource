@@ -185,6 +185,50 @@ func TestUnfinishedBackupIsLeftAlone(t *testing.T) {
 	}
 }
 
+// Restoring an old backup writes its meta.json again. That does not make it newer
+// than the copy made before the next edit.
+func TestRestoredBackupKeepsItsAge(t *testing.T) {
+	s, home := copiesServer(t)
+	var ids []string
+	for i := range 4 {
+		file := filepath.Join(home, fmt.Sprintf("file%d", i))
+		writeSized(t, file, byte(i), 60<<10)
+		ids = append(ids, backup(t, s, file))
+	}
+	if _, err := s.fileBackupRestore(fileBackupArgs{BackupID: ids[0], Overwrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	walkStorage(t, s)
+	if left := backupIDs(t, s); len(left) != 3 || left[ids[0]] {
+		t.Fatalf("the restored oldest backup %s pushed out a newer one: %v", ids[0], left)
+	}
+}
+
+func TestCopiesToDrop(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	hour := func(ago int, size int64, finished bool) fileCopy {
+		return fileCopy{made: now.Add(-time.Duration(ago) * time.Hour), size: size, finished: finished}
+	}
+	for name, c := range map[string]struct {
+		copies []fileCopy
+		want   []int // hours ago
+	}{
+		"all fit":                     {[]fileCopy{hour(1, 50, true), hour(2, 50, true)}, nil},
+		"the oldest goes":             {[]fileCopy{hour(3, 50, true), hour(1, 50, true), hour(2, 50, true)}, []int{3}},
+		"the newest stays though big": {[]fileCopy{hour(1, 500, true), hour(2, 60, true), hour(3, 60, true)}, []int{3}},
+		"a big old one goes":          {[]fileCopy{hour(1, 60, true), hour(2, 500, true), hour(3, 40, true)}, []int{2}},
+		"unfinished":                  {[]fileCopy{hour(0, 500, false), hour(2, 1, false), hour(3, 500, true)}, []int{2}},
+	} {
+		var got []int
+		for _, d := range copiesToDrop(c.copies, 100, now) {
+			got = append(got, int(now.Sub(d.made)/time.Hour))
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("%s: dropped those of %v hours ago, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestStorageShares(t *testing.T) {
 	for _, c := range []struct {
 		use             storageUse
