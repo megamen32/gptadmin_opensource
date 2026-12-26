@@ -27,6 +27,9 @@ func TestStandaloneOutputProcess(t *testing.T) {
 			name = "remote"
 		}
 		cfg := shell.Config{Name: name, Token: "shell", HubURL: url, IdentityDir: filepath.Join(dir, "identity"), SpillDir: filepath.Join(dir, "spill"), OutboxDir: filepath.Join(dir, "outbox"), QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, PollInterval: time.Second, ExecTimeout: 10, LogLimit: 128, DisableSelfUpdate: true, DefaultHome: dir, DefaultCwd: dir}
+		if os.Getenv("TEST_CALL_JOURNAL") != "off" {
+			cfg.CallJournal = cfg.CallJournal.WithDefaultDir(cfg.IdentityDir)
+		}
 		if os.Getenv("TEST_LONG_BACKOFF") != "" {
 			cfg.OutboxBackoffBase = time.Minute
 		}

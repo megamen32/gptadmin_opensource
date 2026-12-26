@@ -24,6 +24,7 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/audit"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/calljournal"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/job"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
@@ -94,6 +95,7 @@ type Config struct {
 	HubPublicKey             string
 	AuditLog                 string
 	StorageLimitBytes        int64
+	CallJournal              CallJournalConfig
 	NonceTTL                 time.Duration
 	PreserveFileMetadata     bool
 	PreserveMetadataMaxFiles int
@@ -171,7 +173,7 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, ChildTaskWait: parseSecondsEnvWithDefault("SHELLMCP_CHILD_TASK_WAIT_S", 25), ChildInteractionTTL: parseSecondsEnvWithDefault("SHELLMCP_CHILD_INTERACTION_TTL_S", 24*3600), ChildInteractionsMax: parseIntEnv("SHELLMCP_CHILD_INTERACTIONS_MAX", defaultChildInteractionLimit), PartialInterval: time.Duration(parseIntEnv("SHELLMCP_PARTIAL_INTERVAL_MS", 500)) * time.Millisecond, PartialBytes: parseIntEnv("SHELLMCP_PARTIAL_BYTES", defaultPartialBytes), DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, ChildTaskWait: parseSecondsEnvWithDefault("SHELLMCP_CHILD_TASK_WAIT_S", 25), ChildInteractionTTL: parseSecondsEnvWithDefault("SHELLMCP_CHILD_INTERACTION_TTL_S", 24*3600), ChildInteractionsMax: parseIntEnv("SHELLMCP_CHILD_INTERACTIONS_MAX", defaultChildInteractionLimit), PartialInterval: time.Duration(parseIntEnv("SHELLMCP_PARTIAL_INTERVAL_MS", 500)) * time.Millisecond, PartialBytes: parseIntEnv("SHELLMCP_PARTIAL_BYTES", defaultPartialBytes), DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, CallJournal: callJournalFromEnv(os.Getenv), NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
 }
 func (c Config) Validate() error {
 	if c.OriginalTransport.Enabled {
@@ -315,6 +317,8 @@ type Server struct {
 	identity              *security.Identity
 	hub                   *hub.Client
 	auditLog              *audit.Logger
+	calls                 *calljournal.Journal
+	callReaders           chan struct{}
 	nonces                *security.NonceCache
 	supervisor            *supervisor.Manager
 	preserveMeta          bool
@@ -551,7 +555,9 @@ func New(cfg Config) *Server {
 		}
 	}
 	server.openConnectionAccess()
+	server.openCallJournal()
 	if server.hub != nil {
+		server.hub.CallJournal = server.calls != nil
 		server.hub.OriginalCommandReady = server.OriginalCommandReady
 		server.hub.ConnectionRights = server.connectionRightsRequired()
 	}
@@ -581,6 +587,7 @@ func (s *Server) Close() error {
 	if s.auditLog != nil {
 		closeErr = s.auditLog.Close()
 	}
+	s.calls.Close()
 	if s.childMCP != nil {
 		s.childMCP.CloseAll()
 	}
@@ -1034,7 +1041,9 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 
 	startTime := time.Now()
+	finished := s.journalDirect("shell_exec", directShellArguments(req))
 	res := s.runShell(context.Background(), req)
+	finished(res, nil)
 	restored, failed := restore()
 	elapsedMS := time.Since(startTime).Milliseconds()
 	status := 200
@@ -1143,7 +1152,9 @@ func (s *Server) execLive(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+	finished := s.journalDirect("shell_exec", directShellArguments(req))
 	res := s.runShellStream(r.Context(), req, emit)
+	finished(res, nil)
 	elapsedMS := time.Since(startTime).Milliseconds()
 	endFields := map[string]any{
 		"cmd":            cmdField,
@@ -1533,6 +1544,11 @@ func (s *Server) queueLoop(ctx context.Context) {
 				s.endQueuePoll()
 				continue
 			}
+			if q.History != nil && q.History.Calls != nil {
+				go s.answerCalls(ctx, q)
+				s.endQueuePoll()
+				continue
+			}
 			if q.History != nil && q.ToolName == "__gptadmin_task_history" {
 				s.answerHistory(ctx, q)
 				s.endQueuePoll()
@@ -1657,7 +1673,10 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 		}
 	}
 	admitted := run
-	run = func(ctx context.Context) { admitted(withConnectionOffer(ctx, q.ConnectionRights)) }
+	run = func(ctx context.Context) {
+		s.journalJob(q, nil)
+		admitted(withConnectionOffer(ctx, q.ConnectionRights))
+	}
 	for {
 		_, err := s.startOperationDispatch(ctx, q.OperationID, q.ID, true, run)
 		if !errors.Is(err, errDispatchBusy) || q.OperationID == "" {
@@ -1737,6 +1756,7 @@ func (s *Server) runCallbackTool(runCtx context.Context, jobID, traceID, tracePa
 	} else {
 		payload.Result = map[string]any{"error": err.Error()}
 		record(payload)
+		s.journalEnd(payload, false)
 		s.deliverCallbackResult(payload)
 	}
 }
@@ -1797,6 +1817,12 @@ func (s *Server) operationShellCallback(op, jobID string, req shell.Request, ori
 	}
 }
 
+// streamedResult carries large protected output beside the ordinary result.
+type streamedResult struct {
+	shell.Result
+	Streams map[string][]byte `json:"protected_streams"`
+}
+
 func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.Request) hub.TaskResult {
 	var process *hub.LaunchProcess
 	previous := req.OnStarted
@@ -1839,10 +1865,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 	if len(req.OutputKey) != 0 && out.Result != nil {
 		payload := out.Result
 		if len(res.ProtectedStreams) != 0 && req.ReceiptRedaction == nil {
-			payload = struct {
-				shell.Result
-				Streams map[string][]byte `json:"protected_streams"`
-			}{res, res.ProtectedStreams}
+			payload = streamedResult{res, res.ProtectedStreams}
 		}
 		out.Portable = payload
 		sealed, err := receiptredaction.SealOutput(req.OutputKey, jobID, payload)
@@ -1904,6 +1927,7 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 		return
 	}
 	s.applyConnectionRevocations(v[connectionrights.UpdatesField])
+	s.applyCallJournalSettings(v)
 	s.transfers.Lock()
 	limits := transferlimits.Resolve(transferlimits.Settings{ChunkBytes: s.transfers.chunkBytes, Concurrency: s.transfers.concurrency, ExpirySeconds: s.transfers.expirySeconds}, v)
 	s.transfers.chunkBytes, s.transfers.concurrency, s.transfers.expirySeconds = limits.ChunkBytes, limits.Concurrency, limits.ExpirySeconds

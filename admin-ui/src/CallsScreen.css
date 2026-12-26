@@ -1,0 +1,13 @@
+.calls-rows { max-height: 72vh; overflow-y: auto; }
+.calls-row { border: 0; border-bottom: 1px solid #e8e9e3; background: #fffdf8; width: 100%; padding: 11px 16px; display: flex; align-items: flex-start; gap: 12px; text-align: left; color: #263c37; min-width: 0; }
+.calls-row:hover, .calls-row.active { background: #eaf6ee; }
+.calls-main { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.calls-main code { font-size: 13px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.calls-row small { font-size: 11px; color: #70817b; overflow-wrap: anywhere; }
+.calls-side { display: grid; justify-items: end; gap: 4px; flex: 0 0 auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.calls-command { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; font-size: 12px; background: #101e21; color: #e0ece8; border-radius: 10px; padding: 12px; }
+.calls-silent { margin: 0 0 8px; font-size: 13px; color: #7a4b12; }
+@media (max-width: 640px) {
+  .calls-row { flex-wrap: wrap; }
+  .calls-side { flex: 1 0 100%; justify-items: start; padding-left: 21px; }
+}

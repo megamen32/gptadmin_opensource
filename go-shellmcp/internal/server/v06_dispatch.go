@@ -135,6 +135,7 @@ func (s *Server) acceptNativeOffer(ctx context.Context, q hub.QueueJob, stagedVe
 		return nil
 	}
 	_, err = s.startOperationDispatch(ctx, q.OperationID, q.ID, true, func(runCtx context.Context) {
+		s.journalJob(q, command.Argv())
 		_, claimErr := s.performLocalV06Claim(runCtx, s.nativeRights, originalenvelope.Expected{}, originalenvelope.Envelope{}, q.ID,
 			func(_ originalenvelope.Verified, _ originalenvelope.Operation) hub.TaskResult {
 				if err := s.claimOperationDispatch(runCtx, q.ID); err != nil {

@@ -59,7 +59,9 @@ func (s *Server) execStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+	finished := s.journalDirect("shell_exec", directShellArguments(req))
 	res := s.runShellStream(r.Context(), req, emit)
+	finished(res, nil)
 	elapsedMS := time.Since(startTime).Milliseconds()
 	endFields := map[string]any{
 		"cmd":            cmdField,

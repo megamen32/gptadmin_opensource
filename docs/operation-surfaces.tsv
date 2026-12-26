@@ -172,6 +172,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/approvals/	s.requireCtl(s.adminApproval)
 HTTP	go-hub/internal/hub	GET /admin/api/audit	s.requireCtl(s.adminAudit))	server.go:adminAudit	799a4af2dde1ac8c	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/bootstrap-links	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
+HTTP	go-hub/internal/hub	GET /admin/api/calls	s.requireCtl(s.adminCalls))	call_history_view.go:adminCalls	869574943657c909	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/client-access/	s.requireCtl(s.adminClientAccess))	client_access_http.go:adminClientAccess	6d42382d715d6ce4	pair: read connection access; partial: connection revisions vs bindings
 HTTP	go-hub/internal/hub	GET /admin/api/connection-debug	s.requireCtl(s.connectionDebug))	connection_debug.go:connectionDebug	f10e08b31d6e3842	related: local vs connection diagnostics
 HTTP	go-hub/internal/hub	GET /admin/api/console	s.requireCtl(s.adminConsole))	admin_console.go:adminConsole	005f1b81c9eaae0d	no verified counterpart
@@ -389,10 +390,10 @@ HTTP	go-shellmcp/internal/server	GET /mcp	s.authed(s.mcpHTTP))	mcp.go:mcpHTTP	6e
 HTTP	go-shellmcp/internal/server	GET /mcp/oauth/callback	s.oauthCallback)	oauth_callback.go:oauthCallback	8372be8b66f075e4	no verified counterpart
 HTTP	go-shellmcp/internal/server	OPTIONS /mcp	s.authed(s.mcpHTTP))	mcp.go:mcpHTTP	6ec10bcd990d4c86	no verified counterpart
 HTTP	go-shellmcp/internal/server	POST /capabilities/mcp/	s.authed(s.supervisorHandler))	supervisor_handler.go:supervisorHandler	1ef66dc2781a5c71	no verified counterpart
-HTTP	go-shellmcp/internal/server	POST /exec	s.authed(s.exec))	server.go:exec	f1ebae40a2d8f99e	no verified counterpart
+HTTP	go-shellmcp/internal/server	POST /exec	s.authed(s.exec))	server.go:exec	c61d54315ca50112	no verified counterpart
 HTTP	go-shellmcp/internal/server	POST /exec/callback	s.authed(s.execCallback))	server.go:execCallback	ea9999801758839c	no verified counterpart
-HTTP	go-shellmcp/internal/server	POST /exec/live	s.authed(s.execLive))	server.go:execLive	b7957f979c3d976c	no verified counterpart
-HTTP	go-shellmcp/internal/server	POST /exec/stream	s.authed(s.execStream))	exec_stream.go:execStream	08067810f1dd17de	no verified counterpart
+HTTP	go-shellmcp/internal/server	POST /exec/live	s.authed(s.execLive))	server.go:execLive	5313ee4cdba0dc6d	no verified counterpart
+HTTP	go-shellmcp/internal/server	POST /exec/stream	s.authed(s.execStream))	exec_stream.go:execStream	d20ff8750a389c0f	no verified counterpart
 HTTP	go-shellmcp/internal/server	POST /mcp	s.authed(s.mcpHTTP))	mcp.go:mcpHTTP	6ec10bcd990d4c86	no verified counterpart
 Limit	child search	childSearchColdLimit	search projection only	4	search_child_catalog.go	dynamic discovery
 Limit	child search	childSearchConcurrency	search projection only	6	search_child_catalog.go	dynamic discovery
@@ -432,6 +433,7 @@ MCP	hub	agent_policy_get	target/profile/action filtered	agent_id!	be54f57e46fced
 MCP	hub	agent_policy_set	target/profile/action filtered	agent_id!,never_delete,protected,retention_days{"maximum": 3650, "minimum": 0}	cfd2038693911780	no verified counterpart
 MCP	hub	agent_tombstones	target/profile/action filtered		fdca8d9bd184204b	no verified counterpart
 MCP	hub	approve_pending_server	target/profile/action filtered	server_id!	606fddfbd4a0842b	no verified counterpart
+MCP	hub	calls_recent	target/profile/action filtered	chat{"enum": ["this", "all"]},cursor,failed,id,limit{"maximum": 50, "minimum": 1},minutes{"minimum": 1},target,text	1189ed325dea9b9d	no verified counterpart
 MCP	hub	diagnose	target/profile/action filtered		fdca8d9bd184204b	related: diagnosis
 MCP	hub	discover	target/profile/action filtered	client,context,detail{"enum": ["compact", "full"]},query,status	5985f9cb52c3699c	related: relay agents; related: local vs relay discovery
 MCP	hub	exec	target/profile/action filtered	call,check,code{"maxLength": 1048576, "minLength": 1},context,draft,draft_delete,draft_read,include_partial_results,max_calls{"maximum": 1000, "minimum": 1},max_output_bytes{"maximum": 1048576, "minimum": 256},query,reuse,timeout_ms{"minimum": 100},verbose	97b69d8ecd801932	related: routed call
