@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -48,11 +49,55 @@ func OpenConnectionRights(dir string, anchor originalenvelope.Anchor) (*Connecti
 	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
+	files := localStore{dir: filepath.Join(dir, v06RightsDirectory)}
+	access := &ConnectionRights{store: &V06RightsStore{files: files, anchor: anchor}}
+	if info, err := os.Lstat(files.dir); err == nil && info.IsDir() {
+		if err := access.locked((*flock.Flock).TryLockContext, access.repair); err != nil {
+			return nil, err
+		}
+	}
 	store, err := OpenV06Rights(dir, anchor, true)
 	if err != nil {
 		return nil, err
 	}
-	return &ConnectionRights{store: store}, nil
+	access.store = store
+	return access, nil
+}
+
+// repair makes the memory usable after a crash or a failed write. The lock
+// shows that no writer is alive. The file is only ever replaced as a whole, so
+// it holds the state before or after the cut update, and no command was
+// admitted on an update that did not finish: the Hub brings that decision
+// again. An unreadable file starts empty, as on a new machine.
+func (c *ConnectionRights) repair() error {
+	files := c.store.files
+	if _, err := c.store.readStateLocked(); err != nil {
+		log.Printf("saved access decisions are unreadable and start empty: %v", err)
+		raw, err := json.Marshal(v06RightsDisk{v06RightsSchema, c.store.anchor, map[string]originalenvelope.InstalledRights{}})
+		if err != nil {
+			return err
+		}
+		if err := writePrivateAuthorityState(files.dir, raw); err != nil {
+			return err
+		}
+	} else if files.guardReady() == nil {
+		return nil
+	}
+	if err := os.Remove(filepath.Join(files.dir, guardName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := files.setGuard(cleanGuard, true); err != nil {
+		return err
+	}
+	return syncDirectory(files.dir)
+}
+
+// load reads the memory under the exclusive lock.
+func (c *ConnectionRights) load() (v06RightsDisk, error) {
+	if err := c.repair(); err != nil {
+		return v06RightsDisk{}, err
+	}
+	return c.store.readLocked()
 }
 
 // Admit first stores a newer carried decision, so that a revocation survives
@@ -121,7 +166,7 @@ func (c *ConnectionRights) install(records []originalenvelope.SignedRights, now 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.locked((*flock.Flock).TryLockContext, func() error {
-		state, err := c.store.readLocked()
+		state, err := c.load()
 		if err != nil {
 			return err
 		}
@@ -214,10 +259,7 @@ func (c *ConnectionRights) read(use func(v06RightsDisk) error) error {
 		c.mu.RLock()
 		used := false
 		err := c.locked((*flock.Flock).TryRLockContext, func() error {
-			if err := c.store.files.guardReady(); err != nil {
-				return err
-			}
-			if !c.current() {
+			if c.store.files.guardReady() != nil || !c.current() {
 				return nil
 			}
 			used = true
@@ -229,7 +271,7 @@ func (c *ConnectionRights) read(use func(v06RightsDisk) error) error {
 		}
 		c.mu.Lock()
 		err = c.locked((*flock.Flock).TryLockContext, func() error {
-			state, err := c.store.readLocked()
+			state, err := c.load()
 			if err != nil {
 				return err
 			}

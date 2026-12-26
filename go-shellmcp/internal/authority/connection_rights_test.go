@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -146,4 +147,64 @@ func TestManyAnnouncedRevocationsLeaveRoomForConnections(t *testing.T) {
 	if err := f.admit(store, f.record("gone 0", 1, 24*time.Hour)); err == nil {
 		t.Fatal("an announced revocation was not kept while there was room")
 	}
+}
+
+// A node can die between any two disk writes: power, SIGKILL during an update,
+// a full disk. Refusing every later command would need a repair by hand.
+func TestConnectionsWorkAfterCrashDuringSave(t *testing.T) {
+	path := func(f *rightsStoreFixture, name string) string {
+		return filepath.Join(f.dir, v06RightsDirectory, name)
+	}
+	for name, breakIt := range map[string]func(*rightsStoreFixture) error{
+		"while saving":        func(f *rightsStoreFixture) error { return os.WriteFile(path(f, guardName), []byte{dirtyGuard}, 0600) },
+		"while saving a flag": func(f *rightsStoreFixture) error { return os.Truncate(path(f, guardName), 0) },
+		"before the flag":     func(f *rightsStoreFixture) error { return os.Remove(path(f, guardName)) },
+	} {
+		for _, reopened := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, reopened=%v", name, reopened), func(t *testing.T) {
+				f := newRightsStoreFixture(t)
+				store := f.open()
+				grant := f.record("gone", 1, time.Hour, "*")
+				if err := f.admit(store, grant); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.admit(store, f.record("gone", 2, time.Hour)); err == nil {
+					t.Fatal("a revoked connection was admitted")
+				}
+				if err := breakIt(f); err != nil {
+					t.Fatal(err)
+				}
+				if reopened {
+					store = f.open()
+				}
+				if err := f.admit(store, f.record("chat", 1, time.Hour, "*")); err != nil {
+					t.Fatalf("a permitted connection is refused after the crash: %v", err)
+				}
+				if err := f.admit(store, grant); err == nil {
+					t.Fatal("the crash brought a revoked connection back")
+				}
+			})
+		}
+	}
+	for name, content := range map[string]string{"empty": "", "torn": `{"Schema":"x`} {
+		t.Run("memory file "+name, func(t *testing.T) {
+			f := newRightsStoreFixture(t)
+			f.open()
+			if err := os.WriteFile(path(f, stateName), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.admit(f.open(), f.record("chat", 1, time.Hour, "*")); err != nil {
+				t.Fatalf("a permitted connection is refused: %v", err)
+			}
+		})
+	}
+	t.Run("first start cut short", func(t *testing.T) {
+		f := newRightsStoreFixture(t)
+		if err := os.MkdirAll(filepath.Join(f.dir, v06RightsDirectory), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.admit(f.open(), f.record("chat", 1, time.Hour, "*")); err != nil {
+			t.Fatalf("a permitted connection is refused: %v", err)
+		}
+	})
 }

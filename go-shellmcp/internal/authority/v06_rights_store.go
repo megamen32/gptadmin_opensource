@@ -172,10 +172,14 @@ func (s *V06RightsStore) Read(executor string, subject originalenvelope.PublicKe
 }
 
 func (s *V06RightsStore) readLocked() (v06RightsDisk, error) {
-	var state v06RightsDisk
 	if err := s.files.guardReady(); err != nil {
-		return state, err
+		return v06RightsDisk{}, err
 	}
+	return s.readStateLocked()
+}
+
+func (s *V06RightsStore) readStateLocked() (v06RightsDisk, error) {
+	var state v06RightsDisk
 	if err := syncDirectory(s.files.dir); err != nil {
 		return state, err
 	}
