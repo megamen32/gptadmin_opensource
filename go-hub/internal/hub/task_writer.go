@@ -12,6 +12,10 @@ import (
 // database. When the last connection closes, SQLite copies the journal into the
 // database and deletes it, so a connection per change waited for the disk five
 // times instead of once. It lives as long as the task owner lock.
+//
+// Nothing in this process may open and close the database file other than
+// through SQLite: closing any descriptor of a file drops all POSIX locks that the
+// process holds on it, and then another process may delete the journal in use.
 type taskWriter struct {
 	turn   chan struct{} // whoever holds the only token owns db and file
 	db     *sql.DB
