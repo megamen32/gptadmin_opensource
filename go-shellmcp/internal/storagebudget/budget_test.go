@@ -21,7 +21,7 @@ func TestEnforceDeletesOldestFilesFirst(t *testing.T) {
 	if err := os.Chtimes(old, past, past); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnforceLimit(root, 8, nil); err != nil {
+	if _, err := EnforceRootsLimit(t.Context(), []string{root}, 8, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
@@ -40,7 +40,7 @@ func TestEnforcePreservesProtectedPath(t *testing.T) {
 	os.WriteFile(protected, make([]byte, 8), 0o600)
 	past := time.Now().Add(-time.Hour)
 	os.Chtimes(old, past, past)
-	result, err := EnforceLimit(root, 4, map[string]bool{protected: true})
+	result, err := EnforceRootsLimit(t.Context(), []string{root}, 4, map[string]bool{protected: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestEnforceRootsLimitSharesOneBudgetAcrossDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := EnforceRootsLimit([]string{spool, audit}, 16, nil)
+	result, err := EnforceRootsLimit(t.Context(), []string{spool, audit}, 16, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestEnforceRootsLimitDoesNotDoubleCountNestedRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := EnforceRootsLimit([]string{root, outbox}, 8, nil)
+	result, err := EnforceRootsLimit(t.Context(), []string{root, outbox}, 8, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestEnforceRootsLimitCanOwnOneFileWithoutOwningItsDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := EnforceRootsLimit([]string{spool, audit}, 8, nil)
+	result, err := EnforceRootsLimit(t.Context(), []string{spool, audit}, 8, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestProtectedTreeSurvivesOverflowIncludingEmptyDirectories(t *testing.T) {
 	if err := os.WriteFile(disposable, make([]byte, 8), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := EnforceLimit(root, 4, map[string]bool{mandatory: true})
+	result, err := EnforceRootsLimit(t.Context(), []string{root}, 4, map[string]bool{mandatory: true})
 	if err != nil {
 		t.Fatal(err)
 	}

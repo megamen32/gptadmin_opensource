@@ -29,12 +29,12 @@ func TestHistoryQuotaKeepsActiveAndNewest(t *testing.T) {
 		}
 	}
 	s.callbackCancels["active"] = func() {}
-	if err := s.enforceStorage(nil); err != nil || s.storageOverflowBytes.Load() != 40 {
+	if err := s.enforceStorage(t.Context()); err != nil || s.storageOverflowBytes.Load() != 40 {
 		t.Fatalf("initial quota: %d, %v", s.storageOverflowBytes.Load(), err)
 	}
 	done := make(chan error, 2)
 	for range 2 {
-		go func() { done <- s.pruneHistory(now) }()
+		go func() { done <- s.pruneHistory(t.Context(), now) }()
 	}
 	for range 2 {
 		if err := <-done; err != nil {
@@ -74,7 +74,7 @@ func TestServerOwnedDisposableDataSharesOneBudget(t *testing.T) {
 
 	s := New(Config{SpillDir: spill, OutboxDir: outbox, AuditLog: auditPath, DefaultHome: home, StorageLimitBytes: 100})
 	defer s.Close()
-	if err := s.enforceStorage(nil); err != nil {
+	if err := s.enforceStorage(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var total int64
@@ -126,8 +126,7 @@ func TestPendingReceiptAndSpillSurviveAllStorageCleanup(t *testing.T) {
 			if err := s.storeOutbox(hub.TaskResult{ID: "pending", Result: map[string]any{"stdout_path": output}}); err != nil {
 				t.Fatal(err)
 			}
-			s.cleanupSpoolByAge()
-			if err := s.enforceStorage(nil); err != nil {
+			if err := s.enforceStorage(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range []string{output, filepath.Join(outbox, "pending.json")} {
@@ -160,10 +159,10 @@ func TestHistoryQuotaNeverEvictsFreshReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.enforceStorage(nil); err != nil {
+	if err := s.enforceStorage(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pruneHistory(time.Now()); err != nil {
+	if err := s.pruneHistory(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	files, err := os.ReadDir(s.historyDir())

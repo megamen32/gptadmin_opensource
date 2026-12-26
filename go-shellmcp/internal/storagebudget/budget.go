@@ -1,6 +1,7 @@
 package storagebudget
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -18,10 +19,12 @@ type Result struct {
 	RemainingBytes  int64
 	ProtectedBytes  int64
 	OverBudgetBytes int64
+	RootBytes       map[string]int64 // what remains under each outermost root
 }
 
 type fileEntry struct {
 	path string
+	root string
 	size int64
 	mod  int64
 }
@@ -37,14 +40,10 @@ func LimitForCapacity(capacity int64) int64 {
 	return maxBudgetBytes
 }
 
-func Enforce(root string, protected map[string]bool) (Result, error) {
-	return EnforceRoots([]string{root}, protected)
-}
-
 // EnforceRoots applies one filesystem-derived allowance across every supplied
 // ShellMCP-owned root. The smallest underlying-filesystem allowance wins so a
 // split audit/spool layout cannot consume a full allowance on each path.
-func EnforceRoots(roots []string, protected map[string]bool) (Result, error) {
+func EnforceRoots(ctx context.Context, roots []string, protected map[string]bool) (Result, error) {
 	normalized := normalizeRoots(roots)
 	limit := maxBudgetBytes
 	for _, root := range normalized {
@@ -56,54 +55,54 @@ func EnforceRoots(roots []string, protected map[string]bool) (Result, error) {
 			limit = rootLimit
 		}
 	}
-	return EnforceRootsLimit(normalized, limit, protected)
-}
-
-func EnforceLimit(root string, limit int64, protected map[string]bool) (Result, error) {
-	return EnforceRootsLimit([]string{root}, limit, protected)
+	return EnforceRootsLimit(ctx, normalized, limit, protected)
 }
 
 // EnforceRootsLimit is the deterministic form used by tests and callers that
 // already resolved a capacity limit. Nested roots are collapsed before the
 // walk so an outbox inside a spool directory is counted exactly once.
-func EnforceRootsLimit(roots []string, limit int64, protected map[string]bool) (Result, error) {
-	result := Result{LimitBytes: limit}
-	if limit < 0 {
-		limit = 0
-		result.LimitBytes = 0
+func EnforceRootsLimit(ctx context.Context, roots []string, limit int64, protected map[string]bool) (Result, error) {
+	limit = max(limit, 0)
+	result := Result{LimitBytes: limit, RootBytes: map[string]int64{}}
+	keep := map[string]bool{}
+	for path, yes := range protected {
+		if abs, err := filepath.Abs(path); yes && err == nil {
+			keep[abs] = true
+		}
 	}
-	normalizedRoots := normalizeRoots(roots)
-	filesByPath := make(map[string]fileEntry)
-	for _, root := range normalizedRoots {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				if errors.Is(walkErr, os.ErrNotExist) {
-					return nil
-				}
-				return walkErr
+	var files []fileEntry
+	var dirs []string
+	for _, root := range normalizeRoots(roots) {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
 			}
+			if err = errors.Join(err, ctx.Err()); err != nil {
+				return err
+			}
+			kept := pathProtected(path, keep)
 			if d.IsDir() {
+				if !kept && path != root {
+					dirs = append(dirs, path)
+				}
 				return nil
 			}
 			info, err := d.Info()
 			if err != nil {
 				return nil
 			}
-			abs, err := filepath.Abs(path)
-			if err != nil {
-				return nil
+			result.RemainingBytes += info.Size()
+			result.RootBytes[root] += info.Size()
+			if kept {
+				result.ProtectedBytes += info.Size()
+			} else {
+				files = append(files, fileEntry{path: path, root: root, size: info.Size(), mod: info.ModTime().UnixNano()})
 			}
-			filesByPath[abs] = fileEntry{path: abs, size: info.Size(), mod: info.ModTime().UnixNano()}
 			return nil
 		})
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return result, err
 		}
-	}
-	files := make([]fileEntry, 0, len(filesByPath))
-	for _, entry := range filesByPath {
-		files = append(files, entry)
-		result.RemainingBytes += entry.size
 	}
 	sort.Slice(files, func(i, j int) bool {
 		if files[i].mod == files[j].mod {
@@ -111,26 +110,9 @@ func EnforceRootsLimit(roots []string, limit int64, protected map[string]bool) (
 		}
 		return files[i].mod < files[j].mod
 	})
-	normalizedProtected := map[string]bool{}
-	for path, yes := range protected {
-		if !yes {
-			continue
-		}
-		if abs, err := filepath.Abs(path); err == nil {
-			normalizedProtected[abs] = true
-		}
-	}
-	for _, entry := range files {
-		if pathProtected(entry.path, normalizedProtected) {
-			result.ProtectedBytes += entry.size
-		}
-	}
 	for _, entry := range files {
 		if result.RemainingBytes <= limit {
 			break
-		}
-		if pathProtected(entry.path, normalizedProtected) {
-			continue
 		}
 		if err := os.Remove(entry.path); err != nil {
 			continue
@@ -138,13 +120,13 @@ func EnforceRootsLimit(roots []string, limit int64, protected map[string]bool) (
 		result.RemovedFiles++
 		result.RemovedBytes += entry.size
 		result.RemainingBytes -= entry.size
+		result.RootBytes[entry.root] -= entry.size
 	}
-	for _, root := range normalizedRoots {
-		removeEmptyDirs(root, normalizedProtected)
+	// The walk names a directory before what is in it; only empty ones go.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
 	}
-	if result.RemainingBytes > limit {
-		result.OverBudgetBytes = result.RemainingBytes - limit
-	}
+	result.OverBudgetBytes = max(result.RemainingBytes-limit, 0)
 	return result, nil
 }
 
@@ -193,18 +175,4 @@ func pathProtected(path string, protected map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-func removeEmptyDirs(root string, protected map[string]bool) {
-	var dirs []string
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() && path != root && !pathProtected(path, protected) {
-			dirs = append(dirs, path)
-		}
-		return nil
-	})
-	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
-	for _, dir := range dirs {
-		_ = os.Remove(dir)
-	}
 }

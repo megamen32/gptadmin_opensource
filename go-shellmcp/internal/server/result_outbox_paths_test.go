@@ -116,7 +116,7 @@ func TestFinallyRefusedReceiptIsKeptAside(t *testing.T) {
 					dueAgain(t, path)
 				}
 				if attempt == outboxRefusalLimit {
-					storedBefore = s.storageStats().StorageBytes
+					storedBefore = countedBytes(t, s)
 					info, err := os.Stat(retryPath(path))
 					if err != nil {
 						t.Fatal(err)
@@ -154,7 +154,7 @@ func TestFinallyRefusedReceiptIsKeptAside(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, want := stats.StorageBytes-storedBefore, recordInfo.Size()-scheduleSize; got != want {
+			if got, want := countedBytes(t, s)-storedBefore, recordInfo.Size()-scheduleSize; got != want {
 				t.Fatalf("the stored bytes changed by %d when the receipt was kept aside; want %d", got, want)
 			}
 			// Nothing is retried once the Hub would accept it again.

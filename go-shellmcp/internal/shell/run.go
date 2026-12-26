@@ -21,7 +21,6 @@ import (
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 )
 
@@ -303,8 +302,6 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 		_ = os.Remove(stderr.Path())
 	}
 	res.setSpills(stdoutSpilled, stderrSpilled, stdout.Path(), stderr.Path())
-	// Other executions' spills and a nested outbox are mandatory too.
-	_, _ = storagebudget.Enforce(spillDir, map[string]bool{spillDir: true})
 	if ctx.Err() == context.DeadlineExceeded {
 		res.Error = "timeout"
 		res.TimedOut = true
