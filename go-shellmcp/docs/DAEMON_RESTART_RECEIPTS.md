@@ -19,6 +19,12 @@ different ones, for example under `PrivateTmp=yes`, it refuses before the
 command starts, the command takes the ordinary path, and new commands do so for
 five minutes.
 
+A program that a command leaves in the background (`nohup`, `setsid`, `&`) goes
+on after the command and through a restart of the executor. It keeps the shared
+limit of the commands. Cancelling the command or its timeout stops the command's
+process group; a program started with `setsid` is outside it. If the worker
+itself dies or hangs, everything the command started is stopped with it.
+
 After a restart the executor reads the original answer and publishes it in its
 history, where the client finds it under the same job ID. There are three
 outcomes and none starts the command again:

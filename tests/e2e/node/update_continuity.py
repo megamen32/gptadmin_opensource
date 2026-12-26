@@ -246,6 +246,23 @@ def verify(hub, unit, legacy=False, separate=True):
     return pid
 
 
+def leave_background(hub, path):
+    """A program a command leaves behind must outlive both it and the Node."""
+    script = f'while sleep .2; do echo x >> {shlex.quote(str(path))}; done'
+    command = json.dumps({'cmd': f'nohup sh -c {shlex.quote(script)} >/dev/null 2>&1 & echo $!', 'timeout': 20, 'run_as_user': 'root'})
+    return int(exact_stdout(rpc(hub, 2, 'exec', f'return await mcp.call("shell:{hub.name}","shell_exec",{command})')))
+
+
+def check_background(pid, path):
+    size = path.stat().st_size if path.exists() else 0
+    deadline = time.monotonic() + 10
+    while not path.exists() or path.stat().st_size <= size:
+        assert time.monotonic() < deadline, 'background program stopped'
+        time.sleep(.2)
+    group = Path(f'/proc/{pid}/cgroup').read_text().strip().removeprefix('0::')
+    assert Path(group).parent == COMMANDS, group
+
+
 def socket_preflight(root, service_root):
     socket = (root / 'ordered-mesh').resolve() / 'core.sock'
     if len(os.fsencode(socket)) >= 108:
@@ -348,6 +365,7 @@ def run(package, previous=None):
         runner = node.Runner()
         sock = node.socket_unit_path(name)
         drop = sock.parent / (unit + '.d')
+        background = None
         assert not any(p.exists() for p in (sock, service, drop))
         try:
             node.write_unit_template(layout)
@@ -362,6 +380,8 @@ def run(package, previous=None):
             writes.mkdir()
             if not previous:
                 saturation(hub, pid, call, writes)
+                background = leave_background(hub, root / 'background')
+                check_background(background, root / 'background')
             all_writes = []
             for direction in ('upgrade', 'rollback'):
                 stage = root / direction
@@ -392,6 +412,8 @@ def run(package, previous=None):
                         successor = verify(hub, unit, legacy_cpu and direction == 'rollback', separate=not previous or direction == 'upgrade')
                         assert successor != pid
                         pid = successor
+                        if background:
+                            check_background(background, root / 'background')
                         for poll in polls:
                             assert not poll.result(timeout=2).get('job_id')
                         for complete, client in zip(after_complete, clients):
@@ -414,6 +436,9 @@ def run(package, previous=None):
             node.remove_node_socket_activation(runner, name, hub.env)
             assert not any(path.exists() for path in node.node_socket_files(name, hub.env))
         finally:
+            if background:
+                with suppress(ProcessLookupError):
+                    os.kill(background, 9)
             node.systemctl(runner, 'stop', sock.name, unit, check=False)
             service.unlink(missing_ok=True)
             cpu = service.parent / (unit + '.d') / 'zzzzzz-node-cpu.conf'
