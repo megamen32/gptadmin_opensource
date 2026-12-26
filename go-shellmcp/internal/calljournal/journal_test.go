@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -210,14 +209,11 @@ func TestStoppedDiskNeverHoldsTheCaller(t *testing.T) {
 	j := &Journal{dir: dir, wake: make(chan struct{}, 1), flushes: make(chan chan struct{}, 4), stop: make(chan struct{}), done: make(chan struct{})}
 	j.limit.Store(10 << 20)
 	j.enabled.Store(true)
-	fifo := filepath.Join(dir, "disk")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skip(err)
-	}
-	disk, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	unread, disk, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer unread.Close()
 	blocked := make(chan struct{})
 	go func() {
 		defer close(j.done)

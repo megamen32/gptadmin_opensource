@@ -429,7 +429,17 @@ func newCapture(limit int64, path string, emit func(Event), name string) (*captu
 	if err != nil {
 		return nil, err
 	}
+	openOutputs.Store(filepath.Base(path), true)
 	return &capture{limit: limit, path: path, file: f, emit: emit, name: name}, nil
+}
+
+// openOutputs names the output files that commands of this process still write.
+var openOutputs sync.Map
+
+// OutputOpen reports whether a running command writes this output file.
+func OutputOpen(name string) bool {
+	_, open := openOutputs.Load(name)
+	return open
 }
 
 func (c *capture) Write(p []byte) (int, error) {
@@ -517,6 +527,7 @@ func (c *capture) Close() error {
 	}
 	file := c.file
 	c.file = nil
+	openOutputs.Delete(filepath.Base(c.path))
 	return file.Close()
 }
 

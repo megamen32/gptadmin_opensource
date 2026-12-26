@@ -1,8 +1,8 @@
 # Node durable shell storage
 
-Shell output and undelivered receipts are mandatory data, not a disposable
-cache. Automatic cleanup retains the entire configured spill and outbox trees.
-The same policy applies to the Shell embedded in Node and the standalone Shell.
+Undelivered receipts are mandatory data, not a disposable cache. Shell output is
+kept for a term that depends on its size and never while something needs it. The
+same policy applies to the Shell embedded in Node and the standalone Shell.
 
 ## Delivery and cleanup
 
@@ -12,16 +12,19 @@ backoff. It removes that file only after a successful result response. HTTP404
 is not acknowledgement and no longer deletes it. Malformed JSON is retained for
 operator diagnosis rather than silently discarded.
 
-Receipt files can refer to stdout/stderr spill paths. Without an index proving
-that no pending or delivered receipt references a spill, neither its age nor its
-size makes it disposable. Consequently:
+Receipt files can refer to stdout/stderr spill paths. Consequently:
 
-- Shared server budget sweeps protect spill/outbox subtrees, including nested
-  outboxes and files created by concurrent executions.
-- The shell runner's post-execution sweep protects the whole spill tree, not
-  just its current command's output.
-- Queue-poll age cleanup no longer deletes spills. The existing retention setting
-  does not authorize deletion of mandatory output.
+- An output file goes only after its term: `shell_spool_retention_hours` up to
+  64 KB, less for a larger file, at least one hour.
+- A file that an undelivered or set-aside receipt names stays, however old it is.
+  So does one whose command may still be running. If a receipt cannot be read,
+  nothing is deleted.
+- Nothing goes in the first ten minutes after a start, while receipts of
+  commands that finished meanwhile are being stored, nor before the Server has
+  sent the configured limits.
+- The execution audit is compressed in parts and keeps at most a fifth of the
+  allowance, the oldest part going first.
+- The journal of calls has its own folder and limit, outside this allowance.
 - File backups and checkpoints have their own share, a fifth of the allowance, and
   delivered history two fifths. Mandatory data cannot take these shares: a large
   audit costs neither the copy made before an edit nor the answers of the last
@@ -45,9 +48,8 @@ The automatic shared allowance remains `min(5% filesystem capacity, 500 MiB)`;
 an explicit Hub `shell_storage_max_mb` overrides it. Mandatory files count
 against this allowance, but are never evicted to satisfy it. Thus it is a
 reclamation target, not a hard disk-usage ceiling: with much mandatory data the
-shares of copies and history come on top of it. Retaining all spills can grow
-without bound until reference-aware reclamation or explicit operator cleanup
-is available.
+shares of copies and history come on top of it. Output within its term can exceed
+the allowance.
 
 The last successful server sweep exposes these Shell `/metrics` fields:
 

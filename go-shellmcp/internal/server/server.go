@@ -23,8 +23,8 @@ import (
 
 	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/audit"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/calljournal"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/authority"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/calljournal"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/job"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
@@ -1955,8 +1955,8 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	}
 	s.callbackMu.Unlock()
 	if n := intAny(v["storage_max_mb"]); n >= 0 && n <= 10240 {
-		if limit := int64(n) << 20; !s.storage.settled.Swap(true) || s.storageLimit.Load() != limit {
-			s.storageLimit.Store(limit)
+		if limit := int64(n) << 20; s.storageLimit.Swap(limit) != limit || !s.storage.settled.Load() {
+			s.storage.settled.Store(true)
 			s.storageUrgent()
 		}
 	}

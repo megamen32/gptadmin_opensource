@@ -150,11 +150,11 @@ func callerOf(origin map[string]any) calljournal.Caller {
 // back. A Hub that sends no journal block gives no such list; then only what
 // cannot hold a filled-in secret is recorded.
 func journalArguments(q hub.QueueJob, tool string, argv []string) map[string]any {
-	if argv != nil {
-		return map[string]any{"argv": argv}
-	}
 	if q.Journal != nil && q.Journal.Arguments != nil {
 		return withoutRouting(q.Journal.Arguments)
+	}
+	if argv != nil {
+		return map[string]any{"argv": argv}
 	}
 	args := withoutRouting(q.Arguments)
 	if tool != "shell_exec" {

@@ -8,15 +8,19 @@
 package audit
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
+	"github.com/megamen32/gptadmin/go-shellmcp/logrotate"
 )
 
 // Standard event type constants. Event type names mirror the Python
@@ -156,7 +160,9 @@ func (l *Logger) writeEvent(typ string, fields map[string]any, durable bool) err
 	}
 	if durable {
 		l.preserve = true
-		if err := l.verifyDurablePath(); err != nil {
+	}
+	if l.preserve {
+		if err := l.follow(); err != nil && durable {
 			l.mu.Unlock()
 			return err
 		}
@@ -177,7 +183,7 @@ func (l *Logger) writeEvent(typ string, fields map[string]any, durable bool) err
 			l.mu.Unlock()
 			return err
 		}
-		if err := l.verifyDurablePath(); err != nil {
+		if err := l.follow(); err != nil {
 			l.mu.Unlock()
 			return err
 		}
@@ -188,6 +194,74 @@ func (l *Logger) writeEvent(typ string, fields map[string]any, durable bool) err
 		callback()
 	}
 	return nil
+}
+
+// continues is the type of the first record after a rotation. It tells another
+// process that writes the same journal that the new file is ours.
+const continues = "audit_continues"
+
+// Rotate sets a journal of segment bytes aside for logrotate.Compact. The path
+// keeps naming an open journal throughout.
+func (l *Logger) Rotate(now time.Time, segment int64) (bool, error) {
+	if l == nil || l.file == nil {
+		return false, nil
+	}
+	header, err := json.Marshal(map[string]any{"ts": now.UTC().Format(time.RFC3339Nano), "type": continues})
+	if err != nil {
+		return false, err
+	}
+	return logrotate.Rotate(l.path, now, logrotate.Options{Segment: segment, Header: append(header, '\n'), Durable: true, Swap: func(replace func() error) error {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.closed {
+			return errors.New("audit is closed")
+		}
+		if err := l.verifyDurablePath(); err != nil {
+			return err
+		}
+		if runtime.GOOS == "windows" { // an open file cannot be renamed there
+			_ = l.file.Close()
+		}
+		err := replace()
+		if reopened := l.reopen(); reopened != nil {
+			return errors.Join(err, reopened)
+		}
+		return err
+	}})
+}
+
+// Called under mu.
+func (l *Logger) reopen() error {
+	f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("audit pathname unavailable: %w", err)
+	}
+	_ = l.file.Close()
+	l.file, l.enc = f, json.NewEncoder(f)
+	l.enc.SetEscapeHTML(false)
+	return nil
+}
+
+// Called under mu. When another process has rotated the journal, go on in the
+// new file. A record already written went into the one set aside.
+func (l *Logger) follow() error {
+	changed := l.verifyDurablePath()
+	if changed == nil {
+		return nil
+	}
+	f, err := os.Open(l.path)
+	if err != nil {
+		return changed
+	}
+	defer f.Close()
+	line, _ := bufio.NewReader(io.LimitReader(f, 1<<10)).ReadBytes('\n')
+	var first struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(line, &first) != nil || first.Type != continues {
+		return changed
+	}
+	return l.reopen()
 }
 
 // Called under mu. Fsync on a deleted or renamed inode succeeds, but no longer

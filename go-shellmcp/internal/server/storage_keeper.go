@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
+	"github.com/megamen32/gptadmin/go-shellmcp/logrotate"
 )
 
 // storageKeeper is the only one that walks the executor's files. A command, an
@@ -88,7 +89,7 @@ func (s *Server) storageLoop(ctx context.Context) {
 		default:
 		}
 		began := time.Now()
-		if err := errors.Join(s.enforceStorage(ctx), s.pruneHistory(ctx, began)); err != nil && ctx.Err() == nil {
+		if err := errors.Join(s.pruneOutput(ctx, began), s.enforceStorage(ctx), s.pruneHistory(ctx, began), s.pruneAudit(ctx, began)); err != nil && ctx.Err() == nil {
 			log.Printf("executor storage cleanup: %v", err)
 		}
 		next = time.Now().Add(storagePause(time.Since(began)))
@@ -112,17 +113,12 @@ func (s *Server) storageRoots() []string {
 }
 
 // enforceStorage measures the executor's files and reclaims file copies that do
-// not fit; pruneHistory then reclaims receipts by historyOver. Spills, pending
-// receipts and the audit stay: a spill may be referenced by a pending receipt or
-// by one in Hub history, and without a reference index neither age nor budget
-// proves it disposable.
+// not fit; pruneHistory then reclaims receipts by historyOver. Pending receipts
+// stay. Output files go by age in pruneOutput, the audit by size in pruneAudit.
 func (s *Server) enforceStorage(ctx context.Context) error {
-	limit := s.storageLimit.Load()
-	if limit <= 0 {
-		var err error
-		if limit, err = storagebudget.RootsLimit(s.storageRoots()); err != nil {
-			return err
-		}
+	limit, err := s.storageAllowance()
+	if err != nil {
+		return err
 	}
 	use, err := s.measureStorage(ctx)
 	if err != nil {
@@ -157,6 +153,18 @@ func (s *Server) enforceStorage(ctx context.Context) error {
 	}
 	return err
 }
+
+// storageAllowance is the limit set by the Hub, or a share of the disk.
+func (s *Server) storageAllowance() (int64, error) {
+	if limit := s.storageLimit.Load(); limit > 0 {
+		return limit, nil
+	}
+	return storagebudget.RootsLimit(s.storageRoots())
+}
+
+// limitsKnown is false until the Hub has sent its limits: an answer or an audit
+// that the owner chose to keep longer must not go by the defaults.
+func (s *Server) limitsKnown() bool { return s.cfg.HubURL == "" || s.storage.settled.Load() }
 
 // storageUse is what the executor's files take, by who may remove them.
 type storageUse struct {
@@ -196,6 +204,9 @@ func (s *Server) measureStorage(ctx context.Context) (use storageUse, err error)
 		if s.cfg.SpillDir != "" && insideStorageRoots(root, []string{absolute(s.cfg.SpillDir)}) {
 			use.spool += size
 		}
+	}
+	if s.cfg.AuditLog != "" {
+		use.mandatory += logrotate.Bytes(s.cfg.AuditLog)
 	}
 	return use, err
 }
