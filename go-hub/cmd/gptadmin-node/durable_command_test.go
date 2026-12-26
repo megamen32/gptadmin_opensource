@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -292,4 +293,113 @@ func TestLongOutputIsKeptWhole(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (n *restartableNode) drain(action string) map[string]any {
+	n.t.Helper()
+	status, out := n.request("/admin/api/node/drain", map[string]any{"action": action})
+	if status != http.StatusOK {
+		n.t.Fatalf("drain %s: %d %v", action, status, out)
+	}
+	return out
+}
+
+// An update drains the node before it stops it. A long command must not hold
+// that, neither under the node that started it nor under the next one.
+func TestUpdateDoesNotWaitForACommand(t *testing.T) {
+	t.Parallel()
+	n := startRestartableNode(t)
+	job := n.submit("echo start >> effect; while [ ! -e finish ]; do sleep .2; done; echo end >> effect; echo answer; exit 3")
+	n.awaitEffect("start")
+	for round := range 2 {
+		out := n.drain("begin")
+		for deadline := time.Now().Add(15 * time.Second); out["ready_to_stop"] != true; out = n.drain("status") {
+			if time.Now().After(deadline) {
+				t.Fatalf("the running command holds the update %d: %v", round, out)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		n.stop(syscall.SIGTERM)
+		n.start()
+	}
+	if n.effect() != "start" {
+		t.Fatalf("command did not go on alone: %q", n.effect())
+	}
+	if err := os.WriteFile(filepath.Join(n.root, "finish"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(n.finished(job))
+	if !strings.Contains(string(raw), `"returncode":3`) || !strings.Contains(string(raw), "answer") || n.effect() != "start end" {
+		t.Fatalf("answer lost or command repeated: %q %s", n.effect(), raw)
+	}
+}
+
+// The restarted node learns of the command from its executor only. Cancelling
+// must still reach it, from a script and from the admin page.
+func TestCommandCanBeCancelledAfterARestart(t *testing.T) {
+	for _, way := range []string{"script", "admin"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			n := startRestartableNode(t)
+			job := n.submit("echo start >> effect; sleep 30; echo end >> effect")
+			n.awaitEffect("start")
+			n.stop(syscall.SIGTERM)
+			n.start()
+			if way == "script" {
+				n.script(fmt.Sprintf("return await mcp.tasks.cancel(%q)", job))
+			} else if status, out := n.request("/admin/api/tasks/"+job+"/cancel", map[string]any{"confirm": true, "expected_revision": n.revision(job)}); status/100 != 2 {
+				t.Fatalf("cancel refused: %d %v", status, out)
+			}
+			begin := time.Now()
+			if out := n.finished(job); out["status"] != "cancelled" {
+				t.Fatalf("not cancelled: %v", out)
+			}
+			workers := filepath.Join(n.root, "cfg", "shellmcp-workers")
+			for {
+				left, _ := filepath.Glob(filepath.Join(workers, "[^.]*"))
+				if len(left) == 0 {
+					break
+				}
+				if time.Since(begin) > 25*time.Second {
+					t.Fatalf("the cancelled command is still there: %v", left)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+			if n.effect() != "start" {
+				t.Fatalf("effect %q", n.effect())
+			}
+		})
+	}
+}
+
+func (n *restartableNode) revision(job string) any {
+	n.t.Helper()
+	_, out := n.request("/admin/api/jobs?view=compact&task_id="+url.QueryEscape(job), nil)
+	rows, _ := out["tasks"].([]any)
+	if len(rows) != 1 {
+		n.t.Fatalf("the task is not listed: %v", out)
+	}
+	task := rows[0].(map[string]any)
+	if cancel, _ := task["cancel"].(map[string]any); cancel["supported"] != true {
+		n.t.Fatalf("the task offers no cancel: %v", task)
+	}
+	return task["revision"]
+}
+
+func (n *restartableNode) script(code string) {
+	n.t.Helper()
+	args := map[string]any{"code": code}
+	for range 2 {
+		status, out := n.request("/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "exec", "arguments": args}})
+		raw, _ := json.Marshal(out)
+		if match := regexp.MustCompile(`"context":"([^"]+)"`).FindSubmatch(raw); match != nil && strings.Contains(string(raw), "instructions_required") {
+			args["context"] = string(match[1])
+			continue
+		}
+		if result, _ := out["result"].(map[string]any); status != http.StatusOK || result == nil || result["isError"] == true {
+			n.t.Fatalf("script failed: %d %s", status, raw)
+		}
+		return
+	}
+	n.t.Fatal("instructions were not accepted")
 }

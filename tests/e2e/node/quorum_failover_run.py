@@ -525,7 +525,7 @@ def main(services):
         if status == 428 and response and response.get("executed") is False and response.get("context"):
             approval["context"] = response["context"]
             status, response, _ = request(0, "/mcp-relay/call", approval, nodes[0]["env"]["CTL_TOKEN"])
-        assert status == 200 and response and not response.get("error"), f"approval failed for {target}: HTTP {status}"
+        assert status == 200 and response and not response.get("error"), f"approval failed for {target}: HTTP {status} {({k: (response or {}).get(k) for k in ('code', 'detail', 'executed')})}"
     if options.command_isolation:
         for i in range(3):
             with sqlite3.connect(f"file:{nodes[i]['dir']}/tasks_state.sqlite?mode=ro", uri=True) as db:

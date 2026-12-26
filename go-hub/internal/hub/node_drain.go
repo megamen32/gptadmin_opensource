@@ -23,7 +23,8 @@ func (c NodeDrainCounters) allZero() bool {
 
 // NodeDrainStatus is the owner-facing drain state. ready_to_stop is only true
 // while draining once no gated submission, executor callback, locally owned
-// task or undelivered outbox entry remains. A receipt whose delivery keeps
+// task or undelivered outbox entry remains, apart from a command in a separate
+// worker, which goes on during the stop. A receipt whose delivery keeps
 // failing stays durable in the outbox with its retry schedule and is left to
 // the successor: it no longer counts after a few failed deliveries, or once
 // its file is a bounded time old.
@@ -86,6 +87,8 @@ func (s *Server) EnableNodeDrain(reason string) {
 	defer s.drainMu.Unlock()
 	s.mu.Lock()
 	hook := s.nodeRuntime
+	s.drainingPolls = true
+	s.cond.Broadcast()
 	s.mu.Unlock()
 	if gate, ok := hook.(interface{ SetQueueDraining(bool) }); ok {
 		gate.SetQueueDraining(true)
@@ -107,6 +110,7 @@ func (s *Server) CancelNodeDrain() {
 	defer s.drainMu.Unlock()
 	s.mu.Lock()
 	hook := s.nodeRuntime
+	s.drainingPolls = false
 	s.mu.Unlock()
 	s.nodeDrainActive = false
 	s.nodeDrainReason = ""
@@ -176,9 +180,23 @@ func (s *Server) SetNodeRuntimeCounters(counters NodeRuntimeCounters) {
 	s.mu.Unlock()
 }
 
+// detachedCommands asks the in-process executor which commands run in a
+// separate worker. They outlive a planned stop, so a drain does not wait for
+// them. An executor without such workers names none.
+func (s *Server) detachedCommands() map[string]bool {
+	s.mu.Lock()
+	hook := s.nodeRuntime
+	s.mu.Unlock()
+	if executor, ok := hook.(interface{ DetachedCommands() map[string]bool }); ok {
+		return executor.DetachedCommands()
+	}
+	return nil
+}
+
 // unfinishedExecutionCount counts locally owned non-terminal shell and relay
 // tasks, mirroring the task store's kinds ('shell','relay') with done=0.
 func (s *Server) unfinishedExecutionCount() int {
+	detached := s.detachedCommands()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	count := 0
@@ -187,7 +205,7 @@ func (s *Server) unfinishedExecutionCount() int {
 		ownerID = s.taskOwner.id
 	}
 	for _, job := range s.shellJobs {
-		if job != nil && !taskTerminal(job.Status) && s.drainOwnedLocallyLocked(job.OwnerID, ownerID) && !s.durablePendingShellLocked(job) {
+		if job != nil && !taskTerminal(job.Status) && s.drainOwnedLocallyLocked(job.OwnerID, ownerID) && !detached[job.ID] && !s.durablePendingShellLocked(job) {
 			count++
 		}
 	}

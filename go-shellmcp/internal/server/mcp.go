@@ -206,10 +206,13 @@ func (s *Server) handleMCPRequest(ctx context.Context, req mcpRequest) (any, boo
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return mcpError(id, -32602, err.Error()), !isNotification
 		}
+		finished := s.journalDirect(params.Name, params.Arguments)
 		result, err := s.callMCPTool(ctx, params.Name, params.Arguments)
 		if err != nil {
+			finished(nil, err.Error())
 			return mcpError(id, -32000, err.Error()), !isNotification
 		}
+		finished(result, nil)
 		return mcpResponse(id, result), !isNotification
 	case "resources/list":
 		if err := requireNoFilesystemACL(ctx, "resources/list"); err != nil {

@@ -222,7 +222,7 @@ func (s *Server) compactTaskPage(r *http.Request, q compactTaskQuery) ([]compact
 				if target == "" {
 					target = "shell:" + name
 				}
-				rows[j.ID] = compactTaskMetadata{ID: j.ID, Kind: "shell", Target: target, Tool: j.ToolName, Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Source: "executor_history"}
+				rows[j.ID] = compactTaskMetadata{ID: j.ID, Kind: "shell", Target: target, Tool: j.ToolName, Status: j.Status, CreatedAt: j.CreatedAt, StartedAt: j.StartedAt, CompletedAt: j.DoneAt, Caller: j.Caller, MachineID: j.MachineID, ParentTaskID: j.ParentTaskID, TraceID: j.TraceID, Revision: shellCancelRevision(&j), Source: "executor_history"}
 			}
 		}
 	}

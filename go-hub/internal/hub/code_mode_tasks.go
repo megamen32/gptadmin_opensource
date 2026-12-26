@@ -192,7 +192,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 				rpcErr = map[string]any{"message": failure}
 			}
 		} else if action == "cancel" {
-			result, rpcErr = b.server.mcpTaskCancel(id, "")
+			result, rpcErr = b.server.mcpTaskCancelForRequest(request, id, "", nil)
 		} else {
 			result, rpcErr = b.server.mcpTaskUpdate(request, id, mapValue(args["inputResponses"]), "")
 		}

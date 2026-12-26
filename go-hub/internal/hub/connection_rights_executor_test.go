@@ -35,12 +35,12 @@ func newSignedFleet(t *testing.T, key string) *signedFleet {
 	f := &signedFleet{t: t, writer: writer, member: member, token: token, dir: t.TempDir()}
 	f.entry = httptest.NewServer(member.Handler())
 	t.Cleanup(f.entry.Close)
+	var source func() string // As in a real node, unless the key is pinned.
 	if key == "" {
-		bundle, _ := writer.connectionRights.current()
-		key = bundle.Key
+		source = member.ConnectionRightsKey
 	}
 	secret := strings.Repeat("w", 32)
-	worker := shell.New(shell.Config{Name: "member-a", Token: secret, HubURL: f.entry.URL, ConnectionRightsKey: key,
+	worker := shell.New(shell.Config{Name: "member-a", Token: secret, HubURL: f.entry.URL, ConnectionRightsKey: key, ConnectionRightsSource: source,
 		IdentityDir: filepath.Join(f.dir, "identity"), OutboxDir: filepath.Join(f.dir, "outbox"), SpillDir: filepath.Join(f.dir, "spill"),
 		DefaultCwd: f.dir, DefaultHome: f.dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: 50 * time.Millisecond, HeartbeatEnabled: true, HeartbeatInterval: time.Second,
 		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true})
@@ -178,6 +178,43 @@ func TestBulkRevocationLeavesOtherConnectionsWorking(t *testing.T) {
 	f.tick()
 	if answer, ran := f.run("revoked"); ran || !strings.Contains(answer, "unauthorized") {
 		t.Fatalf("revoked command: %.500s", answer)
+	}
+}
+
+// A changed OAUTH_CLIENT_SECRET changes the signing key. The reader takes the
+// new set from its leader, and its executor takes the new key from the reader.
+func TestExecutorFollowsLeaderWithNewSecret(t *testing.T) {
+	f := newSignedFleet(t, "")
+	if answer, ran := f.run("before"); !ran {
+		t.Fatalf("allowed command refused: %.500s", answer)
+	}
+	former, _ := f.writer.connectionRights.current()
+	f.writer.cfg.OAuthClientSecret = strings.Repeat("n", 32)
+	f.writer.updateConnectionRights()
+	signed, _ := f.writer.connectionRights.current()
+	if err := f.member.acceptConnectionRights(signed, true); err != nil || f.member.ConnectionRightsKey() == former.Key {
+		t.Fatalf("the reader kept the former key: %v", err)
+	}
+	token, err := f.writer.issueOAuthAccessToken("fixture-oauth", f.writer.cfg.MCPResource, "gptadmin.read gptadmin.exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.token = token
+	if answer, ran := f.run("after"); !ran {
+		t.Fatalf("the executor kept the former key: %.500s", answer)
+	}
+	// A leader that was cut off with the former secret comes back.
+	former.Generation, signed.Generation = 4, 5
+	if err := f.member.acceptConnectionRights(signed, false); err != nil {
+		t.Fatal(err)
+	}
+	f.member.cfg.OAuthClientSecret = "neither of them"
+	if err := f.member.acceptConnectionRights(former, false); err == nil || f.member.ConnectionRightsKey() != signed.Key {
+		t.Fatal("an older set with another key replaced newer decisions")
+	}
+	former.Generation = 6
+	if err := f.member.acceptConnectionRights(former, false); err != nil {
+		t.Fatalf("a newer set was refused: %v", err)
 	}
 }
 

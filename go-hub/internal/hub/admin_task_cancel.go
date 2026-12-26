@@ -48,7 +48,7 @@ func (s *Server) adminTaskCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	// The existing Tasks mutation owns fencing, durable controls, revision CAS,
 	// rollback on a failed commit and worker acknowledgement. No second queue.
-	_, failure := s.mcpTaskCancelAtRevision(id, "", input.ExpectedRevision)
+	_, failure := s.mcpTaskCancelForRequest(r, id, "", input.ExpectedRevision)
 	if failure != nil {
 		rpc := mapValue(failure)
 		data := mapValue(rpc["data"])

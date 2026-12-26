@@ -152,6 +152,7 @@ func applyExecutorDefaults(cfg hub.Config, executor shell.Config) shell.Config {
 	if executor.MCPConfig == "" {
 		executor.MCPConfig = filepath.Join(cfg.ConfigDir, "shellmcp-mcp.json")
 	}
+	executor.CallJournal = executor.CallJournal.WithDefaultDir(executor.IdentityDir)
 	return executor
 }
 

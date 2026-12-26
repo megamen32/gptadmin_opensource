@@ -329,7 +329,7 @@ func startDirect(parent context.Context, executor *shell.Server, cfg shell.Confi
 	}
 	live := mesh.AttachNodeWithSocket(executor, cfg, socket)
 	path := filepath.Join(dir, "grants.json")
-	private := []string{config, cfg.IdentityDir, cfg.MCPConfig, cfg.SpillDir, cfg.OutboxDir, cfg.AuditLog, socket}
+	private := []string{config, cfg.IdentityDir, cfg.MCPConfig, cfg.SpillDir, cfg.OutboxDir, cfg.AuditLog, cfg.CallJournal.Dir, socket}
 	var control, requests *net.UnixListener
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(parent)
