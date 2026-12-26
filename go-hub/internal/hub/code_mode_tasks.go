@@ -123,7 +123,17 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		progress := mapValue(mapValue(task["_meta"])["io.gptadmin/taskProgress"])
 		b.recordOrigin(firstString(progress, "target"), firstString(progress, "tool", "method"))
 		if action != "cancel" && action != "update" {
-			task, reachable = b.followChildTask(request, task, left)
+			// A look is bounded by what is left of the wait and of the run. One
+			// second is the least in which a node can answer at all.
+			look, hold := min(b.server.cfg.DefaultTimeout, time.Until(b.deadline)-100*time.Millisecond), false
+			if action == "wait" {
+				if hold = left >= childNodeWait; hold {
+					look = left
+				} else {
+					look = min(look, max(left, time.Second))
+				}
+			}
+			task, reachable = b.followChildTask(request, task, hold, look)
 		}
 		return task, nil
 	}
@@ -263,15 +273,18 @@ func childErrorText(value map[string]any) string {
 }
 
 // continueChildTask asks the node about a waiting call. failure is empty when
-// the child itself answered.
+// the child itself answered, or when there is no answer yet.
 func (b *codeModeBridge) continueChildTask(r *http.Request, child, tool, id, ask string, timeout time.Duration) (answer map[string]any, failure string) {
 	next := map[string]any{"id": id}
 	if ask != "" {
 		next[ask] = true
 	}
 	answer, status := b.dispatchMode(r, child, tool, map[string]any{childContinueArgument: next}, nil, timeout, "", false)
-	if status < 400 && firstString(answer, "status") == "completed" && answer["response"] != nil {
+	switch state := firstString(answer, "status"); {
+	case status < 400 && state == "completed" && answer["response"] != nil:
 		return answer, childFailureText(childMCPResponse(answer))
+	case status < 400 && (state == "running" || state == "queued"):
+		return nil, "" // the node has not answered yet
 	}
 	for _, value := range []map[string]any{{"error": answer["error"]}, mapValue(answer["error"]), answer} {
 		if failure = firstString(value, "error", "message", "detail", "code"); failure != "" {
@@ -299,9 +312,9 @@ const childNodeWait = 27 * time.Second
 
 // followChildTask lets the Task of a script last as long as the child's own
 // work: the Hub job ends already when the node says that the child goes on. With
-// enough time left the node waits for the work, otherwise it only looks. The
-// second result is false when nothing could be learned now.
-func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, left time.Duration) (map[string]any, bool) {
+// hold the node waits for the work, otherwise it only looks. The second result
+// is false when asking again now would not help.
+func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, hold bool, timeout time.Duration) (map[string]any, bool) {
 	waiting, child, tool, ok := waitingChildTask(task)
 	if firstString(task, "status") != "completed" || !ok {
 		return task, true
@@ -312,13 +325,21 @@ func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, l
 		// on the child are checked as for any call.
 		r = r.WithContext(context.WithValue(r.Context(), readOnlyExecContextKey{}, false))
 	}
-	ask, timeout := "peek", b.server.cfg.DefaultTimeout
-	if left >= childNodeWait {
-		ask, timeout = "", left
+	ask := "peek"
+	if hold {
+		ask = ""
 	}
-	answer, failure := b.continueChildTask(r, child, tool, waiting.ID, ask, timeout)
+	// Another node waits by its own setting, so only the request bounds it. The
+	// margin lets the local path end by its own timeout first.
+	ctx, done := context.WithTimeout(r.Context(), timeout+500*time.Millisecond)
+	defer done()
+	answer, failure := b.continueChildTask(r.WithContext(ctx), child, tool, waiting.ID, ask, timeout)
 	out := cloneMap(task)
-	if strings.HasPrefix(failure, "mcp child: ") {
+	final := strings.HasPrefix(failure, "mcp child: ")
+	if !final && ctx.Err() != nil && b.ctx.Err() == nil {
+		answer, failure = nil, "" // no answer in this time, which is not a failure
+	}
+	if final {
 		// The node's words for the outcome of the work itself.
 		delete(out, "result")
 		out["status"], out["error"] = "failed", map[string]any{"code": -32000, "message": failure}
@@ -326,7 +347,7 @@ func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, l
 	}
 	if failure != "" {
 		waiting.Message = failure
-	} else {
+	} else if answer != nil {
 		out["result"] = map[string]any{"structuredContent": answer}
 		if waiting, _, _, ok = waitingChildTask(out); !ok {
 			return out, true

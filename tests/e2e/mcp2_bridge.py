@@ -10,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -60,7 +61,7 @@ class Lab:
                     "PUBLIC_ORIGIN": self.origin, "CTL_TOKEN": self.token, "SHELL_TOKEN": self.token, "OAUTH_CLIENT_SECRET": secrets.token_urlsafe(32),
                     "SHELL_HOST": "127.0.0.1", "SHELL_PORT": str(port), "SHELL_NAME": "lab", "SHELL_IDENTITY_DIR": base, "SHELL_SPOOL_DIR": base + "/spool",
                     "SHELL_DEFAULT_HOME": base, "SHELL_DEFAULT_CWD": base, "SHELLMCP_MCP_CONFIG": base + "/agents.json", "SHELLMCP_MODE": "webhook",
-                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2",
+                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2", "GPTADMIN_ACTION_SYNC_WAIT_MS": "10000",
                     "GPTADMIN_NODE_PUBLIC_URL": self.origin}
         self.binary = binary
         self.boot()
@@ -329,6 +330,21 @@ def survives_restart(lab, ref):
     assert lab.effects(ref, "order bell") == 1
 
 
+def silent_server(lab, _):
+    """A wait keeps to its own limit when the server does not even answer how the work goes."""
+    task = lab.script("return (await mcp.tasks.start('mcp:shell:lab:http', 'report', {seconds: 60})).taskId")
+    assert lab.script(f"return await mcp.tasks.wait('{task}', {{timeout_ms:3500}})")["status"] == "working"
+    server = lab.procs[0]
+    server.send_signal(signal.SIGSTOP)
+    try:
+        asked = time.monotonic()
+        state = lab.script(f"return await mcp.tasks.wait('{task}', {{timeout_ms:500}})")
+        assert state["status"] == "working" and time.monotonic() - asked < 5, (time.monotonic() - asked, state)
+    finally:
+        server.send_signal(signal.SIGCONT)
+    lab.script(f"return await mcp.tasks.cancel('{task}')")
+
+
 def another_node(lab, ref):
     """The Hub of a second node: neither the server nor the record of its Task is there."""
     home, origin = lab.root / f"other-{ref}", f"http://127.0.0.1:{free_port()}"
@@ -345,6 +361,8 @@ def another_node(lab, ref):
     assert other.child(ref, "add", {"a": 2, "b": 3}) == {"sum": 5}
     for check in (refusal, long_task, script_task):
         check(other, ref)
+    if ref == "http":
+        silent_server(other, ref)
 
 
 CHECKS = [plain_tools, question_in_script, two_questions, refusal, long_task, script_task, task_that_asks, old_client_on_direct_endpoint,
@@ -368,6 +386,7 @@ def main(binary):
                 list(pool.map(lambda ref: [one(check, ref) for check in CHECKS], ("stdio", "http")))
             one(old_servers, "")
             one(broken_server, "")
+            one(silent_server, "")
             one(refused_lists, "")
             for ref in ("stdio", "http"):
                 one(survives_restart, ref)

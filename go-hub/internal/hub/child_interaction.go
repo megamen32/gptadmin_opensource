@@ -23,11 +23,44 @@ func isChildContinuation(args map[string]any) bool {
 	return len(args) == 1 && args[childContinueArgument] != nil
 }
 
+// childContinuationOnly reports a continuation made of an id and nothing but
+// the named fields. The node reads field names in any letter case, so a field
+// that is not known here may be an answer.
+func childContinuationOnly(args map[string]any, fields ...string) bool {
+	next := mapValue(args[childContinueArgument])
+	for key := range next {
+		if key != "id" && !containsString(fields, key) {
+			return false
+		}
+	}
+	return isChildContinuation(args) && firstString(next, "id") != ""
+}
+
 // childContinuationLooks is true for a continuation that only asks how the
 // call is going. Repeating it is a new question, not a repeated operation.
 func childContinuationLooks(args map[string]any) bool {
-	next := mapValue(args[childContinueArgument])
-	return isChildContinuation(args) && next["answers"] == nil && next["responses"] == nil && next["decline"] == nil && next["cancel"] == nil
+	return childContinuationOnly(args, "peek")
+}
+
+// childContinuationBuild is the first executor that takes a continuation
+// itself. An older one would hand it to the tool as ordinary arguments.
+const childContinuationBuild = 1278
+
+// followsOwnChildCall reports a look at a waiting child call, or its
+// cancellation. The call was approved when it started and neither can start or
+// answer anything, so an approval or the write budget is not due again.
+func (s *Server) followsOwnChildCall(target string, args map[string]any) bool {
+	if !childContinuationOnly(args, "peek", "cancel") {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	child, ok := s.exposedAgentByIDLocked(target)
+	if !ok || !isChildMCPAgent(child) {
+		return false
+	}
+	parent := s.agents[firstString(child.Meta, "parent_server_id")]
+	return parent != nil && intFromAny(parent.Meta["build_version"]) >= childContinuationBuild
 }
 
 type waitingChild struct {
