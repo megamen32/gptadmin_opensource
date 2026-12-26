@@ -6,33 +6,42 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"time"
 )
 
 // fileCopy is one whole backup or checkpoint. Its files go together: a backup
 // without its artifact or a checkpoint without an object restores nothing.
 type fileCopy struct {
-	made time.Time
-	size int64
-	drop func() error
+	made     time.Time // of an unfinished one: when its newest file was written
+	size     int64
+	finished bool
+	drop     func() error
 }
 
-// copyInProgress is how long a backup without meta.json may still be in the
-// making. An older one is what an interrupted backup left.
+// copyInProgress is how long an unfinished backup may still be in the making.
+// An older one is what an interrupted backup left.
 const copyInProgress = time.Hour
 
-// copiesToDrop chooses among copies ordered from the newest. The newest one
-// always stays, even when it alone is larger than the room.
-func copiesToDrop(copies []fileCopy, room int64) []fileCopy {
+// copiesToDrop returns the copies that go, the oldest first in line. The newest
+// finished one always stays, even when it alone is larger than the room.
+func copiesToDrop(copies []fileCopy, room int64, now time.Time) []fileCopy {
+	ordered := slices.Clone(copies)
+	slices.SortStableFunc(ordered, func(a, b fileCopy) int { return b.made.Compare(a.made) })
 	var drop []fileCopy
-	for i, c := range copies {
+	newest := true
+	for _, c := range ordered {
 		switch {
+		case !c.finished:
+			if now.Sub(c.made) > copyInProgress {
+				drop = append(drop, c)
+			}
+			continue
 		case c.size <= room:
 			room -= c.size
-		case i > 0:
+		case !newest:
 			drop = append(drop, c)
 		}
+		newest = false
 	}
 	return drop
 }
@@ -45,19 +54,18 @@ func (s *Server) reclaimCopies(room int64) error {
 	}
 	defer checkpointMu.Unlock()
 	// The roots of copies count, and are ours to clean, only when configured.
-	var copies, drop []fileCopy
+	var copies []fileCopy
 	var err error
 	roots := s.storageRoots()
 	if slices.Contains(roots, s.fileBackupRoot()) {
-		copies, drop, err = s.backupCopies(time.Now())
+		copies, err = s.backupCopies()
 	}
 	checkpoints := slices.Contains(roots, s.fileCheckpointRoot())
 	if checkpoints {
 		saved, listErr := s.checkpointCopies()
 		copies, err = append(copies, saved...), errors.Join(err, listErr)
 	}
-	sort.SliceStable(copies, func(i, j int) bool { return copies[i].made.After(copies[j].made) })
-	for _, c := range append(drop, copiesToDrop(copies, room)...) {
+	for _, c := range copiesToDrop(copies, room, time.Now()) {
 		err = errors.Join(err, c.drop())
 	}
 	if checkpoints {
@@ -67,34 +75,38 @@ func (s *Server) reclaimCopies(room int64) error {
 	return err
 }
 
-// backupCopies returns the finished backups and what interrupted ones left.
-func (s *Server) backupCopies(now time.Time) (copies, leftovers []fileCopy, err error) {
+// backupCopies lists the backups as they lie on the disk. meta.json is written
+// last, so a backup with it is finished.
+func (s *Server) backupCopies() ([]fileCopy, error) {
 	root := s.fileBackupRoot()
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil
 	}
+	var copies []fileCopy
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		id, dir := entry.Name(), filepath.Join(root, entry.Name())
-		size, touched := treeSize(dir)
-		remove := func() error { return os.RemoveAll(dir) }
-		if _, err := readBackupMeta(dir); err != nil {
-			if now.Sub(touched) > copyInProgress {
-				leftovers = append(leftovers, fileCopy{drop: remove})
+		dir := filepath.Join(root, entry.Name())
+		c := fileCopy{drop: func() error { return os.RemoveAll(dir) }}
+		c.size, c.made = treeSize(dir)
+		if meta, err := readBackupMeta(dir); err == nil {
+			c.finished = true
+			// A restore writes meta.json again, so its file time is not the age.
+			if created, err := time.Parse(time.RFC3339, meta.CreatedAt); err == nil {
+				c.made = created
 			}
-			continue
+			c.drop = func() error {
+				if err := os.RemoveAll(dir); err != nil {
+					return err
+				}
+				return appendBackupManifest(root, map[string]any{"event": "quota", "backup_id": meta.BackupID, "time": time.Now().UTC().Format(time.RFC3339)})
+			}
 		}
-		copies = append(copies, fileCopy{made: touched, size: size, drop: func() error {
-			if err := remove(); err != nil {
-				return err
-			}
-			return appendBackupManifest(root, map[string]any{"event": "quota", "backup_id": id, "time": now.UTC().Format(time.RFC3339)})
-		}})
+		copies = append(copies, c)
 	}
-	return copies, leftovers, err
+	return copies, err
 }
 
 // checkpointCopies counts an object that several checkpoints share once, for the
@@ -116,7 +128,7 @@ func (s *Server) checkpointCopies() ([]fileCopy, error) {
 				size += fileSize(object)
 			}
 		}
-		copies = append(copies, fileCopy{made: made, size: size, drop: func() error { return os.Remove(path) }})
+		copies = append(copies, fileCopy{made: made, size: size, finished: true, drop: func() error { return os.Remove(path) }})
 	}
 	return copies, err
 }
