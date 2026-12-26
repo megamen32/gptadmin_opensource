@@ -43,9 +43,9 @@ jobs:
         GPTADMIN_CI_BROWSER_EXECUTABLE="$(uv run python -c 'from playwright.sync_api import sync_playwright as p; print(p().start().chromium.executable_path)')"
         export GPTADMIN_CI_BROWSER_EXECUTABLE
         test -x "$GPTADMIN_CI_BROWSER_EXECUTABLE"
-        echo "one worker"; uv run python tests/probe_browser_repeat.py 110
-        echo "four workers"; for i in 1 2 3 4; do uv run python tests/probe_browser_repeat.py 60 & done; wait
-        for i in 1 2 3 4 5; do uv run python -m pytest -q tests/test_custom_gpt_browser_contract.py 2>&1 | tail -1; done
-        uv run python -m pytest -q --junitxml=x.xml tests/test_userscript_autoplay_browser.py tests/test_admin_passkey_browser.py 2>&1 | tail -4
-        git checkout -q HEAD -- . ; git show 7ad2d21700d80cafec61b8b3b7047143c50fa85a:public/mcp-bridge.user.js > public/mcp-bridge.user.js
-        echo "new test on the old script"; uv run python -m pytest -q tests/test_userscript_autoplay_browser.py -k does_not_take_focus 2>&1 | tail -2
+        f=tests/test_custom_gpt_browser_contract.py
+        run() { uv run python -m pytest -q "$f" 2>&1 | grep -E "^E  |passed|failed" | head -4; git checkout -q HEAD -- "$f"; }
+        echo "unchanged"; run
+        echo "nothing arrives"; sed -i 's#parsed.path != "/oauth-callback"#True#' "$f"; run
+        echo "wrong state"; sed -i 's#^        self.__class__.event.set()#        self.__class__.query["state"] = "wrong"; self.__class__.event.set()#' "$f"; git diff --stat; run
+        echo "no code"; sed -i 's#^        self.__class__.event.set()#        self.__class__.query.pop("code", None); self.__class__.event.set()#' "$f"; git diff --stat; run
