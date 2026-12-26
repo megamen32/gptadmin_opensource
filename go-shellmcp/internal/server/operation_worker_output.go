@@ -46,7 +46,6 @@ func (s *Server) openLocalOutput(root *os.Root, a cipher.AEAD, id workerRunIdent
 		out.Error = operationFailure(hub.TaskResult{}, "operation_completed_result_unavailable").Error
 		return out
 	}
-	defer func() { _ = s.enforceStorage(nil) }()
 	out.Result = res
 	out = redactShellReceipt(out, shell.Request{ReceiptRedaction: p.ReceiptRedaction, Env: p.Request.Env})
 	if value != nil {
