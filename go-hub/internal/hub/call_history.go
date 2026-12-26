@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -71,21 +72,22 @@ type callsQuery struct {
 }
 
 // callsPlace is where the next page starts on one machine: its own cursor and
-// how many rows after it were already shown.
+// how many rows after it were already shown. Until is the newest row of its first
+// page by its own clock: calls started later must not shift the count.
 type callsPlace struct {
+	Until  int64  `json:"u,omitempty"`
 	Cursor string `json:"c,omitempty"`
 	Skip   int    `json:"s,omitempty"`
 }
 
 type callsCursor struct {
-	Until    int64                 `json:"u"`
 	Machines map[string]callsPlace `json:"m"`
 }
 
 func decodeCallsCursor(encoded string) (callsCursor, error) {
 	var c callsCursor
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || json.Unmarshal(raw, &c) != nil || c.Until <= 0 {
+	if err != nil || json.Unmarshal(raw, &c) != nil || len(c.Machines) == 0 {
 		return c, errors.New("invalid calls cursor: repeat the first request without cursor")
 	}
 	for _, place := range c.Machines {
@@ -112,7 +114,7 @@ type machineCalls struct {
 // mergeCalls picks the newest rows of all machines and says where each machine
 // continues. A row is shown only when no machine can still have a newer one, so
 // pages never go back in time.
-func mergeCalls(answers []machineCalls, limit int, until int64) ([]callRow, callsCursor) {
+func mergeCalls(answers []machineCalls, limit int) ([]callRow, callsCursor) {
 	horizon := int64(0)
 	var rows []callRow
 	for _, a := range answers {
@@ -126,7 +128,7 @@ func mergeCalls(answers []machineCalls, limit int, until int64) ([]callRow, call
 				reached = fresh[len(fresh)-1].At
 			}
 			if reached == 0 {
-				reached = until
+				reached = math.MaxInt64 // it has not looked at anything yet
 			}
 			horizon = max(horizon, reached)
 		}
@@ -152,17 +154,21 @@ func mergeCalls(answers []machineCalls, limit int, until int64) ([]callRow, call
 		page = append(page, row)
 		shown[row.machine]++
 	}
-	next := callsCursor{Until: until, Machines: map[string]callsPlace{}}
+	next := callsCursor{Machines: map[string]callsPlace{}}
 	for _, a := range answers {
 		if a.Problem != "" {
 			continue
 		}
+		until := a.Place.Until
+		if until == 0 && len(a.Page.Rows) > 0 {
+			until = a.Page.Rows[0].At
+		}
 		used := a.Place.Skip + shown[a.Machine]
 		switch {
 		case used < len(a.Page.Rows):
-			next.Machines[a.Machine] = callsPlace{Cursor: a.Place.Cursor, Skip: used}
+			next.Machines[a.Machine] = callsPlace{Until: until, Cursor: a.Place.Cursor, Skip: used}
 		case a.Page.Next != "":
-			next.Machines[a.Machine] = callsPlace{Cursor: a.Page.Next}
+			next.Machines[a.Machine] = callsPlace{Until: until, Cursor: a.Page.Next}
 		}
 	}
 	return page, next
@@ -241,15 +247,12 @@ func (s *Server) readCalls(r *http.Request, machine string, query callsQuery, en
 		return callsResult{}, errors.New("no call owner is bound to this principal")
 	}
 	limit := query.Limit
-	place := callsCursor{Until: query.Until}
+	var place callsCursor
 	if encodedCursor != "" {
 		var err error
 		if place, err = decodeCallsCursor(encodedCursor); err != nil {
 			return callsResult{}, err
 		}
-	} else if place.Until == 0 {
-		// Later pages keep this moment, so new calls do not shift them.
-		place.Until = time.Now().Add(time.Minute).UnixMilli()
 	}
 	names := s.historySources(r, "")
 	if machine != "" {
@@ -278,13 +281,16 @@ func (s *Server) readCalls(r *http.Request, machine string, query callsQuery, en
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			q := query
-			q.Until, q.Cursor = place.Until, answers[i].Place.Cursor
+			q.Cursor = answers[i].Place.Cursor
+			if answers[i].Place.Until > 0 {
+				q.Until = answers[i].Place.Until
+			}
 			q.Limit = min(callsMachineMax, limit+answers[i].Place.Skip)
 			answers[i].Page, answers[i].Problem = s.requestCalls(r, name, scope, q)
 		}()
 	}
 	wg.Wait()
-	rows, next := mergeCalls(answers, limit, place.Until)
+	rows, next := mergeCalls(answers, limit)
 	result := callsResult{Rows: rows, Machines: answers}
 	if len(next.Machines) > 0 {
 		result.Next = next.encode()

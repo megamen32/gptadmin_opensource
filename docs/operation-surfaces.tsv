@@ -172,7 +172,7 @@ HTTP	go-hub/internal/hub	GET /admin/api/approvals/	s.requireCtl(s.adminApproval)
 HTTP	go-hub/internal/hub	GET /admin/api/audit	s.requireCtl(s.adminAudit))	server.go:adminAudit	799a4af2dde1ac8c	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/bootstrap-links	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/bootstrap-links/	bootstrapNoStore(s.requireCtl(s.adminBootstrapLinks)))	external_bootstrap.go:adminBootstrapLinks	0f27aa193f7b8d34	no verified counterpart
-HTTP	go-hub/internal/hub	GET /admin/api/calls	s.requireCtl(s.adminCalls))	call_history_view.go:adminCalls	18e3611a02f6802a	no verified counterpart
+HTTP	go-hub/internal/hub	GET /admin/api/calls	s.requireCtl(s.adminCalls))	call_history_view.go:adminCalls	869574943657c909	no verified counterpart
 HTTP	go-hub/internal/hub	GET /admin/api/client-access/	s.requireCtl(s.adminClientAccess))	client_access_http.go:adminClientAccess	6d42382d715d6ce4	pair: read connection access; partial: connection revisions vs bindings
 HTTP	go-hub/internal/hub	GET /admin/api/connection-debug	s.requireCtl(s.connectionDebug))	connection_debug.go:connectionDebug	f10e08b31d6e3842	related: local vs connection diagnostics
 HTTP	go-hub/internal/hub	GET /admin/api/console	s.requireCtl(s.adminConsole))	admin_console.go:adminConsole	005f1b81c9eaae0d	no verified counterpart

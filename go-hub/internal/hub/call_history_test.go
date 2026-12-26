@@ -246,18 +246,25 @@ func TestCallsNeverHoldSecretValues(t *testing.T) {
 		}
 	}
 	run(fmt.Sprintf(`{cmd:"test -n \"$TOKEN\" && echo by-env",secret_env:{TOKEN:%q}}`, ref))
+	run(fmt.Sprintf(`{cmd:"echo typed-by-hand %s > /dev/null; PASSWORD=example-pass true"}`, value))
 	run(fmt.Sprintf(`{cmd:"echo by-mark <secret:%s>"}`, ref))
 	page := opCalls(t, h, `{}`)
 	text, _ := json.Marshal(page)
-	if len(sliceValue(page["calls"])) != 2 || strings.Contains(string(text), value) {
+	if len(sliceValue(page["calls"])) != 3 || strings.Contains(string(text), value) || strings.Contains(string(text), "example-pass") || !strings.Contains(string(text), "typed-by-hand <secret:deploy-key>") && !strings.Contains(string(text), `typed-by-hand \u003csecret:deploy-key`) {
 		t.Fatalf("calls: %s", text)
 	}
-	one := opCalls(t, h, fmt.Sprintf(`{id:%q}`, firstString(mapValue(sliceValue(page["calls"])[1]), "id")))
+	one := opCalls(t, h, fmt.Sprintf(`{id:%q}`, firstString(mapValue(sliceValue(page["calls"])[2]), "id")))
 	if env := mapValue(mapValue(mapValue(sliceValue(one["calls"])[0])["arguments"])["env"]); env["TOKEN"] != "<secret:"+ref+">" {
 		t.Fatalf("the reference is not shown: %v", one)
 	}
 	opWait(t, "journal on disk", func() bool { return strings.Contains(journalText(t, dir), "by-mark") })
-	if disk := journalText(t, dir); strings.Contains(disk, value) || !strings.Contains(disk, "secret:"+ref) {
+	files, _ := filepath.Glob(filepath.Join(dir, "identity", "calls", "*"))
+	for _, path := range append(files, filepath.Join(dir, "identity", "calls")) {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Errorf("others may read %s: %v %v", path, info.Mode(), err)
+		}
+	}
+	if disk := journalText(t, dir); strings.Contains(disk, value) || strings.Contains(disk, "example-pass") || !strings.Contains(disk, "secret:"+ref) {
 		t.Fatalf("journal file: %s", disk)
 	}
 }
@@ -321,7 +328,8 @@ func TestCallJournalBlockKeepsReferences(t *testing.T) {
 	job := func(tool string, args, env map[string]any, request callRequest) *shellJob {
 		return &shellJob{ToolName: tool, Arguments: args, Env: env, SecretValues: []string{"v4lue-one"}, callRequest: request}
 	}
-	long := strings.Repeat("a", 5000)
+	long := []any{strings.Repeat("a", 8000), strings.Repeat("a", 8000), strings.Repeat("a", 8000), strings.Repeat("a", 8000), strings.Repeat("a", 8000)}
+	s := &Server{}
 	for name, c := range map[string]struct {
 		job  *shellJob
 		want string
@@ -329,18 +337,75 @@ func TestCallJournalBlockKeepsReferences(t *testing.T) {
 		"env":            {job("shell_exec", map[string]any{"cmd": "x"}, map[string]any{"T": "v4lue-one", "U": "plain"}, callRequest{Secrets: map[string]string{"T": "<secret:key>"}}), `{"scope":"operator","secrets":{"T":"<secret:key>"}}`},
 		"env, restored":  {job("shell_exec", map[string]any{"cmd": "x"}, map[string]any{"T": "v4lue-one"}, callRequest{}), `{"scope":"operator","secrets":{"T":"<secret>"}}`},
 		"child argument": {job("mcp_call", map[string]any{"password": "v4lue-one"}, nil, callRequest{Arguments: map[string]any{"password": "<secret:key>"}}), `{"arguments":{"password":"<secret:key>"},"scope":"operator"}`},
-		"large":          {job("mcp_call", map[string]any{"b": "v4lue-one"}, nil, callRequest{Arguments: map[string]any{"b": "<secret:key>", "a": long}}), `{"arguments":{"argument_names":["a","b"],"note":"5037 bytes of arguments with secrets not kept"},"scope":"operator"}`},
+		"large":          {job("mcp_call", map[string]any{"b": "v4lue-one"}, nil, callRequest{Arguments: map[string]any{"b": "<secret:key>", "a": long}}), `{"arguments":{"argument_names":["a","b"],"note":"too long to keep beside a secret"},"scope":"operator"}`},
 	} {
 		var got bytes.Buffer
 		enc := json.NewEncoder(&got)
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(callJournalBlock(c.job))
+		_ = enc.Encode(s.callJournalBlock(c.job))
 		if strings.TrimSpace(got.String()) != c.want {
 			t.Errorf("%s:\n got %s want %s", name, got.String(), c.want)
 		}
 	}
 	leaked := job("mcp_call", map[string]any{"text": "say v4lue-one"}, nil, callRequest{})
-	if raw, _ := json.Marshal(callJournalBlock(leaked)); strings.Contains(string(raw), "v4lue-one") {
+	if raw, _ := json.Marshal(s.callJournalBlock(leaked)); strings.Contains(string(raw), "v4lue-one") {
 		t.Errorf("value without the caller's text: %s", raw)
+	}
+}
+
+// While the owner pages back, new calls must neither repeat nor hide a row.
+func TestCallPagesStandStillWhileCallsArrive(t *testing.T) {
+	logs := map[string][]int64{"a": {100, 98, 95, 90}, "b": {99, 97, 96, 91}}
+	ask := func(place callsCursor, first bool, limit int) (answers []machineCalls) {
+		for _, name := range []string{"a", "b"} {
+			at, more := place.Machines[name]
+			if !first && !more {
+				continue
+			}
+			var page callsPage
+			for _, t := range logs[name] {
+				if at.Until == 0 || t <= at.Until {
+					page.Rows = append(page.Rows, callRow{At: t})
+				}
+			}
+			if n := limit + at.Skip; len(page.Rows) > n {
+				page.Rows, page.Next = page.Rows[:n], "unused"
+			}
+			answers = append(answers, machineCalls{Machine: name, Place: at, Page: page})
+		}
+		return answers
+	}
+	var got []int64
+	var place callsCursor
+	for i := range 4 {
+		var rows []callRow
+		rows, place = mergeCalls(ask(place, i == 0, 2), 2)
+		for _, row := range rows {
+			got = append(got, row.At)
+		}
+		for name := range logs {
+			logs[name] = append([]int64{int64(101 + i)}, logs[name]...)
+		}
+	}
+	if want := "[100 99 98 97 96 95 91 90]"; fmt.Sprint(got) != want || len(place.Machines) != 0 {
+		t.Fatalf("got %v, want %s; left %v", got, want, place)
+	}
+}
+
+// An ID the Hub hands out finds its call, also when it names its owner.
+func TestCallIsFoundByTheIDOfItsAnswer(t *testing.T) {
+	h := startOpHub(t, t.TempDir())
+	startOpExecutor(t, observeOpQueue(t, h), t.TempDir())
+	out := opRPC(t, h, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": `return await mcp.call("shell:remote","shell_exec",{cmd:"echo found"});`}})
+	raw, _ := json.Marshal(out)
+	row := mapValue(sliceValue(opCalls(t, h, `{}`)["calls"])[0])
+	id := firstString(row, "id")
+	if id == "" || !strings.Contains(string(raw), "found") {
+		t.Fatalf("row %v, answer %.300s", row, raw)
+	}
+	for _, page := range []map[string]any{opCalls(t, h, fmt.Sprintf(`{id:%q}`, id)), opAdmin(t, h, "id="+url.QueryEscape(id))} {
+		if rows := sliceValue(page["calls"]); len(rows) != 1 || firstString(mapValue(rows[0]), "id") != id {
+			t.Fatalf("not found by its own id: %v", page)
+		}
 	}
 }

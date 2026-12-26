@@ -2,6 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,5 +69,40 @@ func TestJournalSettingsOfTheMachineWin(t *testing.T) {
 	s.applyHubRuntimeSettings(map[string]any{"call_journal_enabled": true, "call_journal_max_mb": 5})
 	if s.calls.Enabled() || s.calls.Limit() != 20<<30 {
 		t.Errorf("the Hub overrode the machine: %v %d", s.calls.Enabled(), s.calls.Limit())
+	}
+}
+
+// The first walk after a start may come before the owner's longer term does.
+func TestAnswerWaitsForTheHubTerm(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{IdentityDir: dir + "/identity", OutboxDir: dir + "/outbox", HubURL: "http://127.0.0.1:1", SpoolRetention: 72 * time.Hour, DisableSelfUpdate: true})
+	defer s.Close()
+	row := hub.HistoryRow{ID: "t1_large", Scope: "a", Created: 1}
+	if err := s.saveHistory(row, hub.TaskResult{ID: row.ID, Result: map[string]any{"returncode": 0, "stdout": strings.Repeat("x", 1<<20)}}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-24 * time.Hour)
+	path := filepath.Join(s.historyDir(), row.ID+".result")
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	state := func(settings map[string]any) string {
+		t.Helper()
+		if settings != nil {
+			s.applyHubRuntimeSettings(settings)
+		}
+		if err := s.pruneHistory(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return s.answerState(row.ID)
+	}
+	if got := state(nil); got != "kept" {
+		t.Fatalf("before the Hub's settings: %s", got)
+	}
+	if got := state(map[string]any{"storage_max_mb": 500, "spool_retention_hours": 720}); got != "kept" {
+		t.Fatalf("within the owner's term: %s", got)
+	}
+	if got := state(map[string]any{"spool_retention_hours": 72}); got != "deleted" {
+		t.Fatalf("after the term: %s", got)
 	}
 }

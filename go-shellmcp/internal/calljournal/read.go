@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// startLag is how much older than its file a call may be: records wait in memory
+// while the disk does not answer.
+const startLag = int64(time.Hour / time.Millisecond)
+
 const segmentTime = "20060102T150405.000Z"
 
 // MaxPage bounds one answer.
@@ -145,7 +149,7 @@ func Read(ctx context.Context, dir string, q Query) (Page, error) {
 	page := Page{}
 	for i := len(segments) - 1; i >= 0; i-- {
 		s := segments[i]
-		if at.File != "" && s.name > at.File || q.Until > 0 && s.start > q.Until || q.Since > 0 && s.modified < q.Since {
+		if at.File != "" && s.name > at.File || q.Until > 0 && s.start > q.Until+startLag || q.Since > 0 && s.modified < q.Since {
 			continue
 		}
 		block, line := toEnd, toEnd

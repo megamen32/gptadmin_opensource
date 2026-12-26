@@ -36,9 +36,16 @@ func answerTerm(full time.Duration, size int64) time.Duration {
 	return min(full, max(term, leastAnswerTerm))
 }
 
+// limitsKnown is false until the Hub has sent its limits: what the owner chose to
+// keep longer must not go by the defaults.
+func (s *Server) limitsKnown() bool { return s.cfg.HubURL == "" || s.storage.settled.Load() }
+
 // pruneAnswer deletes the text of an answer older than its term and returns the
 // bytes freed. A failure only leaves the answer for the next round.
 func (s *Server) pruneAnswer(id string, entry fs.DirEntry, now time.Time, full time.Duration) int64 {
+	if !s.limitsKnown() {
+		return 0
+	}
 	info, err := entry.Info()
 	if err != nil || !info.Mode().IsRegular() {
 		return 0

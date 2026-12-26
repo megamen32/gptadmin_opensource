@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 // The executor writes down what each call asked for. Secrets reach it already
@@ -22,7 +23,6 @@ type callRequest struct {
 }
 
 const hiddenSecretText = "<secret>"
-const callRequestMaxBytes = 4 << 10
 
 func withCallRequest(r *http.Request, request callRequest) *http.Request {
 	if r == nil {
@@ -51,40 +51,79 @@ func secretEnvTexts(secretEnv any) map[string]string {
 }
 
 // callJournalBlock is what the executor records in place of secret values. A
-// job restored without the caller's text still never sends a value to be kept.
-func callJournalBlock(job *shellJob) map[string]any {
+// job restored without the caller's text still never sends a value to be kept,
+// and a saved password typed into the text itself is masked as in any output.
+func (s *Server) callJournalBlock(job *shellJob) map[string]any {
 	scope := historyScope(job.Caller)
 	if scope == "" {
 		scope = "operator"
 	}
 	block := map[string]any{"scope": scope}
-	if len(job.SecretValues) == 0 {
-		return block
+	shell := job.ToolName == "shell_exec" || job.ToolName == ""
+	arguments := job.Arguments
+	if shell {
+		var secrets map[string]string
+		arguments, secrets = shellCallText(job)
+		if len(secrets) > 0 {
+			block["secrets"] = secrets
+		}
+	} else if job.callRequest.Arguments != nil {
+		arguments = job.callRequest.Arguments
 	}
-	if job.ToolName == "shell_exec" || job.ToolName == "" {
-		secrets := map[string]string{}
-		for name, value := range job.Env {
-			if text, ok := value.(string); ok && slices.Contains(job.SecretValues, text) {
-				secrets[name] = hiddenSecretText
-				if known := job.callRequest.Secrets[name]; known != "" {
-					secrets[name] = known
-				}
+	written := headOfTexts(arguments, maskedTextBytes)
+	masked, err := s.maskCallText(redactSecretValues(cloneMap(mapValue(written)), job.SecretValues))
+	switch {
+	case err != nil:
+		block["arguments"] = argumentNames(arguments, "secret masking was unavailable")
+	case !sameJSON(masked, written) || !shell && len(job.SecretValues) > 0:
+		block["arguments"] = boundedCallArguments(mapValue(masked))
+	}
+	return block
+}
+
+// shellCallText is a command as its caller wrote it: marks stand where the Hub
+// has put secret values into the environment.
+func shellCallText(job *shellJob) (map[string]any, map[string]string) {
+	arguments := cloneMap(job.Arguments)
+	delete(arguments, "command")
+	if job.Cmd != "" {
+		arguments["cmd"] = job.Cmd
+	}
+	secrets := map[string]string{}
+	for name, value := range job.Env {
+		if text, ok := value.(string); ok && slices.Contains(job.SecretValues, text) {
+			secrets[name] = hiddenSecretText
+			if known := job.callRequest.Secrets[name]; known != "" {
+				secrets[name] = known
 			}
 		}
-		block["secrets"] = secrets
-		rest := maps.Clone(job.Arguments)
-		delete(rest, "env")
-		if !sameJSON(redactSecretValues(rest, job.SecretValues), rest) {
-			block["arguments"] = boundedCallArguments(mapValue(redactSecretValues(cloneMap(job.Arguments), job.SecretValues)))
+	}
+	delete(arguments, "env")
+	env := map[string]any{}
+	for name, value := range job.Env {
+		mark, secret := secrets[name]
+		if cmd, _ := arguments["cmd"].(string); secret && strings.HasPrefix(name, "GPTADMIN_MARK_") {
+			arguments["cmd"] = strings.ReplaceAll(cmd, "${"+name+"}", mark)
+			continue
 		}
-		return block
+		if env[name] = value; secret {
+			env[name] = mark
+		}
 	}
-	arguments := job.callRequest.Arguments
-	if arguments == nil {
-		arguments = job.Arguments
+	if len(env) > 0 {
+		arguments["env"] = env
 	}
-	block["arguments"] = boundedCallArguments(mapValue(redactSecretValues(cloneMap(arguments), job.SecretValues)))
-	return block
+	return arguments, secrets
+}
+
+// maskCallText uses the mask of every output. The mark it leaves becomes the
+// name of the secret when the call is read by somebody who may know it.
+func (s *Server) maskCallText(value any) (any, error) {
+	m, err := s.buildOutputMask(false, true, false, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return m.value(value)
 }
 
 func sameJSON(a, b any) bool {
@@ -93,12 +132,48 @@ func sameJSON(a, b any) bool {
 	return errA == nil && errB == nil && string(left) == string(right)
 }
 
+const (
+	// maskedTextBytes covers the longest text an executor can be set to record.
+	maskedTextBytes     = 516 << 10
+	keptTextBytes       = 8 << 10
+	callRequestMaxBytes = 32 << 10
+)
+
+// headOfTexts shortens every longer text and says how much is missing.
+func headOfTexts(value any, limit int) any {
+	switch x := value.(type) {
+	case string:
+		if len(x) <= limit {
+			return x
+		}
+		head := strings.TrimSuffix(shortText(x, limit), "…")
+		return fmt.Sprintf("%s…[%d bytes not kept]", head, len(x)-len(head))
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = headOfTexts(item, limit)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for key, item := range x {
+			out[key] = headOfTexts(item, limit)
+		}
+		return out
+	}
+	return value
+}
+
 // boundedCallArguments keeps the copy small: it travels beside the original.
 func boundedCallArguments(args map[string]any) map[string]any {
-	raw, err := json.Marshal(args)
-	if err == nil && len(raw) <= callRequestMaxBytes {
-		return args
+	for _, candidate := range []map[string]any{args, mapValue(headOfTexts(args, keptTextBytes))} {
+		if raw, err := json.Marshal(candidate); err == nil && len(raw) <= callRequestMaxBytes {
+			return candidate
+		}
 	}
-	names := slices.Sorted(maps.Keys(args))
-	return map[string]any{"argument_names": names, "note": fmt.Sprintf("%d bytes of arguments with secrets not kept", len(raw))}
+	return argumentNames(args, "too long to keep beside a secret")
+}
+
+func argumentNames(args map[string]any, note string) map[string]any {
+	return map[string]any{"argument_names": slices.Sorted(maps.Keys(args)), "note": note}
 }

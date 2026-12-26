@@ -18,6 +18,7 @@ import (
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/calljournal"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/redact"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 )
 
@@ -120,6 +121,7 @@ func (s *Server) journalJob(q hub.QueueJob, argv []string) {
 		call.Scope = q.Record.Scope
 	}
 	args, cut := calljournal.Trim(journalArguments(q, tool, argv), s.callRequestBytes())
+	args = redact.Arguments(args)
 	call.Args, call.Cut = calljournal.EncodeArgs(args), cut
 	s.calls.Start(call)
 }
@@ -226,6 +228,13 @@ func (s *Server) journalEnd(out hub.TaskResult, cancelled bool) {
 	if cancelled && end.Error == "" {
 		end.Error = "cancelled"
 	}
+	if strings.Contains(end.Error, " ") { // a text, not a code
+		if text, err := s.filterOutput(end.Error, out.ID); err != nil {
+			end.Error = "failed"
+		} else if safe, ok := text.(string); ok {
+			end.Error = redact.Command(safe)
+		}
+	}
 	s.calls.End(end)
 }
 
@@ -302,7 +311,13 @@ func (s *Server) journalDirect(tool string, args map[string]any) func(value, fai
 	var raw [12]byte
 	_, _ = rand.Read(raw[:])
 	id := "direct_" + hex.EncodeToString(raw[:])
-	kept, cut := calljournal.Trim(withoutRouting(args), s.callRequestBytes())
+	// A Hub masks the saved secrets of its own calls; here it is up to us.
+	masked, err := s.filterOutput(withoutRouting(args), "")
+	if err != nil {
+		masked = map[string]any{"argument_names": slices.Sorted(maps.Keys(args))}
+	}
+	kept, cut := calljournal.Trim(masked, s.callRequestBytes())
+	kept = redact.Arguments(kept)
 	s.calls.Start(calljournal.Call{ID: id, At: time.Now().UnixMilli(), Scope: directScope, Tool: tool, Args: calljournal.EncodeArgs(kept), Cut: cut})
 	return func(value, failure any) {
 		end := callOutcome(value, failure)

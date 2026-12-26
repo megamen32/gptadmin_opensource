@@ -357,3 +357,16 @@ func TestBrokenFilesAreSkipped(t *testing.T) {
 		}
 	}
 }
+
+// A call can start before the file that holds it is opened.
+func TestUntilFindsCallsOlderThanTheirFile(t *testing.T) {
+	j := Open(t.TempDir(), 1<<20)
+	defer j.Close()
+	at := time.Now().Add(-2 * time.Minute).UnixMilli()
+	j.Start(Call{ID: "waited", At: at, Scope: "a", Tool: "shell_exec", Args: args(t, map[string]any{"cmd": "true"})})
+	flush(t, j)
+	page, err := Read(context.Background(), j.Dir(), Query{Scope: "a", Until: at, Limit: 5})
+	if err != nil || len(page.Calls) != 1 {
+		t.Fatalf("calls %v, %v", page.Calls, err)
+	}
+}

@@ -55,7 +55,7 @@ func (s *Server) callsRecent(r *http.Request, args map[string]any) (map[string]a
 	scope := "every chat of your connection"
 	id := firstString(args, "id", "job_id")
 	if id != "" {
-		query.IDs, query.Preview, query.Limit = []string{localCallID(id)}, 0, 1
+		query.IDs, query.Preview, query.Limit = []string{id}, 0, 1
 	} else if chat != "" && firstString(args, "chat") != "all" {
 		query.Session, scope = chat, "this chat only; chat:\"all\" shows every chat of your connection"
 	}
@@ -92,14 +92,6 @@ func (s *Server) callsRecent(r *http.Request, args map[string]any) (map[string]a
 		out["complete"], out["unavailable_machines"] = false, missing
 	}
 	return out, http.StatusOK
-}
-
-// localCallID is the id a machine knows: an owner handle wraps it.
-func localCallID(id string) string {
-	if h, scoped, err := decodeOwnerHandle(id); err == nil && scoped {
-		return h.LocalID
-	}
-	return id
 }
 
 func (c callsResult) unavailable() map[string]string {
@@ -233,7 +225,7 @@ func (s *Server) adminCalls(w http.ResponseWriter, r *http.Request) {
 	query := callsQuery{Limit: limit, Text: q.Get("q"), Failed: q.Get("failed") == "1", Connection: q.Get("connection"), Session: q.Get("session"), Tool: q.Get("tool"),
 		Since: stamp("since"), Until: stamp("until"), Preview: 600}
 	if id := q.Get("id"); id != "" {
-		query.IDs, query.Preview, query.Limit = []string{localCallID(id)}, 0, 1
+		query.IDs, query.Preview, query.Limit = []string{id}, 0, 1
 	}
 	result, err := s.readCalls(r, strings.TrimPrefix(q.Get("machine"), "shell:"), query, q.Get("cursor"))
 	if err != nil {
@@ -259,5 +251,6 @@ func (s *Server) adminCalls(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(machines, func(a, b map[string]any) int {
 		return strings.Compare(a["machine"].(string), b["machine"].(string))
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"calls": rows, "next_cursor": result.Next, "machines": machines})
+	calls := s.maskOutput(r, rows, false) // names the masked secrets
+	writeJSON(w, http.StatusOK, map[string]any{"calls": calls, "next_cursor": result.Next, "machines": machines})
 }
