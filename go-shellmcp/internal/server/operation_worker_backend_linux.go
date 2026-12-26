@@ -104,7 +104,9 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 		return startWorkerSession(s.detachedWorkerExecutable, args)
 	}
 	unit := []string{"--quiet", "--no-block", "--collect", "--unit=" + plan.Unit, "--description=Bez Hands command worker"}
-	properties := []string{"KillMode=control-group", "StandardOutput=null", "StandardError=null", "OOMPolicy=continue",
+	properties := []string{"StandardOutput=null", "StandardError=null", "OOMPolicy=continue",
+		// A program the command left in the background goes on after it.
+		"KillMode=process", "ExecStopPost=" + workerFailureCleanup(plan.Unit),
 		// The worker enforces the command timeout itself and still has to publish the result.
 		"RuntimeMaxSec=" + strconv.Itoa(detachedWorkerSeconds(req)+60)}
 	if workerNoNewPrivileges() {
@@ -126,6 +128,16 @@ func (s *Server) launchDetachedWorker(ctx context.Context, plan workerRunIdentit
 	}
 	unit = append(append(unit, "--", s.detachedWorkerExecutable), args...)
 	return systemdCommand(ctx, "systemd-run", unit...).Run()
+}
+
+// workerFailureCleanup stops what is left of a command whose worker died or
+// hung: nobody would enforce its timeout or read its answer any more.
+func workerFailureCleanup(unit string) string {
+	manager := "--system"
+	if detachedWorkerBackend() == workerBackendSystemdUser {
+		manager = "--user"
+	}
+	return fmt.Sprintf(`/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || exec systemctl %s kill --signal=KILL %s'`, manager, unit)
 }
 
 // workerSlice lies beside the Node's own unit. A slice of the top level would
