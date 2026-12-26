@@ -157,7 +157,7 @@ func (c childCall) load(id string) (*childInteraction, error) {
 		return nil, fmt.Errorf("no waiting call %s of this tool for this connection: it expired, or another connection or tool started it", id)
 	}
 	if entry.State != interactionDone && entry.Definition != mcpclient.DefinitionFingerprint(c.agent) {
-		return nil, errors.New("the MCP server was reconfigured after it asked; start the call again")
+		return nil, errors.New("mcp child: the MCP server was reconfigured after it asked; start the call again")
 	}
 	return entry, nil
 }
@@ -298,7 +298,7 @@ func (c childCall) follow(ctx context.Context, entry *childInteraction, peek boo
 			}
 			if mcpclient.ChildRefused(err) {
 				c.finish(entry, nil, "the server no longer knows this work: "+err.Error())
-				return nil, fmt.Errorf("the server no longer knows this work, its outcome is unknown: %w", err)
+				return nil, fmt.Errorf("mcp child: the server no longer knows this work, its outcome is unknown: %w", err)
 			}
 			return waitingChildResult(entry.ID, nil, "The server could not be asked just now: "+err.Error()+"."), nil
 		}

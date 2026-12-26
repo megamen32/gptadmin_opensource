@@ -74,10 +74,16 @@ func scriptLiteral(value any) string {
 	return strings.TrimSpace(out.String())
 }
 
-// scriptChildTarget names the child behind a control:<host> mcp_call.
+// scriptChildTarget names the child behind an mcp_call of control:<host>, or of
+// shell:<host>, the form in which the job of any child call is recorded. A
+// continuation has no ref or name of its own, so only the child's address takes it.
 func scriptChildTarget(target, tool string, structured map[string]any) (string, string) {
-	if host, ok := strings.CutPrefix(target, "control:"); ok && tool == "mcp_call" {
-		return "mcp:shell:" + host + ":" + firstString(structured, "ref"), firstString(structured, "name")
+	host, ok := strings.CutPrefix(target, "control:")
+	if !ok {
+		host, ok = strings.CutPrefix(target, "shell:")
+	}
+	if ref := firstString(structured, "ref"); ok && tool == "mcp_call" && ref != "" {
+		return "mcp:shell:" + host + ":" + ref, firstString(structured, "name")
 	}
 	return target, tool
 }

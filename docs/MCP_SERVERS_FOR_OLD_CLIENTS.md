@@ -38,6 +38,8 @@ mcp_manage({action:'upsert', config:{ref:'shop', url:'https://shop.example/mcp'}
 
 В `exec` ответ содержит `status`, `questions`, `next_action` и `next_call`. Модели достаточно повторить `next_call`, подставив ответы.
 
+Задача из `mcp.tasks.start` длится столько же, сколько работа самого сервера: до её конца она `working`, при вопросе `input_required` с теми же полями в `result`. `mcp.tasks.cancel` останавливает работу на сервере.
+
 ## Ответ по частям
 
 Если работа идёт дольше нескольких секунд, отправляйте `notifications/progress` с тем `progressToken`, который пришёл в запросе. Узел присылает свой токен в каждом `tools/call`. Кладите в `message` только новое, а в окончательный ответ всё целиком.
