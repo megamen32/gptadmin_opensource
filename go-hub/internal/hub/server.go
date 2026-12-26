@@ -864,6 +864,7 @@ type Server struct {
 	telemetryExporter             *telemetryExporter
 	secretStore                   *SecretStore
 	secretStoreErr                error
+	typedSecrets                  typedSecrets
 	audit                         []auditEvent
 	authRate                      map[string]authRateWindow
 	failover                      FailoverConfig
@@ -6444,6 +6445,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		args = markedArgs
 		if containsSecretPlaceholder(args) {
 			resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
+			if errors.Is(err, ErrSecretNotFound) {
+				if filled, values, askErr := s.substituteBrowserSecret(r, target, toolName, args); askErr == nil || errors.Is(askErr, errBrowserSecretNoSite) {
+					resolvedArgs, resolvedSecrets, err = filled, values, explainBrowserSecret(firstKey, askErr)
+				}
+			}
 			if err != nil {
 				err = markUnknownFor(firstKey, err)
 				s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)

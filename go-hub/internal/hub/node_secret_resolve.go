@@ -20,6 +20,10 @@ type nodeSecretResolveRequest struct {
 	Target string         `json:"target"`
 	Ref    string         `json:"ref"`
 	Args   map[string]any `json:"args"`
+	// Child and Tool ask for a password for the browser of the node instead of
+	// a command. An older writer refuses the unknown fields.
+	Child string `json:"child,omitempty"`
+	Tool  string `json:"tool,omitempty"`
 }
 
 // The writer checks the reference lifetime during resolution. Owner
@@ -70,6 +74,15 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(http.StatusForbidden)
 		return
 	}
+	forBrowser := input.Child != "" || input.Tool != ""
+	if forBrowser && !browserSecretAllowed(input) {
+		deny(http.StatusForbidden)
+		return
+	}
+	target, tool := input.Target, "shell_exec"
+	if forBrowser {
+		target, tool = input.Child, input.Tool
+	}
 	// Node endpoints bypass the normal snapshot gate. Hold the generation gate
 	// during authentication, authorization and resolution.
 	s.authMu.RLock()
@@ -91,7 +104,7 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 	caller.RemoteAddr = r.RemoteAddr
 	caller.Header.Set("Authorization", "Bearer "+input.Token)
 	authResponse := &nodeAdmissionAuthWriter{header: make(http.Header)}
-	if !s.mcpAuth(authResponse, caller) || authorizeToolAction(caller, input.Target, "shell_exec", input.Args) != nil {
+	if !s.mcpAuth(authResponse, caller) || authorizeToolAction(caller, target, tool, input.Args) != nil {
 		deny(http.StatusForbidden)
 		return
 	}
@@ -105,6 +118,10 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 	value, err := s.resolveCallerSecret(caller, input.Ref, owner, uses)
 	if err != nil {
 		deny(http.StatusForbidden)
+		return
+	}
+	if forBrowser && len(hostScopes(scopes)) == 0 {
+		deny(http.StatusUnprocessableEntity)
 		return
 	}
 	bundle.WriterID = s.memberControlSourceID(s.authLocalID)
@@ -123,13 +140,18 @@ func (s *Server) nodeSecretResolveHTTP(w http.ResponseWriter, r *http.Request) {
 // resolveNodeWriterSecret returns the value and the sites it belongs to. An
 // older writer does not send the sites.
 func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, args map[string]any) (string, []string, error) {
+	return s.askNodeWriterSecret(r, nodeSecretResolveRequest{Target: target, Ref: ref, Args: args})
+}
+
+// askNodeWriterSecret sends input with the caller's own token.
+func (s *Server) askNodeWriterSecret(r *http.Request, input nodeSecretResolveRequest) (string, []string, error) {
 	s.mu.Lock()
 	var identity nodeIdentity
 	if s.nodeIdentity != nil {
 		identity = *s.nodeIdentity
 	}
 	state := s.authState
-	local := s.localExecutors[target] != nil
+	local := s.localExecutors[input.Target] != nil
 	initialized := s.authInitialized
 	s.mu.Unlock()
 	if !local || s.effectiveAuthMode() != "reader" || !initialized || !state.ReadOnly || state.Pending || state.Generation == 0 || identity.NodeKey == "" || identity.WriterID == "" || identity.WriterID != s.cfg.AuthSourceID || identity.WriterID != state.WriterID {
@@ -147,7 +169,8 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 	if !validNodeAdmissionToken(token) {
 		return "", nil, ErrSecretNotFound
 	}
-	body, err := json.Marshal(nodeSecretResolveRequest{Token: token, Target: target, Ref: ref, Args: args})
+	input.Token = token
+	body, err := json.Marshal(input)
 	if err != nil || len(body) > nodeSecretResolveLimit {
 		return "", nil, ErrSecretNotFound
 	}
@@ -167,6 +190,9 @@ func (s *Server) resolveNodeWriterSecret(r *http.Request, target, ref string, ar
 		return "", nil, ErrSecretNotFound
 	}
 	defer resp.Body.Close()
+	if input.Child != "" && resp.StatusCode == http.StatusUnprocessableEntity {
+		return "", nil, errBrowserSecretNoSite
+	}
 	if resp.StatusCode != http.StatusOK {
 		return "", nil, ErrSecretNotFound
 	}
