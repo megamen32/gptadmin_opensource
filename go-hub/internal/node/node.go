@@ -87,7 +87,7 @@ func RunWithDirect(ctx context.Context, listener net.Listener, activated bool, c
 	log.SetOutput(router.ProtectedLog(previousLog))
 	defer log.SetOutput(previousLog)
 	executorConfig.OutputFilter = router.LocalOutputFilter
-	if executorConfig.ConnectionRightsKey != "" {
+	if os.Getenv("SHELLMCP_CONNECTION_RIGHTS_KEY") != "" {
 		log.Print("SHELLMCP_CONNECTION_RIGHTS_KEY is not used in a node: its executor takes the key from its own Hub")
 	}
 	executorConfig.ConnectionRightsKey = ""
