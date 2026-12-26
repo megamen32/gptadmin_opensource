@@ -97,6 +97,9 @@ Every refusal says `executed: false`.
   sends them with every command: an executor that accepts 16 KB per command
   then refuses all but short ones until the revocations end.
 - An executor remembers up to 128 connections with unexpired decisions.
+  Announced revocations of connections that never worked on this machine take
+  at most half of that room. Such a connection still brings its own newest
+  decision with its first command.
 - Direct `POST /exec` calls do not use the queue and keep their own admission.
 - The executor check needs a system with POSIX file permissions; Windows
   executors keep the previous admission and must not set the key.

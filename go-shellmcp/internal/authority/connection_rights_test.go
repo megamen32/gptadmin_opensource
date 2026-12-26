@@ -121,3 +121,29 @@ func TestExpiredConnectionsMakeRoom(t *testing.T) {
 		t.Fatalf("ended connections still take the room: %v", err)
 	}
 }
+
+func TestManyAnnouncedRevocationsLeaveRoomForConnections(t *testing.T) {
+	f := newRightsStoreFixture(t)
+	store := f.open()
+	if err := f.admit(store, f.record("known", 1, 24*time.Hour, "*")); err != nil {
+		t.Fatal(err)
+	}
+	announced := make([]originalenvelope.SignedRights, 5*maxSubjects)
+	for i := range announced {
+		announced[i] = f.record(fmt.Sprint("gone ", i), 1, 24*time.Hour)
+	}
+	// A revoked connection this machine already knows is stopped even then.
+	announced = append(announced, f.record("known", 2, 24*time.Hour))
+	if err := store.Announce(announced, f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("new one", 1, 24*time.Hour, "*")); err != nil {
+		t.Fatalf("revocations of others stopped a permitted connection: %v", err)
+	}
+	if err := f.admit(store, f.record("known", 1, 24*time.Hour, "*")); err == nil {
+		t.Fatal("a revoked connection still works")
+	}
+	if err := f.admit(store, f.record("gone 0", 1, 24*time.Hour)); err == nil {
+		t.Fatal("an announced revocation was not kept while there was room")
+	}
+}
