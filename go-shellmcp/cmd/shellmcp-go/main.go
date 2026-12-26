@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/server"
@@ -49,6 +50,7 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	cfg.ConnectionRightsKey = strings.TrimSpace(os.Getenv("SHELLMCP_CONNECTION_RIGHTS_KEY"))
 	srv := server.New(cfg)
 	defer srv.Close()
 	if executable, err := os.Executable(); err == nil {
