@@ -146,7 +146,7 @@ func (s *Server) applyConnectionRevocations(value any) {
 		}
 		records = append(records, record)
 	}
-	if err := s.connectionAccess.rights.Store(records, s.connectionAccess.now()); err != nil {
+	if err := s.connectionAccess.rights.Announce(records, s.connectionAccess.now()); err != nil {
 		log.Printf("signed revocations not saved: %v", err)
 	}
 }

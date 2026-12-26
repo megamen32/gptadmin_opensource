@@ -3,6 +3,7 @@ package hub
 import (
 	"crypto/ed25519"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -358,23 +359,78 @@ func TestProfileChangeReachesNextCommandWithoutWaiting(t *testing.T) {
 
 func TestRevocationIsAnnouncedToIdleExecutors(t *testing.T) {
 	writer, _, _, _ := signedConnectionNodes(t)
-	settings := func() any {
+	announced := func(settings map[string]any) []string {
+		updates, _ := settings[connectionrights.UpdatesField].([]string)
+		return updates
+	}
+	idle := func(query string) []string {
 		writer.mu.Lock()
 		defer writer.mu.Unlock()
-		return writer.shellRuntimeSettingsLocked()[connectionrights.UpdatesField]
+		return announced(writer.idleExecutorSettingsLocked(httptest.NewRequest(http.MethodGet, "/queue/member-a?"+query, nil)))
 	}
-	if settings() != nil {
-		t.Fatal("an ordinary heartbeat reply grew")
+	beat := func() []string {
+		settings := map[string]any{}
+		writer.announceRevocations(settings)
+		return announced(settings)
+	}
+	checks := connectionrights.Capability + "=1"
+	if len(idle(checks)) != 0 || len(beat()) != 0 {
+		t.Fatal("an ordinary reply grew")
 	}
 	revokeFixtureConnection(t, writer)
 	writer.updateConnectionRights()
-	updates, _ := settings().([]string)
-	if len(updates) != 1 {
-		t.Fatalf("%d revocations announced", len(updates))
+	if len(idle("")) != 0 {
+		t.Fatal("an executor that checks no rights got revocations")
 	}
-	record, err := connectionrights.Decode([]byte(updates[0]))
-	if err != nil || !connectionrights.Revoked(record) || record.Record.Subject != connectionrights.SubjectOf(connectionrights.KindOAuth, "fixture-oauth") {
-		t.Fatalf("wrong announcement: %v", err)
+	for name, updates := range map[string][]string{"heartbeat": beat(), "idle poll": idle(checks)} {
+		if len(updates) != 1 {
+			t.Fatalf("%s: %d revocations announced", name, len(updates))
+		}
+		record, err := connectionrights.Decode([]byte(updates[0]))
+		if err != nil || !connectionrights.Revoked(record) || record.Record.Subject != connectionrights.SubjectOf(connectionrights.KindOAuth, "fixture-oauth") {
+			t.Fatalf("%s: wrong announcement: %v", name, err)
+		}
+	}
+}
+
+// revokeBulkConnections issues that many connections and then revokes them all.
+func revokeBulkConnections(t *testing.T, writer *Server, name string, count int) {
+	t.Helper()
+	for _, revoked := range []bool{false, true} {
+		writer.mu.Lock()
+		for i := range count {
+			writer.oauthClients[fmt.Sprintf("%s-%d", name, i)] = oauthClientMetadata{CreatedAt: time.Now().Unix(), ProfileID: "fixture", Revoked: revoked}
+		}
+		err := writer.saveOAuthClientsStateLocked()
+		writer.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer.updateConnectionRights()
+	}
+}
+
+// Revoking many connections at once must leave the room for the command. An
+// executor of 1277 refuses an offer above 16 KB.
+func TestManyRevocationsDoNotGrowCommands(t *testing.T) {
+	writer, _, _, _ := signedConnectionNodes(t)
+	size := func() int {
+		writer.mu.Lock()
+		defer writer.mu.Unlock()
+		job := &shellJob{ID: "job-1", Server: "member-a", ToolName: "shell_exec", Cmd: "echo " + strings.Repeat("x", 3000), Timeout: 30}
+		raw, err := writer.encodeShellQueueJobLocked(job, httptest.NewRequest(http.MethodGet, "/queue/member-a?protected_output=1&"+connectionrights.Capability+"=1", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(raw)
+	}
+	before := size()
+	revokeBulkConnections(t, writer, "bulk", 65)
+	if announced := len(writer.connectionRights.revocations()); announced != connectionRightsMaxUpdates {
+		t.Fatalf("%d revocations are announced", announced)
+	}
+	if after := size(); after != before || after > 16<<10 {
+		t.Fatalf("one command takes %d bytes, %d before the revocations", after, before)
 	}
 }
 

@@ -25,6 +25,9 @@ const (
 	// A loaded disk can hold a neighbour's write for seconds. Waiting is safer
 	// than refusing a permitted command.
 	connectionRightsLockWait = 10 * time.Second
+	// Announced revocations of connections that never worked here may fill only
+	// this much, so replacing hundreds of keys cannot refuse a live connection.
+	maxAnnouncedSubjects = maxSubjects / 2
 )
 
 // ConnectionRights keeps the newest signed decision per connection. It shares
@@ -85,13 +88,29 @@ func (c *ConnectionRights) Admit(subject originalenvelope.PublicKey, carried *or
 // Store installs decisions without admitting work. A stale record is not an
 // error, and one bad record does not hold back a revocation beside it.
 func (c *ConnectionRights) Store(records []originalenvelope.SignedRights, now time.Time) error {
+	return c.install(records, now, maxSubjects)
+}
+
+// Announce installs revocations that no command of theirs has brought. One for
+// a connection known here is always kept. Others are dropped without an error
+// once they would take the room of working connections: such a connection still
+// brings its own newest decision with its first command.
+func (c *ConnectionRights) Announce(records []originalenvelope.SignedRights, now time.Time) error {
+	return c.install(records, now, maxAnnouncedSubjects)
+}
+
+func (c *ConnectionRights) install(records []originalenvelope.SignedRights, now time.Time, room int) error {
 	if c == nil {
 		return ErrDenied
+	}
+	noRoom := func(state v06RightsDisk, record originalenvelope.SignedRights) bool {
+		_, known := state.Rights[subjectIndex(record.Record.Subject)]
+		return !known && room < maxSubjects && len(state.Rights) >= room
 	}
 	fresh := records[:0:0]
 	if err := c.read(func(state v06RightsDisk) error {
 		for _, record := range records {
-			if !installedSame(state.Rights[subjectIndex(record.Record.Subject)], record) {
+			if !noRoom(state, record) && !installedSame(state.Rights[subjectIndex(record.Record.Subject)], record) {
 				fresh = append(fresh, record)
 			}
 		}
@@ -108,6 +127,9 @@ func (c *ConnectionRights) Store(records []originalenvelope.SignedRights, now ti
 		}
 		var failed error
 		for _, record := range fresh {
+			if noRoom(state, record) {
+				continue
+			}
 			if err := c.merge(state, record, now); err != nil && !errors.Is(err, ErrStale) {
 				failed = errors.Join(failed, err)
 			}
