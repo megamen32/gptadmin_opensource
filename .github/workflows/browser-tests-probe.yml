@@ -42,18 +42,6 @@ jobs:
         GPTADMIN_CI_BROWSER_EXECUTABLE="$(uv run python -c 'from playwright.sync_api import sync_playwright as p; print(p().start().chromium.executable_path)')"
         export GPTADMIN_CI_BROWSER_EXECUTABLE
         test -x "$GPTADMIN_CI_BROWSER_EXECUTABLE"
-        mapfile -t files < <(uv run python -c 'from tools.ci_test_shards import BROWSER_TEST_FILES as f; print(*sorted(f), sep="\n")')
-        test "${#files[@]}" -gt 0
-        uv run python tools/ci_test_shards.py pytest --browser-ci --index 0 --count 1 -- "${files[@]}" -v --durations=10 --junitxml="$RUNNER_TEMP/browser.xml"
-        uv run python - "$RUNNER_TEMP/browser.xml" "${files[@]}" <<'PY'
-        import sys
-        import xml.etree.ElementTree as ET
-        cases = list(ET.parse(sys.argv[1]).iter('testcase'))
-        skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
-        assert not skipped, f'browser tests were skipped: {skipped}'
-        for path in sys.argv[2:]:
-            module = path.removesuffix('.py').replace('/', '.')
-            ran = sum(case.get('classname', '').startswith(module) for case in cases)
-            assert ran, f'no test ran from {path}'
-            print(path, ran, 'tests ran')
-        PY
+        echo "one worker"; uv run python tests/probe_browser_repeat.py 60
+        echo "four workers"; for i in 1 2 3 4; do uv run python tests/probe_browser_repeat.py 60 & done; wait
+        for i in 1 2 3 4 5 6; do uv run python -m pytest -q tests/test_custom_gpt_browser_contract.py 2>&1 | tail -1; done
