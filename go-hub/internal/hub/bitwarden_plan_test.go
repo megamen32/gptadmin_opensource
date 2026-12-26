@@ -176,9 +176,28 @@ func TestPlanRefsAndStillPlanned(t *testing.T) {
 	}
 	// bitwarden:1 has another current record now, and bitwarden:2 got one after
 	// the plan; both actions are dropped. bitwarden:3 is still without a record.
-	got := stillPlanned(fresh, actions, map[string]string{"bitwarden:1": "r-old", "bitwarden:3": ""})
-	if len(got) != 1 || got[0].External != "bitwarden:3" {
-		t.Fatalf("stillPlanned kept %+v", got)
+	before := map[string]persistedSecretRequest{"r-was": linked("r-was", "router", "bitwarden:1", "h1")}
+	other := map[string]persistedSecretRequest{"r-was": linked("r-was", "router", "bitwarden:1", "h0")}
+	failed := map[string]pushResult{"bitwarden:1": {Problem: pushFailedText}}
+	confirmed := map[string]pushResult{"bitwarden:1": {Hash: "h2"}}
+	for _, tc := range []struct {
+		name    string
+		planned map[string]persistedSecretRequest
+		pushes  map[string]pushResult
+		want    []string
+	}{
+		{"nothing was pushed", before, nil, []string{"bitwarden:3"}},
+		{"the push failed", before, failed, []string{"bitwarden:3"}},
+		{"the push is confirmed", before, confirmed, []string{"bitwarden:1", "bitwarden:3"}},
+		{"the newer record agreed on another value", other, confirmed, []string{"bitwarden:3"}},
+	} {
+		var got []string
+		for _, a := range stillPlanned(fresh, actions, tc.planned, tc.pushes) {
+			got = append(got, a.External)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: kept %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

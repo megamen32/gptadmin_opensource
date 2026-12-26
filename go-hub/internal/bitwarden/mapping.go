@@ -2,6 +2,8 @@ package bitwarden
 
 import (
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +18,7 @@ const (
 	fallbackName     = "login"
 	hiddenLabel      = "hidden"
 	idTagLen         = 6
+	maxTagIDBytes    = 32 // a whole item id without its dashes
 	matchRegex       = 4
 	matchNever       = 5
 	schemeAndroidApp = "androidapp"
@@ -46,7 +49,7 @@ func ToSecret(l Login) Secret {
 func nameFor(title, id string) string {
 	name := cleanName(title)
 	if name == "" || strings.EqualFold(name, hiddenLabel) {
-		return fallbackName + "-" + idTag(id)
+		return fallbackName + "-" + idTag(id, 0)
 	}
 	return name
 }
@@ -99,19 +102,25 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-// idTag is the first characters of the item id, letters and digits only.
-func idTag(id string) string {
+// idTag is the n-th choice of a short tag for an item: ever more characters of
+// its id, letters and digits only, and then the whole id with a number.
+func idTag(id string, n int) string {
 	var b strings.Builder
-	for i := 0; i < len(id) && b.Len() < idTagLen; i++ {
+	for i := 0; i < len(id); i++ {
 		c := id[i]
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
 			b.WriteByte(c)
 		}
 	}
-	if b.Len() == 0 {
-		return "item"
+	all := truncate(b.String(), maxTagIDBytes)
+	if all == "" {
+		all = "item"
 	}
-	return b.String()
+	longest := max(len(all)-idTagLen, 0)
+	if n <= longest {
+		return truncate(all, idTagLen+n)
+	}
+	return all + "-" + strconv.Itoa(n-longest+1)
 }
 
 // scopeFor returns the hosts of the usable addresses, lower case, without
@@ -156,9 +165,10 @@ func hostOf(address string) string {
 }
 
 // UniqueNames gives every secret whose name is shared with another secret of
-// the set, or with a name in taken, the suffix "-" and the short id. taken
-// holds the names of the other GPT Admin secrets, not this set's own copies.
-// The result does not depend on the order of the input. Input order is kept.
+// the set, or with a name in taken, the suffix "-" and a short piece of its id,
+// long enough that no other secret has the result. taken holds the names of the
+// other GPT Admin secrets, not this set's own copies. The result does not depend
+// on the order of the input. Input order is kept.
 func UniqueNames(secrets []Secret, taken []string) []Secret {
 	count := map[string]int{}
 	for _, s := range secrets {
@@ -167,20 +177,39 @@ func UniqueNames(secrets []Secret, taken []string) []Secret {
 	for _, t := range taken {
 		count[strings.ToLower(t)]++
 	}
+	used := make(map[string]bool, len(count))
+	for name := range count {
+		used[name] = true
+	}
 	out := make([]Secret, len(secrets))
+	clashing := []int{}
 	for i, s := range secrets {
 		s.Scope = append([]string{}, s.Scope...)
-		if count[strings.ToLower(s.Name)] > 1 {
-			s.Name = withIDTag(s.Name, strings.TrimPrefix(s.External, externalPrefix))
-		}
 		out[i] = s
+		if count[strings.ToLower(s.Name)] > 1 {
+			clashing = append(clashing, i)
+		}
+	}
+	sort.Slice(clashing, func(i, j int) bool { return out[clashing[i]].External < out[clashing[j]].External })
+	for _, i := range clashing {
+		out[i].Name = freeName(out[i].Name, strings.TrimPrefix(out[i].External, externalPrefix), used)
+		used[strings.ToLower(out[i].Name)] = true
 	}
 	return out
 }
 
-// withIDTag appends "-" and the id tag, shortening the name to keep the label within its limit.
-func withIDTag(name, id string) string {
-	suffix := "-" + idTag(id)
-	base := trimSeparators(truncate(name, maxNameBytes-len(suffix)))
-	return base + suffix
+// freeName is the first tagged form of name that is not used yet. used holds
+// lower-case names.
+func freeName(name, id string, used map[string]bool) string {
+	for n := 0; ; n++ {
+		if tagged := withTag(name, idTag(id, n)); !used[strings.ToLower(tagged)] {
+			return tagged
+		}
+	}
+}
+
+// withTag appends "-" and the tag, shortening the name to keep the label within its limit.
+func withTag(name, tag string) string {
+	suffix := "-" + tag
+	return trimSeparators(truncate(name, maxNameBytes-len(suffix))) + suffix
 }

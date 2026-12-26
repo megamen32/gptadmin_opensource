@@ -381,7 +381,7 @@ func planPromoteSynced(requests map[string]persistedSecretRequest, plan promoteP
 	out[plan.Current] = demoted
 
 	promoted := out[plan.Next]
-	promoted.OwnerFingerprint = sharedVault
+	promoted.GeneratedBy, promoted.OwnerFingerprint = promoted.OwnerFingerprint, sharedVault
 	promoted.Name = old.Name
 	promoted.External, promoted.ExternalHash = old.External, old.ExternalHash
 	promoted.Label, promoted.Account = old.Label, old.Account

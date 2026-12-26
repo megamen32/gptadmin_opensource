@@ -201,7 +201,7 @@ func (s *Server) commitBitwardenRound(key []byte, adopt []adoption, actions []bi
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	current, adopted := applyAdoptions(st.requests, adopt)
-	kept := stillPlanned(current, actions, planRefs(planned))
+	kept := stillPlanned(current, actions, planned, pushes)
 	res := applyPlan(current, kept, applyInput{Key: key, Now: now.UnixNano(), Fresh: fresh, Pushed: pushes})
 	if freshErr != nil {
 		return nil, freshErr

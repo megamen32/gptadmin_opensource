@@ -152,12 +152,18 @@ func planRefs(requests map[string]persistedSecretRequest) map[string]string {
 }
 
 // stillPlanned keeps the actions whose item still has the record it had when
-// the plan was made. The others are planned again by the next round.
-func stillPlanned(requests map[string]persistedSecretRequest, actions []bitwarden.Action, planned map[string]string) []bitwarden.Action {
-	now := planRefs(requests)
+// the plan was made. The others are planned again by the next round. A push that
+// Bitwarden confirmed is kept also for a newer record that was made from the same
+// agreed value: both sides did agree on the pushed password meanwhile.
+func stillPlanned(requests map[string]persistedSecretRequest, actions []bitwarden.Action,
+	planned map[string]persistedSecretRequest, pushes map[string]pushResult) []bitwarden.Action {
+	now, then := planRefs(requests), planRefs(planned)
 	out := []bitwarden.Action{}
 	for _, a := range actions {
-		if a.External == "" || now[a.External] == planned[a.External] {
+		cur, old := now[a.External], then[a.External]
+		confirmed := a.Kind == bitwarden.ActionPushOut && pushes[a.External].Hash != "" && cur != "" && old != "" &&
+			requests[cur].ExternalHash == planned[old].ExternalHash
+		if a.External == "" || cur == old || confirmed {
 			out = append(out, a)
 		}
 	}

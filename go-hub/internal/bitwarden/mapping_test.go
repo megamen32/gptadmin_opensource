@@ -80,7 +80,7 @@ func TestIDTagTable(t *testing.T) {
 		{"1234567890", "123456"},
 	}
 	for _, tt := range tests {
-		if got := idTag(tt.id); got != tt.want {
+		if got := idTag(tt.id, 0); got != tt.want {
 			t.Errorf("idTag(%q) = %q, want %q", tt.id, got, tt.want)
 		}
 	}
@@ -175,6 +175,14 @@ func TestUniqueNamesTable(t *testing.T) {
 			nil, map[string]string{"bitwarden:" + sampleID: "Mail-3fa85f", "bitwarden:" + id2: "mail-bbbbbb"}},
 		{"clash with a taken name", []Secret{mk(sampleID, "Router")},
 			[]string{"router"}, map[string]string{"bitwarden:" + sampleID: "Router-3fa85f"}},
+		{"the suffixed name is taken too", []Secret{mk(sampleID, "Mail")},
+			[]string{"Mail", "mail-3fa85f"}, map[string]string{"bitwarden:" + sampleID: "Mail-3fa85f6"}},
+		{"another item has the suffixed name as its title", []Secret{mk(sampleID, "Mail"), mk(id2, "Mail-3FA85F")},
+			[]string{"mail"}, map[string]string{"bitwarden:" + sampleID: "Mail-3fa85f6", "bitwarden:" + id2: "Mail-3FA85F"}},
+		{"ids that begin alike", []Secret{mk("abcdef1", "Mail"), mk("abcdef2", "Mail")},
+			nil, map[string]string{"bitwarden:abcdef1": "Mail-abcdef", "bitwarden:abcdef2": "Mail-abcdef2"}},
+		{"the whole id is used up", []Secret{mk("abcdef", "Mail")},
+			[]string{"Mail", "Mail-abcdef"}, map[string]string{"bitwarden:abcdef": "Mail-abcdef-2"}},
 		{"long name is shortened to fit", []Secret{mk(sampleID, strings.Repeat("n", 64))},
 			[]string{strings.Repeat("N", 64)}, map[string]string{"bitwarden:" + sampleID: strings.Repeat("n", 57) + "-3fa85f"}},
 	}

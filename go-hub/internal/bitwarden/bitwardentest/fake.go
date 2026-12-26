@@ -23,6 +23,7 @@ type Fake struct {
 	RedirectTo  string // non-empty: GET /sync redirects to this URL
 	Revision    int64  // the account revision date, in milliseconds
 	Calls       int    // every request the fake answered
+	AfterPut    func() // called once after the next stored PUT, before its answer
 	Server      *httptest.Server
 }
 
@@ -150,6 +151,10 @@ func (f *Fake) cipher(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 		storeLogin(c)
+		if after := f.AfterPut; after != nil {
+			f.AfterPut = nil
+			after()
+		}
 		writeJSON(w, map[string]string{"id": id})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method")

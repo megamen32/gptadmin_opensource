@@ -89,6 +89,9 @@ type persistedSecretRequest struct {
 	// Digests of the generate call that made this secret, for its retries.
 	GenerateKey     string `json:"generate_key,omitempty"`
 	GenerateRequest string `json:"generate_request,omitempty"`
+	// GeneratedBy is the caller of that generate call, once promote made the
+	// secret a shared one.
+	GeneratedBy string `json:"generated_by,omitempty"`
 	// Bitwarden link. External is "bitwarden:<item id>". ExternalHash is the
 	// HMAC of the value both sides held at the last sync. ExternalOld marks
 	// NAME.old of a synced secret. SyncProblem tells the human why a sync waits.

@@ -214,6 +214,51 @@ func TestBitwardenGeneratedPasswordIsPushedOut(t *testing.T) {
 	}
 }
 
+// An agent may change the password again while the first change is on its way.
+func TestBitwardenPromoteDuringAPushIsPushedNext(t *testing.T) {
+	acc := bw.Accounts(t)[0]
+	f := bw.New(t, acc)
+	s := bitwardenServerForTest(t, f, acc)
+	syncRound(t, s)
+	change := func() {
+		agentCall(t, s, "secret_request", `{"name":"`+bitwardenShared+`","generate":true}`)
+		agentCall(t, s, "secret_request", `{"name":"`+bitwardenShared+`","promote":true}`)
+	}
+	change()
+	first := agentEnvValue(t, s, bitwardenShared)
+	f.AfterPut = change
+	syncRound(t, s)
+	second := agentEnvValue(t, s, bitwardenShared)
+	if second == first || second == "" {
+		t.Fatal("fixture: the second change did not happen during the push")
+	}
+	if password, _ := bitwardenPassword(t, f, acc, "c-shared"); password != first {
+		t.Fatal("fixture: the first change was not pushed")
+	}
+	syncRound(t, s)
+	if password, _ := bitwardenPassword(t, f, acc, "c-shared"); password != second {
+		t.Fatal("Bitwarden did not get the latest password")
+	}
+	if found := s.secretStore.Find(sharedVault, SecretQuery{Name: bitwardenShared}); len(found) != 1 || found[0].SyncProblem != "" {
+		t.Fatalf("a problem is reported: %+v", found)
+	}
+}
+
+// A generate call repeated after promote answers with the secret it made.
+func TestBitwardenGenerateRetryAfterPromoteMakesNothingNew(t *testing.T) {
+	acc := bw.Accounts(t)[0]
+	f := bw.New(t, acc)
+	s := bitwardenServerForTest(t, f, acc)
+	syncRound(t, s)
+	generate := `{"name":"` + bitwardenShared + `","generate":true,"idempotency_key":"change-1"}`
+	agentCall(t, s, "secret_request", generate)
+	agentCall(t, s, "secret_request", `{"name":"`+bitwardenShared+`","promote":true}`)
+	out := agentCall(t, s, "secret_request", generate)
+	if !strings.Contains(out, bitwardenShared) || strings.Contains(out, bitwardenShared+".new") {
+		t.Fatalf("the repeated call made another secret: %.400s", out)
+	}
+}
+
 func TestBitwardenChangeOnBothSidesIsAConflict(t *testing.T) {
 	acc := bw.Accounts(t)[0]
 	f := bw.New(t, acc)
