@@ -1,0 +1,174 @@
+package bitwarden
+
+import (
+	"net/url"
+	"strings"
+)
+
+// Mapping from a Bitwarden login to a GPT Admin secret. The name has to be a
+// valid mark label of the hub: it starts with a letter or digit, holds only
+// ASCII letters, digits, '.', '_' and '-', and is at most 64 bytes long.
+
+const (
+	externalPrefix   = "bitwarden:"
+	maxNameBytes     = 64
+	maxScopeEntries  = 16
+	fallbackName     = "login"
+	hiddenLabel      = "hidden"
+	idTagLen         = 6
+	matchRegex       = 4
+	matchNever       = 5
+	schemeAndroidApp = "androidapp"
+	schemeIOSApp     = "iosapp"
+)
+
+// Secret is a Bitwarden login as a GPT Admin secret of the shared set.
+type Secret struct {
+	External string
+	Name     string
+	Scope    []string
+	Account  string
+	Value    string
+}
+
+// ToSecret maps one login. Names are not yet unique; see UniqueNames.
+func ToSecret(l Login) Secret {
+	return Secret{
+		External: externalPrefix + l.ID,
+		Name:     nameFor(l.Name, l.ID),
+		Scope:    scopeFor(l.URIs),
+		Account:  l.Username,
+		Value:    l.Password,
+	}
+}
+
+// nameFor is the cleaned title, or "login-" and a short id when nothing is left.
+func nameFor(title, id string) string {
+	name := cleanName(title)
+	if name == "" || strings.EqualFold(name, hiddenLabel) {
+		return fallbackName + "-" + idTag(id)
+	}
+	return name
+}
+
+// cleanName keeps ASCII letters, digits, '.', '_' and '-'. Any other run of
+// characters becomes one '-'. The result is trimmed of separators and cut to
+// maxNameBytes. Only ASCII is kept, so a cut never splits a character.
+func cleanName(title string) string {
+	out := make([]byte, 0, len(title))
+	pending := false
+	for i := 0; i < len(title); i++ {
+		c := title[i]
+		switch {
+		case isLabelByte(c) && c != '-':
+			if pending && len(out) > 0 && out[len(out)-1] != '-' {
+				out = append(out, '-')
+			}
+			pending = false
+			out = append(out, c)
+		default:
+			pending = true
+		}
+	}
+	return trimSeparators(truncate(trimSeparators(string(out)), maxNameBytes))
+}
+
+func isLabelByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		c == '.' || c == '_' || c == '-'
+}
+
+func trimSeparators(s string) string { return strings.Trim(s, "-_.") }
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// idTag is the first characters of the item id, letters and digits only.
+func idTag(id string) string {
+	var b strings.Builder
+	for i := 0; i < len(id) && b.Len() < idTagLen; i++ {
+		c := id[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return "item"
+	}
+	return b.String()
+}
+
+// scopeFor returns the hosts of the usable addresses, lower case, without
+// "www." and without ports (the hub keeps the host only). Regex and never
+// addresses and app schemes are left out.
+func scopeFor(uris []URI) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, u := range uris {
+		if u.Match != nil && (*u.Match == matchRegex || *u.Match == matchNever) {
+			continue
+		}
+		host := hostOf(u.URI)
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		out = append(out, host)
+		if len(out) == maxScopeEntries {
+			break
+		}
+	}
+	return out
+}
+
+// hostOf returns the host of an address, or "" when there is none or the
+// scheme is an app scheme. An address without a scheme is taken as https.
+func hostOf(address string) string {
+	raw := strings.ToLower(strings.TrimSpace(address))
+	if scheme, _, found := strings.Cut(raw, "://"); found {
+		if scheme == schemeAndroidApp || scheme == schemeIOSApp {
+			return ""
+		}
+	} else {
+		raw = "https://" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(parsed.Hostname(), "www.")
+}
+
+// UniqueNames gives every secret whose name is shared with another secret of
+// the set, or with a name in taken, the suffix "-" and the short id. taken
+// holds the names of the other GPT Admin secrets, not this set's own copies.
+// The result does not depend on the order of the input. Input order is kept.
+func UniqueNames(secrets []Secret, taken []string) []Secret {
+	count := map[string]int{}
+	for _, s := range secrets {
+		count[strings.ToLower(s.Name)]++
+	}
+	for _, t := range taken {
+		count[strings.ToLower(t)]++
+	}
+	out := make([]Secret, len(secrets))
+	for i, s := range secrets {
+		s.Scope = append([]string{}, s.Scope...)
+		if count[strings.ToLower(s.Name)] > 1 {
+			s.Name = withIDTag(s.Name, strings.TrimPrefix(s.External, externalPrefix))
+		}
+		out[i] = s
+	}
+	return out
+}
+
+// withIDTag appends "-" and the id tag, shortening the name to keep the label within its limit.
+func withIDTag(name, id string) string {
+	suffix := "-" + idTag(id)
+	base := trimSeparators(truncate(name, maxNameBytes-len(suffix)))
+	return base + suffix
+}
