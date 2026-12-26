@@ -90,6 +90,16 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 	if b.readOnly && (action == "cancel" || action == "update") {
 		return nil, b.fail("forbidden", "read-only execution cannot modify tasks", nil)
 	}
+	// A child that still works is continued by its own address, so the control
+	// needs no record here: another Hub may hold it, and authorizes the read.
+	waitsElsewhere := func() map[string]any {
+		reply := b.server.lookupOwner(request, ownerRead{Action: "task", ID: id, Hint: lookupHint(args)})
+		task := mapValue(reply.Value)
+		if _, _, _, ok := waitingChildTask(task); reply.Failure != nil || !ok {
+			return nil
+		}
+		return task
+	}
 	reachable := true
 	read := func(left time.Duration) (map[string]any, error) {
 		// Controls keep their original local authorization and mutation path.
@@ -97,6 +107,9 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		if action == "cancel" || action == "update" {
 			value, rpcErr := b.server.mcpTaskGetForRequest(request, id, "")
 			if rpcErr != nil {
+				if task = waitsElsewhere(); task != nil {
+					return task, nil
+				}
 				return nil, b.fail("task_unavailable", "task is absent or inaccessible to this caller", map[string]any{"taskId": id})
 			}
 			task = mapValue(value)
@@ -115,7 +128,7 @@ func (b *codeModeBridge) task(this *qjs.This) (*qjs.Value, error) {
 		return task, nil
 	}
 	if action == "cancel" {
-		if _, rpcErr := b.server.mcpTaskGetForRequest(request, id, ""); rpcErr != nil {
+		if _, rpcErr := b.server.mcpTaskGetForRequest(request, id, ""); rpcErr != nil && waitsElsewhere() == nil {
 			// The record is held by another hub; it authorizes and cancels.
 			result, rpcErr := b.server.taskControlAtOwner(request, id, lookupHint(args))
 			if rpcErr != nil {

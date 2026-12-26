@@ -59,7 +59,8 @@ class Lab:
                     "PUBLIC_ORIGIN": self.origin, "CTL_TOKEN": self.token, "SHELL_TOKEN": self.token, "OAUTH_CLIENT_SECRET": secrets.token_urlsafe(32),
                     "SHELL_HOST": "127.0.0.1", "SHELL_PORT": str(port), "SHELL_NAME": "lab", "SHELL_IDENTITY_DIR": base, "SHELL_SPOOL_DIR": base + "/spool",
                     "SHELL_DEFAULT_HOME": base, "SHELL_DEFAULT_CWD": base, "SHELLMCP_MCP_CONFIG": base + "/agents.json", "SHELLMCP_MODE": "webhook",
-                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2"}
+                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2",
+                    "GPTADMIN_NODE_PUBLIC_URL": self.origin}
         self.binary = binary
         self.boot()
 
@@ -315,6 +316,24 @@ def survives_restart(lab, ref):
     assert lab.effects(ref, "order bell") == 1
 
 
+def another_node(lab, ref):
+    """The Hub of a second node: neither the server nor the record of its Task is there."""
+    home, origin = lab.root / f"other-{ref}", f"http://127.0.0.1:{free_port()}"
+    home.mkdir()
+    (home / "agents.json").write_text("[]")
+    (home / "registry_state.json").write_bytes((lab.root / "registry_state.json").read_bytes())  # knows the first node's servers
+    owner = json.loads((lab.root / "shellmcp_identity.json").read_text())["server_id"]
+    other = Lab.__new__(Lab)
+    other.__dict__.update(lab.__dict__, origin=origin, env={
+        **{key: value.replace(str(lab.root), str(home)) for key, value in lab.env.items()}, "SHELL_NAME": "other",
+        "GPTADMIN_HUB_PORT": origin.rsplit(":", 1)[1], "SHELL_PORT": origin.rsplit(":", 1)[1], "GPTADMIN_NODE_PUBLIC_URL": origin,
+        "GPTADMIN_NODE_PEERS": json.dumps({"shell:lab": {"node_id": owner, "url": lab.origin}})})
+    other.boot()
+    assert other.child(ref, "add", {"a": 2, "b": 3}) == {"sum": 5}
+    for check in (refusal, long_task, script_task):
+        check(other, ref)
+
+
 CHECKS = [plain_tools, question_in_script, two_questions, refusal, long_task, script_task, task_that_asks, old_client_on_direct_endpoint,
           native_question, native_task, cancelled_task, resources_and_prompts, foreign_question]
 
@@ -338,6 +357,8 @@ def main(binary):
             one(broken_server, "")
             for ref in ("stdio", "http"):
                 one(survives_restart, ref)
+            for ref in ("stdio", "http"):
+                one(another_node, ref)
         finally:
             lab.close()
     print(f"{len(failed)} failed")
