@@ -32,3 +32,7 @@ func (s *Server) launchDetachedWorker(_ context.Context, _ workerRunIdentity, _ 
 func workerConfinement() map[string]string { return nil }
 func currentUmask() (int, bool)            { return 0, false }
 func applyUmask(int)                       {}
+
+// The only backend here starts the worker as a child, which inherits them.
+func commandResourceLimits() map[string][2]uint64           { return nil }
+func applyResourceLimits(wanted map[string][2]uint64) error { return nil }

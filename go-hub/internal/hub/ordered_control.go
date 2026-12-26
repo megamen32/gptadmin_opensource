@@ -366,6 +366,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err := s.seedOrderedFromLocal(); err != nil {
 		return err
 	}
+	s.importPreviousRefreshFolder()
 	if err := s.loadAccessProfilesState(); err != nil {
 		return err
 	}
@@ -378,6 +379,7 @@ func (s *Server) startOrdered(ctx context.Context) error {
 	if err := s.applyOrderedMembers(); err != nil {
 		return err
 	}
+	go s.stateLocks.watch(ctx, stateLockInterval, s.takeStateLocks)
 	s.serveOrderedMesh(ctx, cfg.ServiceSocket)
 	if control.signedRoster != nil {
 		go s.maintainOrderedRoster(ctx)
@@ -625,7 +627,7 @@ func (s *Server) handleOrderedMesh(conn net.Conn) {
 		}
 		if vote.Refresh != nil {
 			if request.Peer != s.ordered.id {
-				_ = json.NewEncoder(conn).Encode(s.witnessRefresh(request.Peer, *vote.Refresh))
+				_ = json.NewEncoder(conn).Encode(s.answerPreviousRefresh(request.Peer, *vote.Refresh))
 			}
 			return
 		}

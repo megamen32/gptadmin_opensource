@@ -51,10 +51,8 @@ func main() {
 	}
 	srv := server.New(cfg)
 	defer srv.Close()
-	if server.DurableWorkerRequested() {
-		if executable, err := os.Executable(); err == nil {
-			srv.SetDetachedWorkerExecutable(executable)
-		}
+	if executable, err := os.Executable(); err == nil {
+		srv.SetDetachedWorkerExecutable(executable)
 	}
 	if server.MCPTransportRequested(os.Args[1:], os.Getenv("SHELLMCP_TRANSPORT")) {
 		if err := srv.ServeMCPStdio(ctx, os.Stdin, os.Stdout); err != nil && ctx.Err() == nil {

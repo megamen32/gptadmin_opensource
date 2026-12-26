@@ -181,6 +181,25 @@ func (s *Server) ensureConnectionRights(r *http.Request, claims map[string]any) 
 	}
 }
 
+// announceRevocations adds the newest revocations to a heartbeat reply. They
+// never travel with a command: an executor counts everything in an offer against
+// one limit, so the list would push the command itself out.
+func (s *Server) announceRevocations(settings map[string]any) {
+	if revoked := s.connectionRights.revocations(); len(revoked) > 0 {
+		settings[connectionrights.UpdatesField] = revoked
+	}
+}
+
+// idleExecutorSettingsLocked answers a poll that found no work. An executor may
+// run without heartbeats, so one that checks rights learns revocations here too.
+func (s *Server) idleExecutorSettingsLocked(r *http.Request) map[string]any {
+	settings := s.shellRuntimeSettingsLocked()
+	if r != nil && r.URL.Query().Get(connectionrights.Capability) == "1" {
+		s.announceRevocations(settings)
+	}
+	return settings
+}
+
 // attachConnectionRights adds the caller's newest signed decision to an offer
 // for an executor that asks for it. Without one the executor refuses by itself.
 func (s *Server) attachConnectionRights(payload map[string]any, job *shellJob, r *http.Request) {

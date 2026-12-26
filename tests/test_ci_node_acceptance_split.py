@@ -135,7 +135,8 @@ class NodeAcceptanceSplit(unittest.TestCase):
     def test_acceptance_verifies_exact_attempt_archive_before_and_after(self):
         steps=self.jobs['node-runtime-acceptance']['steps']
         download=next(step for step in steps if step.get('uses','').startswith('actions/download-artifact@'))
-        self.assertEqual(download['with']['name'], 'gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}')
+        self.assertEqual(download['with']['pattern'], 'gptadmin-node-linux-amd64-${{ github.sha }}-*')
+        self.assertIn('tools/ci_newest_artifacts.py gptadmin-node-linux-amd64 ', steps[steps.index(download)+1]['run'])
         receipt=next(step for step in steps if step.get('name')=='Verify the exact Node package before runtime acceptance')
         final=next(step for step in steps if step.get('name')=='Verify the accepted Node package is unchanged')
         self.assertLess(steps.index(download),steps.index(receipt))
@@ -177,6 +178,36 @@ class NodeAcceptanceReceiptTests(unittest.TestCase):
                 if fault is None: action()
                 else:
                     with self.assertRaises((ValueError, FileNotFoundError)): action()
+
+    def test_rerun_of_failed_jobs_takes_each_artifact_from_its_newest_attempt(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory=Path(root); self.stage(directory)
+            def check(attempt): acceptance.require_receipts(directory,self.source,self.run_id,attempt,self.version,self.checksum)
+            check(5)                       # attempts 3 to 5 re-ran other jobs only
+            with self.assertRaises(ValueError): check(1)
+            rerun=directory/f'node-acceptance-general-{self.source}-4'; rerun.mkdir()
+            def receipt(attempt,checksum):
+                (rerun/'general.json').write_text(json.dumps(acceptance.expected_receipt(
+                    self.source,self.run_id,attempt,self.version,'general',checksum)))
+            receipt(4,self.checksum); check(5)
+            for wrong in ((2,self.checksum),(4,'c'*64)):
+                receipt(*wrong)
+                with self.assertRaises(ValueError): check(5)
+
+    def test_packages_are_taken_from_their_newest_attempts(self):
+        with tempfile.TemporaryDirectory() as root:
+            made=Path(root)/'made'
+            for name,attempt in (('one',1),('one',3),('two',2)):
+                folder=made/f'{name}-{self.source}-{attempt}'; folder.mkdir(parents=True)
+                (folder/f'{name}.tar.gz').write_text(str(attempt))
+            def take(output,attempt,*names):
+                return subprocess.run([sys.executable,str(ROOT/'tools/ci_newest_artifacts.py'),*names,'--directory',str(made),
+                    '--source',self.source,'--attempt',str(attempt),'--output',str(Path(root)/output)],capture_output=True,timeout=10).returncode
+            self.assertNotEqual(take('future',2,'one','two'),0)
+            self.assertNotEqual(take('missing',3,'one','two','three'),0)
+            self.assertNotEqual(take('unknown',3,'one'),0)
+            self.assertEqual(take('ok',3,'one','two'),0)
+            self.assertEqual([(Path(root)/'ok'/f'{n}.tar.gz').read_text() for n in ('one','two')],['3','2'])
 
     def test_real_archive_receipts_bind_verified_bytes_and_detect_replacement(self):
         from test_node_release_publisher import package

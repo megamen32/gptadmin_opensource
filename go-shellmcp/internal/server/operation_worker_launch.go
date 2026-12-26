@@ -27,7 +27,11 @@ const detachedWorkerPrefix = "gptadmin-detached-"
 // executor fences it, so a worker that starts late cannot run the command.
 const detachedLaunchDeadline = 5 * time.Second
 
-// SetDetachedWorkerExecutable turns the separate command worker on. The caller
+// A build that cannot seal local output refuses this argument before it claims
+// the command, which then takes the ordinary path.
+const detachedLocalOutput = "local-output"
+
+// SetDetachedWorkerExecutable enrolls the program of the separate command worker. The caller
 // passes a program that handles DetachedWorkerCLI. Call it before serving.
 func (s *Server) SetDetachedWorkerExecutable(executable string) {
 	if !filepath.IsAbs(executable) || s.usesSSH() || detachedWorkerBackend() == "" {
@@ -37,11 +41,6 @@ func (s *Server) SetDetachedWorkerExecutable(executable string) {
 		return
 	}
 	s.detachedWorkerExecutable = executable
-	if s.hub != nil {
-		// The in-process output filter lives in the daemon. A worker outlives the
-		// daemon, so its output must be sealed for the Hub, which masks it.
-		s.hub.LocalFilter = false
-	}
 }
 
 // detachedWorkerUnit returns the random token of a worker name for a backend.
@@ -58,7 +57,7 @@ func DetachedWorkerCLI(ctx context.Context, args []string) (bool, error) {
 	if len(args) == 0 || args[0] != detachedWorkerFlag {
 		return false, nil
 	}
-	if len(args) != 9 {
+	if len(args) != 9 && (len(args) != 10 || args[9] != detachedLocalOutput) {
 		return true, errors.New("invalid detached worker configuration")
 	}
 	unit := args[3]
@@ -147,9 +146,13 @@ func (s *Server) runDetachedShellCallback(ctx context.Context, op, job string, r
 	}
 	launched := ctx.Err() == nil
 	if launched {
+		args := []string{detachedWorkerFlag, s.cfg.IdentityDir, op + ":" + job, plan.Unit,
+			s.cfg.Name, s.cfg.AuditLog, s.cfg.OutboxDir, s.cfg.SpillDir, strconv.FormatInt(s.cfg.LogLimit, 10)}
+		if s.masksLocally(req) {
+			args = append(args, detachedLocalOutput)
+		}
 		launchCtx, cancel := context.WithDeadline(ctx, deadline)
-		err = s.launchDetachedWorker(launchCtx, plan, req, []string{detachedWorkerFlag, s.cfg.IdentityDir, op + ":" + job, plan.Unit,
-			s.cfg.Name, s.cfg.AuditLog, s.cfg.OutboxDir, s.cfg.SpillDir, strconv.FormatInt(s.cfg.LogLimit, 10)})
+		err = s.launchDetachedWorker(launchCtx, plan, req, args)
 		cancel()
 		launched = err == nil
 	}
@@ -220,6 +223,7 @@ const detachedWorkerPause = 5 * time.Minute
 
 func (s *Server) pauseDetachedWorker(job string) {
 	s.detachedWorkerFallbacks.Add(1)
+	s.detachedWorkerBudget.Store(nil)
 	s.detachedWorkerPausedTo.Store(time.Now().Add(detachedWorkerPause).Unix())
 	log.Printf("separate command worker did not start job=%s: commands do not survive a restart for %s", job, detachedWorkerPause)
 }

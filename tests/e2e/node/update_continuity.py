@@ -1,6 +1,6 @@
 """Exercise the installed Linux socket handoff with real clients and kernel budgets."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from http.client import HTTPConnection
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -212,7 +212,12 @@ def instruction_context(hub):
     return context
 
 
-def verify(hub, unit, legacy=False):
+# Commands run beside the Node's unit, so its restart does not stop them. They
+# keep the Node's limits there.
+COMMANDS = Path('/system.slice/system-gptadmin\\x2dcommands.slice')
+
+
+def verify(hub, unit, legacy=False, separate=True):
     assert subprocess.check_output(['systemctl', 'show', unit, '-p', 'NRestarts', '--value'], text=True).strip() == '0'
     pid = subprocess.check_output(['systemctl', 'show', unit, '-p', 'MainPID', '--value'], text=True).strip()
     group = Path(f'/proc/{pid}/cgroup').read_text().strip().removeprefix('0::')
@@ -229,7 +234,14 @@ def verify(hub, unit, legacy=False):
             assert (leaf / 'cpu.max').read_text().strip() == '100000 100000'
     cmd = json.dumps({'cmd': 'cat /proc/self/cgroup', 'run_as_user': 'root'})
     worker = exact_stdout(rpc(hub, 1, 'exec', f'return await mcp.call("shell:{hub.name}","shell_exec",{cmd})'))
-    assert worker.strip() == '0::' + str(Path(group).with_name('work')), worker
+    if separate:
+        own = Path(worker.strip().removeprefix('0::'))
+        assert own.parent == COMMANDS and own.name.startswith('gptadmin-detached-'), worker
+        limits = Path('/sys/fs/cgroup') / str(COMMANDS).lstrip('/')
+        assert (limits / 'cpu.max').read_text().strip() == '100000 100000'
+        assert (limits / 'memory.max').read_text() == (root.parent / 'memory.max').read_text()
+    else:
+        assert worker.strip() == '0::' + str(Path(group).with_name('work')), worker
     print('verified:', pid, group, limit, 'bytes; parent CPU', quota, 'command in sibling cgroup', flush=True)
     return pid
 
@@ -257,11 +269,15 @@ def wait_observer(status, timeout=30):
 
 def saturation(hub, pid, call, writes):
     base = Path('/sys/fs/cgroup') / Path(f'/proc/{pid}/cgroup').read_text().strip()[4:]
-    work = base.with_name('work')
+    work = Path('/sys/fs/cgroup') / str(COMMANDS).lstrip('/')
     def stats(path):
         return dict((k, int(v)) for k, v in map(str.split, (path / 'cpu.stat').read_text().splitlines()))
     def names(path):
-        return [Path(f'/proc/{p}/comm').read_text().strip() for p in (path / 'cgroup.procs').read_text().split()]
+        found = []
+        for group in (path, *path.glob('*.service')):
+            with suppress(FileNotFoundError):  # a command ended meanwhile
+                found += [Path(f'/proc/{p}/comm').read_text().strip() for p in (group / 'cgroup.procs').read_text().split()]
+        return found
     before = stats(base.parent)
     stamp = hub.path / 'ordered-mesh/owner-status.json'
     wait_observer(stamp)
@@ -340,7 +356,7 @@ def run(package, previous=None):
             node.install_node_socket_activation(runner, name, hub.env)
             node.systemctl(runner, 'start', unit)
             node.wait_healthy(hub.origin, sha)
-            pid = verify(hub, unit, legacy_cpu)
+            pid = verify(hub, unit, legacy_cpu, separate=not previous)
             call = strict_rpc(hub, instruction_context(hub))
             writes = root / 'writes'
             writes.mkdir()
@@ -373,7 +389,7 @@ def run(package, previous=None):
                             assert receipt['phase'] == 'committed' and receipt['target_dir'] == 'blue', receipt['target_dir']
                         switch_end = time.monotonic()
                         after_switch[0] = switch_end
-                        successor = verify(hub, unit, legacy_cpu and direction == 'rollback')
+                        successor = verify(hub, unit, legacy_cpu and direction == 'rollback', separate=not previous or direction == 'upgrade')
                         assert successor != pid
                         pid = successor
                         for poll in polls:

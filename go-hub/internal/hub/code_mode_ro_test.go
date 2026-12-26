@@ -9,6 +9,7 @@ package hub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -29,6 +30,7 @@ type codeModeShellAgent struct {
 	token   string
 	base    string
 	stop    chan struct{}
+	done    chan struct{}
 	once    sync.Once
 	mu      sync.Mutex
 	calls   []map[string]any
@@ -68,14 +70,17 @@ func startNamedCodeModeShellHost(t *testing.T, name string, handler func(tool st
 	s.mu.Unlock()
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	agent := &codeModeShellAgent{name: name, token: token, base: ts.URL, stop: make(chan struct{}), handler: handler}
+	agent := &codeModeShellAgent{name: name, token: token, base: ts.URL, stop: make(chan struct{}), done: make(chan struct{}), handler: handler}
 	go agent.run()
 	t.Cleanup(agent.close)
 	return &codeModeShellHost{server: s, http: ts, agent: agent}
 }
 
+// close waits for the answer that is on its way: a hub that gets it later writes
+// into a directory the test has already removed.
 func (a *codeModeShellAgent) close() {
 	a.once.Do(func() { close(a.stop) })
+	<-a.done
 }
 
 // callCount reports how many tool calls the executor answered.
@@ -105,6 +110,7 @@ func (a *codeModeShellAgent) record(tool string, args map[string]any) {
 }
 
 func (a *codeModeShellAgent) run() {
+	defer close(a.done)
 	client := &http.Client{Timeout: 30 * time.Second}
 	for {
 		select {
@@ -119,7 +125,16 @@ func (a *codeModeShellAgent) run() {
 func (a *codeModeShellAgent) pollOnce(client *http.Client) {
 	queue := a.base + "/queue/" + url.PathEscape(a.name)
 	endpoint := queue + "?timeout=1&durable_accept=1&protected_output=1&local_filter=1&server_id=fixture&public_key=fixture-key&fingerprint=fixture-fingerprint&build_version=1074"
-	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	poll, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-a.stop:
+			cancel()
+		case <-poll.Done():
+		}
+	}()
+	request, err := http.NewRequestWithContext(poll, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return
 	}

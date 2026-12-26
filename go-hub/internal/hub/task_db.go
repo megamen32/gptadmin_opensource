@@ -21,8 +21,8 @@ const taskDatabaseFilename = "tasks_state.sqlite"
 
 const pruneDoneRecordsSQL = `SELECT kind,key FROM task_records INDEXED BY task_records_done WHERE done>0 AND done<? ORDER BY done LIMIT 128`
 
-// Each operation owns a bounded connection. There is no background writer,
-// debounce window, process-lifetime file lock, or unclosed per-Server DB pool.
+// A read owns a bounded connection; changes share the one of the task owner, see
+// taskWriter. There is no background writer or debounce window.
 // SQLite serializes primary/standby writers; the transaction is durable before
 // the caller acknowledges the operation. FULL must not be changed to NORMAL.
 var errTaskConflict = errors.New("task changed in another Hub; reload and retry")
@@ -296,7 +296,7 @@ func (s *Server) withTaskReadDatabaseContext(ctx context.Context, fn func(*sql.T
 func (s *Server) withTaskDatabase(fn func(*taskTransaction) error) error {
 	return s.withStoreTransaction(s.taskDatabasePath(), false, fn)
 }
-func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTransaction) error) error {
+func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTransaction) error) (failure error) {
 	if path == "" {
 		return nil
 	}
@@ -314,16 +314,24 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 	if err := s.requireSequenceQueue(); err != nil {
 		return err
 	}
-	db, err := openTaskDatabase(path)
+	writer := s.taskWriter.Load()
+	if writer == nil || control {
+		writer = newTaskWriter()
+		defer writer.close()
+	}
+	tx, end, err := writer.begin(path)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	tx, err := db.Begin()
-	if err != nil {
-		return err
+	ended := false
+	finish := func(err error) {
+		if !ended {
+			ended = true
+			_ = tx.Rollback()
+			end(err)
+		}
 	}
-	defer tx.Rollback()
+	defer func() { finish(failure) }()
 	store := &taskTransaction{tx: tx, quorumEnabled: control || (s.cfg.QuorumConfigFile != "" && !s.quorumControlOnly())}
 	if !control && (s.ordered != nil || (s.quorumControlOnly() && s.quorumNode != nil)) {
 		store.ownerControl = s
@@ -347,7 +355,7 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 			// Raft already accepted the batch. Release the failed SQLite
 			// transaction before replaying it; never acknowledge the caller
 			// when the original local commit did not complete.
-			_ = tx.Rollback()
+			finish(err)
 			gate.RUnlock()
 			locked = false
 			if reconcileErr := s.applyTaskQuorumMutations(0, store.quorumIndex, store.quorumBatch); reconcileErr != nil {
@@ -358,6 +366,7 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 	}
 	if err := tx.Commit(); err != nil {
 		if store.quorumIndex != 0 {
+			finish(err)
 			gate.RUnlock()
 			locked = false
 			if reconcileErr := s.applyTaskQuorumMutations(0, store.quorumIndex, store.quorumBatch); reconcileErr != nil {
@@ -366,6 +375,7 @@ func (s *Server) withStoreTransaction(path string, control bool, fn func(*taskTr
 		}
 		return err
 	}
+	finish(nil) // what follows may change the same database
 	store.publishOwnerCompletions()
 	return nil
 }

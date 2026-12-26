@@ -306,3 +306,10 @@ See [Security](./SECURITY_DOCS.md).
 - [Server](./HUB.md) — what the agent talks to
 - [Install Paths](./INSTALL_PATHS.md) — where it lives on each OS
 - [Configuration](./CONFIGURATION.md) — full env-var reference
+
+## Environment of stdio connectors
+
+A connector inherits the ordinary variables of the node, but not the keys the
+node itself signs in with. If a connector needs one of those variables, name it
+in that connector's `env`: `{"NAME": "${NAME}"}`. The list of names is in
+`go-shellmcp/internal/supervisor/own_environment.go`.

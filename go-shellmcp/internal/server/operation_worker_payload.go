@@ -19,11 +19,8 @@ import (
 // The detached body uses the ordinary audited ShellMCP executor. A request that
 // needs something only the daemon holds stays on the existing path.
 func (s *Server) validateDetachedWorkerPayload(req shell.Request) error {
-	sealed := req.WithholdOutput || len(req.OutputKey) != 0
 	if s.sshClient != nil || s.cfg.sshConfigured() || req.OnStarted != nil || req.MaskChunk != nil ||
-		s.cfg.LogLimit <= 0 || s.cfg.LogLimit > receiptredaction.MaxSealedStream || req.Timeout < 0 ||
-		// The daemon's output filter cannot follow the command; the Hub masks sealed output.
-		s.cfg.OutputFilter != nil && !sealed {
+		s.cfg.LogLimit <= 0 || s.cfg.LogLimit > receiptredaction.MaxSealedStream || req.Timeout < 0 {
 		return errors.New("request requires the existing executor path")
 	}
 	if len(req.OutputKey) != 0 {
@@ -68,7 +65,14 @@ func (s *Server) executeDetachedWorker(ctx context.Context, root *os.Root, id wo
 		result = s.protectReceipt(s.runCallbackJob(withExecutionTask(ctx, id.Job, req.TraceID, origin), id.Job, req))
 	}
 	result.OperationID = id.Operation
-	payload, err := encodeWorkerTerminal(result, workerResultFrame.limit()-a.NonceSize()-a.Overhead())
+	var local *workerLocalOutput
+	if raw, ok := result.Result.(shell.Result); ok && req.SealedSpill != nil {
+		local = &workerLocalOutput{Result: raw, Streams: raw.ProtectedStreams}
+		// A build that does not know Local reads this instead of raw output.
+		result.Result = nil
+		result.Error = operationFailure(hub.TaskResult{}, "operation_completed_result_unavailable").Error
+	}
+	payload, err := encodeWorkerTerminal(result, local, workerResultFrame.limit()-a.NonceSize()-a.Overhead())
 	if err != nil {
 		return err
 	}
@@ -101,12 +105,17 @@ func (s *Server) readDetachedWorkerTerminal(root *os.Root, id workerRunIdentity)
 	if p.Receipt.ID != id.Job || p.Receipt.OperationID != id.Operation {
 		return workerTerminalPayload{}, errors.New("detached worker receipt does not match job")
 	}
+	if p.Local != nil {
+		p.Receipt.Result, p.Receipt.Error, p.Receipt.RedactionVersion = nil, nil, 0
+		p.Receipt = s.openLocalOutput(root, a, id, p.Receipt, *p.Local)
+		p.Local = nil
+	}
 	return p, nil
 }
 
 // encodeWorkerTerminal keeps the most complete result that fits its record. A
 // result that does not fit is still a finished command, never an unknown one.
-func encodeWorkerTerminal(result hub.TaskResult, limit int) ([]byte, error) {
+func encodeWorkerTerminal(result hub.TaskResult, local *workerLocalOutput, limit int) ([]byte, error) {
 	plain, err := json.Marshal(result.Portable)
 	if err != nil {
 		return nil, err
@@ -116,7 +125,7 @@ func encodeWorkerTerminal(result hub.TaskResult, limit int) ([]byte, error) {
 	}
 	result.Portable = nil
 	unavailable := operationFailure(hub.TaskResult{ID: result.ID, OperationID: result.OperationID, TraceID: result.TraceID, TraceParent: result.TraceParent, Process: result.Process}, "operation_completed_result_unavailable")
-	for _, candidate := range []workerTerminalPayload{{Receipt: result, Plain: plain}, {Receipt: result}, {Receipt: unavailable}} {
+	for _, candidate := range []workerTerminalPayload{{Receipt: result, Plain: plain, Local: local}, {Receipt: result}, {Receipt: unavailable}} {
 		raw, err := json.Marshal(candidate)
 		if err != nil {
 			return nil, err

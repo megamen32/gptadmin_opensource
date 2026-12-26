@@ -287,13 +287,17 @@ func (s *Server) authWriteErrorLocked() error {
 	return nil
 }
 func (s *Server) authWriterHTTP(w http.ResponseWriter) bool {
+	return s.authWriterHTTPWithResponse(w, func(w http.ResponseWriter, status int, fields map[string]any) { writeJSON(w, status, fields) })
+}
+
+func (s *Server) authWriterHTTPWithResponse(w http.ResponseWriter, respond func(http.ResponseWriter, int, map[string]any)) bool {
 	s.mu.Lock()
 	err := s.authWriteErrorLocked()
 	s.mu.Unlock()
 	if err == nil {
 		return true
 	}
-	writeJSON(w, 503, map[string]any{"error": "temporarily_unavailable", "error_description": err.Error()})
+	respond(w, 503, map[string]any{"error": "temporarily_unavailable", "error_description": err.Error()})
 	return false
 }
 
@@ -331,7 +335,7 @@ func releaseAuthAdmission(r *http.Request) {
 // A one-shot release is shared by nested request contexts and the final defer.
 func (s *Server) authSnapshotGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authContinuityEnabled() || strings.HasPrefix(r.URL.Path, fileSharePath) || publicActionsSchemaRead(r) || strings.HasPrefix(r.URL.Path, "/queue/") || r.URL.Path == "/heartbeat" || r.URL.Path == "/healthz" || r.URL.Path == "/version" || r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/mcp-relay/poll/") {
+		if !s.authContinuityEnabled() || strings.HasPrefix(r.URL.Path, fileSharePath) || oauthDiscoveryRead(r) || publicActionsSchemaRead(r) || strings.HasPrefix(r.URL.Path, "/queue/") || r.URL.Path == "/heartbeat" || r.URL.Path == "/healthz" || r.URL.Path == "/version" || r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/mcp-relay/poll/") {
 			next.ServeHTTP(w, r)
 			return
 		}

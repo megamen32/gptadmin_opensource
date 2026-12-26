@@ -52,6 +52,9 @@ func TestChildOAuthAuthorizeCallbackRefreshAndDurableBearer(t *testing.T) {
 		}
 		result := map[string]any{}
 		switch request.Method {
+		case "server/discover":
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		case "initialize":
 			result = map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{}, "serverInfo": map[string]any{"name": "mock-child"}}
 		case "tools/list":

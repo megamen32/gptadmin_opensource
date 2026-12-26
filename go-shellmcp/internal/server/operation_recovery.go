@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -9,12 +10,6 @@ import (
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 )
-
-// DurableWorkerRequested reports the operator's opt-in. The second name is the
-// one earlier builds documented for Linux.
-func DurableWorkerRequested() bool {
-	return os.Getenv("SHELLMCP_DURABLE_WORKER") == "1" || os.Getenv("SHELLMCP_DURABLE_LINUX_WORKER") == "1"
-}
 
 // storeRecoveredReceipt publishes what a previous daemon could not. The caller
 // commits the journal slot next, so an interruption repeats this harmlessly.
@@ -38,8 +33,8 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 	if s.cfg.OutboxDir == "" || !safeReceiptID(receipt.ID) {
 		return
 	}
-	var row hub.HistoryRow
-	if err := s.readHistoryFile(receipt.ID+".meta", &row); err != nil || row.ID != receipt.ID || row.Done != 0 {
+	row, err := s.historyRecord(receipt.ID)
+	if err != nil || row.ID != receipt.ID || row.Done != 0 && s.historyComplete(receipt.ID) {
 		return
 	}
 	receipt.Portable = plain
@@ -52,6 +47,24 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 	if err := s.saveHistory(row, receipt); err != nil {
 		log.Printf("executor history unavailable: %v", err)
 	}
+}
+
+// historyRecord reads the record of a command. A crash beside the claims leaves
+// none; the offer is still there then and holds the same record.
+func (s *Server) historyRecord(id string) (hub.HistoryRow, error) {
+	var row hub.HistoryRow
+	err := s.readHistoryFile(id+".meta", &row)
+	if !errors.Is(err, os.ErrNotExist) {
+		return row, err
+	}
+	offer, offerErr := s.readOffer(filepath.Join(s.cfg.OutboxDir, ".handoff", id+".json"), id)
+	if offerErr != nil || offer.Record == nil {
+		return row, err
+	}
+	if err := s.startHistory(id, *offer.Record); err != nil {
+		return row, err
+	}
+	return *offer.Record, nil
 }
 
 func receiptCancelled(receipt hub.TaskResult) bool {
@@ -69,6 +82,12 @@ func receiptCancelled(receipt hub.TaskResult) bool {
 	return parts[0].Code == "cancelled" || parts[1].Error == "cancelled" || parts[2].Error == "cancelled"
 }
 
+func (s *Server) callbackActive(id string) bool {
+	s.callbackMu.Lock()
+	defer s.callbackMu.Unlock()
+	return s.callbackCancels[id] != nil
+}
+
 // resumeClaimedOffer settles an accepted offer whose command a previous daemon
 // already claimed. The journal decides alone: the Hub that accepted the command
 // may be gone, and asking it again must not be a condition for the answer.
@@ -78,10 +97,7 @@ func (s *Server) resumeClaimedOffer(q hub.QueueJob, now time.Time) bool {
 	if !valid {
 		return false
 	}
-	s.callbackMu.Lock()
-	active := s.callbackCancels[q.ID] != nil
-	s.callbackMu.Unlock()
-	if active {
+	if s.callbackActive(q.ID) {
 		return true
 	}
 	state := func() (claimed, open bool) {

@@ -189,9 +189,10 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.assertEqual(self.downloads,[PACKAGE_URL])
         self.assertEqual(len(self.hub_calls),2)
         dry,guarded=self.hub_calls
-        self.assertEqual(dry,['python3',str(self.manager_path),'site-upgrade','--dry-run',
+        self.assertTrue(dry[1].endswith('/verify/scripts/gptadmin_node_manage.py'))
+        self.assertEqual(dry,['python3',dry[1],'site-upgrade','--dry-run',
                               '--package',dry[5],'--target-revision',NEW_SOURCE])
-        self.assertEqual(guarded,['python3',str(self.manager_path),'site-upgrade',
+        self.assertEqual(guarded,['python3',dry[1],'site-upgrade',
                                   '--package',dry[5],'--target-revision',NEW_SOURCE,
                                   '--wait-secs','130','--operation-deadline-secs','180'])
         self.assertTrue(all(call[2:3]!=['update'] for call in self.hub_calls))
@@ -212,7 +213,7 @@ class NodeAutoupdateGuardedTests(unittest.TestCase):
         self.assertEqual(len(self.hub_calls),2)
         dry,per_instance=self.hub_calls
         self.assertEqual(dry[2:5],['site-upgrade','--dry-run','--package'])
-        self.assertEqual(per_instance,['python3',str(self.manager_path),'update','--name','writer-a',
+        self.assertEqual(per_instance,['python3',dry[1],'update','--name','writer-a',
                                        '--package',dry[5],'--expected-revision',OLD_SOURCE,
                                        '--wait-secs','130','--require-drain',
                                        '--operation-deadline-secs','180'])

@@ -170,6 +170,7 @@ def main():
         disposable = fs / 'home/.gptadmin/file-backups/pressure/artifact'
         disposable.parent.mkdir(parents=True)
         disposable.write_bytes(b'd'*(8 << 20))
+        os.utime(disposable, (1, 1))  # without meta.json: left by an interrupted backup
         (fs / 'release2').touch()
         wait(lambda: (fs / 'spool/outbox' / (jobs[1]+'.json')).exists())
         wait(lambda: not disposable.exists())

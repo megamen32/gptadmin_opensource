@@ -60,6 +60,10 @@ func (s *Server) operationShard(index byte, create bool, change func(string, *op
 }
 
 func (s *Server) operationLocationShard(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
+	return s.rewriteOperationShard(location, create, change, writeOutboxFile)
+}
+
+func (s *Server) rewriteOperationShard(location operationLocation, create bool, change func(string, *operationShard) (bool, error), write func(string, []byte) error) error {
 	root := s.cfg.IdentityDir
 	if root == "" {
 		root = s.cfg.OutboxDir
@@ -116,7 +120,7 @@ func (s *Server) operationLocationShard(location operationLocation, create bool,
 	if err != nil {
 		return err
 	}
-	return writeOutboxFile(path, data)
+	return write(path, data)
 }
 
 func safeOperationJob(id string) bool { return id == "" || safeReceiptID(id) }
@@ -453,6 +457,7 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
 			completed := *row
 			completed.Cancelled = ctx.Err() == context.Canceled
+			waitHistoryStart(ctx)
 			if err := s.saveHistory(completed, out); err != nil {
 				log.Printf("executor history unavailable: %v", err)
 			}
@@ -698,13 +703,15 @@ func (s *Server) performObservedOperation(ctx context.Context, op string, to hub
 	if native {
 		return
 	}
-	if err == nil {
-		s.finishQueueOffer(out.ID)
-	}
 	if err == nil && s.hub != nil {
 		ctx, cancel := s.callbackResultContext()
 		defer cancel()
 		s.sendOutbox(ctx, to.ID)
+	}
+	if err == nil {
+		// The answer does not wait for this. The journal already marks the
+		// command finished, so an offer left by a crash is only removed again.
+		s.finishQueueOffer(out.ID)
 	}
 }
 
@@ -759,5 +766,6 @@ func (s *Server) claimOperationDispatch(ctx context.Context, id string) error {
 	if seen {
 		return errors.New("dispatch already claimed")
 	}
+	waitHistoryStart(ctx)
 	return nil
 }

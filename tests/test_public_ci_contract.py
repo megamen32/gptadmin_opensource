@@ -41,7 +41,7 @@ def test_public_product_gate_requires_all_actual_product_jobs():
     gate = workflow['jobs']['ci-gate']
     expected = {'go-unit-tests', 'go-unit-tests-linux', 'admin-ui-build', 'failover-e2e',
                 'installer-e2e-linux', 'candidate-client-contract', 'macos-release-packages', 'macos-build',
-                'windows-shellmcp', 'public-python', 'android-dns', 'node-artifact', 'node-runtime-acceptance', 'desktop-installers',
+                'windows-shellmcp', 'public-python', 'browser-acceptance', 'android-dns', 'node-artifact', 'node-runtime-acceptance', 'desktop-installers',
                 'release-platform-critical', 'release-platform-android', 'release-platform', 'new-source-size'}
     assert set(gate['needs']) == expected
     assert set(gate['needs']) == set(workflow['jobs']) - {'ci-gate', 'dev-release'}
@@ -76,7 +76,8 @@ def test_oauth_browser_contract_blocks_node_publication():
     download = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/download-artifact@'))
     verify = next(i for i, step in enumerate(steps) if step.get('name') == 'Verify the exact Node package before runtime acceptance')
     assert download < verify
-    assert steps[download]['with']['name'] == 'gptadmin-node-linux-amd64-${{ github.sha }}-${{ github.run_attempt }}'
+    assert steps[download]['with']['pattern'] == 'gptadmin-node-linux-amd64-${{ github.sha }}-*'
+    assert 'ci_newest_artifacts.py gptadmin-node-linux-amd64 ' in steps[download + 1]['run']
     upload = next(i for i, step in enumerate(steps) if step.get('uses', '').startswith('actions/upload-artifact@'))
     for script, required in [('ordered_mesh.py', '--client-access'),
                              ('oauth_onboarding_run.py', 'run_consent\n'),

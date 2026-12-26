@@ -32,6 +32,7 @@ type rpcRequest struct {
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
 	ID      json.RawMessage `json:"id"`
 	Result  map[string]any  `json:"result"`
 	Error   *struct {
@@ -102,6 +103,7 @@ type stdioClient struct {
 	responseLimit        int64
 	stderr               boundedBuffer
 	nextID               int64
+	staleID              any // late reply to an abandoned probe; skipped once
 	startedAt            time.Time
 	exitedAt             time.Time
 	exitCode             int
@@ -180,6 +182,7 @@ func (c *Client) Restart(ctx context.Context, agent supervisor.Agent) error {
 	if err := c.Close(agent.Ref); err != nil {
 		return err
 	}
+	forgetLegacyChild(agent)
 	return c.Start(ctx, agent)
 }
 
@@ -406,8 +409,13 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 	}()
 	requestParams := params
 	if session.modern {
-		requestParams = modernRequestParams(method, params)
+		requestParams = withInteraction(ctx, method, modernRequestParams(method, params))
 	}
+	if lacksFeature(session.initializeResult, method) {
+		return nil, &rpcApplicationError{fmt.Errorf("mcp child %q does not offer %s", agent.Ref, method), codeMethodMissing}
+	}
+	parts := progressFor(ctx, method)
+	requestParams = parts.request(requestParams)
 	session.nextID++
 	id := session.nextID
 	if method == "initialize" && session.initializeResult != nil {
@@ -420,7 +428,12 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		c.closeIfCurrent(agent.Ref, session)
 		return nil, stdioTransportError(err, contextErr)
 	}
-	res, err := readMatchingStdioResponseWithLimit(session.dec, session.responseReader, id, session.responseLimit)
+	res, err := session.readReply(id, func(method string, params json.RawMessage) bool {
+		return parts.notified(method, params, func(value map[string]any) map[string]any {
+			value, _ = redactProtectedStdioOutput(value, nil, session.protectedEnvironment, session.protectedValues)
+			return value
+		})
+	})
 	finish()
 	if err != nil {
 		contextErr := ctx.Err()
@@ -428,7 +441,7 @@ func (c *Client) stdioSession(ctx context.Context, agent supervisor.Agent, metho
 		return nil, stdioTransportError(fmt.Errorf("mcp child %q decode: %w (%s)", agent.Ref, err, strings.TrimSpace(session.stderr.String())), contextErr)
 	}
 	if res.Error != nil {
-		return nil, fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message)
+		return nil, &rpcApplicationError{fmt.Errorf("mcp child %q RPC %d: %s", agent.Ref, res.Error.Code, res.Error.Message), res.Error.Code}
 	}
 	return res.Result, nil
 }
@@ -594,7 +607,24 @@ func startStdioEnvironment(ctx context.Context, agent supervisor.Agent, frozenEn
 func startStdioResolvedEnvironment(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string) (session *stdioClient, err error) {
 	return startStdioResolvedEnvironmentWithLimit(ctx, agent, frozenEnv, protectedValues, output.DefaultChildResponseBytes)
 }
-func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string, limit int64) (session *stdioClient, err error) {
+func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string, limit int64) (*stdioClient, error) {
+	wire := childWireFor(agent)
+	session, err := startStdioProcess(ctx, agent, frozenEnv, protectedValues, limit, wire)
+	if wire != wireAuto || !errors.Is(err, errProbeEndedChild) || ctx.Err() != nil {
+		return session, err
+	}
+	// Some older servers exit on any first message but initialize.
+	if err := session.close(); err != nil {
+		return session, err
+	}
+	session, err = startStdioProcess(ctx, agent, frozenEnv, protectedValues, limit, wireLegacy)
+	if err == nil {
+		rememberLegacyChild(agent)
+	}
+	return session, err
+}
+
+func startStdioProcess(ctx context.Context, agent supervisor.Agent, frozenEnv []string, protectedValues map[string]string, limit int64, wire childWire) (session *stdioClient, err error) {
 	if limit <= 0 {
 		limit = output.DefaultChildResponseBytes
 	}
@@ -619,7 +649,7 @@ func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent superviso
 	}
 	cmd.Env = frozenEnv
 	if frozenEnv == nil {
-		cmd.Env = os.Environ()
+		cmd.Env = supervisor.InheritedEnvironment(os.Environ())
 		if agent.EnvCredential != "" {
 			cmd.Env = protectedStdioParentEnvironment(cmd.Env)
 		}
@@ -642,7 +672,7 @@ func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent superviso
 		return nil, err
 	}
 	reader := &io.LimitedReader{R: stdout, N: limit + 1}
-	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(reader), responseReader: reader, responseLimit: limit, nextID: 1, startedAt: time.Now(), done: make(chan struct{}), modern: agent.ProtocolVersion == modernProtocolVersion, protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
+	session = &stdioClient{grouped: grouped, cmd: cmd, stdin: stdin, enc: json.NewEncoder(stdin), dec: json.NewDecoder(reader), responseReader: reader, responseLimit: limit, nextID: 1, startedAt: time.Now(), done: make(chan struct{}), protectedEnvironment: agent.EnvCredential != "", protectedValues: protectedStdioSecretValues(protectedValues)}
 	cmd.Stderr = &session.stderr
 	if err := nodebudget.Start(cmd); err != nil {
 		return nil, fmt.Errorf("mcp child %q start: %w", agent.Ref, err)
@@ -660,46 +690,12 @@ func startStdioResolvedEnvironmentWithLimit(ctx context.Context, agent superviso
 		session.terminationMu.Unlock()
 	}()
 	defer watchStdioCancellation(ctx, session.terminate)()
-	handshakeMethod := "initialize"
-	handshakeParams := any(map[string]any{"protocolVersion": protocolVersion, "capabilities": childClientCapabilities(), "clientInfo": map[string]any{"name": "shellmcp-go", "version": "1"}})
-	if session.modern {
-		handshakeMethod = "server/discover"
-		handshakeParams = modernRequestParams(handshakeMethod, nil)
-	}
-	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", ID: 1, Method: handshakeMethod, Params: handshakeParams}); err != nil {
+	if err := session.handshake(ctx, agent, wire); err != nil {
 		contextErr := ctx.Err()
 		session.terminate()
 		<-session.done
 		return session, stdioTransportError(err, contextErr)
 	}
-	initRes, err := readMatchingStdioResponseWithLimit(session.dec, session.responseReader, 1, session.responseLimit)
-	if err != nil {
-		contextErr := ctx.Err()
-		session.terminate()
-		<-session.done
-		return session, stdioTransportError(err, contextErr)
-	}
-	if initRes.Error != nil {
-		session.terminate()
-		<-session.done
-		return session, fmt.Errorf("mcp child %q initialize: %s", agent.Ref, initRes.Error.Message)
-	}
-	if session.modern && !modernDiscoverySupports(initRes.Result) {
-		session.terminate()
-		<-session.done
-		return session, fmt.Errorf("mcp child %q discovery did not advertise protocol %s", agent.Ref, modernProtocolVersion)
-	}
-	if session.modern {
-		session.initializeResult = cloneMap(initRes.Result)
-		return session, nil
-	}
-	if err := session.enc.Encode(rpcRequest{JSONRPC: "2.0", Method: "notifications/initialized", Params: map[string]any{}}); err != nil {
-		contextErr := ctx.Err()
-		session.terminate()
-		<-session.done
-		return session, stdioTransportError(err, contextErr)
-	}
-	session.initializeResult = cloneMap(initRes.Result)
 	return session, nil
 }
 
@@ -750,6 +746,24 @@ func readMatchingStdioResponse(dec *json.Decoder, expectedID any) (rpcResponse, 
 	return readMatchingStdioResponseWithLimit(dec, nil, expectedID, output.DefaultChildResponseBytes)
 }
 func readMatchingStdioResponseWithLimit(dec *json.Decoder, reader *io.LimitedReader, expectedID any, limit int64) (rpcResponse, error) {
+	return readStdioResponse(dec, reader, limit, func(id json.RawMessage) (bool, bool) {
+		return responseIDMatches(id, expectedID), false
+	}, nil)
+}
+
+// readReply reads the answer to one request of this session. part takes the
+// partial answers that come before it.
+func (s *stdioClient) readReply(id int64, part func(string, json.RawMessage) bool) (rpcResponse, error) {
+	return readStdioResponse(s.dec, s.responseReader, s.responseLimit, func(got json.RawMessage) (bool, bool) {
+		if s.staleID != nil && !responseIDMatches(got, id) && responseIDMatches(got, s.staleID) {
+			s.staleID = nil
+			return false, true
+		}
+		return responseIDMatches(got, id), false
+	}, part)
+}
+
+func readStdioResponse(dec *json.Decoder, reader *io.LimitedReader, limit int64, match func(json.RawMessage) (wanted, skip bool), part func(string, json.RawMessage) bool) (rpcResponse, error) {
 	// A busy MCP child may send many legitimate protocol notifications before
 	// its reply. Keep a finite bound for a child that never responds, while
 	// allowing bursts substantially larger than the previous 64-frame limit.
@@ -774,9 +788,16 @@ func readMatchingStdioResponseWithLimit(dec *json.Decoder, reader *io.LimitedRea
 			if len(frame.ID) > 0 && string(frame.ID) != "null" {
 				return rpcResponse{}, errors.New("mcp child: upstream server requests are unsupported")
 			}
+			if part != nil && part(frame.Method, frame.Params) {
+				i-- // Asked for by this call, whose own deadline bounds them.
+			}
 			continue
 		}
-		if !responseIDMatches(frame.ID, expectedID) {
+		wanted, skip := match(frame.ID)
+		if skip {
+			continue
+		}
+		if !wanted {
 			return rpcResponse{}, errors.New("mcp child: JSON-RPC response ID does not match request")
 		}
 		if frame.Result == nil && frame.Error == nil {

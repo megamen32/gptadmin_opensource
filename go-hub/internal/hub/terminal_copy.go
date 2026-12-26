@@ -298,7 +298,7 @@ func (s *Server) readTerminalCopy(r *http.Request, q ownerRead) ownerReadReply {
 			reply.Failure = &readInvalid
 			return reply
 		}
-		reply.Value = s.formatToolOutput(shellJobResponse(&j), j.ToolName, q.Opts["detail"])
+		reply.Value = s.formatToolOutput(s.shellJobView(&j), j.ToolName, q.Opts["detail"])
 	}
 	reply.Failure = nil
 	return reply

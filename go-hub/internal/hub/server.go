@@ -39,10 +39,10 @@ import (
 	"github.com/megamen32/gptadmin/go-hub/internal/hub/quorum"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshlink"
 	"github.com/megamen32/gptadmin/go-hub/internal/meshroute"
-	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 	"github.com/megamen32/gptadmin/go-shellmcp/effectschema"
 	"github.com/megamen32/gptadmin/go-shellmcp/hubroute"
 	"github.com/megamen32/gptadmin/go-shellmcp/operationwire"
+	"github.com/megamen32/gptadmin/go-shellmcp/partialwire"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 	"github.com/megamen32/gptadmin/go-shellmcp/transferlimits"
 )
@@ -106,6 +106,8 @@ type Config struct {
 	// NodeHeartbeatInterval controls member announcements only. Zero or values
 	// outside 1..30 seconds keep the production default of 30 seconds.
 	NodeHeartbeatInterval time.Duration
+	// Partial answers of one running call that the Hub keeps in memory.
+	PartialBytes int
 	// NodePublicURL is the routable origin this node advertises in membership.
 	NodePublicURL string
 	AuthMode      string
@@ -186,6 +188,9 @@ type Config struct {
 	SecretStoreKeyFile         string
 	SecretIngressStateFile     string
 	SecretIngressTTL           time.Duration
+	BitwardenSecretRef         string
+	BitwardenIdentityURL       string
+	BitwardenAPIURL            string
 	WebhookRoutes              []WebhookRoute
 	ExistingMCPBearers         map[string]string
 }
@@ -239,6 +244,7 @@ func FromEnv() Config {
 		NodeSeedURL:                strings.TrimRight(env("GPTADMIN_NODE_SEED", ""), "/"),
 		NodeWriterConnectTo:        strings.TrimSpace(env("GPTADMIN_NODE_WRITER_CONNECT_TO", "")),
 		NodeHeartbeatInterval:      nodeMemberHeartbeatIntervalFromEnv(),
+		PartialBytes:               positiveIntEnv("GPTADMIN_PARTIAL_BYTES", 64<<10),
 		NodePublicURL:              normalizePublicURL(env("GPTADMIN_NODE_PUBLIC_URL", "")),
 		AuthMode:                   strings.ToLower(strings.TrimSpace(env("GPTADMIN_AUTH_MODE", "legacy"))),
 		ReaderOfflineSharedSigner:  truthyString(env("GPTADMIN_READER_OFFLINE_SHARED_SIGNER", "0")),
@@ -299,6 +305,7 @@ func FromEnv() Config {
 		SecretStoreKeyFile:         env("GPTADMIN_SECRET_STORE_KEY_FILE", filepath.Join(cfgDir, "secret-store.key")),
 		SecretIngressStateFile:     env("GPTADMIN_SECRET_INGRESS_STATE_FILE", filepath.Join(cfgDir, "secrets", "requests.json")),
 		SecretIngressTTL:           time.Duration(secretTTL) * time.Second,
+		BitwardenSecretRef:         strings.TrimSpace(env("GPTADMIN_BITWARDEN_SECRET", "")),
 		ExistingMCPBearers:         configuredMCPBearerEnv(),
 	}
 	cfg.OperationSequenceExecutorPins = parseSequenceExecutorPins(os.Getenv("GPTADMIN_OPERATION_SEQUENCE_EXECUTOR_PINS"))
@@ -561,7 +568,8 @@ type shellJob struct {
 	ClientMeta                  map[string]any `json:"-"`
 	CancelPending               bool           `json:"-"`
 	historyStreams              map[string][]byte
-	VaultUse                    *vaultUseRecord `json:"-"`
+	echoLabels                  map[string]string // see vaultUses.echoLabels
+	VaultUse                    *vaultUseRecord   `json:"-"`
 	receiptRedactionSealed      json.RawMessage
 	CopyRedactionVersion        int `json:"receipt_redaction_version,omitempty"`
 	offlineShell                bool
@@ -748,6 +756,7 @@ type Server struct {
 	contentEffectiveLimits        *ContentLimits
 	authRateMu                    sync.Mutex
 	cond                          *sync.Cond
+	partials                      partialTable
 	agents                        map[string]*Agent
 	relayCredentials              map[string]string // SHA-256 digests keyed by agent_id; never retain raw credentials.
 	relayEnrollments              map[string]relayEnrollment
@@ -756,6 +765,7 @@ type Server struct {
 	shellQueues                   map[string][]string
 	localExecutors                map[string]map[string]string
 	memberPollRemoteNext          map[string]bool
+	memberParkedPolls             map[string]*parkedPoll
 	localExecutorTokens           map[string]string
 	shellExecutorRebinds          map[string]shellExecutorRebind
 	nodePeers                     map[string]nodePeerRoute
@@ -824,6 +834,8 @@ type Server struct {
 	authState                     authSnapshotState
 	admissionState                atomic.Pointer[orderedObservation]
 	admissionCommitting           atomic.Pointer[orderedObservation]
+	stateLocks                    lockWatch
+	taskWriter                    atomic.Pointer[taskWriter]
 	authInitialized               bool
 	authLocalID                   string
 	authRuntimeLock               *flock.Flock
@@ -837,6 +849,7 @@ type Server struct {
 	taskRuntimeStop               chan struct{}
 	idempotency                   map[string]*idempotencyEntry
 	oauthCodes                    map[string]oauthCode
+	oauthSubmissions              map[string]*oauthSubmission
 	oauthReconnectUsed            map[string]int64
 	oauthGrantMu                  sync.Mutex
 	managedMCP                    map[string]managedMCPToken
@@ -857,6 +870,8 @@ type Server struct {
 	telemetryExporter             *telemetryExporter
 	secretStore                   *SecretStore
 	secretStoreErr                error
+	bitwarden                     *bitwardenSync
+	typedSecrets                  typedSecrets
 	audit                         []auditEvent
 	authRate                      map[string]authRateWindow
 	failover                      FailoverConfig
@@ -980,6 +995,7 @@ func New(cfg Config) *Server {
 		shellJobs:         map[string]*shellJob{},
 		idempotency:       map[string]*idempotencyEntry{},
 		oauthCodes:        map[string]oauthCode{},
+		oauthSubmissions:  map[string]*oauthSubmission{},
 		managedMCP:        map[string]managedMCPToken{},
 		oauthClients:      map[string]oauthClientMetadata{},
 		accessProfiles:    map[string]AccessProfile{},
@@ -1071,6 +1087,9 @@ func New(cfg Config) *Server {
 		s.secretStoreErr = secretStoreErr
 		if secretStoreErr != nil {
 			log.Printf("secret ingress store unavailable: %v", secretStoreErr)
+		} else if err := s.loadTypedSecrets(); err != nil {
+			s.typedSecrets.unreadable = err
+			log.Printf("SECURITY passwords typed in the browser before this start are not masked in output: %v", err)
 		}
 	}
 	s.cond = sync.NewCond(&s.mu)
@@ -4329,6 +4348,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	runtimeSettings := s.shellRuntimeSettingsLocked()
 	s.mu.Unlock()
+	s.announceRevocations(runtimeSettings)
 	s.refreshSearchCatalogHeartbeat(agentID)
 	responseStatus := "registered"
 	if !approved {
@@ -4497,9 +4517,6 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		"desired_build_version":        desired,
 		"release_repo":                 "megamen32/gptadmin_opensource",
 	}
-	if revoked := s.connectionRights.revocations(); len(revoked) > 0 {
-		settings[connectionrights.UpdatesField] = revoked
-	}
 	return settings
 }
 
@@ -4544,6 +4561,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		localWindow, remoteSeconds = memberFallbackPollWindows(timeout)
 	}
 	deadline := time.Now().Add(localWindow)
+	var fairUntil time.Time
 	if !s.executorOwnsQueueCredentialLocked(r, name) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"detail": "unauthorized"})
 		return
@@ -4574,7 +4592,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			return
 		}
 		if s.stoppingPolls && !embedded {
-			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 			return
 		}
 		if !s.touchShellPollLocked(name, r) {
@@ -4612,34 +4630,19 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			})
 			return
 		}
-		if memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name])) {
+		if s.takeParkedPollLocked(w, name, fallbackOrigin != "") {
+			return
+		}
+		if s.memberParkedPolls[name] == nil && memberFairRemoteTurn(len(s.shellQueues[name]) > 0, s.memberPollRemoteNext[name], fallbackOrigin != "", s.ordered != nil && s.ordered.coordinator(), remoteSeconds > 0) {
+			// Work that the writer already has goes first now. An idle writer
+			// keeps the poll and does not hold the local queue.
 			s.memberPollRemoteNext[name] = false
-			s.mu.Unlock()
-			// The writer's answer reaches the client without s.mu held; a 5xx
-			// falls through to the local queue instead of failing the poll.
-			served := func() bool {
-				defer s.mu.Lock()
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				remote := r.Clone(ctx)
-				query := remote.URL.Query()
-				query.Set("timeout", "1")
-				remote.URL.RawQuery = query.Encode()
-				result := httptest.NewRecorder()
-				s.proxyMemberRequest(result, remote, fallbackOrigin, true)
-				if result.Code >= http.StatusInternalServerError {
-					return false
-				}
-				for key, values := range result.Header() {
-					w.Header()[key] = values
-				}
-				w.WriteHeader(result.Code)
-				_, _ = w.Write(result.Body.Bytes())
-				return true
-			}()
-			if served {
-				return
-			}
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			fairUntil = time.Now().Add(memberFairWait)
+		}
+		if wait := time.Until(fairUntil); wait > 0 && s.memberParkedPolls[name] != nil {
+			waitCond(s.cond, wait)
+			continue
 		}
 		if q := s.shellQueues[name]; len(q) > 0 {
 			var readError error
@@ -4712,11 +4715,11 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 				if choice.NeedsDurableAcceptance {
 					writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "executor requires recoverable acceptance support", "retryable": true, "executed": false})
 				} else if choice.NeedsReceiptRedaction {
-					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked(), "required_receipt_redaction": 1})
+					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r), "required_receipt_redaction": 1})
 				} else if choice.Oversized {
 					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"detail": "queue payload exceeds agent response limit; job remains queued; update agent"})
 				} else {
-					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+					writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 				}
 				return
 			}
@@ -4771,24 +4774,12 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 		// The role can change while this poll waits on its local queue. A
 		// newly elected coordinator must not use the former writer snapshot.
 		if remaining <= 0 && fallbackOrigin != "" && !(s.ordered != nil && s.ordered.coordinator()) && s.localExecutors["shell:"+name] != nil && tokenMatches(r, s.localExecutorTokens["shell:"+name]) {
-			// The local queue stayed empty for the whole local window: hand
-			// the idle poll to the writer's member queue, where remotely
-			// submitted work for this executor is queued.
-			s.mu.Unlock()
-			func() {
-				defer func() {
-					if recover() != nil {
-						s.mu.Lock()
-					}
-				}()
-				remote := r.Clone(r.Context())
-				query := remote.URL.Query()
-				query.Set("timeout", strconv.Itoa(remoteSeconds))
-				remote.URL.RawQuery = query.Encode()
-				s.proxyMemberRequest(w, remote, fallbackOrigin, true)
-				s.mu.Lock()
-			}()
-			return
+			// The local queue stayed empty for the whole local window: wait at
+			// the writer's member queue too, where remotely submitted work for
+			// this executor is queued. Local work still ends this wait.
+			s.parkPollLocked(r, name, fallbackOrigin, remoteSeconds)
+			waitCond(s.cond, time.Second)
+			continue
 		}
 		if remaining <= 0 {
 			// A successful idle poll can otherwise pin a standalone client to
@@ -4796,7 +4787,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			if !embedded && s.localExecutors["shell:"+name] == nil {
 				s.markIdleQueueRouteLocked(w, r)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()})
+			writeJSON(w, http.StatusOK, map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)})
 			return
 		}
 		waitCond(s.cond, minDuration(remaining, time.Second))
@@ -4984,6 +4975,8 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		Scope        string         `json:"scope"`
 		Profile      string         `json:"profile"`
 		Error        any            `json:"error"`
+
+		Partial *partialwire.Batch `json:"partial"`
 	}
 	if err := readJSON(r, &res); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": err.Error()})
@@ -5092,7 +5085,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 			change := s.beginTaskMutationLocked(job.ID)
 			job.Status = "failed"
 			job.DoneAt = nowFloat()
-			job.Error = map[string]any{"code": "durable_offer_too_large", "message": "command and arguments exceed 16 KB or env exceeds 64 KB; nothing ran. Send large data through stdin or file_share", "executed": false}
+			job.Error = map[string]any{"code": "durable_offer_too_large", "message": oversizedOfferText(job, s.shellRuntimeSettingsLocked()), "executed": false}
 			job.ClientHistory = false // Refused before the executor accepted the offer.
 			s.finishTaskRecordsLocked(job.ID, job.Status, job.Error)
 			if err := change.commit(); err != nil {
@@ -5146,6 +5139,10 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 	}
 	if strings.HasSuffix(strings.TrimRight(r.URL.Path, "/"), "/progress") {
 		defer s.mu.Unlock()
+		if res.Partial != nil && res.Process == nil && res.Result == nil && res.Error == nil {
+			s.keepPartialLocked(w, job, *res.Partial, ack)
+			return
+		}
 		if !res.Process.valid() || res.Result != nil || res.Error != nil || res.SealedOutput != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid process start"})
 			return
@@ -5227,6 +5224,7 @@ func (s *Server) shellQueueResult(w http.ResponseWriter, r *http.Request, name s
 		caller.Process = p
 		job.Caller = &caller
 	}
+	s.partials.forget(job.ID)
 	job.DoneAt = nowFloat()
 	job.Status = "completed"
 	job.Result = res.Result
@@ -6459,6 +6457,11 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		args = markedArgs
 		if containsSecretPlaceholder(args) {
 			resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
+			if errors.Is(err, ErrSecretNotFound) {
+				if filled, values, askErr := s.substituteBrowserSecret(r, target, toolName, args); askErr == nil || browserSecretRefusal(askErr) {
+					resolvedArgs, resolvedSecrets, err = filled, values, explainBrowserSecret(firstKey, askErr)
+				}
+			}
 			if err != nil {
 				err = markUnknownFor(firstKey, err)
 				s.auditToolDecision(r, target, toolName, callArgs, "deny", err.Error(), nil, http.StatusForbidden)
@@ -6588,7 +6591,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 	clientOperation := r != nil && !offlineShellMCP(r) && target != "hub" && target != "control:hub" && !virtual
 	serverKey, repeated := false, false
 	if clientOperation {
-		if isReadOnlyTool(target, toolName) {
+		if isReadOnlyTool(target, toolName) || childContinuationLooks(args) {
 			key = ""
 			r = r.WithContext(context.WithValue(r.Context(), clientOperationKey{}, key))
 		} else if key == "" {
@@ -6769,7 +6772,7 @@ func (s *Server) approvalGate(r *http.Request, target, toolName string, args map
 		// must not consume the caller's write approval for the whole script.
 		return nil, false
 	}
-	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) {
+	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) || s.followsOwnChildCall(target, args) {
 		return nil, false
 	}
 	actor := s.actorForRequest(r)
@@ -6833,7 +6836,7 @@ func (s *Server) boundedAutonomousGate(r *http.Request, target, toolName string,
 		// The container never consumes write budget; the nested operations do.
 		return nil, false
 	}
-	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) {
+	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) || s.followsOwnChildCall(target, args) {
 		return nil, false
 	}
 	key := profile.ID + "\x00" + s.actorForRequest(r)
@@ -7211,7 +7214,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
 			return
 		}
-		resp := shellJobResponse(shell)
+		resp := s.shellJobView(shell)
 		acknowledge := ack && (shell.Status == "completed" || shell.Status == "failed")
 		if acknowledge {
 			copy := s.terminalCopyLocked(shell)
@@ -7243,7 +7246,7 @@ func (s *Server) mcpRelayJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if clientHistoryID(jobID) && len(s.historySources(r, jobID)) > 0 {
 		if j, complete := s.clientHistoryTask(r, jobID, ""); j != nil {
-			result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, shellJobResponse(j))
+			result := s.presentTokenOutput(r, "job", map[string]any{"id": jobID, "detail": outputDetail}, s.shellJobView(j))
 			writeJSON(w, http.StatusOK, s.maskOutput(r, result, false))
 		} else if complete {
 			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "unknown job"})
@@ -7851,7 +7854,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			args["_child_task_poll_only"] = true
 		}
 	}
-	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), callRequest: callRequestFrom(r), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), callRequest: callRequestFrom(r), VaultUse: s.snapshotVaultUse(r), echoLabels: requestEchoLabels(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
@@ -7993,6 +7996,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 		return response
 	}
 	deadline := time.Now().Add(timeout)
+	stream, seen := progressStreamOf(r), 0
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -8013,7 +8017,15 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 				}
 				return shellJobResponse(j)
 			}
-			return map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}
+			return s.withPartialText(map[string]any{"server_id": target, "status": "running", "background": true, "job_id": job.ID, "task_id": job.ID, "message": "shell job is still running"}, job.ID)
+		}
+		if stream != nil && s.partials.has(job.ID, seen) {
+			// The client may read slowly. What happened meanwhile is looked at
+			// again before the wait: its signal has already passed.
+			s.mu.Unlock()
+			seen = s.forwardPartial(r, job.ID, seen)
+			s.mu.Lock()
+			continue
 		}
 		waitCond(s.cond, minDuration(remaining, 500*time.Millisecond))
 	}
@@ -8106,7 +8118,7 @@ func hubTools() []map[string]any {
 
 func shellTools() []map[string]any {
 	return append([]map[string]any{
-		{"name": "shell_exec", "description": "Run exactly one of cmd (shell source) or argv (direct executable and literal arguments, without Bash parsing) on this ShellMCP host. Use run_as_user=root only when intentionally privileged; the paired file:<host> target handles file operations.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string", "description": "Legacy shell source"}, "command": map[string]any{"type": "string", "description": "Legacy Hub queue alias for cmd"}, "argv": map[string]any{"type": "array", "minItems": 1, "maxItems": 256, "items": map[string]any{"type": "string"}, "description": "Direct program and literal arguments, no Bash expansion; only on native local ShellMCP agents"}, "stdin": map[string]any{"type": "string", "description": "Multiline source/data sent as process stdin, not placed in shell command; max 1048576 UTF-8 bytes, requires ShellMCP build 1074+. Prefer argv=[python3,-], stdin=<source>; for Docker use exec -i. No nested quoting, heredoc or base64."}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}, "description": "Command timeout in seconds; pass 15 for a 15-second timeout. Omit or use null for the executor default."}, "run_as_user": map[string]any{"type": []string{"string", "null"}, "description": "Use root only when intentional"}, "secret_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Map environment names to opaque secret_ref values"}}, "oneOf": []any{map[string]any{"required": []string{"cmd"}}, map[string]any{"required": []string{"argv"}}, map[string]any{"required": []string{"command"}}}}},
+		{"name": "shell_exec", "description": "Run exactly one of cmd (shell source) or argv (direct executable and literal arguments, without Bash parsing) on this ShellMCP host. Use run_as_user=root only when intentionally privileged; the paired file:<host> target handles file operations.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cmd": map[string]any{"type": "string", "description": "Legacy shell source"}, "command": map[string]any{"type": "string", "description": "Legacy Hub queue alias for cmd"}, "argv": map[string]any{"type": "array", "minItems": 1, "maxItems": 256, "items": map[string]any{"type": "string"}, "description": "Direct program and literal arguments, no Bash expansion; only on native local ShellMCP agents"}, "stdin": map[string]any{"type": "string", "description": "Multiline source/data sent as process stdin, not placed in shell command; max 1048576 UTF-8 bytes, requires ShellMCP build 1074+; send larger data with file_share. Prefer argv=[python3,-], stdin=<source>; for Docker use exec -i. No nested quoting, heredoc or base64."}, "cwd": map[string]any{"type": []string{"string", "null"}}, "timeout": map[string]any{"type": []string{"integer", "null"}, "description": "Command timeout in seconds; pass 15 for a 15-second timeout. Omit or use null for the executor default."}, "run_as_user": map[string]any{"type": []string{"string", "null"}, "description": "Use root only when intentional"}, "secret_env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Map environment names to opaque secret_ref values"}}, "oneOf": []any{map[string]any{"required": []string{"cmd"}}, map[string]any{"required": []string{"argv"}}, map[string]any{"required": []string{"command"}}}}},
 	}, childMCPToolDefinitions()...)
 }
 
@@ -8120,7 +8132,7 @@ func childMCPToolDefinitions() []map[string]any {
 		{"name": "mcp_tools", "description": "Read tools/list for one configured child MCP. Use the ref returned by mcp_manage.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref"}, "additionalProperties": false}},
 		{"name": "mcp_call", "description": "Call a named tool on a child MCP hosted by this node.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "arguments": map[string]any{"type": "object", "additionalProperties": true}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "name"}, "additionalProperties": false}},
 		{"name": "mcp_connection_close", "description": "Close one owned child MCP connection partition.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}}, "required": []string{"ref", "_connection_scope", "_connection_instance"}, "additionalProperties": false}},
-		{"name": "mcp_request", "description": "Forward a supported resource or prompt request to a child MCP.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/read", "prompts/list", "prompts/get"}}, "params": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"ref", "_connection_scope", "_connection_expires_at", "_connection_instance", "method"}, "additionalProperties": false}},
+		{"name": "mcp_request", "description": "Forward a supported resource or prompt request to a child MCP.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ref": map[string]any{"type": "string"}, "_connection_scope": map[string]any{"type": "string"}, "_connection_instance": map[string]any{"type": "string"}, "_connection_expires_at": map[string]any{"type": "integer"}, "method": map[string]any{"type": "string", "enum": []string{"resources/list", "resources/templates/list", "resources/read", "prompts/list", "prompts/get", "completion/complete"}}, "params": map[string]any{"type": "object", "additionalProperties": true}}, "required": []string{"ref", "method"}, "additionalProperties": false}},
 	}
 }
 
@@ -8233,7 +8245,7 @@ func (s *Server) tasksEndpoint(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusNotFound, map[string]any{"detail": "task not found"})
 				return
 			}
-			resp := shellJobResponse(j)
+			resp := s.shellJobView(j)
 			if r.URL.Query().Get("ack") == "1" || r.URL.Query().Get("ack") == "true" {
 				delete(s.shellJobs, tid)
 			}
@@ -9618,9 +9630,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func mcpToolResult(payload any) map[string]any {
 	if m, ok := payload.(map[string]any); ok && firstString(m, "status") == "failed" && m["next_action"] == nil && firstString(mapValue(m["error"]), "code") != "execute_facade_retired" {
-		result := cloneMap(m)
-		result["next_action"] = "Inspect the error and any job receipt. Use discover for the target and schema for exact tool arguments before another call."
-		payload = result
+		payload = failedNextStep(m)
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -10107,7 +10117,7 @@ func (s *Server) oauthAuthorize(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		s.oauthAuthorizePost(w, r)
 	default:
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 	}
 }
 
@@ -10133,32 +10143,32 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 			s.renderRegistrationRecovery(w, r, q, resource)
 			return
 		}
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
 	connectionID := q.Get("connection_id")
 	if s.cfg.AdminPassword != "" && !s.authenticatedAdminCookie(r) {
 		if connectionID != "" {
-			writeJSON(w, 403, map[string]any{"error": "access_denied"})
+			writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 			return
 		}
 	}
 	if connectionID != "" && !s.oauthConnectionBelongs(q.Get("client_id"), connectionID) {
-		writeJSON(w, 400, map[string]any{"error": "invalid_request", "error_description": "connection does not belong to this registration"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 400, map[string]any{"error": "invalid_request", "error_description": "connection does not belong to this registration"})
 		return
 	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
 	if registeredClient && !registeredRedirect {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && !validPKCEParameters(q.Get("code_challenge"), q.Get("code_challenge_method"), redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
 	}
 	hidden := ""
@@ -10236,6 +10246,7 @@ func (s *Server) renderOAuthAuthorize(w http.ResponseWriter, r *http.Request, q 
 	page = strings.Replace(page, `<p class="muted">Приложение подключается к BezHands с правами, которые вы подтвердите на этом экране.</p>`, "", 1)
 	page = strings.Replace(page, `</button></form></main>`, `</button></form><p class="muted">После подтверждения вы вернётесь в приложение; новые права начнут действовать сразу.</p></main>`, 1)
 	page = strings.Replace(page, `</style>`, `.profile-select{display:block;width:100%;box-sizing:border-box;margin-top:6px}.choice small{display:block;margin-left:22px;color:#94a3b8;font-size:13px}p.muted{margin:6px 0;font-size:14px;overflow-wrap:anywhere}@media(max-width:480px){.card{padding:22px 20px}fieldset{padding:10px}.sub{margin-left:14px}h1{overflow-wrap:anywhere}}</style>`, 1)
+	page = strings.Replace(page, `</body>`, oauthSubmitOnce+`</body>`, 1)
 	setOAuthConsentHeaders(w)
 	_, _ = w.Write([]byte(page))
 }
@@ -10257,11 +10268,13 @@ func (s *Server) oauthConsentToken(form url.Values) string {
 }
 
 func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
-	if !s.authWriterHTTP(w) {
+	if !s.authWriterHTTPWithResponse(w, func(w http.ResponseWriter, status int, fields map[string]any) {
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, status, fields)
+	}) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	if r.Form.Get("oauth_step") == oauthLoginStep {
@@ -10271,7 +10284,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	sessionConsent := s.authenticatedAdminCookie(r) && hmac.Equal([]byte(r.Form.Get("consent")), []byte(s.oauthConsentToken(r.Form)))
 	if !sessionConsent && !s.adminPasswordOK(r.Form.Get("password")) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid password", "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "invalid password"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "invalid password"})
 		return
 	}
 	redirectURI := r.Form.Get("redirect_uri")
@@ -10282,34 +10295,41 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	registeredRedirect, registeredClient := s.oauthClientRedirectPolicy(r.Form.Get("client_id"), redirectURI)
 	if !registeredClient || !s.oauthRegistrationValid(r.Form.Get("client_id")) {
 		s.auditMissingOAuthRegistration(r)
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_client", "error_description": "OAuth registration is missing; restore its verified registration or register again"})
 		return
 	}
 	if sessionConsent && oauthOnboardingPKCE(r.Form) && !s.oauthConsentSameOrigin(r) {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if (r.Form.Has("reconnect_action") || r.Form.Get("connection_id") != "") && (!sessionConsent || !oauthOnboardingPKCE(r.Form)) {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if id := r.Form.Get("connection_id"); id != "" && !s.oauthConnectionBelongs(r.Form.Get("client_id"), id) {
-		writeJSON(w, 400, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 400, map[string]any{"error": "invalid_request"})
 		return
 	}
 	redirectAllowed := s.allowedRedirect(redirectURI) || (registeredClient && registeredRedirect && isHTTPSOAuthRedirect(redirectURI))
 	if !redirectAllowed || !s.allowedResource(resource, r) {
 		s.authAudit("oauth_authorize_denied", r, map[string]any{"reason": "invalid redirect_uri or resource", "redirect_uri": redirectURI, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid redirect_uri or resource"})
 		return
 	}
 	if registeredClient && !registeredRedirect {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "redirect_uri is not registered for client"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && !validPKCEParameters(r.Form.Get("code_challenge"), r.Form.Get("code_challenge_method"), redirectURI) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "invalid PKCE parameters"})
 		return
+	}
+	sent := &oauthSubmission{}
+	if key := oauthSubmissionKey(r.Form); key != "" {
+		if sent = s.claimOAuthSubmission(w, r, key); sent == nil {
+			return
+		}
+		defer s.settleOAuthSubmission(key, sent)
 	}
 	code := newID()
 	scope := r.Form.Get("scope")
@@ -10322,7 +10342,7 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	var err error
 	connectionID := r.Form.Get("connection_id")
 	if r.Form.Has("reconnect_action") != (connectionID != "") {
-		writeJSON(w, 403, map[string]any{"error": "access_denied"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, 403, map[string]any{"error": "access_denied"})
 		return
 	}
 	if connectionID == "" && sessionConsent && oauthOnboardingPKCE(r.Form) {
@@ -10348,43 +10368,46 @@ func (s *Server) oauthAuthorizePost(w http.ResponseWriter, r *http.Request) {
 			s.renderOAuthAuthorize(w, r, copyOAuthForm(r.Form), oauthDenialText(err))
 			return
 		}
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": err.Error()})
 		return
 	}
 	s.mu.Lock()
 	if reconnect != nil && !s.useOAuthReconnectChoiceLocked(reconnect) {
 		s.mu.Unlock()
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "reconnect choice expired, already used, or busy"})
 		return
 	}
 	s.oauthCodes[code] = oauthCode{Created: time.Now(), Challenge: r.Form.Get("code_challenge"), ClientID: r.Form.Get("client_id"), ConnectionID: connectionID, Alias: alias, RedirectURI: redirectURI, Resource: resource, Scope: scope, State: r.Form.Get("state"), FirstGrant: firstGrant, Onboarding: grant, Reconnect: reconnect}
-	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
-	s.mu.Unlock()
-	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	loc := redirectURI
 	sep := "?"
 	if strings.Contains(loc, "?") {
 		sep = "&"
 	}
 	loc += sep + url.Values{"code": {code}, "state": {r.Form.Get("state")}}.Encode()
+	sent.code, sent.location, sent.issued = code, loc, time.Now()
+	s.addAuditLocked("oauth_code_issued", map[string]any{"client_id": r.Form.Get("client_id"), "resource": resource})
+	s.mu.Unlock()
+	s.authAudit("oauth_authorize_ok", r, map[string]any{"client_id": r.Form.Get("client_id"), "redirect_uri": redirectURI, "resource": resource, "scope": scope, "code": s.secretForAudit(code), "form": s.formForAudit(r)})
 	http.Redirect(w, r, loc, http.StatusFound)
 }
 
 func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
-	if !s.authWriterHTTP(w) {
+	if !s.authWriterHTTPWithResponse(w, func(w http.ResponseWriter, status int, fields map[string]any) {
+		writeOAuthJSON(w, oauthDiagnosticToken, status, fields)
+	}) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusMethodNotAllowed, map[string]any{"detail": "method not allowed"})
 		return
 	}
 	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
 	grantType := strings.TrimSpace(r.Form.Get("grant_type"))
 	if grantType != "" && grantType != "authorization_code" && grantType != "refresh_token" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "unsupported_grant_type"})
 		return
 	}
 	if path := s.managedMCPStatePath(); path != "" {
@@ -10394,7 +10417,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 			s.oauthTokenGrant(w, r, grantType)
 			return nil
 		}); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
+			writeOAuthJSON(w, oauthDiagnosticToken, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable"})
 		}
 		return
 	}
@@ -10409,32 +10432,31 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		return
 	}
 	code := r.Form.Get("code")
-	s.mu.Lock()
-	data, ok := s.oauthCodes[code]
-	delete(s.oauthCodes, code)
-	s.mu.Unlock()
+	data, ok, endExchange := s.takeOAuthCode(code)
+	connected := false
+	defer func() { endExchange(connected) }()
 	resource := strings.TrimRight(r.Form.Get("resource"), "/")
 	if resource == "" {
 		resource = data.Resource
 	}
-	if !ok || time.Since(data.Created) > 5*time.Minute || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
+	if !ok || time.Since(data.Created) > oauthCodeLifetime || !s.allowedResource(resource, r) || !s.migrationEquivalentResource(data.Resource, resource) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "code not found, expired, or resource mismatch", "resource": resource, "stored_resource": data.Resource, "code_found": ok, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "code not found, expired, or resource mismatch"})
 		return
 	}
 	clientID, clientIDOK := oauthTokenClientID(r)
 	if !clientIDOK || clientID != data.ClientID || !oauthRedirectMatches(data.RedirectURI, r.Form.Get("redirect_uri")) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "client or redirect mismatch", "client_id": data.ClientID, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client or redirect mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client or redirect mismatch"})
 		return
 	}
 	if s.effectiveBearerSecurityProfile().RequirePKCE && data.Challenge != "" && !pkceOK(r.Form.Get("code_verifier"), data.Challenge) {
 		s.authAudit("oauth_token_denied", r, map[string]any{"reason": "PKCE verification failed", "client_id": data.ClientID, "resource": resource, "form": s.formForAudit(r)})
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"})
 		return
 	}
 	if (data.Onboarding != nil || data.Reconnect != nil || data.ConnectionID != "") && (data.RedirectURI != r.Form.Get("redirect_uri") || !pkceOK(r.Form.Get("code_verifier"), data.Challenge)) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "connection access approval requires the exact redirect and PKCE verifier"})
 		return
 	}
 	complete := s.completeOAuthOnboarding
@@ -10444,13 +10466,13 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		var err error
 		replacement, err = s.prepareOAuthRefreshReplacement(data, resource)
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": "invalid_grant", "error_description": "Grant lineage unavailable; authorize a new connection"})
+			writeOAuthJSON(w, oauthDiagnosticToken, 400, map[string]any{"error": "invalid_grant", "error_description": "Grant lineage unavailable; authorize a new connection"})
 			return
 		}
 		complete = s.completeOAuthReconnect
 	}
 	if err := complete(data); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": err.Error()})
 		return
 	}
 	redirect := ""
@@ -10460,10 +10482,10 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 	refreshToken, refreshRecord, err := s.issueOAuthConnectionRefresh(data, resource, redirect, replacement)
 	if err != nil {
 		if errors.Is(err, errOAuthRefreshAmbiguous) || errors.Is(err, errAccessStateConflict) {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
+			writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh authorization changed; restart authorization"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	token, err := s.issueOAuthConnectionToken(refreshRecord)
@@ -10471,11 +10493,12 @@ func (s *Server) oauthTokenGrant(w http.ResponseWriter, r *http.Request, grantTy
 		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
+	connected = true
 	s.mu.Lock()
 	s.addAuditLocked("oauth_token_issued", map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource})
 	s.mu.Unlock()
 	s.authAudit("oauth_token_ok", r, map[string]any{"client_id": data.ClientID, "scope": data.Scope, "resource": resource, "access_token": s.secretForAudit(token), "jwt_claims": decodeJWTClaimsUnverified(token), "form": s.formForAudit(r)})
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
+	writeOAuthJSON(w, oauthDiagnosticToken, http.StatusOK, map[string]any{"access_token": token, "token_type": "Bearer", "expires_in": 43200, "refresh_token": refreshToken, "refresh_token_expires_in": refreshRecord.ExpiresAt - s.now().Unix()})
 }
 
 // oauthTokenClientID accepts the two OAuth token endpoint client-identification
@@ -10525,17 +10548,17 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	resource := strings.TrimRight(r.Form.Get("resource"), "/")
 	clientID, validClient := oauthTokenClientID(r)
 	if !validClient {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client identification mismatch"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "client identification mismatch"})
 		return
 	}
 	refreshToken := strings.TrimSpace(r.Form.Get("refresh_token"))
-	record, lookupErr := s.lookupOAuthRefresh(r.Context(), refreshToken, clientID, resource)
+	record, lookupErr := s.lookupOAuthRefresh(refreshToken, clientID, resource)
 	if errors.Is(lookupErr, errOAuthClientStateUnavailable) {
 		writeOAuthAccessIssueFailure(w, lookupErr)
 		return
 	}
 	if lookupErr != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "refresh token is invalid, expired, or belongs to a different client"})
 		return
 	}
 	accessToken, err := s.issueOAuthConnectionToken(record)
@@ -10545,18 +10568,15 @@ func (s *Server) oauthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	}
 	newRefreshToken, newRecord, err := newOAuthRefreshToken(record.ClientID, record.Audience, record.Scope, s.now())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		writeOAuthJSON(w, oauthDiagnosticToken, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if err := s.commitOAuthRefresh(r.Context(), refreshToken, record, &newRecord); err != nil {
+	if err := s.commitOAuthRefresh(refreshToken, record, &newRecord); err != nil {
 		writeOAuthAccessIssueFailure(w, err)
 		return
 	}
-	if s.ordered != nil && s.ordered.mesh != nil {
-		newRefreshToken = s.refreshSuccessor(refreshToken, refreshStep{ID: newRecord.ID, Issued: newRecord.IssuedAt, Expires: newRecord.ExpiresAt})
-	}
 	s.authAudit("oauth_refresh_ok", r, map[string]any{"client_id": record.ClientID, "resource": record.Audience, "scope": record.Scope, "refresh_token": s.secretForAudit(refreshToken)})
-	writeJSON(w, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
+	writeOAuthJSON(w, oauthDiagnosticToken, http.StatusOK, map[string]any{"access_token": accessToken, "token_type": "Bearer", "expires_in": 43200, "refresh_token": newRefreshToken, "refresh_token_expires_in": newRecord.ExpiresAt - s.now().Unix()})
 }
 
 func (s *Server) issueOAuthAccessToken(clientID, resource, scope string) (string, error) {
@@ -10636,11 +10656,11 @@ func oauthRefreshWithID(id, clientID, resource, scope string, now time.Time) (st
 }
 
 func (s *Server) oauthRefreshTokenRecord(token, clientID, resource string) (managedMCPToken, bool) {
-	record, err := s.lookupOAuthRefresh(context.Background(), token, clientID, resource)
+	record, err := s.lookupOAuthRefresh(token, clientID, resource)
 	return record, err == nil
 }
 
-func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resource string) (managedMCPToken, error) {
+func (s *Server) lookupOAuthRefresh(token, clientID, resource string) (managedMCPToken, error) {
 	parts := strings.SplitN(token, "_", 3)
 	if len(parts) != 3 || parts[0] != "gptr" || parts[1] == "" || parts[2] == "" || clientID == "" {
 		return managedMCPToken{}, errOAuthConnectionInactive
@@ -10654,7 +10674,7 @@ func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resour
 	if s.oauthClients[clientID].Revoked || s.oauthClients[clientID].FirstGrant {
 		return managedMCPToken{}, errOAuthConnectionInactive
 	}
-	if err := s.advanceRefreshLocked(ctx, clientID); err != nil {
+	if s.learnRefreshesLocked(clientID) != nil {
 		return managedMCPToken{}, errOAuthClientStateUnavailable
 	}
 	now := s.now().Unix()
@@ -10675,10 +10695,10 @@ func (s *Server) lookupOAuthRefresh(ctx context.Context, token, clientID, resour
 }
 
 func (s *Server) rotateOAuthRefreshToken(token string, oldRecord, newRecord managedMCPToken) bool {
-	return s.commitOAuthRefresh(context.Background(), token, oldRecord, &newRecord) == nil
+	return s.commitOAuthRefresh(token, oldRecord, &newRecord) == nil
 }
 
-func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord managedMCPToken, newRecord *managedMCPToken) error {
+func (s *Server) commitOAuthRefresh(token string, oldRecord managedMCPToken, newRecord *managedMCPToken) error {
 	digest := sha256.Sum256([]byte(token))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -10700,9 +10720,6 @@ func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord
 			return errOAuthConnectionInactive
 		}
 	}
-	if err := s.confirmRefresh(ctx, token, stored, newRecord); err != nil {
-		return err
-	}
 	if _, exists := s.managedMCP[newRecord.ID]; exists {
 		return errOAuthClientStateUnavailable
 	}
@@ -10711,11 +10728,14 @@ func (s *Server) commitOAuthRefresh(ctx context.Context, token string, oldRecord
 	newRecord.OAuthRedirectDigest = stored.OAuthRedirectDigest
 	newRecord.ConnectionID = stableManagedConnectionID(stored)
 	newRecord.OAuthBindingID = stored.OAuthBindingID
+	// Two refreshes within one second must still have an order on other Hubs.
+	newRecord.IssuedAt = max(newRecord.IssuedAt, stored.IssuedAt+1)
 	s.managedMCP[stored.ID] = stored
 	s.managedMCP[newRecord.ID] = *newRecord
 	if err := s.saveManagedMCPStateLocked(); err != nil {
 		return errOAuthClientStateUnavailable
 	}
+	s.shareRefresh(*newRecord)
 	return nil
 }
 
@@ -10969,6 +10989,8 @@ func (s *Server) serverMCPEndpoint(w http.ResponseWriter, r *http.Request) {
 		s.serveTaskSubscription(w, r, body, agent.AgentID)
 		return
 	}
+	w, r, answered := withProgressStream(w, r, body)
+	defer answered()
 	result, rpcErr, noContent := s.agentMCPJSONRPC(r, agent, body)
 	if firstString(body, "method") == "initialize" {
 		if protocol := firstString(mapValue(result), "protocolVersion"); protocol != "" {
@@ -11315,7 +11337,7 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			return nil, map[string]any{"code": -32601, "message": "managed child connection supports tools and resources only"}, false
 		}
 	}
-	if method == "initialize" || method == "server/discover" || method == "prompts/list" || method == "prompts/get" {
+	if method == "initialize" || method == "server/discover" || !isChildMCPAgent(agent) && (method == "prompts/list" || method == "prompts/get") {
 		releaseAuthAdmission(r)
 	}
 	params := mapValue(body["params"])
@@ -11324,6 +11346,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 	case "server/discover":
 		if agent.AgentID == "hub" || strings.HasPrefix(agent.AgentID, "shell:") || strings.HasPrefix(agent.AgentID, "file:") || strings.HasPrefix(agent.AgentID, "control:") || isVirtualMCPAgent(agent) || isChildMCPAgent(agent) {
 			result := mcpDiscoverResult("gptadmin-server-"+exposedAgentSlug(agent), BuildVersion)
+			if isChildMCPAgent(agent) {
+				mapValue(result["capabilities"])["completions"] = map[string]any{}
+			}
 			if agent.AgentID == "hub" {
 				result["instructions"] = agentMap
 			} else if s.cfg.InstructionContextRequired {
@@ -11344,7 +11369,11 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if agent.AgentID != "hub" {
 				instructions = s.startupInstructionsTextForRequest(r)
 			}
-			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
+			capabilities := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}, "extensions": map[string]any{mcpAppsExtension: map[string]any{}}}
+			if isChildMCPAgent(agent) {
+				capabilities["completions"] = map[string]any{}
+			}
+			return map[string]any{"protocolVersion": connectionProtocol(firstString(params, "protocolVersion")), "capabilities": capabilities, "serverInfo": map[string]any{"name": "gptadmin-server-" + exposedAgentSlug(agent), "version": BuildVersion}, "instructions": instructions}, nil, false
 		}
 		jobID := s.enqueueRelayWithTraceParentForRequest(r, agent.AgentID, method, params, requestTraceID(r), requestTraceParent(r))
 		result, rpcErr := unwrapMCPUpstream(s.waitRelay(jobID, s.cfg.DefaultTimeout))
@@ -11372,6 +11401,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 		args := mapValue(params["arguments"])
 		if name == "" {
 			return nil, map[string]any{"code": -32602, "message": "tool name is required"}, false
+		}
+		if isChildMCPAgent(agent) {
+			args = nativeChildContinuation(params, args)
 		}
 		if agent.AgentID == "hub" {
 			if id := virtualMCPToolID(name); id != "" {
@@ -11509,6 +11541,9 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if taskResult := s.mcpTaskResultFromPayload(result, params); taskResult != nil {
 				return taskResult, nil, false
 			}
+			if m, ok := result.(map[string]any); ok && isChildMCPAgent(agent) {
+				result = s.presentChildResult(r, agent, name, params, isMCP20260728Request(r, body), m)
+			}
 		}
 		return result, err, false
 	case "resources/list", "resources/templates/list":
@@ -11532,6 +11567,10 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			if m, ok := result.(map[string]any); err == nil && ok {
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 			}
+			return result, err, false
+		}
+		if method == "resources/templates/list" && isChildMCPAgent(agent) {
+			result, err := s.childFeatureRequest(r, agent, method, params, isMCP20260728Request(r, body))
 			return result, err, false
 		}
 		if method == "resources/templates/list" {
@@ -11575,19 +11614,25 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			}
 		}
 		return result, err, false
-	case "prompts/list":
+	case "prompts/list", "prompts/get", "completion/complete":
+		if isChildMCPAgent(agent) {
+			result, err := s.childFeatureRequest(r, agent, method, params, isMCP20260728Request(r, body))
+			return result, err, false
+		}
+		if method == "completion/complete" {
+			return nil, map[string]any{"code": -32601, "message": "method not found"}, false
+		}
+		if method == "prompts/get" {
+			result, err := s.agentPromptGet(agent, params, r)
+			if m, ok := result.(map[string]any); err == nil && ok {
+				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
+			}
+			return result, err, false
+		}
 		result, err := s.agentPromptsList(agent, r)
 		if err == nil {
 			if m, ok := result.(map[string]any); ok {
 				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 30000, "private")
-			}
-		}
-		return result, err, false
-	case "prompts/get":
-		result, err := s.agentPromptGet(agent, params, r)
-		if err == nil {
-			if m, ok := result.(map[string]any); ok {
-				result = catalogResultForVersion(m, method, isMCP20260728Request(r, body), 0, "private")
 			}
 		}
 		return result, err, false
@@ -11596,19 +11641,37 @@ func (s *Server) agentMCPJSONRPC(r *http.Request, agent Agent, body map[string]a
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
 		result, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+		if m, ok := result.(map[string]any); ok && err == nil && isChildMCPAgent(agent) {
+			result = s.childTaskGet(r, agent, params, m)
+		}
 		return result, err, false
 	case "tasks/cancel":
 		if !mcpTasksOptedIn(params) {
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
 		}
-		if _, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID); err != nil {
+		task, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+		if err != nil {
 			return nil, err, false
+		}
+		if isChildMCPAgent(agent) {
+			if err, waited := s.childTaskContinue(r, agent, mapValue(task), nil, true); waited {
+				return map[string]any{"resultType": "complete"}, err, false
+			}
 		}
 		result, err := s.mcpTaskCancel(firstString(params, "taskId"), agent.AgentID)
 		return result, err, false
 	case "tasks/update":
 		if !mcpTasksOptedIn(params) {
 			return nil, mcpTasksCapabilityError(isMCP20260728Request(r, body)), false
+		}
+		if isChildMCPAgent(agent) {
+			task, err := s.mcpTaskGetForRequest(r, firstString(params, "taskId"), agent.AgentID)
+			if err != nil {
+				return nil, err, false
+			}
+			if err, waited := s.childTaskContinue(r, agent, mapValue(task), mapValue(params["inputResponses"]), false); waited {
+				return map[string]any{"resultType": "complete"}, err, false
+			}
 		}
 		result, err := s.mcpTaskUpdate(r, firstString(params, "taskId"), mapValue(params["inputResponses"]), agent.AgentID)
 		return result, err, false
@@ -12157,6 +12220,8 @@ func (s *Server) mcpEndpoint(w http.ResponseWriter, r *http.Request) {
 	method := firstString(body, "method")
 	params := mapValue(body["params"])
 	r = requestWithCallerChat(requestWithInstructionContext(r, params), params)
+	w, r, answered := withProgressStream(w, r, body)
+	defer answered()
 	var result any
 	var rpcErr any
 	switch method {
@@ -12924,6 +12989,9 @@ func (s *Server) detailedShellTask(j *shellJob) map[string]any {
 	out := mcpCreateTaskResult(j.ID, j.CreatedAt, updated, j.Status)
 	out["resultType"] = "complete"
 	out["statusMessage"] = taskReceiptBrand(s.cfg.BrandedInstructions) + " shell operation " + mcpTaskStatus(j.Status)
+	if text := s.partials.text(j.ID); text != "" && j.Status == "running" {
+		out["statusMessage"] = text
+	}
 	out["launcher"] = launcherSummary(j.Caller)
 	out["executor_node"] = j.Server
 	if j.Status == "input_required" {

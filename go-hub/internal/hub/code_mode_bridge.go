@@ -75,7 +75,8 @@ const shellCommand = (target, command, options={}) => {
   if (opts.timeout !== undefined && (!Number.isSafeInteger(opts.timeout) || opts.timeout < 1)) throw new TypeError('shell timeout must be a positive integer number of seconds');
   if (opts.full !== undefined && typeof opts.full !== 'boolean') throw new TypeError('shell full must be a boolean');
   if (opts.stdin !== undefined) {
-    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1 || opts.stdin.length > 1048576) throw new TypeError('shell stdin must be UTF-8 text without NUL and at most 1048576 bytes');
+    if (typeof opts.stdin !== 'string' || opts.stdin.indexOf('\0') !== -1) throw new TypeError('shell stdin must be UTF-8 text without NUL');
+    if (opts.stdin.length > 1048576) throw new TypeError("shell stdin is over 1048576 bytes. Do not split it: put the data into a file on the target with file_share, which has no size limit, and pass the path");
     args.stdin=opts.stdin;
   }
   if (opts.cwd !== undefined) args.cwd=opts.cwd;
@@ -1253,7 +1254,7 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 	if !prepared {
 		inputSchema, prepared = b.server.builtInInputSchemaForTarget(target, tool)
 	}
-	if prepared {
+	if prepared && !isChildContinuation(resolvedArgs) {
 		if issue := validateMCPToolArguments(inputSchema, schemaBusinessArguments(resolvedArgs)); issue != nil {
 			if issue.Code == "invalid_arguments" {
 				// No dispatch, approval, job or side effect occurred. Allow the
@@ -1317,8 +1318,8 @@ func (b *codeModeBridge) runCallData(args map[string]any, admitted bool) (any, e
 		// A refused call is a policy refusal, not a runtime fault: it is
 		// reported as forbidden so the caller can tell the two apart.
 		code := firstString(payload, "status")
-		if offlineShellMCP(b.request) && firstString(mapValue(response["error"]), "code") == "task_outcome_unknown" {
-			code = "task_outcome_unknown"
+		if outcomeUnknown(response, firstString(payload, "detail")) {
+			code = outcomeUnknownCode
 		}
 		if typed := firstString(mapValue(payload["validation"]), "code"); typed == "invalid_arguments" || typed == "invalid_tool_schema" {
 			code = typed
@@ -1463,13 +1464,14 @@ func codeModeUsableBody(response map[string]any, target, tool string) any {
 			if json.Unmarshal(encoded, &value) == nil {
 				business := mapValue(value)
 				structured := mapValue(business["structuredContent"])
+				wrapper := structured
 				if nested := mapValue(structured["result"]); len(nested) > 0 && firstString(structured, "server") != "" {
 					// This is the ShellMCP child-call transport envelope, whose
 					// result is an MCP response. Unwrap only this identified shape.
 					business = nested
 					structured = mapValue(nested["structuredContent"])
 					if firstString(structured, "name") != "" && firstString(structured, "ref") != "" {
-						business = mapValue(structured["result"])
+						wrapper, business = structured, mapValue(structured["result"])
 						structured = mapValue(business["structuredContent"])
 					}
 				}
@@ -1478,9 +1480,12 @@ func codeModeUsableBody(response map[string]any, target, tool string) any {
 				// already is, so every child call yields the child's own value.
 				if tool == "mcp_call" && firstString(structured, "name") != "" && firstString(structured, "ref") != "" {
 					if child := mapValue(structured["result"]); len(child) > 0 {
-						business = child
+						wrapper, business = structured, child
 						structured = mapValue(child["structuredContent"])
 					}
+				}
+				if waiting, ok := waitingChildCall(business); ok {
+					return waiting.scriptView(scriptChildTarget(target, tool, wrapper))
 				}
 				// ShellMCP's command envelope is stable and identifiable. Unwrap
 				// that known transport shape so short scripts can use r.stdout.
@@ -1674,7 +1679,9 @@ func (b *codeModeBridge) dispatchMode(callRequest *http.Request, target, tool st
 			idempotencyKey = request.numberedKey(match)
 		}
 	}
-	peerArgs := map[string]any{"target": target, "tool": tool, "arguments": callArgs}
+	// The script needs the same envelope from another node as from this one; the
+	// compact view of a REST client drops the parts that are unwrapped here.
+	peerArgs := map[string]any{"target": target, "tool": tool, "arguments": callArgs, "detail": "full"}
 	if background {
 		peerArgs["background"] = true
 	}
@@ -1780,7 +1787,7 @@ func codeModeCallPayload(response map[string]any, status int, target, tool strin
 		payload["job_id"] = jobID
 	}
 	// A pending approval is a real outcome the script must stop on, not success.
-	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_target", "owner_endpoint", "outcome", "retry_policy", "repeated_call"} {
+	for _, key := range []string{"approval_id", "approval_required", "expires_at", "message", "executed", "retryable", "owner_id", "owner_target", "owner_endpoint", "outcome", "retry_policy", "repeated_call"} {
 		if value, ok := response[key]; ok {
 			payload[key] = value
 		}

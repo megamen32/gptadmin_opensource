@@ -68,7 +68,7 @@ Use `mcp.files.create('file:node-100', '/tmp/inspect.rb', source)` (or the `file
 ## Limits and reliability
 
 - `argv` is 1–256 strings, total at most 64 KiB. It never goes through `sh -c` when the executor supports native argv.
-- `stdin` is UTF-8 text at most 256 KiB; invalid UTF-8 and NUL are refused before queueing. It requires ShellMCP build **1074 or newer** on the target. Older nodes fail explicitly rather than silently discarding script input. Longer data belongs in a file or resource.
+- `stdin` is UTF-8 text at most 1 MiB (1048576 bytes); invalid UTF-8 and NUL are refused before queueing. It requires ShellMCP build **1074 or newer** on the target. Older nodes fail explicitly rather than silently discarding script input. Longer data belongs in a file or resource.
 - `argv` and `stdin` use the same authentication, access profiles, approvals, task queue and deadlines as `cmd`. Do not retry an unconfirmed running task; inspect its task/job id.
 - The ShellMCP SSH and Android Shizuku backends do not emulate native argv through shell quoting. Unsupported combinations fail explicitly.
 - Task previews omit stdin contents to avoid accidentally showing script bodies. Task records still retain the authorized arguments for execution. Never embed credentials in source code; use configured secret references and environment facilities.

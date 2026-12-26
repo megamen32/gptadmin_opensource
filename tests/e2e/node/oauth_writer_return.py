@@ -1,62 +1,20 @@
-"""Single browser consent through real ordered nginx; rotate on each writer."""
+"""Single browser consent through real ordered nginx; refresh on each writer.
+
+The access snapshot goes only from the enrolled writer to its readers. The last
+refresh of a connection is a shared record as well, so it also comes back from a
+temporary coordinator. The Hubs agree on nothing else about it.
+"""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import subprocess as sp
-import socket
-import socketserver
-from threading import Event, Thread
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 from oauth_ordered import consent_gate
 from ordered_ingress import start_ingress
 from ordered_mesh import main, stop, wait
-
-
-@contextmanager
-def lose_witness_reply(directory):
-    # Forward to the real witness, but drop its first durable acknowledgement.
-    endpoint = directory / 'control.sock'
-    upstream = directory / 'witness.sock'
-    lost = Event()
-    phases = []
-
-    class Forward(socketserver.BaseRequestHandler):
-        def handle(self):
-            with socket.socket(socket.AF_UNIX) as peer:
-                peer.connect(str(upstream))
-                raw = self.request.makefile('rb').read()
-                peer.sendall(raw)
-                peer.shutdown(socket.SHUT_WR)
-                reply = peer.makefile('rb').read()
-                if b'"oauth-rotation-v1"' in raw:
-                    phase = json.loads(raw)['body']['oauth-rotation-v1']['Phase']
-                    phases.append((phase, reply.strip() not in (b'', b'false')))
-                if b'"oauth-rotation-v1"' in raw and reply.strip() == b'true' and not lost.is_set():
-                    lost.set()
-                    return
-                self.request.sendall(reply)
-
-    endpoint.rename(upstream)
-    try:
-        with socketserver.ThreadingUnixStreamServer(str(endpoint), Forward) as proxy:
-            Thread(target=proxy.serve_forever, daemon=True).start()
-            try:
-                yield
-                assert lost.is_set(), 'no durable witness response intercepted'
-            except Exception:
-                print('OAuth witness phases and acknowledgements:', phases[-16:], 'dropped:', lost.is_set())
-                for path in directory.parent.glob('*/dev.log'):
-                    for line in path.read_text(errors='replace').splitlines():
-                        if 'oauth rotation refused phase=' in line:
-                            print(path.parent.name, line[line.index('oauth rotation refused phase='):])
-                raise
-            finally:
-                proxy.shutdown()
-    finally:
-        upstream.replace(endpoint)
 
 
 def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node, owner, reader_ready):
@@ -70,23 +28,28 @@ def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node,
         except OSError:
             return False
 
+    def shared(digest, *names):
+        images = [json.loads((root / name / 'ordered-control.json').read_text()) for name in names]
+        return all(any(r['namespace'] == 'oauth_refresh' and r['value']['Digest'] == digest
+                       for r in image['records'].values()) for image in images)
+
+    def synchronized():
+        # The refresh changed the snapshot too. A reader left behind may not lead.
+        states = [json.loads((root / n['name'] / 'auth-continuity/state.json').read_text()) for n in nodes]
+        return all(not s['pending'] and s['generation'] == states[0]['generation'] for s in states)
+
     def handoff(rotate):
-        expected, digest = rotate('a')
-        def synchronized():
-            states = [json.loads((root / n['name'] / 'auth-continuity/state.json').read_text()) for n in nodes]
-            for node, state in zip(nodes, states):
-                if state['pending'] or state['generation'] != states[0]['generation']:
-                    return False
-                path = root / node['name'] / 'auth-continuity' / f"slot-{state['slot']}" / 'mcp_tokens_state.json'
-                if not any(t.get('token_digest') == digest for t in json.loads(path.read_text())['tokens'].values()):
-                    return False
-            return True
-        wait('initial consent on both readers', synchronized)
+        def refresh(phase, *names):
+            tools, digest = rotate(phase)
+            wait(f'refresh on {phase} shared with {names}', lambda: shared(digest, *names))
+            return tools
+
+        expected = refresh('a', 'a', 'b', 'c')
+        wait('refreshed access snapshot on both readers', synchronized)
         stop(processes[0][1])
         stop(processes[0][0])
         wait('c promoted', lambda: active(2))
-        with lose_witness_reply(root / 'b'):
-            assert rotate('c')[0] == expected
+        assert refresh('c', 'c', 'b') == expected
         def launch(index, command):
             directory = root / nodes[index]['name']
             log = stack.enter_context((directory / 'restart.log').open('ab'))
@@ -113,11 +76,13 @@ def exercise(root, stack, namespaces, nodes, processes, configs, token, in_node,
                 stop(processes[index][0])
                 observer(index)
             wait('b promoted with c witnessing', lambda: active(1))
-            assert rotate('b')[0] == expected
+            assert refresh('b', 'b', 'c') == expected
         observer(0)
         launch(0, [binary])
         wait('a returned', lambda: active(0))
-        assert rotate('a returned')[0] == expected
+        assert refresh('a returned', 'a', 'b') == expected
+        for node in nodes:
+            assert not (root / node['name'] / 'oauth-rotation').exists(), 'a refresh was agreed separately'
 
     wait('initial public writer', lambda: active(0))
     consent_gate(root, configs[0]['ADMIN_PASSWORD'], handoff)

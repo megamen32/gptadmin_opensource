@@ -147,6 +147,12 @@ func TestOwnerLookupMCP(t *testing.T) {
 		reads.Load() != before {
 		t.Fatal("caller endpoint used as a destination")
 	}
+	failed := failedNextStep(map[string]any{"status": "failed", "error": map[string]any{"code": outcomeUnknownCode,
+		"receipt": map[string]any{"job_id": "opaque-legacy", "owner_target": "shell:owner-b", "owner_endpoint": peer.URL}}})
+	ready := mapValue(mapValue(failed["next_call"])["arguments"])
+	if got, _ := json.Marshal(call(client, "tools/call", map[string]any{"name": "ro", "arguments": ready})); !bytes.Contains(got, []byte("owner-proof")) {
+		t.Fatalf("the ready call of an unknown outcome lost the owner: %s", got)
+	}
 	js := "return mcp.content.readAll(" + strconv.Quote(legacySource.ID) + ",{owner_id:'hub-b'}).text;"
 	readContent := func(cred string) map[string]any {
 		return mapValue(mapValue(call(cred, "tools/call", map[string]any{"name": "exec", "arguments": map[string]any{"code": js}})["result"])["structuredContent"])

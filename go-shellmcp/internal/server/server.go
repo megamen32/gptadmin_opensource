@@ -28,12 +28,12 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/job"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/mcpclient"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/oauth"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/security"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/sshexec"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/supervisor"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/system"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -51,31 +51,42 @@ type Config struct {
 	// ConnectionRightsKey is the pinned public key that signs access decisions
 	// for ordinary queued commands. Empty keeps the previous admission.
 	ConnectionRightsKey string
-	OutputFilter        func(string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
-	outputLimitInvalid  bool
-	childLimitInvalid   bool
+	// OutputFilter masks what the containing Hub knows as secret, and what it knew
+	// when the command started: OutputSecrets recorded that, in the Hub's own form.
+	OutputFilter       func(jobID string, start ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	OutputSecrets      func(jobID string) ([]byte, error)                                                                    `json:"-"`
+	outputLimitInvalid bool
+	childLimitInvalid  bool
 	// Embedded executors are updated only with their containing node binary.
-	DisableSelfUpdate        bool
-	LocalAuthorityConfig     string
-	Addr                     string
-	Token                    string
-	LogLimit                 int64
-	ChildResponseLimit       int64
-	ExecTimeout              int
-	SpillDir                 string
-	Name                     string
-	BaseURL                  string
-	HubURL                   string
-	HubDNSServer             string
-	HubResolveTo             string
-	IdentityDir              string
-	HeartbeatEnabled         bool
-	HeartbeatInterval        time.Duration
-	QueueEnabled             bool
-	QueueTimeout             int
-	Mode                     string
-	OutboxDir                string
+	DisableSelfUpdate    bool
+	LocalAuthorityConfig string
+	Addr                 string
+	Token                string
+	LogLimit             int64
+	ChildResponseLimit   int64
+	ExecTimeout          int
+	SpillDir             string
+	Name                 string
+	BaseURL              string
+	HubURL               string
+	HubDNSServer         string
+	HubResolveTo         string
+	IdentityDir          string
+	HeartbeatEnabled     bool
+	HeartbeatInterval    time.Duration
+	QueueEnabled         bool
+	QueueTimeout         int
+	Mode                 string
+	OutboxDir            string
+	// ChildTaskWait is how long one call waits for a child's Task before it
+	// answers "still working"; the other two bound the calls left unfinished.
+	ChildTaskWait            time.Duration
+	ChildInteractionTTL      time.Duration
+	ChildInteractionsMax     int
+	PartialInterval          time.Duration
+	PartialBytes             int
 	ReplayWindow             time.Duration
+	UnknownRetention         time.Duration // evidence of an unknown outcome
 	DefaultUser              string
 	DefaultHome              string
 	DefaultCwd               string
@@ -162,7 +173,7 @@ func FromEnv() Config {
 	if sshKeyPath == "" {
 		sshKeyPath = os.Getenv("SSH_KEY")
 	}
-	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, CallJournal: callJournalFromEnv(os.Getenv), NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
+	return Config{OriginalTransport: transport, LocalAuthorityConfig: os.Getenv("SHELLMCP_LOCAL_AUTHORITY_CONFIG"), outputLimitInvalid: limitErr != nil || limit <= 0, childLimitInvalid: childErr != nil || childLimit <= 0, ChildResponseLimit: childLimit, Addr: host + ":" + port, Token: env("SHELL_TOKEN", env("SHELLMCP_TOKEN", "srv_secret")), LogLimit: limit, ExecTimeout: timeout, SpillDir: spill, Name: name, BaseURL: baseURL, HubURL: strings.TrimRight(env("HUB_URL", ""), "/"), HubDNSServer: env("SHELLMCP_HUB_DNS_SERVER", ""), HubResolveTo: env("SHELLMCP_HUB_RESOLVE_TO", ""), IdentityDir: env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), HeartbeatEnabled: truthy(env("SHELL_HEARTBEAT", env("SHELLMCP_HEARTBEAT", "0"))), HeartbeatInterval: normalizeHeartbeatInterval(hbInt), QueueEnabled: queueEnabled, QueueTimeout: qTimeout, Mode: mode, OutboxDir: outbox, ChildTaskWait: parseSecondsEnvWithDefault("SHELLMCP_CHILD_TASK_WAIT_S", 25), ChildInteractionTTL: parseSecondsEnvWithDefault("SHELLMCP_CHILD_INTERACTION_TTL_S", 24*3600), ChildInteractionsMax: parseIntEnv("SHELLMCP_CHILD_INTERACTIONS_MAX", defaultChildInteractionLimit), PartialInterval: time.Duration(parseIntEnv("SHELLMCP_PARTIAL_INTERVAL_MS", 500)) * time.Millisecond, PartialBytes: parseIntEnv("SHELLMCP_PARTIAL_BYTES", defaultPartialBytes), DefaultUser: defaultUser, DefaultHome: defaultHome, DefaultCwd: defaultCwd, InspectRoots: inspectRoots, HubPublicKeyFile: env("HUB_PUBLIC_KEY_FILE", filepath.Join(env("SHELL_IDENTITY_DIR", env("SHELLMCP_IDENTITY_DIR", "/etc/gptadmin")), "hub_ed25519.pub")), HubPublicKey: env("HUB_PUBLIC_KEY", ""), AuditLog: auditLogPath, CallJournal: callJournalFromEnv(os.Getenv), NonceTTL: nonceTTL, PreserveFileMetadata: preserve, PreserveMetadataMaxFiles: preserveMax, MCPConfig: mcpConfig, PollInterval: pollInterval, QueueRetry: queueRetry, SpoolRetention: spoolRetention, OutboxBackoffBase: outboxBase, OutboxBackoffCap: outboxCap, SSHHost: sshHost, SSHPort: sshPort, SSHUser: sshUser, SSHPassword: sshPassword, SSHKeyPath: sshKeyPath, SSHKnownHosts: os.Getenv("SSH_KNOWN_HOSTS_FILE"), ShutdownGrace: parseSecondsEnvWithDefault("GPTADMIN_SHUTDOWN_GRACE_SECS", 0)}
 }
 func (c Config) Validate() error {
 	if c.OriginalTransport.Enabled {
@@ -319,6 +330,7 @@ type Server struct {
 	mcpManageMu           sync.Mutex
 	connectionInstance    string
 	storageLimit          atomic.Int64
+	storage               storageKeeper
 	storageProtectedBytes atomic.Int64
 	storageOverflowBytes  atomic.Int64
 	storageEffectiveLimit atomic.Int64
@@ -339,14 +351,17 @@ type Server struct {
 	detachedWorkerExecutable string
 	detachedWorkerPausedTo   atomic.Int64 // Unix time; set after a launch that never began
 	detachedWorkerFallbacks  atomic.Int64
-	detachedPending          sync.Map      // job IDs whose command runs in a worker of an earlier daemon
-	callbackStopping         chan struct{} // closed once, when callbacks begin to stop
+	detachedWorkerBudget     atomic.Pointer[nodebudget.Limits] // set on the commands' slice
+	detachedPending          sync.Map                          // job IDs whose command runs in a worker of an earlier daemon
+	callbackStopping         chan struct{}                     // closed once, when callbacks begin to stop
 
 	callbackCancels       map[string]context.CancelFunc
+	childInteractions     childInteractionTable
 	operationCallbacks    int
 	pendingClaim          *pendingDispatchClaim
 	callbackCancelled     map[string]bool
 	queuePollCount        atomic.Int64
+	dispatchJournalSynced atomic.Bool
 	queueLoopBeat         atomic.Int64 // unix seconds of the last queue loop progress
 	queuePollErrors       atomic.Int64
 	queuePollLatencyMS    atomic.Int64
@@ -379,6 +394,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.ReplayWindow <= 0 {
 		cfg.ReplayWindow = parseSecondsEnvWithDefault("SHELLMCP_REPLAY_WINDOW_SECS", 900)
+	}
+	if cfg.UnknownRetention <= 0 {
+		cfg.UnknownRetention = unknownRetentionFromEnv()
 	}
 	if cfg.OutboxDir == "" && cfg.SpillDir != "" {
 		cfg.OutboxDir = filepath.Join(cfg.SpillDir, "outbox")
@@ -526,6 +544,7 @@ func New(cfg Config) *Server {
 		callbackCancels:    map[string]context.CancelFunc{},
 		callbackCancelled:  map[string]bool{},
 		callbackStopping:   make(chan struct{}),
+		storage:            storageKeeper{changed: make(chan struct{}, 1), urgent: make(chan struct{}, 1)},
 	}
 	if cfg.V06AuthorityAnchor != "" && cfg.LocalAuthorityConfig == "" && (cfg.OperationSequenceV1 || cfg.V06RightsSync != "") && !server.usesSSH() {
 		store, err := server.openExplicitV06Rights(cfg.V06AuthorityAnchor)
@@ -547,62 +566,10 @@ func New(cfg Config) *Server {
 		if cfg.OutputFilter != nil {
 			auditLog.Filter = func(v any) (any, error) { return server.filterOutput(v, "") }
 		}
-		auditLog.SetAfterWrite(func() {
-			protected := map[string]bool{}
-			if cfg.AuditLog != "" {
-				protected[cfg.AuditLog] = true
-			}
-			_ = server.enforceStorage(protected)
-		})
+		auditLog.SetAfterWrite(server.storageChanged)
 	}
 	server.storageLimit.Store(cfg.StorageLimitBytes)
 	return server
-}
-
-func (s *Server) storageRoots() []string {
-	roots := make([]string, 0, 4)
-	for _, root := range []string{s.cfg.SpillDir, s.cfg.OutboxDir, s.cfg.AuditLog} {
-		if strings.TrimSpace(root) != "" {
-			roots = append(roots, root)
-		}
-	}
-	if s.cfg.DefaultHome != "" || os.Getenv("SHELLMCP_FILE_BACKUP_ROOT") != "" || os.Getenv("GPTADMIN_FILE_BACKUP_ROOT") != "" {
-		roots = append(roots, s.fileBackupRoot())
-	}
-	if s.cfg.DefaultHome != "" || os.Getenv("SHELLMCP_FILE_CHECKPOINT_ROOT") != "" || os.Getenv("GPTADMIN_FILE_CHECKPOINT_ROOT") != "" {
-		roots = append(roots, s.fileCheckpointRoot())
-	}
-	return roots
-}
-
-// Spills may be referenced by a pending receipt or a delivered receipt still in
-// Hub history. Without a reference index neither age nor budget proves them disposable.
-func (s *Server) enforceStorage(protected map[string]bool) error {
-	keep := make(map[string]bool, len(protected)+3)
-	for path, yes := range protected {
-		keep[path] = yes
-	}
-	for _, path := range []string{s.cfg.SpillDir, s.cfg.OutboxDir, s.cfg.AuditLog} {
-		if strings.TrimSpace(path) != "" {
-			keep[path] = true
-		}
-	}
-	var result storagebudget.Result
-	var err error
-	if limit := s.storageLimit.Load(); limit > 0 {
-		result, err = storagebudget.EnforceRootsLimit(s.storageRoots(), limit, keep)
-	} else {
-		result, err = storagebudget.EnforceRoots(s.storageRoots(), keep)
-	}
-	if err == nil {
-		s.storageProtectedBytes.Store(result.ProtectedBytes)
-		s.storageEffectiveLimit.Store(result.LimitBytes)
-		previous := s.storageOverflowBytes.Swap(result.OverBudgetBytes)
-		if result.OverBudgetBytes > 0 && previous != result.OverBudgetBytes {
-			log.Printf("storage mandatory data retained: protected_bytes=%d remaining_bytes=%d limit_bytes=%d over_budget_bytes=%d", result.ProtectedBytes, result.RemainingBytes, result.LimitBytes, result.OverBudgetBytes)
-		}
-	}
-	return err
 }
 
 // Close releases server resources and active child MCP protocol sessions.
@@ -681,6 +648,7 @@ func (s *Server) serveConfiguredExecutor(ctx context.Context) error {
 }
 
 func (s *Server) serveExecutor(ctx context.Context) error {
+	defer s.keepStorage(ctx)()
 	if s.cfg.LocalAuthorityConfig != "" {
 		a, err := s.openStandaloneAuthority()
 		if err != nil {
@@ -817,121 +785,6 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "time": time.Now().Unix(), "jobs": len(s.jobs.List()), "name": s.cfg.Name, "heartbeat": s.cfg.HeartbeatEnabled, "queue": s.cfg.QueueEnabled, "mode": s.cfg.Mode, "default_user": s.cfg.DefaultUser, "default_home": s.cfg.DefaultHome, "default_cwd": s.cfg.DefaultCwd})
 }
 
-type shellStorageStats struct {
-	StorageBytes        int64
-	SpoolBytes          int64
-	OutboxDepth         int
-	OutboxDrainPending  int
-	OutboxRetryAttempts int
-	OutboxDeadDepth     int
-}
-
-func (s *Server) storageStats() shellStorageStats {
-	stats := shellStorageStats{}
-	now := time.Now()
-	spillAbs, _ := filepath.Abs(s.cfg.SpillDir)
-	outboxAbs, _ := filepath.Abs(s.cfg.OutboxDir)
-	roots := s.storageRoots()
-	if s.cfg.OutboxDir != "" && !insideStorageRoots(outboxDeadDir(s.cfg.OutboxDir), roots) {
-		// The dead-letter directory sits beside the outbox and is not always
-		// inside a walked root: its receipts are stored bytes all the same.
-		roots = append(roots, outboxDeadDir(s.cfg.OutboxDir))
-	}
-	var bases []string
-	for _, root := range roots {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		base := root
-		if info, err := os.Stat(root); err == nil && !info.IsDir() {
-			base = filepath.Dir(root)
-		}
-		abs, e := filepath.Abs(base)
-		if e != nil {
-			continue
-		}
-		bases = append(bases, filepath.Clean(abs))
-	}
-	for i, base := range bases {
-		skip := false
-		for j, other := range bases {
-			if i != j && (base == other && j < i || base != other && strings.HasPrefix(base, other+string(os.PathSeparator))) {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
-		walkStorageBatched(base, func(abs string, d os.DirEntry) {
-			info, e := d.Info()
-			if e != nil {
-				return
-			}
-			stats.StorageBytes += info.Size()
-			if spillAbs != "" && (abs == spillAbs || strings.HasPrefix(abs, spillAbs+string(os.PathSeparator))) {
-				stats.SpoolBytes += info.Size()
-			}
-			if outboxAbs != "" && strings.HasPrefix(abs, outboxAbs+string(os.PathSeparator)) && strings.HasSuffix(abs, ".json") {
-				stats.OutboxDepth++
-				attempts, _, _ := outboxSchedule(abs)
-				stats.OutboxRetryAttempts += attempts
-				// Only an entry the flush loop picks up can deliver. A file of another
-				// name or in a subdirectory is not a receipt of this executor, and one
-				// it cannot deliver is evidence that must not hold a drain.
-				if id, ok := outboxEntryID(d.Name(), d.Type()); ok && filepath.Dir(abs) == outboxAbs {
-					// The same key the flush loop uses, whatever the form of the outbox path.
-					own := s.outboxOwnReceipt(filepath.Join(s.cfg.OutboxDir, d.Name()), id, info)
-					if outboxHoldsDrain(attempts, now.Sub(info.ModTime()), own) {
-						stats.OutboxDrainPending++
-					}
-				}
-			}
-		})
-	}
-	if s.cfg.OutboxDir != "" {
-		// The depth of the dead-letter directory is counted here; the walk above
-		// reaches it only when it lies inside one of the roots.
-		if f, err := os.Open(outboxDeadDir(s.cfg.OutboxDir)); err == nil {
-			defer f.Close()
-			for {
-				entries, readErr := f.ReadDir(256)
-				for _, entry := range entries {
-					if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".json") {
-						stats.OutboxDeadDepth++
-					}
-				}
-				if readErr != nil {
-					break
-				}
-			}
-		}
-	}
-	return stats
-}
-
-func walkStorageBatched(root string, visit func(string, os.DirEntry)) {
-	f, err := os.Open(root)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	for {
-		entries, e := f.ReadDir(128)
-		for _, entry := range entries {
-			path := filepath.Join(root, entry.Name())
-			if entry.IsDir() {
-				walkStorageBatched(path, visit)
-			} else {
-				visit(path, entry)
-			}
-		}
-		if e != nil {
-			return
-		}
-	}
-}
-
 func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	stats := s.storageStats()
 	limit := s.storageLimit.Load()
@@ -1029,7 +882,7 @@ func (s *Server) sshBackendError(req shell.Request) error {
 // runShell dispatches a synchronous exec to the configured backend. Local
 // execution is available only when no SSH configuration was requested.
 func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
-	defer func() { _ = s.enforceStorage(nil) }()
+	defer s.storageChanged()
 	if err := s.sshBackendError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
@@ -1061,7 +914,7 @@ func (s *Server) runShell(ctx context.Context, req shell.Request) shell.Result {
 // shell.RunLive path emits (stdout/stderr "chunk" events + final
 // "exit") so the SSE / NDJSON response shape is unchanged.
 func (s *Server) runShellStream(ctx context.Context, req shell.Request, emit func(shell.Event)) shell.Result {
-	defer func() { _ = s.enforceStorage(nil) }()
+	defer s.storageChanged()
 	if err := s.sshBackendError(req); err != nil {
 		return shell.Result{ReturnCode: -1, Error: err.Error()}
 	}
@@ -1631,7 +1484,6 @@ func (s *Server) queueLoop(ctx context.Context) {
 	if s.hub == nil {
 		return
 	}
-	initialCleanup := true
 	for ctx.Err() == nil {
 		if !s.beginQueuePoll() {
 			select {
@@ -1656,13 +1508,6 @@ func (s *Server) queueLoop(ctx context.Context) {
 		}
 		if err == nil {
 			s.applyHubRuntimeSettings(q.RuntimeSettings)
-			s.cleanupSpoolByAge()
-			if initialCleanup {
-				initialCleanup = false
-				if err := s.pruneHistory(time.Now()); err != nil {
-					log.Printf("initial history cleanup: %v", err)
-				}
-			}
 		}
 		if errors.Is(err, hub.ErrInvalidQueueEnv) && ctx.Err() == nil {
 			if rejectionErr := s.rejectInvalidQueueEnvironment(ctx, q); rejectionErr == nil {
@@ -1811,10 +1656,20 @@ func (s *Server) startPolledJob(ctx context.Context, q hub.QueueJob) error {
 	if q.Record != nil {
 		execute := run
 		run = func(ctx context.Context) {
-			if err := s.startHistory(q.ID, *q.Record); err != nil {
-				log.Printf("executor active history unavailable: %v", err)
+			// Written beside the claims. The effect waits for all of them, see
+			// claimOperationDispatch; without an operation nothing else waits.
+			recorded := make(historyStart)
+			go func() {
+				defer close(recorded)
+				if err := s.startHistory(q.ID, *q.Record); err != nil {
+					log.Printf("executor active history unavailable: %v", err)
+				}
+			}()
+			defer func() { <-recorded }()
+			if q.OperationID == "" {
+				<-recorded
 			}
-			execute(context.WithValue(ctx, historyKey{}, q.Record))
+			execute(context.WithValue(context.WithValue(ctx, historyKey{}, q.Record), historyStartKey{}, recorded))
 		}
 	}
 	admitted := run
@@ -1919,6 +1774,7 @@ func (s *Server) cancelCallbackJob(jobID string) {
 	s.callbackMu.Unlock()
 	s.cancelDetachedWorkerByJob(jobID)
 	if cancel != nil {
+		s.childInteractions.stop(jobID)
 		cancel()
 	}
 	s.auditLog.Event(audit.PollJob, map[string]any{"job_id": jobID, "status": "cancel_requested"})
@@ -2005,17 +1861,7 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 		}
 	}
 	s.auditLog.Event(audit.ExecEnd, map[string]any{"job_id": jobID, "trace_id": req.TraceID, "traceparent": req.TraceParent, "return_code": res.ReturnCode, "elapsed_ms": res.DurationMS})
-	out := hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}
-	if p := req.ReceiptRedaction; p != nil {
-		out.Result = nil
-		filtered, err := p.Result(res, req.Env)
-		if err != nil {
-			out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
-		} else {
-			out.Result = filtered
-		}
-		out.RedactionVersion = receiptredaction.Version
-	}
+	out := redactShellReceipt(hub.TaskResult{ID: jobID, TraceID: req.TraceID, TraceParent: req.TraceParent, Result: res, Process: process}, req)
 	if len(req.OutputKey) != 0 && out.Result != nil {
 		payload := out.Result
 		if len(res.ProtectedStreams) != 0 && req.ReceiptRedaction == nil {
@@ -2030,6 +1876,20 @@ func (s *Server) runCallbackJob(runCtx context.Context, jobID string, req shell.
 			out.SealedOutput = sealed
 		}
 	}
+	return out
+}
+
+func redactShellReceipt(out hub.TaskResult, req shell.Request) hub.TaskResult {
+	p := req.ReceiptRedaction
+	if p == nil {
+		return out
+	}
+	filtered, err := p.Result(out.Result, req.Env)
+	if err != nil {
+		filtered = nil
+		out.Error = map[string]any{"code": "receipt_redaction_unavailable", "message": "output withheld"}
+	}
+	out.Result, out.RedactionVersion = filtered, receiptredaction.Version
 	return out
 }
 
@@ -2095,8 +1955,10 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	}
 	s.callbackMu.Unlock()
 	if n := intAny(v["storage_max_mb"]); n >= 0 && n <= 10240 {
-		s.storageLimit.Store(int64(n) << 20)
-		_ = s.enforceStorage(nil)
+		if limit := int64(n) << 20; !s.storage.settled.Swap(true) || s.storageLimit.Load() != limit {
+			s.storageLimit.Store(limit)
+			s.storageUrgent()
+		}
 	}
 	if enabled, ok := v["self_repair_enabled"].(bool); ok {
 		s.selfRepairPolicySeen.Store(true)
@@ -2118,37 +1980,6 @@ func intAny(v any) int {
 		return n
 	}
 	return 0
-}
-func (s *Server) cleanupSpoolByAge() {
-	// Age is not proof of receipt delivery or expiry. Retain all spills until a
-	// reference-aware reclamation policy exists; still reclaim disposable roots.
-	_ = s.enforceStorage(nil)
-}
-
-// Atomic replacement keeps the previous pending payload intact if retry metadata
-// cannot be written (e.g. disk full). Only a successful acknowledgement removes it.
-func writeOutboxFile(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".outbox-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if _, err = f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp, path); err != nil {
-		return err
-	}
-	return syncReceiptDirectory(filepath.Dir(path))
 }
 
 // computeOutboxBackoff returns the wait time for the given attempt number

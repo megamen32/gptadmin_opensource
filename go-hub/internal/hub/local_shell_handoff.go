@@ -223,7 +223,7 @@ func (s *Server) pollFencedLocalShell(w http.ResponseWriter, r *http.Request) bo
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"detail": "executor requires recoverable acceptance support", "retryable": true, "executed": false})
 			return true
 		}
-		body := map[string]any{"runtime_settings": s.shellRuntimeSettingsLocked()}
+		body := map[string]any{"runtime_settings": s.idleExecutorSettingsLocked(r)}
 		if needsRedaction {
 			body["required_receipt_redaction"] = 1
 		}

@@ -1,11 +1,34 @@
 package hub
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 )
+
+// The refusal comes from the executor, which may be the previous version, so
+// the text names the limits of both.
+const oversizedOfferMessage = "the command with all its input (cmd, argv, stdin, env, tool arguments) is larger than this executor accepts in one call; nothing ran. The limit is 8 MB, and 16 KB on an executor older than 1278. Do not split the data: put it into a file on the target with file_share, which has no size limit, and pass the path"
+
+// oversizedOfferText also names the sizes, so that a short command refused for
+// something else in the offer does not look like the caller's fault.
+func oversizedOfferText(job *shellJob, settings map[string]any) string {
+	size := func(v any) int {
+		raw, _ := json.Marshal(v)
+		return len(raw)
+	}
+	input := size(map[string]any{"arguments": job.Arguments, "cmd": job.Cmd, "env": job.Env})
+	environmentSize := 0
+	if len(job.Env) > 0 {
+		environmentSize = size(job.Env)
+	}
+	return fmt.Sprintf("%s. Sizes here: your input %d bytes (env %d, stdin %d), added by the Hub about %d bytes", oversizedOfferMessage,
+		input, environmentSize, len(firstString(job.Arguments, "stdin")), size(shellQueuePayload(job, settings))-input)
+}
+
+const oversizedStdinMessage = "shell_exec stdin is over 1048576 bytes; nothing ran. Do not split the data: put it into a file on the target with file_share, which has no size limit, and pass the path"
 
 // validateShellExecArguments protects the queue before a task is persisted.
 // cmd retains the legacy shell command contract. argv always means direct
@@ -13,8 +36,11 @@ import (
 func validateShellExecArguments(args map[string]any) error {
 	if raw, present := args["stdin"]; present {
 		source, ok := raw.(string)
-		if !ok || len(source) > 1<<20 || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
-			return errors.New("shell_exec stdin must be valid UTF-8 without NUL, up to 1048576 bytes")
+		if len(source) > 1<<20 {
+			return errors.New(oversizedStdinMessage)
+		}
+		if !ok || strings.ContainsRune(source, '\x00') || !utf8.ValidString(source) {
+			return errors.New("shell_exec stdin must be valid UTF-8 without NUL")
 		}
 	}
 	raw, hasArgv := args["argv"]

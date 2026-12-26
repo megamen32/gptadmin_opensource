@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,7 +21,6 @@ import (
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/nodebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/output"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/storagebudget"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
 )
 
@@ -50,6 +50,10 @@ type Request struct {
 	DefaultCwd           string                           `json:"-"`
 	OnStarted            func(int) error                  `json:"-"`
 	InheritedEnvironment []string                         `json:"-"` // protected worker bootstrap only
+	// SealedSpill opens the encrypted file for a stream that outgrows the inline
+	// limit. The result then carries raw streams for FinishSealed, never for a
+	// client, and nothing reaches the disk in the clear.
+	SealedSpill func(stream string) (io.WriteCloser, error) `json:"-"`
 }
 
 type Result struct {
@@ -181,6 +185,9 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	}
 	makeCapture := newCapture
 	inlineLimit := limitBytes
+	if req.SealedSpill != nil {
+		makeCapture = sealedCapture(req.SealedSpill)
+	}
 	if len(req.OutputKey) != 0 {
 		// Only the issuing Hub may turn a sealed receipt into readable output.
 		makeCapture = memoryCapture
@@ -258,6 +265,16 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	stderrSpilled := stderr.Spilled()
 	_ = stdout.Close()
 	_ = stderr.Close()
+	if req.SealedSpill != nil {
+		// JSON would damage raw bytes, so the text copies stay out.
+		res.Stdout, res.StdoutBase64, res.Stderr = "", "", ""
+		res.ProtectedStreams = make(map[string][]byte)
+		for _, stream := range []*capture{stdout, stderr} {
+			if !stream.Spilled() {
+				res.ProtectedStreams[stream.name] = stream.buf.Bytes()
+			}
+		}
+	}
 	if len(req.OutputKey) != 0 {
 		for _, stream := range []*capture{stdout, stderr} {
 			if stream.Total() > inlineLimit && !stream.Spilled() {
@@ -284,20 +301,7 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	if !stderrSpilled && stderr.Path() != "" {
 		_ = os.Remove(stderr.Path())
 	}
-	files := make([]string, 0, 2)
-	if stdoutSpilled {
-		res.Spilled = true
-		res.StdoutPath = stdout.Path()
-		files = append(files, stdout.Path())
-	}
-	if stderrSpilled {
-		res.Spilled = true
-		res.StderrPath = stderr.Path()
-		files = append(files, stderr.Path())
-	}
-	res.Files = files
-	// Other executions' spills and a nested outbox are mandatory too.
-	_, _ = storagebudget.Enforce(spillDir, map[string]bool{spillDir: true})
+	res.setSpills(stdoutSpilled, stderrSpilled, stdout.Path(), stderr.Path())
 	if ctx.Err() == context.DeadlineExceeded {
 		res.Error = "timeout"
 		res.TimedOut = true
@@ -327,13 +331,76 @@ func runInternal(ctx context.Context, req Request, limitBytes int64, emit func(E
 	return res, nil
 }
 
+func (res *Result) setSpills(stdout, stderr bool, stdoutPath, stderrPath string) {
+	res.Spilled, res.StdoutPath, res.StderrPath, res.Files = stdout || stderr, "", "", make([]string, 0, 2)
+	if stdout {
+		res.StdoutPath = stdoutPath
+		res.Files = append(res.Files, stdoutPath)
+	}
+	if stderr {
+		res.StderrPath = stderrPath
+		res.Files = append(res.Files, stderrPath)
+	}
+}
+
+// FinishSealed turns the result of a SealedSpill run into the ordinary one:
+// the streams pass the same mask, tail and plain spill file as in Run. open
+// reads back a stream that was spilled. Repeating it gives the same files.
+func FinishSealed(res Result, limit int64, spillDir string, mask func(string, bool) (string, int), open func(stream string) (io.ReadCloser, error)) (Result, error) {
+	raw := res.ProtectedStreams
+	res.ProtectedStreams = nil
+	streams := make(map[string]*capture, 2)
+	for name, sealedPath := range map[string]string{"stdout": res.StdoutPath, "stderr": res.StderrPath} {
+		path := sealedPath
+		if path == "" {
+			// The mask can lengthen a stream that fitted before.
+			path = filepath.Join(spillDir, fmt.Sprintf("%d-%d.%s", time.Now().UnixNano(), os.Getpid(), name))
+		}
+		c, _ := sealedCapture(func(string) (io.WriteCloser, error) {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return nil, err
+			}
+			return os.Create(path)
+		})(limit, path, nil, name)
+		c.mask = mask
+		source := io.NopCloser(bytes.NewReader(raw[name]))
+		if sealedPath != "" {
+			var err error
+			if source, err = open(name); err != nil {
+				return res, err
+			}
+		}
+		_, err := io.Copy(c, source)
+		err = errors.Join(err, source.Close(), c.flush(), c.Close())
+		if err != nil {
+			return res, err
+		}
+		streams[name] = c
+	}
+	stdout, stderr := streams["stdout"], streams["stderr"]
+	res.Stdout, res.Stderr, res.StdoutBytes, res.StderrBytes = stdout.Tail(), stderr.Tail(), stdout.Total(), stderr.Total()
+	res.StdoutBase64 = ""
+	if raw, include := stdoutTailRawBytes(res.Stdout); include {
+		res.StdoutBase64 = base64.StdEncoding.EncodeToString(raw)
+	}
+	res.setSpills(stdout.Spilled(), stderr.Spilled(), stdout.Path(), stderr.Path())
+	if mask != nil {
+		res.Error, _ = mask(res.Error, true)
+		res.Cwd, _ = mask(res.Cwd, true)
+		res.RunAsUser, _ = mask(res.RunAsUser, true)
+	}
+	return res, nil
+}
+
 type capture struct {
+	// open, when set, creates the file only once the stream outgrows limit.
+	open    func() (io.WriteCloser, error)
 	mask    func(string, bool) (string, int)
 	pending string
 	limit   int64
 	buf     bytes.Buffer
 	path    string
-	file    *os.File
+	file    io.WriteCloser
 	total   int64
 	seq     int64
 	emit    func(Event)
@@ -346,6 +413,12 @@ func memoryCapture(limit int64, path string, _ func(Event), name string) (*captu
 		return nil, err
 	}
 	return &capture{limit: limit, name: name}, nil
+}
+
+func sealedCapture(open func(string) (io.WriteCloser, error)) func(int64, string, func(Event), string) (*capture, error) {
+	return func(limit int64, path string, emit func(Event), name string) (*capture, error) {
+		return &capture{limit: limit, path: path, emit: emit, name: name, open: func() (io.WriteCloser, error) { return open(name) }}, nil
+	}
 }
 
 func newCapture(limit int64, path string, emit func(Event), name string) (*capture, error) {
@@ -384,6 +457,18 @@ func (c *capture) flush() error {
 func (c *capture) publish(p []byte) error {
 	n := len(p)
 	var err error
+	if c.open != nil && c.total+int64(n) > c.limit {
+		open := c.open
+		c.open = nil
+		if c.file, err = open(); err != nil {
+			c.file = nil
+			return err
+		}
+		// Up to here the buffer held the whole stream.
+		if _, err = c.file.Write(c.buf.Bytes()); err != nil {
+			return err
+		}
+	}
 	if c.file != nil {
 		_, err = c.file.Write(p)
 	}
@@ -427,10 +512,12 @@ func (c *capture) Spilled() bool {
 	return c.total > c.limit
 }
 func (c *capture) Close() error {
-	if c.file != nil {
-		return c.file.Close()
+	if c.file == nil {
+		return nil
 	}
-	return nil
+	file := c.file
+	c.file = nil
+	return file.Close()
 }
 
 var sudoTokenRE = regexp.MustCompile(`(^|[^A-Za-z0-9_./-])sudo([^A-Za-z0-9_-]|$)`)

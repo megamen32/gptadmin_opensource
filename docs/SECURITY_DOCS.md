@@ -62,6 +62,7 @@ The secure defaults are:
 | Variable | Default | Contract |
 |----------|---------|----------|
 | `GPTADMIN_SECRET_STORE_DIR` | `$GPTADMIN_CONFIG_DIR/secrets` | Directory mode `0700`; contains encrypted records only |
+| `GPTADMIN_BITWARDEN_SECRET` | empty | Reference of the saved secret with the Bitwarden access JSON; empty means no sync. See [Bitwarden sync](BITWARDEN.md) |
 | `GPTADMIN_SECRET_STORE_KEY_FILE` | `$GPTADMIN_CONFIG_DIR/secret-store.key` | AES-256 key mode `0600`; missing/invalid key fails closed |
 | `GPTADMIN_SECRET_INGRESS_STATE_FILE` | `$GPTADMIN_CONFIG_DIR/secrets/requests.json` | Request metadata mode `0600`; token hashes only |
 | `GPTADMIN_SECRET_INGRESS_TTL` | `900` seconds | Bounded to 60–3600 seconds; requests are single-use |

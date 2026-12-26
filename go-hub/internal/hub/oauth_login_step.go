@@ -49,7 +49,7 @@ func (s *Server) startAdminSession(w http.ResponseWriter, r *http.Request) {
 // authorize request, which now renders the rights screen.
 func (s *Server) oauthAuthorizeLogin(w http.ResponseWriter, r *http.Request) {
 	if !s.oauthConsentSameOrigin(r) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "request origin is not allowed"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusForbidden, map[string]any{"error": "access_denied", "error_description": "request origin is not allowed"})
 		return
 	}
 	if !s.adminCredentialOK(r, r.PostForm.Get("password"), r.PostForm.Get("mfa_code")) {
@@ -89,7 +89,7 @@ func (s *Server) renderOAuthPasswordPage(w http.ResponseWriter, r *http.Request,
 	if errMsg != "" {
 		w.WriteHeader(http.StatusUnauthorized)
 	}
-	_, _ = fmt.Fprint(w, `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход в BezHands</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}input,button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}</style></head><body><main class="card"><h1>Вход в BezHands</h1><p class="muted">Подключение: `+html.EscapeString(form.Get("client_id"))+`</p><p class="muted">Введите пароль владельца. Следующим шагом откроется экран прав подключения.</p>`+errorNote+`<form method="POST" action="/oauth/authorize">`+hidden.String()+`<label>Пароль владельца <input type="password" name="password" autofocus required autocomplete="current-password"></label>`+mfa+`<button type="submit">Продолжить</button></form></main></body></html>`)
+	_, _ = fmt.Fprint(w, `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Вход в BezHands</title><style>body{font-family:system-ui,sans-serif;background:#070a12;color:#e5eefc;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;padding:28px;border:1px solid #1e293b;border-radius:24px;background:#0f1623}input,button{width:100%;box-sizing:border-box;padding:14px;border-radius:14px;margin-top:10px}input{background:#111827;color:#fff;border:1px solid #334155}button{border:0;background:linear-gradient(135deg,#7c3aed,#06b6d4);color:#fff;font-weight:800}.muted{color:#94a3b8;overflow-wrap:anywhere}.error{color:#fca5a5}</style></head><body><main class="card"><h1>Вход в BezHands</h1><p class="muted">Подключение: `+html.EscapeString(form.Get("client_id"))+`</p><p class="muted">Введите пароль владельца. Следующим шагом откроется экран прав подключения.</p>`+errorNote+`<form method="POST" action="/oauth/authorize">`+hidden.String()+`<label>Пароль владельца <input type="password" name="password" autofocus required autocomplete="current-password"></label>`+mfa+`<button type="submit">Продолжить</button></form></main>`+oauthSubmitOnce+`</body></html>`)
 }
 
 // oauthDenialText is the Russian line the rights screen shows for a refused

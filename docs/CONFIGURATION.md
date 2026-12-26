@@ -33,6 +33,12 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `EXEC_TIMEOUT` | 120 | Max command execution time (seconds) |
 | `LOG_LIMIT_B` | 65536 | Per-Client inline stdout/stderr tail budget. Larger command output is spooled to disk; Server and Client response budgets are configured separately. |
 | `MCP_CHILD_RESPONSE_LIMIT_B` | 67108864 | Maximum response bytes per child MCP frame or event (stdio, SSE, streamable HTTP). Oversized responses fail rather than returning partial JSON. Restart the executor to apply. |
+| `SHELLMCP_CHILD_TASK_WAIT_S` | 25 | How long one call waits for a child MCP Task before it answers "still working". |
+| `SHELLMCP_CHILD_INTERACTION_TTL_S` | 86400 | How long an unfinished child MCP call (a question or a Task) can be continued. |
+| `SHELLMCP_CHILD_INTERACTIONS_MAX` | 512 | Unfinished child MCP calls kept by one node. Finished ones are dropped first. |
+| `SHELLMCP_PARTIAL_INTERVAL_MS` | 500 | Shortest pause between two reports of partial answers of a running child MCP call. |
+| `SHELLMCP_PARTIAL_BYTES` | 65536 | Partial answers one call collects between two reports. The newest ones stay. |
+| `GPTADMIN_PARTIAL_BYTES` | 65536 | Partial answers of one running call that the Hub keeps in memory (at most 8 MiB for all calls). |
 | `HEARTBEAT_TIMEOUT` | 60 | Seconds before an agent is marked offline |
 | `BACKGROUND_TASK_TTL` | 3600 | How long completed background jobs are kept (seconds) |
 | `GPTADMIN_STARTUP_INSTRUCTIONS_FILE` | `$GPTADMIN_CONFIG_DIR/startup_instructions.md` | Optional local Markdown startup instructions for MCP clients. |

@@ -155,22 +155,6 @@ func (s *Server) orderedAdmission() orderedObservation {
 	return observation
 }
 
-// orderedDestinationWait bounds how long a routed request waits for the
-// coordinator to finish writing its own authority. Nothing has run yet.
-const orderedDestinationWait = 10 * time.Second
-
-// writableDestination is the last check before a routed request runs here. It
-// uses only finished authority, so it outlasts a commit instead of refusing.
-func (s *Server) writableDestination(ctx context.Context) bool {
-	if s.requireSequencePromotion() != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, orderedDestinationWait)
-	defer cancel()
-	observation, _ := s.localAdmission(ctx)
-	return observation.Writable
-}
-
 // Publish under s.mu at each authority transition. Mesh witnesses must not
 // queue behind unrelated task database commits on that lock.
 func (s *Server) publishAdmissionLocked() {
@@ -261,18 +245,26 @@ func (s *Server) describeAdmission(ctx context.Context, group orderedElectorate,
 	if writer == view.Node && s.requireSequencePromotion() != nil {
 		return orderedObservation{}, "local_authority_unavailable"
 	}
-	view.Writable = view.Writable && writer == view.Node
+	// A coordinator on a stopped disk says so at once: silence would cost every
+	// caller the whole resolver budget.
+	view.Writable = view.Writable && writer == view.Node && !s.stateLocks.stalled(time.Now())
 	return view, ""
 }
 
 // Loopback nginx auth_request. The peer is configured by the operator, never
 // inferred from reachability. No client body or credentials cross this RPC.
 func (s *Server) orderedIngress(w http.ResponseWriter, r *http.Request) {
+	path, _, _ := strings.Cut(r.Header.Get("X-GPTAdmin-Original-URI"), "?")
+	member := s.ordered != nil && s.ordered.mesh != nil && s.authContinuityEnabled()
+	if member && oauthDiscoveryPath(path) {
+		w.Header().Set("X-GPTAdmin-Writer", "independent")
+		w.WriteHeader(204)
+		return
+	}
 	writer, reason := s.ingressDecision(r)
-	if writer == "" && s.ordered != nil && s.ordered.mesh != nil && s.authContinuityEnabled() {
-		path, _, _ := strings.Cut(r.Header.Get("X-GPTAdmin-Original-URI"), "?")
+	if writer == "" && member {
 		switch path {
-		case "/mcp", "/mcp-relay/call", "/servers", oauthResourceMetadataPath, oauthServerMetadataPath:
+		case "/mcp", "/mcp-relay/call", "/servers":
 			writer, reason = "independent", ""
 		default:
 			if strings.HasPrefix(path, "/mcp-relay/job/") || limitedAccessPath(path) && s.ordered.RosterState().Limited {
@@ -534,12 +526,6 @@ func (s *Server) rosterObservations(ctx context.Context, local orderedObservatio
 	return remotes
 }
 
-// OAuth discovery is built from configuration alone, so any node may serve it.
-const (
-	oauthResourceMetadataPath = "/.well-known/oauth-protected-resource"
-	oauthServerMetadataPath   = "/.well-known/oauth-authorization-server"
-)
-
 func limitedAccessPath(path string) bool {
 	const prefix = "/admin/api/client-access/"
 	if !strings.HasPrefix(path, prefix) {
@@ -554,6 +540,9 @@ func limitedAccessPath(path string) bool {
 func (s *Server) independentRequest(r *http.Request) bool {
 	if s.ordered == nil || s.ordered.mesh == nil || !s.authContinuityEnabled() {
 		return false
+	}
+	if oauthDiscoveryRead(r) {
+		return true
 	}
 	if r.Method == http.MethodGet {
 		if id, ok := strings.CutPrefix(r.URL.Path, "/mcp-relay/job/"); ok {
@@ -570,7 +559,7 @@ func (s *Server) independentRequest(r *http.Request) bool {
 			return job != nil && job.ToolName == systemResourceSummaryTool && job.ReceiptTarget == "shell:"+job.Server &&
 				s.localShellIdentityLocked(job.ReceiptTarget) != nil && s.relayJobs[id] == nil
 		}
-		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || r.URL.Path == oauthResourceMetadataPath || r.URL.Path == oauthServerMetadataPath || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
+		return r.URL.Path == "/mcp" || r.URL.Path == "/servers" || limitedAccessPath(r.URL.Path) && s.ordered.RosterState().Limited
 	}
 	if r.Method != http.MethodPost || (r.URL.Path != "/mcp" && r.URL.Path != "/mcp-relay/call") {
 		return false

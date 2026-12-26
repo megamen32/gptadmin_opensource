@@ -12,10 +12,8 @@ from tools import build_node
 
 
 def release_fixture(target, commit, build):
-    names = manager.FIXED_PACKAGE_FILES | {manager.PROXY_ROUTE_PACKAGE_FILE, manager.ADMIN_UI_INDEX,
-                                          'public/admin/assets/a.js'}
-    if build >= 1271:
-        names |= manager.ORDERED_PACKAGE_FILES
+    names = manager.FIXED_PACKAGE_FILES | manager.ORDERED_PACKAGE_FILES | {
+        manager.PROXY_ROUTE_PACKAGE_FILE, manager.ADMIN_UI_INDEX, 'public/admin/assets/a.js'}
     files = {}
     for name in sorted(names):
         path = target / name
@@ -28,9 +26,8 @@ def release_fixture(target, commit, build):
         path.chmod(0o755 if name.startswith('bin/') else 0o644)
         files[name] = {'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
     manifest = {'schema': manager.PACKAGE_SCHEMA, 'platform': 'linux', 'arch': manager.host_arch(),
-                'git_commit': commit, 'build_version': build, 'source_dirty': False, 'files': files}
-    if build >= 1271:
-        manifest['mesh_core_commit'] = build_node.MESH_COMMIT
+                'git_commit': commit, 'build_version': build, 'source_dirty': False, 'files': files,
+                'mesh_core_commit': build_node.MESH_COMMIT}
     manifest_path = target / 'manifest.json'
     manifest_path.write_text(json.dumps(manifest))
     manifest_path.chmod(0o644)

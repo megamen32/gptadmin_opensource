@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -333,6 +334,58 @@ def test_update_reports_unresolvable_client_origin_before_stopping_hub(tmp_path)
     assert 'Stopping installed Bez Hands services' not in output
 
 
+@pytest.mark.parametrize('public, local', [('refused', 'serving'), ('silent', 'serving'), ('gateway_error', 'serving'),
+                                           ('refused', 'broken'), ('refused', 'node')])
+def test_update_survives_public_address_that_was_already_down(tmp_path, public, local):
+    """A dead tunnel must not pin an otherwise healthy installation to an old build."""
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.server is relay:
+                return self.send_error(502)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'broken' if local == 'broken' else b'operationId: discover\noperationId: execute\n')
+
+        def log_message(self, *_args):
+            pass
+
+    package = tmp_path / 'full.tar.gz'
+    with tarfile.open(package, 'w:gz'):
+        pass
+    (tmp_path / 'bezhands-release-matrix.json').write_text(json.dumps({
+        'schema': 'gptadmin.release-matrix/v2', 'build_version': 1247,
+        'artifacts': [{'file': package.name, 'sha256': hashlib.sha256(package.read_bytes()).hexdigest(),
+                       'size': package.stat().st_size}]}))
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub) as hub, \
+            http.server.ThreadingHTTPServer(('127.0.0.1', 0), Hub) as relay, socket.socket() as silent:
+        # Accepts connections and never answers, like a relay whose client is gone.
+        silent.bind(('127.0.0.1', 0))
+        silent.listen()
+        for server in (hub, relay):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            origin = {'refused': 'http://127.0.0.1:1', 'silent': f'http://127.0.0.1:{silent.getsockname()[1]}',
+                      'gateway_error': f'http://127.0.0.1:{relay.server_port}'}[public]
+            config = tmp_path / 'config'
+            config.mkdir()
+            (config / 'gptadmin.env').write_text(
+                'INSTALL_HUB=true\nINSTALL_SHELLMCP=false\n' + ('GPTADMIN_INSTALL_ROLE=node\n' if local == 'node' else '')
+                + f'HUB_PORT={hub.server_port}\nPUBLIC_ORIGIN={origin}\nHUB_PUBLIC_URL={origin}\n')
+            env = dict(PATH=os.environ['PATH'], HOME=str(tmp_path), GPTADMIN_USER_HOME=str(tmp_path),
+                       GPTADMIN_HOME=str(tmp_path / 'install'), GPTADMIN_CONFIG_DIR=str(config),
+                       GPTADMIN_INSTALL_MODE='user', NO_PROXY='*', no_proxy='*')
+            result = subprocess.run([sys.executable, str(CLI), '--user', 'update', '--force',
+                                     '--pkg-hub', str(package)], env=env, capture_output=True, text=True, timeout=40)
+        finally:
+            hub.shutdown()
+            relay.shutdown()
+    output = result.stdout + result.stderr
+    passed_public_check = 'candidate gate: downloaded package contains no Hub binary' in output
+    assert passed_public_check == (local == 'serving'), output
+    assert ('did not answer before the update' in output) == (local == 'serving'), output
+    assert result.returncode != 0 and 'Stopping installed Bez Hands services' not in output
+
+
 @pytest.mark.parametrize('available_origin', ['hub', 'issuer', 'bad_issuer', 'http_error', 'bad_encoding', 'pinned'])
 def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, available_origin):
     class Schema(http.server.BaseHTTPRequestHandler):
@@ -393,7 +446,7 @@ def test_node_update_probes_configured_hub_not_unresolvable_issuer(tmp_path, ava
         server.server_close()
 
 
-def _node_candidate(tmp_path):
+def _node_candidate(tmp_path, binary='gptadmin-node'):
     root = ROOT
     package = tmp_path / 'full.tar.gz'
     official = os.environ.get('GPTADMIN_TEST_FULL_PACKAGE')
@@ -402,7 +455,7 @@ def _node_candidate(tmp_path):
     else:
         payload = tmp_path / 'payload'
         (payload / 'bin').mkdir(parents=True)
-        subprocess.run(['go', 'build', '-o', str(payload / 'bin/gptadmin-node'), './cmd/gptadmin-node'],
+        subprocess.run(['go', 'build', '-o', str(payload / 'bin' / binary), './cmd/' + binary],
                        cwd=root / 'go-hub', check=True, timeout=180)
         (payload / 'public').mkdir()
         (payload / 'public/openapi.yaml').write_bytes((root / 'public/openapi.yaml').read_bytes())
@@ -422,12 +475,8 @@ def _node_candidate(tmp_path):
     return package, schema_bytes
 
 
-@pytest.mark.parametrize('mode, cancel_status', [('auto', 200), ('auto', 503), ('manual', 503)])
-def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel_status):
-    package, schema = _node_candidate(tmp_path)
-    identity = dict(name='fixture', server_id='local', public_key='test', fingerprint='pin')
-    events = []
-
+def _fixture_reader(schema, identity, events, cancel_status=200, markers=None):
+    """A running reader Hub; with ``markers`` it really returns the verification marker."""
     class Reader(http.server.BaseHTTPRequestHandler):
         def reply(self, data, status=200):
             self.send_response(status)
@@ -444,7 +493,7 @@ def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel
                 return self.reply(dict(context='qa', instructions='qa', servers=[dict(status='online', meta=identity)]))
             if self.path == '/admin/api/tasks/check':
                 events.append('receipt')
-                result = dict(returncode=0, stdout='wrong marker')
+                result = dict(returncode=0, stdout=(markers or ['wrong marker'])[-1])
                 return self.reply(dict(taskId='check', status='completed', result={
                     'structuredContent': {'response': {'structuredContent': {'result': result}}}}))
             self.reply(schema)
@@ -458,12 +507,24 @@ def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel
                 return self.reply(dict(local_executor_gate=True, draining='begin' in events, ready_to_stop=True))
             if self.path == '/mcp-relay/call':
                 events.append('call')
+                if markers is not None:
+                    markers.append(body['arguments']['cmd'].split("'")[1])
                 return self.reply(dict(task_id='check'))
             self.reply({}, 404)
 
         def log_message(self, *_args):
             pass
 
+    return Reader
+
+
+@pytest.mark.parametrize('mode, cancel_status', [('auto', 200), ('auto', 503), ('manual', 503)])
+def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel_status):
+    package, schema = _node_candidate(tmp_path)
+    identity = dict(name='fixture', server_id='local', public_key='test', fingerprint='pin')
+    events = []
+
+    Reader = _fixture_reader(schema, identity, events, cancel_status)
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Reader) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -503,8 +564,63 @@ def test_update_keeps_verification_failure_after_rollback(tmp_path, mode, cancel
     assert 'reader executor did not return its verification marker' in output, output
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='systemd fixture')
+@pytest.mark.parametrize('role, before', [('node', 'down'), ('node', 'up'), ('', 'down')])
+def test_reader_update_blames_the_new_build_only_for_an_address_it_broke(tmp_path, role, before):
+    package, schema = _node_candidate(tmp_path, 'gptadmin-node' if role else 'gptadmin-hub')
+    identity = dict(name='fixture', server_id='local', public_key='test', fingerprint='pin')
+    RunningHub = _fixture_reader(schema, identity, [], markers=[])
+    key = 'ab' * 32
+    label = 'u-' + hashlib.sha256(bytes.fromhex(key)).hexdigest()[:32]
+    origin = f'https://{label}.t.became.bezrabotnyi.com'
+    config, commands = tmp_path / 'config', tmp_path / 'commands'
+    installed = tmp_path / 'install/bin' / ('gptadmin-node' if role else 'gptadmin_hub')
+    units = tmp_path / '.config/systemd/user'
+    for directory in (config, commands, installed.parent, units):
+        directory.mkdir(parents=True)
+    (config / 'reader.key').write_text(key)
+    (config / 'shellmcp_identity.json').write_text(json.dumps(identity))
+    installed.write_bytes(b'previous')
+    (units / 'gptadmin-hub.service').touch()
+    # The relay answers nobody after the update; the restarted Hub is healthy.
+    for name, body in (('systemctl', 'exit 0'), ('frpc', 'exit 0'), ('curl', '''case "$*" in
+  *oauth-authorization-server*) exit 28 ;;
+  *) echo '{"ok":true,"name":"gptadmin_hub"}' ;;
+esac''')):
+        (commands / name).write_text('#!/bin/sh\n' + body + '\n')
+        (commands / name).chmod(0o700)
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), RunningHub) as hub:
+        threading.Thread(target=hub.serve_forever, daemon=True).start()
+        try:
+            local = f'http://127.0.0.1:{hub.server_port}'
+            (config / 'gptadmin.env').write_text(
+                'INSTALL_HUB=true\nINSTALL_SHELLMCP=false\nTUNNEL_MODE=frp\nFRP_ENABLE=true\nFRP_READER=1\n'
+                f'FRP_DOMAIN=t.became.bezrabotnyi.com\nFRP_SUBDOMAIN={label}\n'
+                'OAUTH_CLIENT_SECRET=isolated-test-signing-secret-not-real\n'
+                f'HUB_PORT={hub.server_port}\nHUB_PUBLIC_URL={origin}\n'
+                f'GPTADMIN_LEGACY_PUBLIC_ORIGINS={local if before == "up" else origin}\n'
+                + ('GPTADMIN_INSTALL_ROLE=node\nGPTADMIN_AUTH_MODE=reader\nCTL_TOKEN=fixture-local-control\n'
+                   'PUBLIC_ORIGIN=https://writer.invalid\nMCP_RESOURCE=https://writer.invalid\n' if role else
+                   f'PUBLIC_ORIGIN={origin}\nMCP_RESOURCE={origin}\n'))
+            # A closed proxy port keeps the public address down without touching the network.
+            env = dict(PATH=f'{commands}:{os.environ["PATH"]}', HOME=str(tmp_path), GPTADMIN_USER_HOME=str(tmp_path),
+                       GPTADMIN_HOME=str(tmp_path / 'install'), GPTADMIN_CONFIG_DIR=str(config),
+                       GPTADMIN_INSTALL_MODE='user', HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='127.0.0.1')
+            result = subprocess.run([sys.executable, str(CLI), '--user', 'update', '--force', '--no-grepmesh',
+                                     '--pkg-hub', str(package)], env=env, capture_output=True, text=True, timeout=90)
+        finally:
+            hub.shutdown()
+    output = result.stdout + result.stderr
+    if before == 'down':
+        assert result.returncode == 0 and 'Bez Hands updated in-place.' in output, output
+        assert 'адрес FRP не отвечал до обновления' in output
+        assert installed.read_bytes() != b'previous'
+    else:
+        assert result.returncode != 0 and 'адрес FRP не прошёл проверку' in output, output
+        assert installed.read_bytes() == b'previous'
+
+
 def test_real_node_candidate_with_unreachable_issuer(tmp_path):
-    import socket
     package, schema_bytes = _node_candidate(tmp_path)
 
     class Schema(http.server.BaseHTTPRequestHandler):

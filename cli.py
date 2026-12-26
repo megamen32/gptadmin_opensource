@@ -1789,17 +1789,19 @@ WantedBy=timers.target
         if report:
             return result.returncode == 0
 
+    def _systemctl_value(*args: str) -> str:
+        """One answer of systemctl, empty when it gives none."""
+        result = subprocess.run(_systemctl_cmd(*args), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        return (result.stdout or '').strip()
+
     def svc_status_multi(names_and_paths):
         names = [n for n, p in names_and_paths if p.exists()]
         if not names:
             return
         for name in names:
-            is_active = run(_systemctl_cmd('is-active', name), check=False)
-            active = is_active.stdout.strip() if is_active.stdout else 'unknown'
-            is_enabled = run(_systemctl_cmd('is-enabled', name), check=False)
-            enabled = is_enabled.stdout.strip() if is_enabled.stdout else 'unknown'
-            pid_out = run(_systemctl_cmd('show', name, '--property=MainPID', '--value'), check=False)
-            pid = pid_out.stdout.strip() if pid_out.stdout else '0'
+            active = _systemctl_value('is-active', name) or 'unknown'
+            enabled = _systemctl_value('is-enabled', name) or 'unknown'
+            pid = _systemctl_value('show', name, '--property=MainPID', '--value') or '0'
             if active == 'active':
                 status_str = c_green('● active')
             elif active in ('inactive', 'deactivating'):
@@ -1963,12 +1965,9 @@ esac
         if not timer_path.exists():
             print(f'  Timer {timer_unit} not found on disk')
             return
-        is_active = run(_systemctl_cmd('is-active', timer_unit), check=False)
-        active = is_active.stdout.strip() if is_active.stdout else 'unknown'
-        is_enabled = run(_systemctl_cmd('is-enabled', timer_unit), check=False)
-        enabled = is_enabled.stdout.strip() if is_enabled.stdout else 'unknown'
-        next_run = run(_systemctl_cmd('show', timer_unit, '--property=NextElapseUSecMonotonic', '--value'), check=False)
-        next_str = next_run.stdout.strip() if next_run.stdout else 'N/A'
+        active = _systemctl_value('is-active', timer_unit) or 'unknown'
+        enabled = _systemctl_value('is-enabled', timer_unit) or 'unknown'
+        next_str = _systemctl_value('show', timer_unit, '--property=NextElapseUSecMonotonic', '--value') or 'N/A'
         if active == 'active':
             status_str = c_green('● active')
         elif active in ('inactive', 'deactivating'):
@@ -2276,7 +2275,7 @@ requestHeaders.set.X-Forwarded-Proto = "https"
 '''
 
 
-def _require_reader_origin(env: dict):
+def _require_reader_origin(env: dict, was_reachable: bool = True):
     if env.get('FRP_READER') != '1' or env.get('FRP_ENABLE') != 'true':
         return
     expected = f"https://{_reader_label((ETC_DIR / 'reader.key').read_text().strip())}.{READER_DOMAIN}"
@@ -2293,6 +2292,10 @@ def _require_reader_origin(env: dict):
                 continue
             if isinstance(data, dict) and data.get('issuer') == expected:
                 return
+    if not was_reachable:
+        print('WARNING: адрес FRP не отвечал до обновления и не отвечает сейчас. '
+              'Диагностика: bezhands tunnel logs', file=sys.stderr)
+        return
     die('Bez Hands установлен локально, но адрес FRP не прошёл проверку. Диагностика: bezhands tunnel logs')
 
 
@@ -7761,19 +7764,8 @@ def _copy_live_config(source: Path, destination: Path, ignore) -> None:
     shutil.copytree(source, destination, symlinks=False, ignore=ignore, copy_function=_copy_present)
 
 
-def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
-    """Black-box a downloaded Hub before any running Hub process is stopped.
-
-    The public tenant URL is probed for the client-imported OpenAPI document.
-    The downloaded binary then runs on an isolated loopback port with a private
-    copy of state, and is exercised through both documented client surfaces:
-    Custom GPT/OpenAPI (discover -> schema -> safe execute) and native MCP
-    (initialize -> tools/list -> safe tools/call).
-    """
-    client_origin = _candidate_client_origin(env)
-    if not client_origin:
-        raise RuntimeError('candidate gate: client-facing TENANT_ORIGIN/public URL is missing')
-    client_host = urllib.parse.urlsplit(client_origin).netloc
+def _check_live_client_origin(env: dict, client_origin: str) -> None:
+    """Require the client-imported OpenAPI document on the configured public URL."""
     # Manual nodes reach their configured Hub even when their issuer is not resolvable locally.
     schema_origin = client_origin
     if env.get('GPTADMIN_INSTALL_ROLE') == 'node' and env.get('TUNNEL_MODE') == 'manual':
@@ -7807,6 +7799,46 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
         except (OSError, urllib.error.URLError):
             if origin == origins[-1]:
                 raise
+
+
+def _running_hub_serves_clients(env: dict, client_host: str) -> bool:
+    """Whether the installed Hub itself answers clients, asked over loopback."""
+    base = f"http://127.0.0.1:{env.get('HUB_PORT') or '9001'}"
+    try:
+        schema = _candidate_http(base, 'GET', '/actions/openapi.yaml', host=client_host)
+    except Exception:
+        return False
+    return isinstance(schema, str) and 'operationId: discover' in schema and 'operationId: execute' in schema
+
+
+def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
+    """Black-box a downloaded Hub before any running Hub process is stopped.
+
+    The public tenant URL is probed for the client-imported OpenAPI document.
+    A public URL that is already down while the running Hub answers locally is
+    not the candidate's fault: refusing would keep the installation on an old
+    build for as long as its tunnel is broken, so it is reported instead.
+    The downloaded binary then runs on an isolated loopback port with a private
+    copy of state, and is exercised through both documented client surfaces:
+    Custom GPT/OpenAPI (discover -> schema -> safe execute) and native MCP
+    (initialize -> tools/list -> safe tools/call).
+    """
+    client_origin = _candidate_client_origin(env)
+    if not client_origin:
+        raise RuntimeError('candidate gate: client-facing TENANT_ORIGIN/public URL is missing')
+    client_host = urllib.parse.urlsplit(client_origin).netloc
+    client_reachable = True
+    try:
+        _check_live_client_origin(env, client_origin)
+    except Exception:
+        # Without a tunnel of its own a node publishes its writer's address, and its loopback proves nothing about it.
+        own_address = env.get('GPTADMIN_INSTALL_ROLE') != 'node' or (
+            env.get('FRP_ENABLE') == 'true' and client_origin == canonical_public_url(env.get('HUB_PUBLIC_URL') or ''))
+        if not own_address or not _running_hub_serves_clients(env, client_host):
+            raise
+        client_reachable = False
+        print(f'WARNING: {client_origin} did not answer before the update, but the local Hub does. '
+              'Updating anyway; check the tunnel: bezhands tunnel logs', file=sys.stderr)
 
     with tempfile.TemporaryDirectory(prefix='gptadmin-candidate-gate-') as raw:
         root = Path(raw)
@@ -8009,7 +8041,7 @@ def _run_hub_candidate_pre_restart_gate(pkg_tgz: Path, env: dict) -> dict:
                 if status and status not in {'completed', 'success'}:
                     raise RuntimeError(f'candidate gate: execute returned status {status}')
             _require_candidate_status(result)
-            return {'status': 'passed', 'client_origin': client_origin, 'target': selected_target, 'custom_gpt': 'passed', 'mcp': 'passed'}
+            return {'status': 'passed', 'client_origin': client_origin, 'client_reachable': client_reachable, 'target': selected_target, 'custom_gpt': 'passed', 'mcp': 'passed'}
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -8352,6 +8384,7 @@ def cmd_update(args):
                 download_release(pkg_all, pkg)
             components = ('shellmcp',)
 
+        client_reachable = True
         # Admission gate: the downloaded Hub must pass the client-facing public
         # contract while the old Hub is still serving traffic. A failed
         # candidate is rejected here; no Hub service has been stopped yet.
@@ -8363,7 +8396,8 @@ def cmd_update(args):
                 die(str(error))
             except Exception:
                 die('candidate gate: client or isolated candidate check failed; check the configured client-facing URL and network, then retry')
-            print(f"  Candidate gate passed via {gate['client_origin']} ({gate['target']})")
+            client_reachable = gate.get('client_reachable', True)
+            print(f"  Candidate gate passed via {gate['client_origin'] if client_reachable else 'the local Hub'} ({gate['target']})")
 
         # Only a candidate that passed the external contract may cross the
         # service-stop boundary.
@@ -8450,7 +8484,7 @@ def cmd_update(args):
     # A new desktop client should work after an ordinary update, without making
     # the user rediscover the Hub URL or a client-specific transport command.
     if install_hub or getattr(args, '_resume_reader', False):
-        _require_reader_origin(env_read())
+        _require_reader_origin(env_read(), client_reachable)
     auto_configure_ai_mcp_clients(env_read(), install_hub)
     _verify_resumed_reader(args)
 

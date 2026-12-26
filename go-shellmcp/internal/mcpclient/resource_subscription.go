@@ -83,15 +83,19 @@ func (r *resourceEventReader) next() ([]byte, error) {
 // openResourceSubscription leaves the response open until its caller cancels
 // or closes it. It deliberately does not occupy a tool execution request.
 func (s *streamableSession) openResourceSubscription(ctx context.Context, params map[string]any) (io.ReadCloser, int64, error) {
-	if s.agent.ProtocolVersion != modernProtocolVersion {
-		return nil, 0, errors.New("resource listening requires the modern child protocol")
+	errLegacy := errors.New("resource listening requires the modern child protocol")
+	if childWireFor(s.agent) == wireLegacy {
+		return nil, 0, errLegacy
 	}
 	state, err := s.ensureInitialized(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
+	if state.agent.ProtocolVersion != modernProtocolVersion {
+		return nil, 0, errLegacy
+	}
 	id := s.nextID.Add(1)
-	payload := rpcRequest{JSONRPC: "2.0", ID: id, Method: "subscriptions/listen", Params: remoteRequestParams("subscriptions/listen", params, s.agent)}
+	payload := rpcRequest{JSONRPC: "2.0", ID: id, Method: "subscriptions/listen", Params: remoteRequestParams("subscriptions/listen", params, state.agent)}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return nil, 0, err
@@ -103,7 +107,7 @@ func (s *streamableSession) openResourceSubscription(ctx context.Context, params
 	if err := setRemoteHeadersForRequest(ctx, req, s.agent, state.protocolVersion, s.frozenHeaders, s.oauthResolver); err != nil {
 		return nil, 0, err
 	}
-	setModernRemoteHeaders(req, payload.Method, payload.Params, s.agent)
+	setModernRemoteHeaders(req, payload.Method, payload.Params, state.agent)
 	if state.sessionID != "" {
 		req.Header.Set("Mcp-Session-Id", state.sessionID)
 	}

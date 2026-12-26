@@ -60,10 +60,9 @@ type Agent struct {
 	// Transport selects how the child MCP is reached. Local processes use
 	// "stdio"; remote servers use "streamable-http" or "sse".
 	Transport string `json:"transport,omitempty"`
-	// ProtocolVersion selects the child stdio wire contract. Empty and
-	// "legacy" preserve initialize/initialized behavior; "2026-07-28" uses
-	// server/discover and request-scoped MCP metadata. Remote transports
-	// negotiate their protocol independently.
+	// ProtocolVersion pins the wire contract of a stdio or streamable HTTP
+	// child: "legacy" is initialize/initialized, "2026-07-28" is
+	// server/discover with request-scoped metadata. Empty asks the child.
 	ProtocolVersion string `json:"protocol_version,omitempty"`
 	// TaskBridge opts a managed remote child into bounded, poll-only Tasks.
 	TaskBridge bool `json:"task_bridge,omitempty"`
@@ -516,7 +515,7 @@ func (m *Manager) Start(ref string) error {
 	if a.Cwd != "" {
 		cmd.Dir = a.Cwd
 	}
-	cmd.Env = mergeChildEnv(os.Environ(), a.Env, runtime.GOOS)
+	cmd.Env = mergeChildEnv(InheritedEnvironment(os.Environ()), a.Env, runtime.GOOS)
 	if err := nodebudget.Start(cmd); err != nil {
 		return fmt.Errorf("supervisor: start %q: %w", ref, err)
 	}

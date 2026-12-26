@@ -4,8 +4,10 @@ package server
 
 import (
 	"context"
+	"crypto/cipher"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -30,6 +32,10 @@ type detachedWorkerIntent struct {
 	Confinement          map[string]string
 	Umask                int
 	HasUmask             bool
+	Limits               map[string][2]uint64 `json:",omitempty"`
+	// LocalOutput: the Node that started the command masks its output itself.
+	LocalOutput bool            `json:",omitempty"`
+	StartMask   json.RawMessage `json:",omitempty"`
 }
 
 func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdentity, req shell.Request, origin map[string]any) error {
@@ -63,6 +69,15 @@ func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdent
 	p := detachedWorkerIntent{Request: req, InheritedEnvironment: os.Environ(), DefaultUser: req.DefaultUser, DefaultCwd: req.DefaultCwd, OutputKey: req.OutputKey,
 		SealedStreamLimit: req.SealedStreamLimit, WithholdOutput: req.WithholdOutput, ReceiptRedaction: req.ReceiptRedaction, Origin: origin, Confinement: workerConfinement()}
 	p.Umask, p.HasUmask = currentUmask()
+	p.Limits = commandResourceLimits()
+	if p.LocalOutput = s.masksLocally(req); p.LocalOutput {
+		// Without its mask the output is not readable later. The ordinary path
+		// refuses such a command before it starts.
+		if p.StartMask, err = s.localOutputStart(planned.Job); err != nil {
+			return err
+		}
+		defer clear(p.StartMask)
+	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -73,6 +88,22 @@ func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdent
 		return err
 	}
 	return commitWorkerFrame(root, "intent.sealed", frame)
+}
+
+func (s *Server) openDetachedWorkerIntent(root *os.Root, a cipher.AEAD, run workerRunIdentity) (detachedWorkerIntent, error) {
+	var p detachedWorkerIntent
+	run.Invocation = ""
+	data, err := readWorkerFrame(root, "intent.sealed")
+	if err != nil {
+		return p, err
+	}
+	raw, err := openWorkerFrame(a, workerIntentFrame, run, data)
+	if err != nil {
+		return p, err
+	}
+	defer clear(raw)
+	err = json.Unmarshal(raw, &p)
+	return p, err
 }
 
 var errWorkerConfinement = errors.New("detached worker limits differ from the executor")
@@ -100,22 +131,16 @@ func (s *Server) executeStagedDetachedWorker(ctx context.Context, root *os.Root,
 	if err != nil {
 		return err
 	}
-	data, err := readWorkerFrame(root, "intent.sealed")
+	p, err := s.openDetachedWorkerIntent(root, a, actual)
 	if err != nil {
-		return err
-	}
-	raw, err := openWorkerFrame(a, workerIntentFrame, planned, data)
-	if err != nil {
-		return err
-	}
-	defer clear(raw)
-	var p detachedWorkerIntent
-	if err = json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
 	if len(p.Confinement) != 0 && !maps.Equal(p.Confinement, workerConfinement()) {
 		// Give the command back to the daemon instead of running it with other rights.
 		return errors.Join(errWorkerConfinement, fenceDetachedWorkerLaunch(root, a, planned))
+	}
+	if err := applyResourceLimits(p.Limits); err != nil {
+		return errors.Join(errWorkerConfinement, err, fenceDetachedWorkerLaunch(root, a, planned))
 	}
 	if p.HasUmask {
 		applyUmask(p.Umask)
@@ -126,5 +151,9 @@ func (s *Server) executeStagedDetachedWorker(ctx context.Context, root *os.Root,
 	req.OutputKey, req.SealedStreamLimit, req.WithholdOutput = p.OutputKey, p.SealedStreamLimit, p.WithholdOutput
 	req.ReceiptRedaction = p.ReceiptRedaction
 	req.InheritedEnvironment = p.InheritedEnvironment
+	if p.LocalOutput {
+		req.SealedSpill = func(stream string) (io.WriteCloser, error) { return createWorkerSpool(root, a, actual, stream) }
+		req.ReceiptRedaction = nil // follows the mask, in openLocalOutput
+	}
 	return s.executeDetachedWorker(ctx, root, actual, req, p.Origin)
 }

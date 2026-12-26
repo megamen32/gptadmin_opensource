@@ -26,6 +26,7 @@ type promoteOutcome struct {
 	Name        string
 	Ref         string
 	PreviousRef string
+	Synced      bool
 }
 
 // generateNamed saves a generated secret as the plan says. Nothing is ever
@@ -129,7 +130,7 @@ func (s *SecretStore) promoteNamed(owner string, owners []string, name string) (
 		return promoteOutcome{}, err
 	}
 	s.removeRetiredRecordsLocked(previous)
-	return promoteOutcome{Name: name, Ref: plan.Next, PreviousRef: plan.Current}, nil
+	return promoteOutcome{Name: name, Ref: plan.Next, PreviousRef: plan.Current, Synced: plan.Synced}, nil
 }
 
 // visibleFunc adapts the owner's namespaces for the pure planners. Call it

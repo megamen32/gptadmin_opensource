@@ -209,7 +209,11 @@ func (s *Server) secretStatusForOwner(r *http.Request, owner string, args map[st
 	if ref == "" {
 		found := s.secretStore.findVisible(secretOwners(r, owner), SecretQuery{Text: firstString(args, "query"), Name: firstString(args, "name"),
 			Scope: firstString(args, "scope"), Account: firstString(args, "account")})
-		return map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
+		out := map[string]any{"status": "completed", "secrets": metasWithMarks(found, s.callerSecretNames(r, owner)), "count": len(found)}
+		if sync := s.bitwardenStatusFor(); sync != nil {
+			out["bitwarden_sync"] = sync
+		}
+		return out
 	}
 	secret, err := s.secretStore.Status(ref, s.secretStore.visibleOwner(ref, secretOwners(r, owner)))
 	if err != nil {
@@ -262,6 +266,7 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 	env := cloneMap(mapValue(args["env"]))
 	values := make([]string, 0, len(secretEnv))
 	resolved := make(map[string]string, len(secretEnv))
+	remoteScopes := map[string][]string{} // sites of secrets only the writer holds
 	for envName, rawRef := range secretEnv {
 		if !validSecretEnvName.MatchString(envName) {
 			return nil, nil, ErrSecretInvalidEnvironment
@@ -274,15 +279,24 @@ func (s *Server) resolveSecretEnvForMarked(r *http.Request, target string, marke
 		if isMark {
 			ref = key
 		}
+		_, fromMark := marked.env[envName]
 		if value, exists := resolved[ref]; exists {
+			if err := remoteMarkHostError(fromMark, ref, remoteScopes[ref], args); err != nil {
+				return nil, nil, err
+			}
 			env[envName] = value
 			continue
 		}
-		value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+		value, err := s.resolveCallerSecret(r, ref, owner, requestVaultUses(r))
 		if errors.Is(err, ErrSecretNotFound) {
-			value, err = s.resolveNodeWriterSecret(r, target, ref, args)
+			// The vault is on the writer, so this node cannot name the value
+			// from its own store when the command prints it.
+			if value, remoteScopes[ref], err = s.resolveNodeWriterSecret(r, target, ref, args); err == nil {
+				requestVaultUses(r).nameEcho(value, ref)
+				err = remoteMarkHostError(fromMark, ref, remoteScopes[ref], args)
+			}
 		}
-		if _, fromMark := marked.env[envName]; fromMark || isMark {
+		if fromMark || isMark {
 			err = markUnknownFor(ref, err)
 		} else {
 			err = explicitReferenceError(err)
@@ -415,10 +429,10 @@ func (s *Server) substituteSecretArgsForRequest(r *http.Request, args map[string
 	resolved, values, err := substituteSecretPlaceholders(args, func(ref string) (string, error) {
 		key, isMark := markReferenceKey(ref)
 		if !isMark {
-			value, err := s.secretStore.resolveVisible(ref, secretOwners(r, owner), requestVaultUses(r))
+			value, err := s.resolveCallerSecret(r, ref, owner, requestVaultUses(r))
 			return value, explicitReferenceError(err)
 		}
-		value, err := s.secretStore.resolveVisible(key, secretOwners(r, owner), requestVaultUses(r))
+		value, err := s.resolveCallerSecret(r, key, owner, requestVaultUses(r))
 		return value, markUnknownFor(key, err)
 	})
 	if err != nil {

@@ -48,7 +48,7 @@ func toolsPaginationFixture(t *testing.T, page func(int, map[string]any) map[str
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": result})
 	}))
 	t.Cleanup(server.Close)
-	return supervisor.Agent{Ref: "paginated", Transport: "streamable-http", URL: server.URL, Enabled: true}, calls
+	return supervisor.Agent{ProtocolVersion: "legacy", Ref: "paginated", Transport: "streamable-http", URL: server.URL, Enabled: true}, calls
 }
 
 func paginationList(c *Client, mode string, agent supervisor.Agent) ([]map[string]any, error) {

@@ -45,6 +45,18 @@ starts one at once. The Hub keeps this as small notes with hashes and random key
 the answer is sent. An answer that was sent but lost on the way cannot be seen.
 Direct calls to child MCP tools outside `exec` are not covered.
 
+An answer that cannot say whether a command ran has the code
+`task_outcome_unknown`, says not to send the command again, and carries
+`next_call`: a ready `ro` call that reads the saved record, or the list of the
+caller's latest tasks when the delivery itself was not confirmed. It never runs
+the command. The unknown answer counts as delivered, so an equal call after it
+runs again. A `tools/call` whose delivery to the leading Hub was not confirmed is
+answered with HTTP 200 and a tool result, because MCP clients hide the body of an
+HTTP error; other requests keep 502. An unknown outcome never carries
+`executed: false`. `mcp.tasks.wait` that ends before the task does carries the next
+wait in the same `next_call`. A 502 or 503 page of a proxy in front of the Hub
+cannot carry any of this.
+
 For a keyed target operation, a Hub derives an opaque identifier from the verified subject, client, stable authorization grant, target, tool and client key. Bearer bytes, token rotation, profile/display names and launcher attribution are not the identity. Each retry still passes the current access and receipt checks. OAuth refresh and managed-token rotation carry forward the original grant identifier; separately issued grants remain distinct. Legacy OAuth access tokens without a grant identifier must refresh before submitting a keyed operation; the Hub refuses them before execution rather than conflating siblings.
 
 The executor claims the operation in durable target-local storage before claiming the delivery job or starting an effect. Different Hubs may supply different job IDs. Matching live retries wait for the original execution; conflicting payloads are refused. On completion a durable outbox receipt and bounded replay record are written before delivery. The original PID and start time belong to that receipt. A missing result after a crash is **unknown**, not permission to repeat a command.
@@ -55,6 +67,6 @@ The executor ledger does not make checkpoint restore atomic, reconcile external 
 
 Legacy refresh records recover identity from their own durable record, not from callback, time or label. Reauthorization creates a different grant unless explicitly linked by consent.
 
-The Hub leaves keyed work queued until authenticated acceptance. A non-leasing capability probe and poll use the same ingress; old executors cannot lease keyed work. The executor stages encrypted offers and retries acceptance after restart. Handoff and replay share 128 slots. An encrypted offer over 16 KiB fails before execution with `durable_offer_too_large`. Direct keyed callbacks require a reservation. Internal unstaged duplicates can pack multiple receipts for one operation into an existing 16 KiB slot; this finite fallback does not replace admission. Storage statistics traverse legacy directories in batches.
+The Hub leaves keyed work queued until authenticated acceptance. A non-leasing capability probe and poll use the same ingress; old executors cannot lease keyed work. The executor stages encrypted offers and retries acceptance after restart. Handoff and replay share 128 slots. An encrypted offer holds the command with all its input, up to 8 MiB. A larger one fails before execution with `durable_offer_too_large`; send such data with `file_share`. Executors before 1278 refuse any offer over 16 KiB with the same code. Direct keyed callbacks require a reservation. Internal unstaged duplicates can pack multiple receipts for one operation into an existing 16 KiB slot; this finite fallback does not replace admission. Storage statistics traverse legacy directories in batches.
 
 `TestPublicHubRestart301` submits 301 distinct keys via authenticated `/mcp-relay/call`, interrupts result delivery, closes both services and reopens them from disk in the same test process. Each retry must retain its job ID, every `/mcp-relay/job/` readback must complete and every marker must occur once. A separate oversized request must fail without execution. `TestRealHubQueueSaturationRestartReadback` separately seeds 301 jobs for one operation to exercise saturation, independent traffic and ACK cleanup. Neither simulates power loss.

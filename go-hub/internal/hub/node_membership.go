@@ -1509,6 +1509,7 @@ func (s *Server) startMembershipLoops() {
 		s.membershipDone.Add(1)
 		go s.membershipWriterLoop()
 	}
+	s.startBitwardenSync()
 	// Ordered readers also hold a replicated membership store. Its presence
 	// must not suppress their own authenticated lease and snapshot maintenance.
 	if s.nodeIdentity != nil && (s.quorumNode != nil || s.ordered != nil || s.membership == nil) {

@@ -98,6 +98,10 @@ class _CallbackHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path != "/oauth-callback":
+            # The browser also asks for /favicon.ico; that is not the callback.
+            self.send_error(404)
+            return
         self.__class__.query = {key: values[-1] for key, values in urllib.parse.parse_qs(parsed.query).items()}
         self.__class__.event.set()
         self.send_response(200)

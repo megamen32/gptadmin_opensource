@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 	"time"
+
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
+	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 )
 
 // workerRunIdentity binds a recovery observation to the original admitted
@@ -71,7 +73,16 @@ type workerTerminalPayload struct {
 	Receipt hub.TaskResult
 	// Plain is the unsealed result for the executor's own history and replay
 	// journal. It exists on disk only inside the encrypted worker record.
-	Plain json.RawMessage `json:",omitempty"`
+	Plain json.RawMessage    `json:",omitempty"`
+	Local *workerLocalOutput `json:",omitempty"`
+}
+
+// workerLocalOutput is what the containing Node still has to mask. The raw
+// streams exist on disk only inside encrypted worker records: here, or in the
+// spool of a stream over the inline limit.
+type workerLocalOutput struct {
+	Result  shell.Result
+	Streams map[string][]byte
 }
 
 func (p workerTerminalPayload) plain() any {

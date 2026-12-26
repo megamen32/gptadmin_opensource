@@ -165,7 +165,7 @@ func (s *Server) taskReceiptForRequest(r *http.Request, jobID string, detail any
 	s.mu.Unlock()
 	if relay == nil && shell == nil {
 		if job, complete := s.clientHistoryTask(r, jobID, ""); job != nil {
-			return s.formatToolOutput(shellJobResponse(job), job.ToolName, detail), true
+			return s.formatToolOutput(s.shellJobView(job), job.ToolName, detail), true
 		} else if !complete {
 			return map[string]any{"status": "failed", "error": readOffline.Code, "job_id": jobID}, true
 		}
@@ -200,7 +200,7 @@ func (s *Server) taskReceiptForRequest(r *http.Request, jobID string, detail any
 		s.mu.Unlock()
 		return map[string]any{"status": "failed", "error": "unknown job", "job_id": jobID}, false
 	} else {
-		response = shellJobResponse(shell)
+		response = s.shellJobView(shell)
 		toolName = shell.ToolName
 	}
 	s.mu.Unlock()
