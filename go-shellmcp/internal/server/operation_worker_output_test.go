@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/shell"
 	"github.com/megamen32/gptadmin/go-shellmcp/receiptredaction"
@@ -258,8 +259,14 @@ func TestWorkerSpoolRefusesCutOrMovedPieces(t *testing.T) {
 func TestCommandProcessLeavesStorageToTheDaemon(t *testing.T) {
 	backups := t.TempDir()
 	t.Setenv("SHELLMCP_FILE_BACKUP_ROOT", backups)
-	backup := filepath.Join(backups, "old")
+	backup := filepath.Join(backups, "interrupted", "artifact")
+	if err := os.Mkdir(filepath.Dir(backup), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(backup, make([]byte, 100), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(backup, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	s := New(Config{Name: "fixture", SpillDir: t.TempDir(), StorageLimitBytes: 1})
