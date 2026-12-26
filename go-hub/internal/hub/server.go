@@ -1080,6 +1080,8 @@ func New(cfg Config) *Server {
 		s.secretStoreErr = secretStoreErr
 		if secretStoreErr != nil {
 			log.Printf("secret ingress store unavailable: %v", secretStoreErr)
+		} else if err := s.loadTypedSecrets(); err != nil {
+			log.Printf("SECURITY passwords typed in the browser before this start are not masked in output: %v", err)
 		}
 	}
 	s.cond = sync.NewCond(&s.mu)

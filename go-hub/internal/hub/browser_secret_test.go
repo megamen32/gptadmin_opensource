@@ -2,8 +2,11 @@ package hub
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -20,7 +23,7 @@ const (
 func browserSecretNodes(t *testing.T) (*Server, *Server, *http.Request) {
 	t.Helper()
 	writer, member, token, _ := bearerAdmissionNodes(t)
-	allowBrowserTools(t, writer, member, []string{"browser_login", "browser_type", "browser_evaluate", "open", "shell_exec"})
+	allowBrowserTools(t, writer, member, []string{"browser_login", "browser_type", "browser_evaluate", "open", "shell_exec", "exec"})
 	caller := httptest.NewRequest(http.MethodPost, "https://member.example/mcp", nil)
 	caller.Header.Set("Authorization", "Bearer "+token)
 	if !member.mcpAuth(httptest.NewRecorder(), caller) {
@@ -44,7 +47,7 @@ func allowBrowserTools(t *testing.T, writer, member *Server, tools []string) {
 	t.Helper()
 	if _, err := writer.updateAccessProfiles(func(profiles map[string]AccessProfile) error {
 		profile := profiles["fixture"]
-		profile.AllowedTargets = []string{"shell:member-a", browserTestChild, "mcp:shell:member-a:notes"}
+		profile.AllowedTargets = []string{"hub", "shell:member-a", browserTestChild, "mcp:shell:member-a:notes"}
 		profile.AllowedTools = tools
 		profile.Version++
 		profiles["fixture"] = profile
@@ -76,9 +79,10 @@ func TestBrowserOfANodeWithoutTheVaultGetsAPasswordForItsSite(t *testing.T) {
 		tool, field string
 		args        map[string]any
 	}{
-		"login":            {"browser_login", "password", map[string]any{"tabId": 1, "username": "admin", "password": "<secret:router-admin>"}},
-		"login, reference": {"browser_login", "password", map[string]any{"tabId": 1, "password": map[string]any{"$secret": "router-admin"}}},
-		"type":             {"browser_type", "text", map[string]any{"tabId": 1, "selector": "#p", "text": "<secret:router-admin>"}},
+		"login":                      {"browser_login", "password", map[string]any{"tabId": 1, "username": "admin", "password": "<secret:router-admin>"}},
+		"login, reference":           {"browser_login", "password", map[string]any{"tabId": 1, "password": map[string]any{"$secret": "router-admin"}}},
+		"login, mark in a reference": {"browser_login", "password", map[string]any{"tabId": 1, "password": map[string]any{"$secret": "<secret:router-admin>"}}},
+		"type":                       {"browser_type", "text", map[string]any{"tabId": 1, "selector": "#p", "text": "<secret:router-admin>"}},
 		"caller's own site list is replaced": {"browser_type", "text", map[string]any{"tabId": 1, "selector": "#p", "text": "<secret:router-admin>",
 			"expectedHosts": []any{"other.example"}}},
 	} {
@@ -112,6 +116,21 @@ func TestAPasswordTypedInTheBrowserIsMaskedInLaterOutput(t *testing.T) {
 	member.executeMCPTool(caller, browserTestChild, "browser_login", map[string]any{"tabId": 1, "password": "<secret:router-admin>"}, true, time.Second, "")
 	if got := page(); strings.Contains(got, browserSecretValue) || !strings.Contains(got, "hidden") {
 		t.Errorf("later output shows %s", got)
+	}
+
+	// The tab outlives a restart of the hub, and so does the mask.
+	onDisk, err := os.ReadFile(member.typedSecretsFile())
+	if err != nil || strings.Contains(string(onDisk), browserSecretValue) {
+		t.Fatalf("saved values: %v, readable %v", err, err == nil)
+	}
+	config := member.cfg
+	if err := member.Close(); err != nil {
+		t.Fatal(err)
+	}
+	member = New(config)
+	t.Cleanup(func() { _ = member.Close() })
+	if got := page(); strings.Contains(got, browserSecretValue) || !strings.Contains(got, "hidden") {
+		t.Errorf("output after a restart shows %s", got)
 	}
 }
 
@@ -213,18 +232,91 @@ func TestBrowserSecretKey(t *testing.T) {
 }
 
 func TestTypedSecretMemory(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
 	var memory typedSecrets
-	memory.remember("first", now)
-	memory.remember("", now)
-	memory.remember("second", now.Add(time.Hour))
-	if got := memory.values(now.Add(typedSecretTTL)); !reflect.DeepEqual(got, []string{"second"}) {
-		t.Errorf("after the first expired: %q", got)
+	for _, value := range []string{"first", "", "second", "first"} {
+		if memory.remember(value) {
+			t.Errorf("%q pushed another value out", value)
+		}
 	}
-	for i := range typedSecretLimit + 5 {
-		memory.remember(strings.Repeat("x", i+1), now.Add(2*time.Hour))
+	if got := memory.values(); !reflect.DeepEqual(got, []string{"second", "first"}) {
+		t.Errorf("values = %q", got)
 	}
-	if got := len(memory.values(now.Add(2 * time.Hour))); got != typedSecretLimit {
-		t.Errorf("%d values kept", got)
+	forgotten := 0
+	for i := range typedSecretLimit {
+		if memory.remember(fmt.Sprint("value-", i)) {
+			forgotten++
+		}
+	}
+	if got := memory.values(); len(got) != typedSecretLimit || forgotten != 2 || got[0] != "value-0" {
+		t.Errorf("%d values kept, %d forgotten, oldest %q", len(got), forgotten, got[0])
+	}
+}
+
+// browserPage stands for bezbrowser on the node: it types only on an expected
+// host and lets a later call read the page.
+type browserPage struct{ host, field string }
+
+func (p *browserPage) call(tool string, args map[string]any) map[string]any {
+	text := func(value string, failed bool) map[string]any {
+		return map[string]any{"content": []any{map[string]any{"type": "text", "text": value}}, "isError": failed}
+	}
+	if tool == "browser_evaluate" {
+		return text("field holds "+p.field, false)
+	}
+	if hosts := sliceValue(args["expectedHosts"]); len(hosts) != 1 || hosts[0] != p.host {
+		return text("SITE_MISMATCH", true)
+	}
+	p.field = firstString(args, "password")
+	return text("typed", false)
+}
+
+// The whole way of a client: MCP over HTTP to the node, its browser, and back.
+func TestClientSignsInThroughTheBrowserOfTheNode(t *testing.T) {
+	_, member, caller := browserSecretNodes(t)
+	token := strings.TrimPrefix(caller.Header.Get("Authorization"), "Bearer ")
+	page := &browserPage{}
+	member.mu.Lock()
+	identity, executorToken := member.localExecutors["shell:member-a"], member.localExecutorTokens["shell:member-a"]
+	member.mu.Unlock()
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if query := r.URL.Query(); query.Has("server_id") { // the shared executor fixture polls under its own identity
+			for key, value := range identity {
+				query.Set(key, value)
+			}
+			r.URL.RawQuery = query.Encode()
+		}
+		member.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(hub.Close)
+	executor := &codeModeShellAgent{name: "member-a", token: executorToken, base: hub.URL, stop: make(chan struct{}), done: make(chan struct{}),
+		handler: func(tool string, args map[string]any) (any, error) {
+			if tool != "mcp_call" {
+				return nil, errors.New("unexpected tool " + tool)
+			}
+			return page.call(firstString(args, "name"), mapValue(args["arguments"])), nil
+		}}
+	go executor.run()
+	t.Cleanup(executor.close)
+	send := func(tool string, args map[string]any) string {
+		w := oauthInventoryRequest(t, member, http.MethodPost, "/mcp", token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "exec", "arguments": map[string]any{"call": map[string]any{"target": browserTestChild, "tool": tool, "args": args}}}})
+		if strings.Contains(w.Body.String(), browserSecretValue) {
+			t.Errorf("%s: the client sees the password", tool)
+		}
+		return w.Body.String()
+	}
+	signIn := map[string]any{"tabId": 1, "password": "<secret:router-admin>"}
+	send("browser_evaluate", map[string]any{"tabId": 1, "expression": "1"}) // the first call may only bring instructions
+
+	page.host = "other.example"
+	if got := send("browser_login", signIn); !strings.Contains(got, "SITE_MISMATCH") || page.field != "" {
+		t.Errorf("another site: %s", got)
+	}
+	page.host = "router.example"
+	if got := send("browser_login", signIn); !strings.Contains(got, "typed") || page.field != browserSecretValue {
+		t.Errorf("own site: %s", got)
+	}
+	if got := send("browser_evaluate", map[string]any{"tabId": 1, "expression": "document.querySelector('#p').value"}); !strings.Contains(got, "field holds") || !strings.Contains(got, "secret:hidden") {
+		t.Errorf("read back: %s", got)
 	}
 }

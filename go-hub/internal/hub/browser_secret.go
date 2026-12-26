@@ -1,13 +1,16 @@
 package hub
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
-	"sort"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 // A node without the vault may ask the writer for a password for its own
@@ -82,7 +85,12 @@ func (s *Server) substituteBrowserSecret(r *http.Request, target, tool string, a
 	}
 	// The page can be read back later by a call that carries no secret, and
 	// this node cannot recognise the value from its own vault.
-	s.typedSecrets.remember(value, s.now())
+	if s.typedSecrets.remember(value) {
+		log.Printf("SECURITY more than %d passwords typed in the browser: the oldest is no longer masked in output", typedSecretLimit)
+	}
+	if err := s.saveTypedSecrets(); err != nil {
+		log.Printf("SECURITY passwords typed in the browser are masked in output only until the hub restarts: %v", err)
+	}
 	requestVaultUses(r).nameEcho(value, key)
 	filled[field] = value
 	sites := make([]any, len(hosts))
@@ -93,50 +101,81 @@ func (s *Server) substituteBrowserSecret(r *http.Request, target, tool string, a
 	return filled, append(values, value), nil
 }
 
-const (
-	typedSecretTTL   = 24 * time.Hour
-	typedSecretLimit = 512
-)
+// typedSecretLimit is the memory ceiling, far above the number of passwords a
+// node types and well inside the budget of an output mask.
+const typedSecretLimit = 2048
 
-// typedSecrets keeps, in memory only, the values this node typed for the
-// writer, so that later output hides them.
+// typedSecrets keeps the values this node typed for the writer, so that later
+// output hides them: an open page may show the value for as long as its tab
+// lives, also after a restart of the hub.
 type typedSecrets struct {
-	mu    sync.Mutex
-	until map[string]time.Time
+	mu     sync.Mutex
+	saving sync.Mutex
+	order  []string // oldest first
 }
 
-func (m *typedSecrets) remember(value string, now time.Time) {
+// remember reports whether the ceiling pushed the oldest value out.
+func (m *typedSecrets) remember(value string) (forgotten bool) {
 	if value == "" {
-		return
+		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.until == nil {
-		m.until = map[string]time.Time{}
+	m.order = append(slices.DeleteFunc(m.order, func(known string) bool { return known == value }), value)
+	if len(m.order) > typedSecretLimit {
+		m.order = slices.Delete(m.order, 0, 1)
+		return true
 	}
-	m.until[value] = now.Add(typedSecretTTL)
-	for len(m.until) > typedSecretLimit {
-		oldest := ""
-		for known, until := range m.until {
-			if oldest == "" || until.Before(m.until[oldest]) {
-				oldest = known
-			}
-		}
-		delete(m.until, oldest)
-	}
+	return false
 }
 
-func (m *typedSecrets) values(now time.Time) []string {
+const typedSecretNamespace = "typed-browser-secrets"
+
+func (s *Server) typedSecretsFile() string {
+	return filepath.Join(s.cfg.ConfigDir, "typed-browser-secrets.sealed")
+}
+
+// saveTypedSecrets seals the values with the node's own store key, as receipts
+// seal theirs.
+func (s *Server) saveTypedSecrets() error {
+	s.typedSecrets.saving.Lock()
+	defer s.typedSecrets.saving.Unlock()
+	plain, err := json.Marshal(s.typedSecrets.values())
+	if err != nil {
+		return err
+	}
+	sealed, err := s.sealLocalPendingValue(typedSecretNamespace, "v1", plain)
+	if err != nil {
+		return err
+	}
+	return writeSecretFileAtomic(s.typedSecretsFile(), sealed)
+}
+
+// loadTypedSecrets runs once at start, before any request.
+func (s *Server) loadTypedSecrets() error {
+	sealed, err := os.ReadFile(s.typedSecretsFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	plain, err := s.openLocalPendingValue(typedSecretNamespace, "v1", sealed)
+	if err != nil {
+		return err
+	}
+	var values []string
+	if err := json.Unmarshal(plain, &values); err != nil {
+		return err
+	}
+	for _, value := range values {
+		s.typedSecrets.remember(value)
+	}
+	return nil
+}
+
+func (m *typedSecrets) values() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var live []string
-	for value, until := range m.until {
-		if now.Before(until) {
-			live = append(live, value)
-		} else {
-			delete(m.until, value)
-		}
-	}
-	sort.Strings(live)
-	return live
+	return slices.Clone(m.order)
 }

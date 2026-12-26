@@ -130,7 +130,7 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 			}
 		}
 	}
-	for _, value := range s.typedSecrets.values(s.now()) {
+	for _, value := range s.typedSecrets.values() {
 		if slices.Contains(attached, value) {
 			continue // already there, with the name the caller used
 		}
