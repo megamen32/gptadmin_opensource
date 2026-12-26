@@ -244,6 +244,29 @@ def run_child(candidate, scripts, name, old_sha, downloads, deadline=180, fault=
     return json.loads(result.stdout)
 
 
+def seed_old_releases(layout, installed):
+    """What a long-lived server keeps beside the installed release: four older
+    folders, builds before 1271 without a mesh commit, one of them pinned, and a
+    folder whose removal was interrupted. Returns the pinned and interrupted ones."""
+    slots = []
+    for letter, build in zip("abcde", (1247, 1248, 1260, 1276, 1246)):
+        slot = layout.versions_root() / (letter * 40 + "-1")
+        shutil.copytree(installed, slot)
+        path = slot / "manifest.json"
+        manifest = {**json.loads(path.read_text()), "git_commit": letter * 40, "build_version": build}
+        if build < 1271:
+            del manifest["mesh_core_commit"]
+        path.write_text(json.dumps(manifest))
+        slots.append(slot)
+    pinned, removed = slots[2], slots.pop()
+    pins = layout.opt_root / "pins"
+    pins.mkdir()
+    (pins / pinned.name).symlink_to(pinned)
+    identity = hashlib.sha256(json.dumps(json.loads((removed / "manifest.json").read_text()),
+                                         sort_keys=True).encode()).hexdigest()
+    return pinned, removed.rename(removed.with_name(f".pruning-{identity}-{removed.name}"))
+
+
 def run(previous, candidate):
     require_disposable()
     assert FIXTURE_START_TIMEOUT > DEADLINE, "systemd must not time out before the manager alarm"
@@ -282,6 +305,7 @@ def run(previous, candidate):
         assert newer["build_version"] > old["build_version"]
         assert newer["git_commit"] != old["git_commit"]
         node.switch_current(layout, old_slot)
+        pinned, interrupted = seed_old_releases(layout, old_slot)
         node.refresh_installed_helpers(accepted)
 
         hub = Hub(stack, root, name, old_slot / "bin/gptadmin-node")
@@ -373,10 +397,14 @@ def run(previous, candidate):
         assert not (state / "retry.json").exists()
         assert not (state / "hold.json").exists()
         assert hub.api("/version")["git_commit"] == new_sha
+        # The update made room for itself: five releases, the pinned one among them.
+        kept = {path.name for path in layout.versions_root().iterdir()}
+        assert len(kept) == 5 and {pinned.name, old_slot.name, failed_slot.name} <= kept, kept
+        assert not interrupted.exists()
         cmd["cmd"] = "cat " + shlex.quote(str(marker))
         assert fixture_command(hub, 3, cmd) == "one"
         print("PASS real deadline rollback, durable cooldown in a fresh process, "
-              "successful adjacent retry and original consumer data", flush=True)
+              "successful adjacent retry, room made among old releases and original consumer data", flush=True)
 
 
 def wait_retry(retry):
