@@ -111,7 +111,7 @@ func (s *Server) takeOAuthCode(code string) (oauthCode, bool, func(connected boo
 
 func writeOAuthAlreadyConfirmed(w http.ResponseWriter, r *http.Request) {
 	if !wantsHTML(r) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "this authorization request has already been confirmed"})
+		writeOAuthJSON(w, oauthDiagnosticAuthorize, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "this authorization request has already been confirmed"})
 		return
 	}
 	setOAuthConsentHeaders(w)

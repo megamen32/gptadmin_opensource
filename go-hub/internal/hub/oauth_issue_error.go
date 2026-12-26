@@ -20,5 +20,5 @@ func oauthAccessIssueFailure(err error) (int, string, string) {
 }
 func writeOAuthAccessIssueFailure(w http.ResponseWriter, err error) {
 	status, code, description := oauthAccessIssueFailure(err)
-	writeJSON(w, status, map[string]any{"error": code, "error_description": description})
+	writeOAuthJSON(w, oauthDiagnosticToken, status, map[string]any{"error": code, "error_description": description})
 }
