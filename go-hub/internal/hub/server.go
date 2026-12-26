@@ -482,6 +482,8 @@ var hubSettingRegistry = []hubSettingDefinition{
 	{Key: connectionRightsTTLSetting, Type: "integer", Category: "agent_lifecycle", Title: "Отозванный доступ без связи с ведущим", Description: "Сколько часов узел, отрезанный от ведущего, ещё может принимать отозванное за это время подключение. При связи отзыв доходит примерно за минуту. Для OAuth не дольше срока токена (12 часов); для постоянных токенов срок проверяет исполнитель с заданным SHELLMCP_CONNECTION_RIGHTS_KEY. Задаётся на каждом узле, который может стать ведущим.", Default: 24, Minimum: intPtr(1), Maximum: intPtr(720), Unit: "hours", RestartRequired: false, Order: 30},
 	{Key: "shell_spool_retention_hours", Type: "integer", Category: "storage", Title: "Хранение spool/output", Description: "Удалять ShellMCP spool/output файлы старше этого возраста.", Default: 72, Minimum: intPtr(1), Maximum: intPtr(2160), Unit: "hours", RestartRequired: false, Order: 10},
 	{Key: "shell_storage_max_mb", Type: "integer", Category: "storage", Title: "Максимум ShellMCP storage", Description: "Общий лимит spool/outbox/audit/backups. 0 = автоматически min(5% filesystem, 500 MB).", Default: 0, Minimum: intPtr(0), Maximum: intPtr(10240), Unit: "MB", RestartRequired: false, Advanced: true, Order: 20},
+	{Key: "call_journal_enabled", Type: "boolean", Category: "storage", Title: "Журнал вызовов", Description: "Каждая машина хранит у себя, что её просили выполнить: команду или аргументы, кто, когда и чем кончилось. Выключение не удаляет уже записанное. Переменная SHELLMCP_CALL_JOURNAL на машине важнее.", Default: true, RestartRequired: false, Order: 21},
+	{Key: "call_journal_max_mb", Type: "integer", Category: "storage", Title: "Размер журнала вызовов на машине", Description: "Сжатые файлы сверх этого размера удаляются, начиная со старых. 0 = автоматически 250 MB, на маленьком диске 2,5% его объёма. Своя папка и размер для одной машины: SHELLMCP_CALL_JOURNAL_DIR и SHELLMCP_CALL_JOURNAL_MAX_MB.", Default: 0, Minimum: intPtr(0), Maximum: intPtr(1 << 20), Unit: "MB", RestartRequired: false, Order: 22},
 	{Key: "shell_outbox_backoff_base_seconds", Type: "integer", Category: "transport", Title: "Outbox backoff base", Description: "Базовая задержка экспоненциального retry отправки результатов ShellMCP.", Default: 5, Minimum: intPtr(1), Maximum: intPtr(600), Unit: "seconds", RestartRequired: false, Advanced: true, Order: 30},
 	{Key: "shell_outbox_backoff_cap_seconds", Type: "integer", Category: "transport", Title: "Outbox backoff cap", Description: "Максимальная задержка retry outbox ShellMCP.", Default: 600, Minimum: intPtr(1), Maximum: intPtr(3600), Unit: "seconds", RestartRequired: false, Advanced: true, Order: 40},
 	{Key: "fleet_auto_update_enabled", Type: "boolean", Category: "self_repair", Title: "Fleet self-repair", Description: "Разрешить ShellMCP автоматически выравниваться до desired GitHub release через Hub policy.", Default: true, RestartRequired: false, Order: 10},
@@ -569,6 +571,7 @@ type shellJob struct {
 	quorumPendingSealed         json.RawMessage
 	quorumPendingDigest         [32]byte
 	quorumPendingUnmaterialized bool
+	callRequest                 callRequest
 	CachedAt                    float64              `json:"-"`
 	RequestKey                  string               `json:"request_key,omitempty"`
 	Revision                    int64                `json:"-"`
@@ -2295,6 +2298,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/admin/api/jobs", s.requireCtl(s.adminJobs))
 	mux.HandleFunc("/admin/api/tasks/", s.requireCtl(s.adminTaskReceipt))
 	mux.HandleFunc("/admin/api/mcp/tool", s.requireCtl(s.adminMCPTool))
+	mux.HandleFunc("/admin/api/calls", s.requireCtl(s.adminCalls))
 	mux.HandleFunc("/admin/api/audit", s.requireCtl(s.adminAudit))
 	mux.HandleFunc("/admin/api/console", s.requireCtl(s.adminConsole))
 	mux.HandleFunc("/admin/api/operations", s.requireCtl(s.adminOperations))
@@ -4485,6 +4489,8 @@ func (s *Server) shellRuntimeSettingsLocked() map[string]any {
 		"queue_retry_seconds":          s.hubSettingIntLocked("shell_queue_retry_seconds"),
 		"spool_retention_hours":        s.hubSettingIntLocked("shell_spool_retention_hours"),
 		"storage_max_mb":               s.hubSettingIntLocked("shell_storage_max_mb"),
+		"call_journal_enabled":         s.hubSettingBoolLocked("call_journal_enabled"),
+		"call_journal_max_mb":          s.hubSettingIntLocked("call_journal_max_mb"),
 		"outbox_backoff_base_seconds":  s.hubSettingIntLocked("shell_outbox_backoff_base_seconds"),
 		"outbox_backoff_cap_seconds":   s.hubSettingIntLocked("shell_outbox_backoff_cap_seconds"),
 		"self_repair_enabled":          s.hubSettingBoolLocked("fleet_auto_update_enabled"),
@@ -4575,7 +4581,7 @@ func (s *Server) pollShellQueue(w http.ResponseWriter, r *http.Request, name str
 			writeJSON(w, http.StatusOK, map[string]any{"server_id": "shell:" + name, "status": "awaiting_approval"})
 			return
 		}
-		if r.URL.Query().Get("task_history") == "1" && s.offerHistoryLocked(w, name) {
+		if r.URL.Query().Get("task_history") == "1" && s.offerHistoryLocked(w, r, name) {
 			return
 		}
 		controlID, err := s.nextDurableTaskControlLocked(name)
@@ -6443,6 +6449,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		}
 		args = resolvedArgs
 		secretValues = resolvedSecrets
+		r = withCallRequest(r, callRequest{Secrets: secretEnvTexts(marked.args["secret_env"])})
 	} else if target != "hub" && target != "control:hub" {
 		markedArgs, firstKey, err := s.markToolArgs(r, args)
 		if err != nil {
@@ -6460,6 +6467,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 			args = resolvedArgs
 			secretValues = resolvedSecrets
 		}
+		r = withCallRequest(r, callRequest{Arguments: callArgs})
 	}
 	var attachedValues []string
 	if r != nil {
@@ -6870,7 +6878,7 @@ func isReadOnlyTool(target, toolName string) bool {
 	}
 	if target == "hub" {
 		switch toolName {
-		case "expand", "discover", "search", "demo", "resource_receipt", "list_mcp_servers", "listMcpServers", "list_mcp_agents", "listMcpAgents", "pending", "list_pending_servers", "hub_status", "status", "schema", "list_mcp_tools", "listMcpTools", "job", "get_mcp_job", "getMcpJob", "settings_schema", "settings_get", "settings_history", "stale_cleanup_preview", "agent_policy_get", "agent_tombstones", "handover_status", "diagnose", webhookRoutesListTool, webhookJobGetTool:
+		case callsRecentTool, "expand", "discover", "search", "demo", "resource_receipt", "list_mcp_servers", "listMcpServers", "list_mcp_agents", "listMcpAgents", "pending", "list_pending_servers", "hub_status", "status", "schema", "list_mcp_tools", "listMcpTools", "job", "get_mcp_job", "getMcpJob", "settings_schema", "settings_get", "settings_history", "stale_cleanup_preview", "agent_policy_get", "agent_tombstones", "handover_status", "diagnose", webhookRoutesListTool, webhookJobGetTool:
 			return true
 		default:
 			return false
@@ -7417,6 +7425,9 @@ func (s *Server) callHubToolForRequest(r *http.Request, name string, args map[st
 	if name == "expand" {
 		return s.expandOperation(r, args), http.StatusOK
 	}
+	if name == callsRecentTool {
+		return s.callsRecent(r, args)
+	}
 	if name == "resource_receipt" {
 		return s.appsSDKResourceReceipt(r, firstString(args, "uri")), http.StatusOK
 	}
@@ -7840,7 +7851,7 @@ func (s *Server) callShellToolWithReceiptTargetForRequest(r *http.Request, targe
 			args["_child_task_poll_only"] = true
 		}
 	}
-	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
+	job := &shellJob{ID: id, Server: server, ChildTaskPollOnly: pollOnly, ReceiptTarget: receiptTarget, Caller: taskCallerFromRequest(r), TraceID: traceID, TraceParent: traceParent, ToolName: toolName, Arguments: cloneMap(args), DisplayCmd: shellMarkDisplayCmd(shellMarkDisplayFromRequest(r)), DisplayArguments: shellMarkDisplayFromRequest(r), SecretValues: append([]string(nil), secretValues...), callRequest: callRequestFrom(r), VaultUse: s.snapshotVaultUse(r), FilesystemACL: filesystemACL, CreatedAt: createdAt, Status: "queued"}
 	if job.FilesystemACL != nil {
 		job.FilesystemACL = cloneFilesystemACLPolicy(job.FilesystemACL)
 		job.FilesystemACL.JobID = job.ID
@@ -8089,7 +8100,7 @@ func hubTools() []map[string]any {
 			"annotations":  map[string]any{"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true},
 		},
 	}
-	tools = append(tools, jobToolDefinition(nil, nil), expandToolDefinition(nil, nil))
+	tools = append(tools, jobToolDefinition(nil, nil), expandToolDefinition(nil, nil), callsRecentToolDefinition())
 	return instructionAwareFacadeTools(append(append(append(tools, accessProfileTool(), instructionSetTool()), accessClientTools()...), secretHubTools()...))
 }
 

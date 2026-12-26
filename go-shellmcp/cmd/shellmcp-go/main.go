@@ -45,6 +45,7 @@ func main() {
 		return
 	}
 	cfg := server.FromEnv()
+	cfg.CallJournal = cfg.CallJournal.WithDefaultDir(cfg.IdentityDir)
 	if err := cfg.Validate(); err != nil {
 		log.Fatal(err)
 	}

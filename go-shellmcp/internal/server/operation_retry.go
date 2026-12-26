@@ -449,6 +449,7 @@ type operationClaimGate func(claim func() error) error
 
 func (s *Server) performObservedOperation(ctx context.Context, op string, to hub.TaskResult, input any, run func() hub.TaskResult, observe func(hub.TaskResult), rebind operationRebind, gates ...operationClaimGate) {
 	report := func(out hub.TaskResult) hub.TaskResult {
+		s.journalEnd(out, ctx.Err() == context.Canceled)
 		if row, ok := ctx.Value(historyKey{}).(*hub.HistoryRow); ok && row.ID == out.ID {
 			completed := *row
 			completed.Cancelled = ctx.Err() == context.Canceled

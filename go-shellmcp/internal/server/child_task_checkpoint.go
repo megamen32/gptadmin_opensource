@@ -221,6 +221,7 @@ func (s *Server) recoverOneChildTask(ctx context.Context, checkpoint childTaskCh
 			payload.Result = mcpText("Child MCP tool completed", map[string]any{"ref": checkpoint.ChildRef, "name": checkpoint.Tool, "result": result})
 		}
 	}
+	s.journalEnd(payload, false)
 	if checkpoint.History && s.saveHistory(history, payload) != nil {
 		return
 	}

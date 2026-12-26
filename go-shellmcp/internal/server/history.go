@@ -107,6 +107,7 @@ func (s *Server) pruneHistory(now time.Time) error {
 					continue
 				}
 				if _, err := os.Stat(filepath.Join(s.historyDir(), id+".meta")); err == nil {
+					over -= s.pruneAnswer(id, entry, now, ttl)
 					continue
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return err
@@ -153,6 +154,19 @@ func (s *Server) pruneHistory(now time.Time) error {
 		}
 		if readErr != nil {
 			return readErr
+		}
+	}
+	// Over the quota the text of old answers goes first, receipts only after it.
+	for i, c := range oldest {
+		if over <= 0 {
+			break
+		}
+		if c.size <= keptWholeBytes {
+			continue
+		}
+		if freed, err := s.deleteAnswer(c.id); err == nil && freed > 0 {
+			over -= freed
+			oldest[i].size -= freed
 		}
 	}
 	for _, c := range oldest {

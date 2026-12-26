@@ -289,6 +289,9 @@ func (s *Server) encodeShellQueueJobLocked(job *shellJob, r *http.Request) ([]by
 		job.ClientHistory = true
 		payload["history_record"] = historyRecord(job)
 	}
+	if r != nil && r.URL.Query().Get("call_journal") == "1" {
+		payload["call_journal"] = callJournalBlock(job)
+	}
 	if job.ClientKey != "" {
 		payload["idempotency_key"] = job.ClientKey
 	}

@@ -364,7 +364,7 @@ func instructionExempt(target, tool string) bool {
 		return false
 	}
 	switch tool {
-	case publishPortTool, "discover", "list_mcp_servers", "listMcpServers", "search", "schema", "list_mcp_tools", "listMcpTools", "expand", "job", "get_mcp_job", "getMcpJob", "status", "hub_status", "diagnose", "demo", "ui", "render_gptadmin_dashboard", "renderGptadminDashboard", "resource_receipt", "pending", "list_pending_servers", "settings_get", "settings_schema", "settings_history", "handover_status", "secret_status", "operations", "stale_cleanup_preview", "agent_policy_get", "agent_tombstones", "ro":
+	case callsRecentTool, publishPortTool, "discover", "list_mcp_servers", "listMcpServers", "search", "schema", "list_mcp_tools", "listMcpTools", "expand", "job", "get_mcp_job", "getMcpJob", "status", "hub_status", "diagnose", "demo", "ui", "render_gptadmin_dashboard", "renderGptadminDashboard", "resource_receipt", "pending", "list_pending_servers", "settings_get", "settings_schema", "settings_history", "handover_status", "secret_status", "operations", "stale_cleanup_preview", "agent_policy_get", "agent_tombstones", "ro":
 		return true
 	}
 	return false
