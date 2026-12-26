@@ -32,7 +32,7 @@ const (
 	argon2MinIterations  = 2
 	argon2MaxIterations  = 10
 	argon2MinMemoryMiB   = 16
-	argon2MaxMemoryMiB   = 1024
+	argon2MaxMemoryMiB   = 128 // the whole hub has a 1 GiB budget
 	argon2MinParallelism = 1
 	argon2MaxParallelism = 16
 	maxEncStringLen      = 1 << 20

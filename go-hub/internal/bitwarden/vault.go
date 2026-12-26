@@ -8,7 +8,7 @@ import (
 // OpenVault reads a sync body and returns the logins of the organisations the
 // account belongs to. Items of the personal vault, deleted items, other item
 // types and logins without a password are skipped and counted by reason. An
-// item that cannot be decrypted is counted, and the rest still load. A user,
+// item that cannot be decrypted is reported by id, and the rest still load. A user,
 // private or organisation key that cannot be opened is an error.
 
 const (
@@ -45,13 +45,13 @@ type Login struct {
 	URIs           []URI
 }
 
-// Vault is the result of OpenVault. Skipped counts items by reason and
-// Undecryptable counts items that failed to decrypt.
+// Vault is the result of OpenVault. Skipped counts items by reason. Unreadable
+// holds the ids of logins that are there but failed to decrypt.
 type Vault struct {
-	Logins        []Login
-	Skipped       map[string]int
-	Undecryptable int
-	itemKeys      map[string]Key
+	Logins     []Login
+	Skipped    map[string]int
+	Unreadable []string
+	itemKeys   map[string]Key
 }
 
 // ItemKey returns the key of a login: its own key, or else its organisation's.
@@ -65,19 +65,19 @@ func (v Vault) ItemKey(id string) (Key, error) {
 }
 
 type syncDoc struct {
-	Profile profileDoc        `json:"profile"`
-	Ciphers []json.RawMessage `json:"ciphers"`
+	Profile    profileDoc        `json:"profile"`
+	Ciphers    []json.RawMessage `json:"ciphers"`
+	Decryption *decryptionDoc    `json:"userDecryption"`
 }
 
 type profileDoc struct {
-	Key           *string        `json:"key"`
-	PrivateKey    *string        `json:"privateKey"`
-	KdfType       *int           `json:"kdfType"`
-	KdfIterations *int           `json:"kdfIterations"`
-	KdfMemory     *int           `json:"kdfMemory"`
-	KdfParallel   *int           `json:"kdfParallelism"`
-	Organizations []orgDoc       `json:"organizations"`
-	Decryption    *decryptionDoc `json:"userDecryption"`
+	Key           *string  `json:"key"`
+	PrivateKey    *string  `json:"privateKey"`
+	KdfType       *int     `json:"kdfType"`
+	KdfIterations *int     `json:"kdfIterations"`
+	KdfMemory     *int     `json:"kdfMemory"`
+	KdfParallel   *int     `json:"kdfParallelism"`
+	Organizations []orgDoc `json:"organizations"`
 }
 
 type orgDoc struct {
@@ -126,9 +126,10 @@ type uriDoc struct {
 // unlockFromSync picks where the user key and the KDF come from: the newer
 // masterPasswordUnlock block when it is present, else the profile fields of
 // the older format.
-func unlockFromSync(p profileDoc) (string, Kdf, error) {
-	if p.Decryption != nil && p.Decryption.MasterPasswordUnlock != nil {
-		u := p.Decryption.MasterPasswordUnlock
+func unlockFromSync(doc syncDoc) (string, Kdf, error) {
+	p := doc.Profile
+	if doc.Decryption != nil && doc.Decryption.MasterPasswordUnlock != nil {
+		u := doc.Decryption.MasterPasswordUnlock
 		kdf, err := kdfFromFields(u.KDF.Type, u.KDF.Iterations, u.KDF.Memory, u.KDF.Parallelism)
 		if err != nil || u.MasterKeyEncryptedUserKey == "" {
 			return "", Kdf{}, errSyncFormat
@@ -283,7 +284,7 @@ func OpenVault(syncJSON []byte, email, password string) (Vault, error) {
 	if err := json.Unmarshal(syncJSON, &doc); err != nil {
 		return Vault{}, errSyncFormat
 	}
-	userKeyEnc, kdf, err := unlockFromSync(doc.Profile)
+	userKeyEnc, kdf, err := unlockFromSync(doc)
 	if err != nil {
 		return Vault{}, err
 	}
@@ -314,9 +315,8 @@ func OpenVault(syncJSON []byte, email, password string) (Vault, error) {
 	vault := Vault{Skipped: map[string]int{}, itemKeys: map[string]Key{}}
 	for _, raw := range doc.Ciphers {
 		var c cipherDoc
-		if err := json.Unmarshal(raw, &c); err != nil {
-			vault.Undecryptable++
-			continue
+		if err := json.Unmarshal(raw, &c); err != nil || c.ID == "" {
+			return Vault{}, errSyncFormat // without its id the item would look deleted
 		}
 		if reason := skipReason(c); reason != "" {
 			vault.Skipped[reason]++
@@ -324,12 +324,12 @@ func OpenVault(syncJSON []byte, email, password string) (Vault, error) {
 		}
 		key, err := itemKey(c, orgKeys)
 		if err != nil {
-			vault.Undecryptable++
+			vault.Unreadable = append(vault.Unreadable, c.ID)
 			continue
 		}
 		login, err := openLogin(c, key)
 		if err != nil {
-			vault.Undecryptable++
+			vault.Unreadable = append(vault.Unreadable, c.ID)
 			continue
 		}
 		vault.Logins = append(vault.Logins, login)

@@ -107,7 +107,7 @@ func (f *fakeBitwarden) sync(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, f.redirectTo, http.StatusTemporaryRedirect)
 		return
 	}
-	body, err := json.Marshal(map[string]any{"object": "sync", "profile": acc.profile, "ciphers": acc.ciphers})
+	body, err := json.Marshal(map[string]any{"object": "sync", "profile": acc.profile, "ciphers": acc.ciphers, "userDecryption": acc.userDecryption})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "marshal")
 		return

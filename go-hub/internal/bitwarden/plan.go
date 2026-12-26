@@ -54,8 +54,9 @@ type Action struct {
 }
 
 // Plan returns one action per external key seen in last, remote or local, in
-// key order.
-func Plan(key []byte, last map[string]Copied, remote []Secret, local map[string]LocalSecret) ([]Action, error) {
+// key order. unreadable holds the ids of items that are there but could not be
+// decrypted: nothing is done with them, and they do not count as missing.
+func Plan(key []byte, last map[string]Copied, remote []Secret, unreadable []string, local map[string]LocalSecret) ([]Action, error) {
 	if len(key) == 0 {
 		return nil, errPlanKey
 	}
@@ -63,9 +64,17 @@ func Plan(key []byte, last map[string]Copied, remote []Secret, local map[string]
 	for _, s := range remote {
 		remoteByKey[s.External] = s
 	}
+	skip := make(map[string]bool, len(unreadable))
+	for _, id := range unreadable {
+		skip[externalPrefix+id] = true
+	}
 	keys := unionKeys(last, remoteByKey, local)
 	out := make([]Action, 0, len(keys))
 	for _, ext := range keys {
+		if skip[ext] {
+			out = append(out, Action{Kind: ActionNothing, External: ext})
+			continue
+		}
 		r, hasR := remoteByKey[ext]
 		l, hasL := local[ext]
 		c, hasC := last[ext]

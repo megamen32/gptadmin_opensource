@@ -39,13 +39,14 @@ func TestUnlockFromSyncTable(t *testing.T) {
 	tests := []struct {
 		name    string
 		p       profileDoc
+		d       *decryptionDoc
 		wantKey string
 		wantKdf Kdf
 		wantErr bool
 	}{
 		{
-			name:    "newer masterPasswordUnlock block wins",
-			p:       profileDoc{Key: strp("2.old"), KdfType: pbkdf(0), KdfIterations: pbkdf(5000), Decryption: &decryptionDoc{MasterPasswordUnlock: &unlockDoc{KDF: kdfDoc{Type: pbkdf(1), Iterations: pbkdf(2), Memory: pbkdf(16), Parallelism: pbkdf(1)}, MasterKeyEncryptedUserKey: "2.new"}}},
+			name: "newer masterPasswordUnlock block wins",
+			p:    profileDoc{Key: strp("2.old"), KdfType: pbkdf(0), KdfIterations: pbkdf(5000)}, d: &decryptionDoc{MasterPasswordUnlock: &unlockDoc{KDF: kdfDoc{Type: pbkdf(1), Iterations: pbkdf(2), Memory: pbkdf(16), Parallelism: pbkdf(1)}, MasterKeyEncryptedUserKey: "2.new"}},
 			wantKey: "2.new",
 			wantKdf: Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 1},
 		},
@@ -63,7 +64,7 @@ func TestUnlockFromSyncTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			key, kdf, err := unlockFromSync(tt.p)
+			key, kdf, err := unlockFromSync(syncDoc{Profile: tt.p, Decryption: tt.d})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -84,6 +85,7 @@ func TestOpenVaultRejectsBadSync(t *testing.T) {
 	}{
 		{"not JSON", `{"profile":`},
 		{"no profile keys", `{"profile":{},"ciphers":[]}`},
+		{"an item without a readable id", `{"profile":{},"ciphers":[7]}`},
 		{"kdf below the minimum", `{"profile":{"key":"2.x","kdfType":0,"kdfIterations":10},"ciphers":[]}`},
 	}
 	for _, tt := range tests {

@@ -43,6 +43,7 @@ type account struct {
 	name, email, password  string
 	clientID, clientSecret string
 	profile                map[string]any
+	userDecryption         map[string]any // top level of the sync body, as the live server sends it
 	ciphers                []map[string]any
 	userRef                keyRef
 	orgRef                 keyRef
@@ -246,7 +247,7 @@ func buildAccount(t *testing.T, cfg accountConfig) *account {
 	}
 	if cfg.cose {
 		acc.profile["key"] = nil
-		acc.profile["userDecryption"] = map[string]any{
+		acc.userDecryption = map[string]any{
 			"masterPasswordUnlock": map[string]any{
 				"kdf":                       map[string]any{"kdfType": int(cfg.kdf.Type), "iterations": cfg.kdf.Iterations, "memory": cfg.kdf.Memory, "parallelism": cfg.kdf.Parallelism},
 				"salt":                      cfg.email,

@@ -59,7 +59,7 @@ func TestMasterKeyRejectsBadInput(t *testing.T) {
 		{"pbkdf2 above maximum", "pw", "a@b.test", Kdf{Type: KdfPBKDF2, Iterations: 2_000_001}, errKdfParams},
 		{"argon2 one pass", "pw", "a@b.test", Kdf{Type: KdfArgon2id, Iterations: 1, Memory: 16, Parallelism: 1}, errKdfParams},
 		{"argon2 memory below 16 MiB", "pw", "a@b.test", Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 15, Parallelism: 1}, errKdfParams},
-		{"argon2 memory above 1 GiB", "pw", "a@b.test", Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 1025, Parallelism: 1}, errKdfParams},
+		{"argon2 memory above the limit", "pw", "a@b.test", Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 129, Parallelism: 1}, errKdfParams},
 		{"argon2 zero lanes", "pw", "a@b.test", Kdf{Type: KdfArgon2id, Iterations: 2, Memory: 16, Parallelism: 0}, errKdfParams},
 		{"unknown kdf", "pw", "a@b.test", Kdf{Type: KdfType(7), Iterations: 5000}, errKdfParams},
 		{"empty password", "", "a@b.test", Kdf{Type: KdfPBKDF2, Iterations: 5000}, errEmptyInput},

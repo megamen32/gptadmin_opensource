@@ -13,7 +13,7 @@ func hashOf(v string) string { return ValueHash(planKey, v) }
 // one runs Plan for a single external key and returns its action.
 func one(t *testing.T, last map[string]Copied, remote []Secret, local map[string]LocalSecret) Action {
 	t.Helper()
-	acts, err := Plan(planKey, last, remote, local)
+	acts, err := Plan(planKey, last, remote, nil, local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,15 +160,15 @@ func TestPlanCarriesValuesForTheApplyStep(t *testing.T) {
 }
 
 func TestPlanNeedsKeyAndSortsByExternal(t *testing.T) {
-	if _, err := Plan(nil, nil, nil, nil); !errors.Is(err, errPlanKey) {
+	if _, err := Plan(nil, nil, nil, nil, nil); !errors.Is(err, errPlanKey) {
 		t.Errorf("empty key: err = %v", err)
 	}
-	empty, err := Plan(planKey, nil, nil, nil)
+	empty, err := Plan(planKey, nil, nil, nil, nil)
 	if err != nil || len(empty) != 0 {
 		t.Errorf("nothing known: %v, %v", empty, err)
 	}
 	last := map[string]Copied{"bitwarden:b": {ValueHash: hashOf("x")}, "bitwarden:a": {ValueHash: hashOf("x")}}
-	acts, err := Plan(planKey, last, nil, nil)
+	acts, err := Plan(planKey, last, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,5 +178,16 @@ func TestPlanNeedsKeyAndSortsByExternal(t *testing.T) {
 	}
 	if !reflect.DeepEqual(order, []string{"bitwarden:a", "bitwarden:b"}) {
 		t.Errorf("order = %v", order)
+	}
+}
+
+// An item that is there but cannot be read is not a deleted item, however often that happens.
+func TestPlanKeepsUnreadableItems(t *testing.T) {
+	for _, missing := range []int{0, 1, 5} {
+		last := map[string]Copied{ext: {ValueHash: hashOf("x"), MissingReads: missing}}
+		acts, err := Plan(planKey, last, nil, []string{"item-1"}, map[string]LocalSecret{ext: localSecret("x", "Mail")})
+		if err != nil || len(acts) != 1 || acts[0].Kind != ActionNothing {
+			t.Errorf("missing reads %d: %+v, %v", missing, acts, err)
+		}
 	}
 }

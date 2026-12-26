@@ -105,8 +105,8 @@ func TestOpenVaultReadsLoginsInBothFormats(t *testing.T) {
 			if !reflect.DeepEqual(v.Skipped, wantSkipped) {
 				t.Errorf("skipped = %v, want %v", v.Skipped, wantSkipped)
 			}
-			if v.Undecryptable != 1 {
-				t.Errorf("undecryptable = %d, want 1", v.Undecryptable)
+			if !reflect.DeepEqual(v.Unreadable, []string{"c-broken"}) {
+				t.Errorf("unreadable = %v, want the broken item", v.Unreadable)
 			}
 		})
 	}
