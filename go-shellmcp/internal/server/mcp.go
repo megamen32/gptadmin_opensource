@@ -971,6 +971,7 @@ func (s *Server) ServeMCPStdio(ctx context.Context, in io.Reader, out io.Writer)
 	if s.cfg.LocalAuthorityConfig != "" {
 		return errStandaloneAuthority
 	}
+	defer s.keepStorage(ctx)()
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	enc := json.NewEncoder(out)

@@ -30,7 +30,7 @@ func watchOpens(t *testing.T, dir string) func() bool {
 func TestCommandDoesNotOpenKeptHistory(t *testing.T) {
 	s := keeperServer(t, nil)
 	fillHistory(t, s, 25000, time.Minute)
-	keepStorage(t, s)
+	t.Cleanup(s.keepStorage(t.Context()))
 	settings := map[string]any{"storage_max_mb": float64(1024)}
 	s.applyHubRuntimeSettings(settings)
 	eventually(t, "the first walk never came", func() bool { return s.storage.bytes.Load() >= 25000 })

@@ -641,6 +641,7 @@ func (s *Server) serveConfiguredExecutor(ctx context.Context) error {
 }
 
 func (s *Server) serveExecutor(ctx context.Context) error {
+	defer s.keepStorage(ctx)()
 	if s.cfg.LocalAuthorityConfig != "" {
 		a, err := s.openStandaloneAuthority()
 		if err != nil {
@@ -655,11 +656,9 @@ func (s *Server) serveExecutor(ctx context.Context) error {
 	outboxCtx, cancelOutbox := context.WithCancel(ctx)
 	outboxDone := make(chan struct{})
 	handoffDone := make(chan struct{})
-	storageDone := make(chan struct{})
 	go func() { defer close(outboxDone); s.outboxLoop(outboxCtx) }()
 	go func() { defer close(handoffDone); s.queueHandoffLoop(outboxCtx) }()
-	go func() { defer close(storageDone); s.storageLoop(outboxCtx) }()
-	defer func() { cancelOutbox(); <-outboxDone; <-handoffDone; <-storageDone }()
+	defer func() { cancelOutbox(); <-outboxDone; <-handoffDone }()
 	if !s.needsLocalListener() {
 		s.queueLoopBeat.Store(time.Now().Unix())
 		if s.hub != nil && s.hub.LocalQueue != nil {
