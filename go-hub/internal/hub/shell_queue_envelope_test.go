@@ -58,6 +58,9 @@ func TestOversizedOfferIsTerminalAndCannotRejectRunningJob(t *testing.T) {
 	if !found || firstString(response, "status") != "failed" || firstString(mapValue(response["error"]), "code") != "durable_offer_too_large" {
 		t.Fatalf("refusal not visible to caller: %v", response)
 	}
+	if message := firstString(mapValue(j.Error), "message"); !strings.Contains(message, "your input 44 bytes (env 0, stdin 0)") || !strings.Contains(message, "added by the Hub about") {
+		t.Fatalf("the refusal does not say what was too large: %s", message)
+	}
 	if post() != 200 {
 		t.Fatal("lost refusal acknowledgement not repeatable")
 	}

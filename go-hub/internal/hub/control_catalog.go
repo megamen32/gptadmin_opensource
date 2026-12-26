@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-
-	"github.com/megamen32/gptadmin/go-shellmcp/connectionrights"
 )
 
 // controlCatalogToolDefinition is intentionally a read-only entry point. The
@@ -31,7 +29,6 @@ func (s *Server) controlCatalog(r *http.Request, target, section string) map[str
 	settings := redactControlValue(s.hubSettingsLocked())
 	schema := hubSettingsSchema()
 	shellRuntime := s.shellRuntimeSettingsLocked()
-	delete(shellRuntime, connectionrights.UpdatesField)
 	failover := s.failover
 	membershipMode := s.membershipModeLocked()
 	var descriptors []any

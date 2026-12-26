@@ -42,7 +42,7 @@ func newSignedFleet(t *testing.T, key string) *signedFleet {
 	secret := strings.Repeat("w", 32)
 	worker := shell.New(shell.Config{Name: "member-a", Token: secret, HubURL: f.entry.URL, ConnectionRightsKey: key,
 		IdentityDir: filepath.Join(f.dir, "identity"), OutboxDir: filepath.Join(f.dir, "outbox"), SpillDir: filepath.Join(f.dir, "spill"),
-		DefaultCwd: f.dir, DefaultHome: f.dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: 50 * time.Millisecond,
+		DefaultCwd: f.dir, DefaultHome: f.dir, QueueEnabled: true, Mode: "long_poll", QueueTimeout: 1, QueueRetry: 50 * time.Millisecond, HeartbeatEnabled: true, HeartbeatInterval: time.Second,
 		ExecTimeout: 10, LogLimit: 1024, DisableSelfUpdate: true})
 	t.Cleanup(func() { worker.Close() })
 	name, identity, err := worker.LocalIdentity()

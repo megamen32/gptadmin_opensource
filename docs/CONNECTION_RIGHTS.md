@@ -92,7 +92,10 @@ Every refusal says `executed: false`.
 - A target that does not name a machine, such as a virtual MCP, does not narrow
   the machine list. The Hub still checks that target.
 - A heartbeat reply names the 32 newest revocations. Others arrive with the
-  commands they concern.
+  commands they concern. They never travel with other commands, so revoking many
+  connections at once does not shrink the room for a command. A Hub of 1277
+  sends them with every command: an executor that accepts 16 KB per command
+  then refuses all but short ones until the revocations end.
 - An executor remembers up to 128 connections with unexpired decisions.
 - Direct `POST /exec` calls do not use the queue and keep their own admission.
 - The executor check needs a system with POSIX file permissions; Windows
