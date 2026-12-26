@@ -377,13 +377,14 @@ func (m *outputMask) value(v any) (any, error) {
 
 // LocalOutputFilter gives the embedded executor only an in-process filter.
 // Neither the dictionary nor an endpoint is exposed to shell commands.
-func (s *Server) LocalOutputFilter(jobID string) (func(string, bool) (string, int), func(any) (any, error), error) {
-	var attached []string
+// kept are the values LocalOutputSecrets named when the command started.
+func (s *Server) LocalOutputFilter(jobID string, kept ...string) (func(string, bool) (string, int), func(any) (any, error), error) {
+	attached := slices.Clone(kept)
 	var echoLabels map[string]string
 	if jobID != "" {
 		s.mu.Lock()
 		if job := s.shellJobs[jobID]; job != nil {
-			attached = slices.Clone(job.SecretValues)
+			attached = append(attached, job.SecretValues...)
 			echoLabels = maps.Clone(job.echoLabels)
 		}
 		s.mu.Unlock()
@@ -396,6 +397,18 @@ func (s *Server) LocalOutputFilter(jobID string) (func(string, bool) (string, in
 		return nil, nil, nil
 	}
 	return m.chunk, m.value, nil
+}
+
+// LocalOutputSecrets names the values attached to one command. The embedded
+// executor seals them beside the command, so its output is masked the same way
+// when this process is gone before the command ends.
+func (s *Server) LocalOutputSecrets(jobID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if job := s.shellJobs[jobID]; job != nil {
+		return slices.Clone(job.SecretValues)
+	}
+	return nil
 }
 
 func (s *Server) maskOutput(r *http.Request, v any, internal bool) any {

@@ -102,7 +102,9 @@ func openWorkerFrame(aead cipher.AEAD, kind workerFrameKind, id workerRunIdentit
 }
 
 // commitWorkerFrame publishes one immutable frame inside the executor-owned
-// operation directory. No reader can observe a partially written frame. A
+// operation directory. It does not wait for the disk: a frame serves another
+// process of the same boot, and a power cut ends the worker with the daemon.
+// reconcileAfterReboot trusts only what it can still read. No reader can observe a partially written frame. A
 // preexisting final name MUST be reconciled, never overwritten or retried.
 func commitWorkerFrame(root *os.Root, name string, frame []byte) error {
 	if limit := workerFrameOf(name).limit(); name != workerFrameOf(name).file() || len(frame) == 0 || len(frame) > limit {
@@ -118,24 +120,14 @@ func commitWorkerFrame(root *os.Root, name string, frame []byte) error {
 		return err
 	}
 	defer root.Remove(tmp)
-	if _, err = f.Write(frame); err == nil {
-		err = f.Sync()
-	}
+	_, err = f.Write(frame)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return err
 	}
-	if err = root.Link(tmp, name); err != nil {
-		return err
-	}
-	dir, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return root.Link(tmp, name)
 }
 
 func readWorkerFrame(root *os.Root, name string) ([]byte, error) {

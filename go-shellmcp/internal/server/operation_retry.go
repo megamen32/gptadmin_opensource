@@ -60,6 +60,10 @@ func (s *Server) operationShard(index byte, create bool, change func(string, *op
 }
 
 func (s *Server) operationLocationShard(location operationLocation, create bool, change func(string, *operationShard) (bool, error)) error {
+	return s.rewriteOperationShard(location, create, change, writeOutboxFile)
+}
+
+func (s *Server) rewriteOperationShard(location operationLocation, create bool, change func(string, *operationShard) (bool, error), write func(string, []byte) error) error {
 	root := s.cfg.IdentityDir
 	if root == "" {
 		root = s.cfg.OutboxDir
@@ -116,7 +120,7 @@ func (s *Server) operationLocationShard(location operationLocation, create bool,
 	if err != nil {
 		return err
 	}
-	return writeOutboxFile(path, data)
+	return write(path, data)
 }
 
 func safeOperationJob(id string) bool { return id == "" || safeReceiptID(id) }

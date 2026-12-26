@@ -11,12 +11,6 @@ import (
 	"github.com/megamen32/gptadmin/go-shellmcp/internal/hub"
 )
 
-// DurableWorkerRequested reports the operator's opt-in. The second name is the
-// one earlier builds documented for Linux.
-func DurableWorkerRequested() bool {
-	return os.Getenv("SHELLMCP_DURABLE_WORKER") == "1" || os.Getenv("SHELLMCP_DURABLE_LINUX_WORKER") == "1"
-}
-
 // storeRecoveredReceipt publishes what a previous daemon could not. The caller
 // commits the journal slot next, so an interruption repeats this harmlessly.
 func (s *Server) storeRecoveredReceipt(recovered workerTerminalPayload) error {
