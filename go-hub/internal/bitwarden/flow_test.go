@@ -235,7 +235,7 @@ func cipherByID(t *testing.T, sync []byte, id string) map[string]any {
 func checkUnchangedExceptPassword(t *testing.T, before, after map[string]any) {
 	t.Helper()
 	for k, v := range before {
-		if k == "login" || k == "passwordHistory" || k == "lastKnownRevisionDate" {
+		if k == "login" || k == "data" || k == "passwordHistory" || k == "lastKnownRevisionDate" {
 			continue
 		}
 		if !reflect.DeepEqual(v, after[k]) {

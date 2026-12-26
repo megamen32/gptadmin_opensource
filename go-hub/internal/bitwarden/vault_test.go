@@ -21,7 +21,7 @@ func TestSkipReasonTable(t *testing.T) {
 		{"note", cipherDoc{Type: 2, OrganizationID: "o", Login: login}, skipType},
 		{"card", cipherDoc{Type: 3, OrganizationID: "o", Login: login}, skipType},
 		{"personal vault", cipherDoc{Type: 1, Login: login}, skipPersonal},
-		{"no login object", cipherDoc{Type: 1, OrganizationID: "o"}, skipNoPass},
+		{"no login object is not a login without a password", cipherDoc{Type: 1, OrganizationID: "o"}, ""},
 		{"empty password", cipherDoc{Type: 1, OrganizationID: "o", Login: &loginDoc{}}, skipNoPass},
 		{"deleted wins over personal", cipherDoc{Type: 1, Login: login, DeletedDate: strp("2026-01-01")}, skipDeleted},
 	}

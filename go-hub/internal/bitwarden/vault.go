@@ -178,7 +178,7 @@ func skipReason(c cipherDoc) string {
 		return skipType
 	case c.OrganizationID == "":
 		return skipPersonal
-	case c.Login == nil || c.Login.Password == "":
+	case c.Login != nil && c.Login.Password == "":
 		return skipNoPass
 	default:
 		return ""
@@ -204,6 +204,9 @@ func itemKey(c cipherDoc, orgKeys map[string]Key) (Key, error) {
 
 // openLogin decrypts the fields of a login. Any field that fails makes the whole item fail.
 func openLogin(c cipherDoc, key Key) (Login, error) {
+	if c.Login == nil {
+		return Login{}, errSyncFormat // a format we do not know, which must not look like a deleted login
+	}
 	name, err := decryptOptional(key, c.Name)
 	if err != nil {
 		return Login{}, err

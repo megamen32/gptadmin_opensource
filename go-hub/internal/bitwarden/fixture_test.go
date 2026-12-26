@@ -341,6 +341,9 @@ func (a *account) addCiphers(t *testing.T) {
 	broken["name"] = "2.!!!|broken"
 
 	a.ciphers = []map[string]any{shared, own, nopass, deleted, note, personal, broken}
+	for _, c := range a.ciphers {
+		storeLogin(c)
+	}
 }
 
 func (a *account) cipher(id string) map[string]any {

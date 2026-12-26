@@ -8,7 +8,7 @@ import (
 )
 
 // WithPassword builds the PUT body for a password change. Every field of the
-// cipher stays as it was, except login.password, login.passwordRevisionDate,
+// cipher stays as it was, except the "data" copy, which the server makes anew, login.password, login.passwordRevisionDate,
 // passwordHistory and lastKnownRevisionDate. The old password goes to the top
 // of the history, which keeps at most maxPasswordHistory entries.
 
@@ -88,6 +88,7 @@ func WithPassword(cipherJSON []byte, key Key, newPassword string, now time.Time,
 	if err != nil {
 		return nil, errCipherFormat
 	}
+	delete(doc, "data") // a second copy of the login; the server would take the old password from it
 	return json.Marshal(doc)
 }
 

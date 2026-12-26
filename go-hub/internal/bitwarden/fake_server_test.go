@@ -144,10 +144,26 @@ func (f *fakeBitwarden) cipher(w http.ResponseWriter, r *http.Request, id string
 			writeError(w, http.StatusBadRequest, "invalid_cipher")
 			return
 		}
+		storeLogin(c)
 		writeJSON(w, map[string]string{"id": id})
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method")
 	}
+}
+
+// storeLogin does what the live server does with a written login: a "data" copy
+// in the request wins over the "login" object, and every answer holds both.
+func storeLogin(c map[string]any) {
+	login, ok := c["login"].(map[string]any)
+	if !ok {
+		return
+	}
+	var data map[string]any
+	if text, _ := c["data"].(string); text != "" && json.Unmarshal([]byte(text), &data) == nil {
+		login["username"], login["password"] = data["Username"], data["Password"]
+	}
+	text, _ := json.Marshal(map[string]any{"Username": login["username"], "Password": login["password"]})
+	c["data"] = string(text)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
