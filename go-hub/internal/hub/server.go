@@ -6759,7 +6759,7 @@ func (s *Server) approvalGate(r *http.Request, target, toolName string, args map
 		// must not consume the caller's write approval for the whole script.
 		return nil, false
 	}
-	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) {
+	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) || s.followsOwnChildCall(target, args) {
 		return nil, false
 	}
 	actor := s.actorForRequest(r)
@@ -6823,7 +6823,7 @@ func (s *Server) boundedAutonomousGate(r *http.Request, target, toolName string,
 		// The container never consumes write budget; the nested operations do.
 		return nil, false
 	}
-	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) {
+	if !operationIsWrite(target, toolName, args) || profileRuleAllowsRead(r, target, toolName, args) || s.followsOwnChildCall(target, args) {
 		return nil, false
 	}
 	key := profile.ID + "\x00" + s.actorForRequest(r)

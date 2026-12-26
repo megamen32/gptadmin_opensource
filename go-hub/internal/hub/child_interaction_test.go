@@ -2,6 +2,8 @@ package hub
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -97,5 +99,42 @@ func TestChildErrorIsAToolResult(t *testing.T) {
 	own := map[string]any{"content": []any{}, "error": "a field of the tool itself"}
 	if got := s.presentChildResult(nil, Agent{}, "order", nil, false, own); got["isError"] != nil {
 		t.Fatalf("the child's own answer changed: %v", got)
+	}
+}
+
+// Following one's own approved call needs no second approval and no write
+// budget; starting a call, answering a question or an executor that would hand
+// the continuation to the tool still does.
+func TestFollowingAChildCallIsNotANewWrite(t *testing.T) {
+	const child = "mcp:shell:lab:shop"
+	for _, tc := range []struct {
+		name, args string
+		build      int
+		free       bool
+	}{
+		{"look", `{"bezhands_continue":{"id":"q_1","peek":true}}`, 1278, true},
+		{"cancel", `{"bezhands_continue":{"id":"q_1","cancel":true}}`, 1278, true},
+		{"look at an older executor", `{"bezhands_continue":{"id":"q_1","peek":true}}`, 1277, false},
+		{"answer", `{"bezhands_continue":{"id":"q_1","answers":{"a":"red"}}}`, 1278, false},
+		{"decline", `{"bezhands_continue":{"id":"q_1","decline":true}}`, 1278, false},
+		{"no id", `{"bezhands_continue":{"peek":true}}`, 1278, false},
+		{"own arguments beside it", `{"bezhands_continue":{"id":"q_1"},"item":"cup"}`, 1278, false},
+		{"new call", `{"item":"cup"}`, 1278, false},
+	} {
+		s := New(Config{ConfigDir: t.TempDir()})
+		s.agents["shell:lab"] = &Agent{AgentID: "shell:lab", Kind: "virtual_shell", Status: "online", Meta: map[string]any{
+			"approved": true, "build_version": tc.build, "mcp_agents": []any{map[string]any{"ref": "shop", "name": "shop", "enabled": true}}}}
+		profile := func(mode string) *http.Request {
+			return requestWithAccessProfile(httptest.NewRequest("POST", "/mcp", nil), AccessProfile{ID: "p", ApprovalMode: mode})
+		}
+		args := decodeObject(t, tc.args)
+		if _, asked := s.approvalGate(profile(approvalModeAskBeforeWrite), child, "order", args, ""); asked == tc.free {
+			t.Errorf("%s: approval asked=%v", tc.name, asked)
+		}
+		s.boundedAutonomousGate(profile(approvalModeBoundedAutonomous), child, "order", args)
+		if spent := len(s.autonomous) != 0; spent == tc.free {
+			t.Errorf("%s: write budget spent=%v", tc.name, spent)
+		}
+		s.Close()
 	}
 }
