@@ -48,6 +48,12 @@ func browserSecretAllowed(input nodeSecretResolveRequest) bool {
 	return input.Child == browserSecretTarget(input.Target) && key != "" && key == input.Ref
 }
 
+// browserSecretRefusal tells a refusal of the browser rule, which the caller
+// should read, from a secret that is simply not there.
+func browserSecretRefusal(err error) bool {
+	return errors.Is(err, errBrowserSecretNoSite) || errors.Is(err, errTypedSecretNotKept)
+}
+
 // explainBrowserSecret names the secret in the refusal only when the caller
 // wrote a mark: an explicit reference may be a password typed there by mistake.
 func explainBrowserSecret(markKey string, err error) error {
@@ -85,11 +91,8 @@ func (s *Server) substituteBrowserSecret(r *http.Request, target, tool string, a
 	}
 	// The page can be read back later by a call that carries no secret, and
 	// this node cannot recognise the value from its own vault.
-	if s.typedSecrets.remember(value) {
-		log.Printf("SECURITY more than %d passwords typed in the browser: the oldest is no longer masked in output", typedSecretLimit)
-	}
-	if err := s.saveTypedSecrets(); err != nil {
-		log.Printf("SECURITY passwords typed in the browser are masked in output only until the hub restarts: %v", err)
+	if err := s.keepTypedSecret(value); err != nil {
+		return nil, nil, err
 	}
 	requestVaultUses(r).nameEcho(value, key)
 	filled[field] = value
@@ -109,24 +112,43 @@ const typedSecretLimit = 2048
 // output hides them: an open page may show the value for as long as its tab
 // lives, also after a restart of the hub.
 type typedSecrets struct {
-	mu     sync.Mutex
-	saving sync.Mutex
-	order  []string // oldest first
+	mu         sync.Mutex
+	saving     sync.Mutex
+	order      []string // oldest first
+	unreadable error    // why the values of the previous run could not be read
 }
 
-// remember reports whether the ceiling pushed the oldest value out.
-func (m *typedSecrets) remember(value string) (forgotten bool) {
-	if value == "" {
-		return false
-	}
+// remember reports whether the value is kept. A full memory refuses a new one:
+// dropping an old value would unmask a page that may still show it.
+func (m *typedSecrets) remember(value string) (kept bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.order = append(slices.DeleteFunc(m.order, func(known string) bool { return known == value }), value)
-	if len(m.order) > typedSecretLimit {
-		m.order = slices.Delete(m.order, 0, 1)
+	if value == "" || slices.Contains(m.order, value) {
 		return true
 	}
-	return false
+	if len(m.order) >= typedSecretLimit {
+		return false
+	}
+	m.order = append(m.order, value)
+	return true
+}
+
+var errTypedSecretNotKept = errors.New("the password was not typed: this node could not keep it hidden in later output")
+
+// keepTypedSecret makes sure the value stays masked before it is typed.
+func (s *Server) keepTypedSecret(value string) error {
+	file := s.typedSecretsFile()
+	if s.typedSecrets.unreadable != nil {
+		return fmt.Errorf("%w. Its list %s cannot be read; close the browser tabs that hold passwords, move the file away and restart the node", errTypedSecretNotKept, file)
+	}
+	if !s.typedSecrets.remember(value) {
+		return fmt.Errorf("%w. Its list %s is full (%d); close the browser tabs that hold passwords, move the file away and restart the node", errTypedSecretNotKept, file, typedSecretLimit)
+	}
+	if err := s.saveTypedSecrets(); err != nil {
+		log.Printf("SECURITY a password for the browser was refused, its mask could not be saved: %v", err)
+		return fmt.Errorf("%w. Its list %s cannot be written; check the disk and the rights of that folder", errTypedSecretNotKept, file)
+	}
+	return nil
 }
 
 const typedSecretNamespace = "typed-browser-secrets"

@@ -1081,6 +1081,7 @@ func New(cfg Config) *Server {
 		if secretStoreErr != nil {
 			log.Printf("secret ingress store unavailable: %v", secretStoreErr)
 		} else if err := s.loadTypedSecrets(); err != nil {
+			s.typedSecrets.unreadable = err
 			log.Printf("SECURITY passwords typed in the browser before this start are not masked in output: %v", err)
 		}
 	}
@@ -6448,7 +6449,7 @@ func (s *Server) executeMCPTool(r *http.Request, target, toolName string, args m
 		if containsSecretPlaceholder(args) {
 			resolvedArgs, resolvedSecrets, err := s.substituteSecretArgsForRequest(r, args)
 			if errors.Is(err, ErrSecretNotFound) {
-				if filled, values, askErr := s.substituteBrowserSecret(r, target, toolName, args); askErr == nil || errors.Is(askErr, errBrowserSecretNoSite) {
+				if filled, values, askErr := s.substituteBrowserSecret(r, target, toolName, args); askErr == nil || browserSecretRefusal(askErr) {
 					resolvedArgs, resolvedSecrets, err = filled, values, explainBrowserSecret(firstKey, askErr)
 				}
 			}

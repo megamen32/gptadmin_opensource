@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -231,24 +233,66 @@ func TestBrowserSecretKey(t *testing.T) {
 	}
 }
 
+// A password this node could not hide later is not typed at all.
+func TestAPasswordIsNotTypedWhenItsMaskCannotBeKept(t *testing.T) {
+	for name, breakIt := range map[string]func(t *testing.T, member *Server) *Server{
+		"the file cannot be written": func(t *testing.T, member *Server) *Server {
+			if err := os.MkdirAll(filepath.Join(member.typedSecretsFile(), "in-the-way"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return member
+		},
+		"the saved file is damaged": func(t *testing.T, member *Server) *Server {
+			if err := os.WriteFile(member.typedSecretsFile(), []byte("damaged"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if member.typedSecrets.unreadable = member.loadTypedSecrets(); member.typedSecrets.unreadable == nil {
+				t.Fatal("fixture: the damaged file was read")
+			}
+			return member
+		},
+		"the memory is full": func(t *testing.T, member *Server) *Server {
+			for i := range typedSecretLimit {
+				member.typedSecrets.remember(fmt.Sprint("value-", i))
+			}
+			return member
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, member, caller := browserSecretNodes(t)
+			member = breakIt(t, member)
+			result, status := member.executeMCPTool(caller, browserTestChild, "browser_login", map[string]any{"tabId": 1, "password": "<secret:router-admin>"}, true, time.Second, "")
+			shown, _ := json.Marshal(result)
+			if status != http.StatusForbidden || result["job_id"] != nil || !strings.Contains(string(shown), "was not typed") {
+				t.Errorf("status %d, answer %s", status, shown)
+			}
+			if strings.Contains(string(shown), browserSecretValue) {
+				t.Error("the answer carries the value")
+			}
+		})
+	}
+}
+
 func TestTypedSecretMemory(t *testing.T) {
 	var memory typedSecrets
 	for _, value := range []string{"first", "", "second", "first"} {
-		if memory.remember(value) {
-			t.Errorf("%q pushed another value out", value)
+		if !memory.remember(value) {
+			t.Errorf("%q was not kept", value)
 		}
 	}
-	if got := memory.values(); !reflect.DeepEqual(got, []string{"second", "first"}) {
+	if got := memory.values(); !reflect.DeepEqual(got, []string{"first", "second"}) {
 		t.Errorf("values = %q", got)
 	}
-	forgotten := 0
-	for i := range typedSecretLimit {
-		if memory.remember(fmt.Sprint("value-", i)) {
-			forgotten++
+	for i := range typedSecretLimit - 2 {
+		if !memory.remember(fmt.Sprint("value-", i)) {
+			t.Fatalf("value %d was not kept", i)
 		}
 	}
-	if got := memory.values(); len(got) != typedSecretLimit || forgotten != 2 || got[0] != "value-0" {
-		t.Errorf("%d values kept, %d forgotten, oldest %q", len(got), forgotten, got[0])
+	if memory.remember("one too many") || !memory.remember("second") {
+		t.Error("a full memory must refuse a new value and still know the old ones")
+	}
+	if got := memory.values(); len(got) != typedSecretLimit || !slices.Contains(got, "first") {
+		t.Errorf("%d values kept", len(got))
 	}
 }
 
