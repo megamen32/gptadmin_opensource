@@ -1679,7 +1679,9 @@ func (b *codeModeBridge) dispatchMode(callRequest *http.Request, target, tool st
 			idempotencyKey = request.numberedKey(match)
 		}
 	}
-	peerArgs := map[string]any{"target": target, "tool": tool, "arguments": callArgs}
+	// The script needs the same envelope from another node as from this one; the
+	// compact view of a REST client drops the parts that are unwrapped here.
+	peerArgs := map[string]any{"target": target, "tool": tool, "arguments": callArgs, "detail": "full"}
 	if background {
 		peerArgs["background"] = true
 	}
