@@ -6,7 +6,7 @@
 // repeated command (shellmcp-operations): losing or deleting a file here never
 // makes a command run again.
 //
-// Files are ordinary gzip, one JSON object per line, readable with zcat.
+// Files are ordinary gzip, one JSON object per line, readable with gzip -dc.
 package calljournal
 
 import (

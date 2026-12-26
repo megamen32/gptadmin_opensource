@@ -79,9 +79,9 @@ func TestTheCommandAndItsEndAreReadBack(t *testing.T) {
 	}
 	// The owner reads the files without BezHands.
 	files, _ := filepath.Glob(filepath.Join(dir, "*.gz"))
-	out, _ := exec.Command("sh", "-c", "zcat "+files[0]+" 2>/dev/null").Output()
+	out, _ := exec.Command("sh", "-c", "gzip -dc "+files[0]+" 2>/dev/null").Output()
 	if !strings.Contains(string(out), "systemctl restart nginx") {
-		t.Fatalf("zcat gave %q", out)
+		t.Fatalf("gzip gave %q", out)
 	}
 }
 
