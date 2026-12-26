@@ -14,6 +14,8 @@ type HistoryQuery struct {
 	BeforeID string
 	Scope    string
 	Limit    int
+	// Calls, when set, asks for the call journal instead of task receipts.
+	Calls *CallsQuery `json:",omitempty"`
 }
 
 type HistoryRow struct {

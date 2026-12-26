@@ -154,6 +154,10 @@ func profileAllowsTargetTool(r *http.Request, target, toolName string) bool {
 	if bound && containsString(profile.DeniedTools, target+"/"+toolName) {
 		return false
 	}
+	if target == "hub" && toolName == callsRecentTool {
+		// Whoever may read a job by its id may list the jobs it started.
+		toolName = "job"
+	}
 	if profileAllowsTool(r, toolName) {
 		return true
 	}
@@ -202,7 +206,7 @@ func authorizeToolCall(r *http.Request, target, toolName string) error {
 		// identity may load: every nested operation is checked individually
 		// against the read-only ceiling. The task read facades read a receipt
 		// the caller may already reach.
-		if toolName == "ro" || toolName == "job" || toolName == "get_mcp_job" || toolName == "getMcpJob" {
+		if toolName == "ro" || toolName == "job" || toolName == callsRecentTool || toolName == "get_mcp_job" || toolName == "getMcpJob" {
 			return nil
 		}
 	}
@@ -240,7 +244,7 @@ func authorizeToolCall(r *http.Request, target, toolName string) error {
 // a rule is denied.
 var facadeToolNames = map[string]bool{
 	"ro": true, "exec": true, "search": true, "schema": true, "discover": true,
-	"job": true, "expand": true,
+	"job": true, "expand": true, callsRecentTool: true,
 	// execute is a routing facade: it forwards to one business target/tool
 	// pair, and that pair is checked on its own.
 	"execute": true, "call_mcp_tool": true, "callMcpTool": true,

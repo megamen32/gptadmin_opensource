@@ -43,6 +43,7 @@ func (s *Server) recoverHistory(receipt hub.TaskResult, plain any) {
 		receipt.Error = map[string]string{"code": "operation_completed_result_unavailable", "message": "operation_completed_result_unavailable"}
 	}
 	row.Cancelled = receiptCancelled(receipt)
+	s.journalEnd(receipt, row.Cancelled)
 	if err := s.saveHistory(row, receipt); err != nil {
 		log.Printf("executor history unavailable: %v", err)
 	}

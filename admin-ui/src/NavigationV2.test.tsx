@@ -38,8 +38,8 @@ describe("Stage 3 shell navigation", () => {
     window.history.replaceState(null, "", "#jobs");
     render(<App />);
     const journal = within(screen.getByRole("navigation", { name: "Журнал: подразделы" }));
-    expect(journal.getAllByRole("link")).toHaveLength(8);
-    for (const [label, hash] of [["Таймлайн", "#activity"], ["Запросы", "#requests"], ["Консоль", "#console"], ["Задачи", "#jobs"], ["Аудит", "#audit"], ["Ручной запуск", "#tools"], ["Изменения доступа", "#operations"], ["Технические данные", "#raw"]]) {
+    expect(journal.getAllByRole("link")).toHaveLength(9);
+    for (const [label, hash] of [["Таймлайн", "#activity"], ["Команды", "#calls"], ["Запросы", "#requests"], ["Консоль", "#console"], ["Задачи", "#jobs"], ["Аудит", "#audit"], ["Ручной запуск", "#tools"], ["Изменения доступа", "#operations"], ["Технические данные", "#raw"]]) {
       expect(journal.getByRole("link", { name: label })).toHaveAttribute("href", hash);
     }
     expect(screen.getByRole("link", { name: "Журнал" })).toHaveAttribute("aria-current", "page");

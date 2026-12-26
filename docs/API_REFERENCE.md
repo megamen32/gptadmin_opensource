@@ -7,6 +7,7 @@
 | `GET` | `/healthz` | none | Liveness only; returns `ok`. |
 | `GET` | `/version` | none | Build version and commit identity. |
 | `GET` | `/metrics` | none | Bounded aggregate Server counts; never includes credentials, arguments or file contents. |
+| `GET` | `/admin/api/calls?limit=50&machine=&q=&failed=1&connection=&session=&tool=&since=&until=&id=&cursor=` | ctl bearer | What each machine was asked to run: the command or arguments, caller, outcome, duration and answer size, newest first. Read from the machines on request; `machines` names those that did not answer. `id` returns one call with its full request. |
 | `GET` | `/admin/api/connection-debug?limit=200&server_id=...` | ctl bearer | Secret-safe operator snapshot of Server, published child MCP connections, heartbeat age, topology metadata, jobs and recent trace-linked audit events. |
 
 REST + MCP endpoints exposed by the hub.
