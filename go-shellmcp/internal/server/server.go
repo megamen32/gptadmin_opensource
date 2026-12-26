@@ -347,6 +347,7 @@ type Server struct {
 	detachedWorkerExecutable string
 	detachedWorkerPausedTo   atomic.Int64 // Unix time; set after a launch that never began
 	detachedWorkerFallbacks  atomic.Int64
+	commandWorker            bool                              // this process runs one command; the daemon accounts for the files
 	detachedWorkerBudget     atomic.Pointer[nodebudget.Limits] // set on the commands' slice
 	detachedPending          sync.Map                          // job IDs whose command runs in a worker of an earlier daemon
 	callbackStopping         chan struct{}                     // closed once, when callbacks begin to stop
@@ -590,6 +591,9 @@ func (s *Server) storageRoots() []string {
 // Spills may be referenced by a pending receipt or a delivered receipt still in
 // Hub history. Without a reference index neither age nor budget proves them disposable.
 func (s *Server) enforceStorage(protected map[string]bool) error {
+	if s.commandWorker {
+		return nil
+	}
 	keep := make(map[string]bool, len(protected)+3)
 	for path, yes := range protected {
 		keep[path] = yes
