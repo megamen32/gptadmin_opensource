@@ -1955,8 +1955,8 @@ func (s *Server) applyHubRuntimeSettings(v map[string]any) {
 	}
 	s.callbackMu.Unlock()
 	if n := intAny(v["storage_max_mb"]); n >= 0 && n <= 10240 {
-		if limit := int64(n) << 20; !s.storage.settled.Swap(true) || s.storageLimit.Load() != limit {
-			s.storageLimit.Store(limit)
+		if limit := int64(n) << 20; s.storageLimit.Swap(limit) != limit || !s.storage.settled.Load() {
+			s.storage.settled.Store(true)
 			s.storageUrgent()
 		}
 	}
