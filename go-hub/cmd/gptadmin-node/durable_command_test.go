@@ -255,16 +255,16 @@ func TestLargeStdinSurvivesNodeRestart(t *testing.T) {
 // as without that process, whether or not the node restarts under the command.
 func TestLongOutputIsKeptWhole(t *testing.T) {
 	t.Parallel()
-	const lines = 1_500_000
+	const lines = 700_000
 	var whole bytes.Buffer
 	for i := 1; i <= lines; i++ {
-		fmt.Fprintln(&whole, i)
+		fmt.Fprintf(&whole, "%015d\n", i)
 	}
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart=%v", restart), func(t *testing.T) {
 			t.Parallel()
 			n := startRestartableNode(t)
-			job := n.submit(fmt.Sprintf("echo start >> effect; seq 1 %d; echo tail >&2; sleep 3; echo end >> effect", lines))
+			job := n.submit(fmt.Sprintf(`echo start >> effect; awk 'BEGIN { for (i = 1; i <= %d; i++) printf "%%015d\n", i }'; echo tail >&2; sleep 3; echo end >> effect`, lines))
 			n.awaitEffect("start")
 			if restart {
 				n.stop(syscall.SIGKILL)
