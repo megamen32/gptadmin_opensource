@@ -4,13 +4,11 @@ import hashlib
 import http.client
 import json
 import secrets
-import subprocess
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
-
-KEY = 'SHELLMCP_CONNECTION_RIGHTS_KEY'
 
 
 class Refused(Exception):
@@ -111,22 +109,82 @@ class Fleet:
         records = json.loads((self.root / name / 'connection_rights.json').read_text())['records']
         return sum(not record['Record']['Allow'] for record in records)
 
-    def restart(self, index, binary, key=None):
+    def checked_with(self, name):
+        """Key ids for which this node's executor keeps signed decisions."""
+        return {path.name.removeprefix('connection-rights-') for path in (self.root / name).rglob('connection-rights-*')}
+
+    def restart(self, index, binary):
         name = self.nodes[index]['name']
-        env = dict(self.configs[index])
-        if key:
-            env[KEY] = key
         self.stop(self.processes[index][1])
-        self.processes[index] = (self.processes[index][0], self.launch([binary], self.root / name, env, index))
+        self.processes[index] = (self.processes[index][0], self.launch([binary], self.root / name, dict(self.configs[index]), index))
 
     def settle(self, label):
         self.wait(label, lambda: self.ready() and all(self.owner(i) == self.nodes[0]['node_id'] for i in (0, 1)))
 
 
-def some_public_key():
-    private = subprocess.run(['openssl', 'genpkey', '-algorithm', 'ed25519', '-outform', 'DER'], check=True, capture_output=True).stdout
-    public = subprocess.run(['openssl', 'pkey', '-inform', 'DER', '-pubout', '-outform', 'DER'], input=private, check=True, capture_output=True).stdout
-    return base64.urlsafe_b64encode(public[-32:]).decode().rstrip('=')
+class Load:
+    """One permitted connection that never stops sending commands."""
+
+    def __init__(self, fleet, bearer):
+        self.fleet, self.bearer = fleet, bearer
+        self.ran, self.refused, self.lost, self.stopped = 0, [], 0, threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def run(self):
+        for attempt in range(100000):
+            if self.stopped.is_set():
+                return
+            try:
+                self.fleet.command(self.bearer, f'load-{attempt}')
+                self.ran += 1
+            except (Refused, URLError, OSError, http.client.HTTPException) as error:
+                # A node that restarts drops a request. A decision about access is
+                # another matter: this connection was allowed all the time.
+                text = str(error)
+                if 'access_' in text or 'unauthorized' in text:
+                    self.refused.append(text[:600])
+                self.lost += 1
+                time.sleep(.1)
+
+    def more(self, count):
+        goal = self.ran + count
+        return lambda: self.ran >= goal
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stopped.set()
+        self.thread.join(60)
+
+
+def change_secret(fleet, binary, allowed):
+    """OAUTH_CLIENT_SECRET is replaced on one node after the other under load.
+
+    A key pinned by hand for an earlier release is still in the environment.
+    """
+    pinned = b'a key pinned for an old release!'
+    for config in fleet.configs[:2]:
+        config['SHELLMCP_CONNECTION_RIGHTS_KEY'] = base64.urlsafe_b64encode(pinned).decode().rstrip('=')
+    former, secret = fleet.health(1)['key_id'], secrets.token_urlsafe(48)
+    with Load(fleet, allowed) as load:
+        fleet.wait('commands before the change', load.more(5))
+        fleet.configs[0]['OAUTH_CLIENT_SECRET'] = secret
+        fleet.restart(0, binary)
+        fleet.wait('the other node took the new key', lambda: (fleet.health(1) or {}).get('key_id') not in (None, former))
+        current = fleet.health(1)['key_id']
+        fleet.wait('commands with the new key, former secret beside', load.more(5))
+        assert current in fleet.checked_with('b'), fleet.checked_with('b')
+        fleet.configs[1]['OAUTH_CLIENT_SECRET'] = secret
+        fleet.restart(1, binary)
+        fleet.settle('one secret on both nodes')
+        fleet.wait('commands after the change', load.more(5))
+    assert fleet.health(0)['key_id'] == fleet.health(1)['key_id'] == current != former
+    assert not load.refused, load.refused[:3]
+    unused = hashlib.sha256(pinned).hexdigest()[:16]
+    assert unused not in fleet.checked_with('a') | fleet.checked_with('b'), 'the pinned key is still used'
+    print(f'Secret changed on both nodes under load: {load.ran} commands ran, {load.lost} met a restart, none was refused', flush=True)
 
 
 def exercise(fleet, binary, previous):
@@ -140,16 +198,6 @@ def exercise(fleet, binary, previous):
         fleet.eventually(allowed, 'new-reader-old-leader')
         fleet.eventually(kept, 'new-reader-old-leader-oauth')
         print('1277 reader beside an older leader: commands run as before', flush=True)
-        # Turned on too early: the older leader sends no decision.
-        fleet.restart(1, binary, some_public_key())
-        fleet.settle('early executor key')
-        fleet.wait('refusal of an older leader', lambda: fleet.refuse(
-            allowed, 'early-' + secrets.token_hex(3), ['access_rights_missing', 'access_rights_unavailable', '503']) == 'access_rights_missing')
-        print('Executor key set before the leader was updated: refused with access_rights_missing, nothing ran', flush=True)
-        fleet.restart(1, binary)
-        fleet.settle('executor key removed')
-        fleet.eventually(allowed, 'rolled-back')
-        print('Rollback: key removed, commands run again', flush=True)
         fleet.restart(0, binary)
         fleet.settle('leader updated')
         fleet.eventually(kept, 'token-from-older-leader')
@@ -161,12 +209,15 @@ def exercise(fleet, binary, previous):
                fleet.health(0)['key'] == (fleet.health(1) or {}).get('key'))
     leader, reader = fleet.health(0), fleet.health(1)
     assert leader['signer'] and not reader['signer'], (leader, reader)
-    for index in (1, 0):
-        fleet.restart(index, binary, leader['key'])
-        fleet.settle('executor check on ' + fleet.nodes[index]['name'])
     for name, bearer in (('allowed', allowed), ('revoked', revoked), ('oauth', oauth), ('oauth-kept', kept)):
         fleet.eventually(bearer, 'live-' + name)
-    print('Executor check on: durable and OAuth connections run commands', flush=True)
+    assert fleet.checked_with('b') == {leader['key_id']}, fleet.checked_with('b')
+    print('Executor check on without any setting: durable and OAuth connections run commands', flush=True)
+
+    change_secret(fleet, binary, allowed)
+    (client, oauth), (kept_client, kept) = fleet.oauth(), fleet.oauth()
+    for name, bearer in (('oauth', oauth), ('oauth-kept', kept), ('revoked', revoked)):
+        fleet.eventually(bearer, 'new-secret-' + name)
 
     before = fleet.revocations('b')
     token_id = revoked.split('_')[1]
@@ -189,7 +240,7 @@ def exercise(fleet, binary, previous):
         print(f'Leader killed: revoked {name} connection refused:',
               fleet.refuse(bearer, 'leader-killed-revoked-' + name, denied), flush=True)
 
-    fleet.restart(1, binary, leader['key'])
+    fleet.restart(1, binary)
     fleet.eventually(kept, 'restarted-alone')
     fleet.refuse(oauth, 'restarted-alone-revoked', denied)
     print('Remaining node restarted without the leader: allowed runs, revoked is refused', flush=True)

@@ -165,6 +165,11 @@ func (s *Server) acceptConnectionRights(bundle connectionRightsBundle, persist b
 	}
 	before, prior := s.connectionRights.current()
 	if before.Key != bundle.Key {
+		// A leader that was cut off may still sign with the former secret. Its
+		// older set must not replace newer decisions.
+		if before.Key != "" && bundle.Generation < before.Generation && bundle.Key != s.ownConnectionRightsKey() {
+			return errors.New("ignored an older set signed with another key")
+		}
 		prior = nil
 	}
 	records, err := mergeConnectionRecords(prior, bundle.Records, key, s.now())
@@ -373,6 +378,23 @@ func (s *Server) pullConnectionRights(client *http.Client, writer string, sync b
 		err = s.acceptConnectionRights(bundle, true)
 	}
 	s.connectionRights.report(err)
+}
+
+// ownConnectionRightsKey is the key this node would sign with, derived from its
+// own secret. Empty without a secret.
+func (s *Server) ownConnectionRightsKey() string {
+	signer, err := connectionrights.SigningKey(s.cfg.OAuthClientSecret)
+	if err != nil {
+		return ""
+	}
+	return connectionrights.EncodeKey(signer.Public().(ed25519.PublicKey))
+}
+
+// ConnectionRightsKey is the public key of the decisions this Hub holds now.
+// The executor of the same node checks its commands against it.
+func (s *Server) ConnectionRightsKey() string {
+	bundle, _ := s.connectionRights.current()
+	return bundle.Key
 }
 
 // connectionRightsHealth is public: a signer's public key and its label.

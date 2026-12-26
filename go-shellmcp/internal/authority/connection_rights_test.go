@@ -35,7 +35,7 @@ func newRightsStoreFixture(t *testing.T) *rightsStoreFixture {
 
 func (f *rightsStoreFixture) open() *ConnectionRights {
 	f.t.Helper()
-	store, err := OpenConnectionRights(f.dir, f.anchor)
+	store, err := OpenConnectionRights(f.dir, f.anchor, allowsMachineA)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -51,10 +51,17 @@ func (f *rightsStoreFixture) record(id string, version uint64, until time.Durati
 	return record
 }
 
+func allowsMachineA(record originalenvelope.SignedRights) bool {
+	return connectionrights.AllowsMachine(record, "machine-a")
+}
+
 func (f *rightsStoreFixture) admit(store *ConnectionRights, record originalenvelope.SignedRights) error {
 	return store.Admit(record.Record.Subject, &record, f.now, func(installed originalenvelope.SignedRights) error {
 		if connectionrights.Revoked(installed) {
 			return errors.New("revoked")
+		}
+		if !allowsMachineA(installed) {
+			return errors.New("no access to this machine")
 		}
 		return nil
 	}, func() error { return nil })
@@ -96,30 +103,48 @@ func TestOneBadRecordDoesNotHoldBackRevocation(t *testing.T) {
 func TestTwoDecisionsOfOneVersionStopTheConnection(t *testing.T) {
 	f := newRightsStoreFixture(t)
 	store := f.open()
-	if err := f.admit(store, f.record("chat", 1, time.Hour, "a")); err != nil {
+	if err := f.admit(store, f.record("chat", 1, time.Hour, "machine-a")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.admit(store, f.record("chat", 1, time.Hour, "b")); !errors.Is(err, ErrConflict) {
+	if err := f.admit(store, f.record("chat", 1, time.Hour, "machine-b")); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflicting decisions: %v", err)
 	}
 }
 
-func TestExpiredConnectionsMakeRoom(t *testing.T) {
+func TestFullMemoryKeepsRevocationsAndAdmitsConnections(t *testing.T) {
 	f := newRightsStoreFixture(t)
 	store := f.open()
 	records := make([]originalenvelope.SignedRights, maxSubjects)
 	for i := range records {
 		records[i] = f.record(fmt.Sprint(i), 1, time.Hour, "*")
 	}
+	records[7] = f.record("7", 2, time.Hour)
+	records[8] = f.record("8", 2, time.Hour, "machine-b") // Lost this machine, kept another.
 	if err := store.Store(records, f.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); !errors.Is(err, errConnectionCapacity) {
-		t.Fatalf("over capacity: %v", err)
+	for i := range 2 * maxSubjects {
+		if err := f.admit(store, f.record(fmt.Sprint("late ", i), 1, 2*time.Hour, "*")); err != nil {
+			t.Fatalf("a permitted connection is refused by a full memory: %v", err)
+		}
 	}
-	f.now = f.now.Add(2 * time.Hour)
+	for _, refused := range []string{"7", "8"} {
+		if err := f.admit(store, f.record(refused, 1, time.Hour, "*")); err == nil {
+			t.Fatalf("a full memory let connection %s back to this machine", refused)
+		}
+	}
+	for i := range maxSubjects {
+		records[i] = f.record(fmt.Sprint("gone ", i), 1, 3*time.Hour)
+	}
+	if err := store.Store(records[:maxSubjects-2], f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); !errors.Is(err, errConnectionCapacity) {
+		t.Fatalf("revocations gave way to a new connection: %v", err)
+	}
+	f.now = f.now.Add(4 * time.Hour)
 	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); err != nil {
-		t.Fatalf("ended connections still take the room: %v", err)
+		t.Fatalf("ended decisions still take the room: %v", err)
 	}
 }
 
@@ -232,7 +257,7 @@ func TestFailedReadKeepsRevocations(t *testing.T) {
 	if err := f.admit(store, f.record("chat", 1, time.Hour, "*")); err == nil {
 		t.Fatal("a command was admitted without the saved decisions")
 	}
-	if _, err := OpenConnectionRights(f.dir, f.anchor); err == nil {
+	if _, err := OpenConnectionRights(f.dir, f.anchor, allowsMachineA); err == nil {
 		t.Fatal("an unreadable memory was replaced")
 	}
 	if err := os.Rename(aside, path); err != nil {
