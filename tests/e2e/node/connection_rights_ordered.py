@@ -160,7 +160,13 @@ class Load:
 
 
 def change_secret(fleet, binary, allowed):
-    """OAUTH_CLIENT_SECRET is replaced on one node after the other under load."""
+    """OAUTH_CLIENT_SECRET is replaced on one node after the other under load.
+
+    A key pinned by hand for an earlier release is still in the environment.
+    """
+    pinned = b'a key pinned for an old release!'
+    for config in fleet.configs[:2]:
+        config['SHELLMCP_CONNECTION_RIGHTS_KEY'] = base64.urlsafe_b64encode(pinned).decode().rstrip('=')
     former, secret = fleet.health(1)['key_id'], secrets.token_urlsafe(48)
     with Load(fleet, allowed) as load:
         fleet.wait('commands before the change', load.more(5))
@@ -176,6 +182,8 @@ def change_secret(fleet, binary, allowed):
         fleet.wait('commands after the change', load.more(5))
     assert fleet.health(0)['key_id'] == fleet.health(1)['key_id'] == current != former
     assert not load.refused, load.refused[:3]
+    unused = hashlib.sha256(pinned).hexdigest()[:16]
+    assert unused not in fleet.checked_with('a') | fleet.checked_with('b'), 'the pinned key is still used'
     print(f'Secret changed on both nodes under load: {load.ran} commands ran, {load.lost} met a restart, none was refused', flush=True)
 
 
