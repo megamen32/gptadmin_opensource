@@ -23,11 +23,23 @@ func isChildContinuation(args map[string]any) bool {
 	return len(args) == 1 && args[childContinueArgument] != nil
 }
 
+// childContinuationOnly reports a continuation made of an id and nothing but
+// the named fields. The node reads field names in any letter case, so a field
+// that is not known here may be an answer.
+func childContinuationOnly(args map[string]any, fields ...string) bool {
+	next := mapValue(args[childContinueArgument])
+	for key := range next {
+		if key != "id" && !containsString(fields, key) {
+			return false
+		}
+	}
+	return isChildContinuation(args) && firstString(next, "id") != ""
+}
+
 // childContinuationLooks is true for a continuation that only asks how the
 // call is going. Repeating it is a new question, not a repeated operation.
 func childContinuationLooks(args map[string]any) bool {
-	next := mapValue(args[childContinueArgument])
-	return isChildContinuation(args) && next["answers"] == nil && next["responses"] == nil && next["decline"] == nil && next["cancel"] == nil
+	return childContinuationOnly(args, "peek")
 }
 
 // childContinuationBuild is the first executor that takes a continuation
@@ -38,8 +50,7 @@ const childContinuationBuild = 1278
 // cancellation. The call was approved when it started and neither can start or
 // answer anything, so an approval or the write budget is not due again.
 func (s *Server) followsOwnChildCall(target string, args map[string]any) bool {
-	next := mapValue(args[childContinueArgument])
-	if !isChildContinuation(args) || firstString(next, "id") == "" || next["answers"] != nil || next["responses"] != nil || next["decline"] != nil {
+	if !childContinuationOnly(args, "peek", "cancel") {
 		return false
 	}
 	s.mu.Lock()

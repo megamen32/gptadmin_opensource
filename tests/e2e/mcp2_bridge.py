@@ -61,7 +61,7 @@ class Lab:
                     "PUBLIC_ORIGIN": self.origin, "CTL_TOKEN": self.token, "SHELL_TOKEN": self.token, "OAUTH_CLIENT_SECRET": secrets.token_urlsafe(32),
                     "SHELL_HOST": "127.0.0.1", "SHELL_PORT": str(port), "SHELL_NAME": "lab", "SHELL_IDENTITY_DIR": base, "SHELL_SPOOL_DIR": base + "/spool",
                     "SHELL_DEFAULT_HOME": base, "SHELL_DEFAULT_CWD": base, "SHELLMCP_MCP_CONFIG": base + "/agents.json", "SHELLMCP_MODE": "webhook",
-                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2",
+                    "SHELLMCP_SELF_REPAIR_DISABLE": "1", "GPTADMIN_INSTRUCTION_CONTEXT_REQUIRED": "0", "SHELLMCP_CHILD_TASK_WAIT_S": "2", "GPTADMIN_ACTION_SYNC_WAIT_MS": "10000",
                     "GPTADMIN_NODE_PUBLIC_URL": self.origin}
         self.binary = binary
         self.boot()
@@ -361,6 +361,8 @@ def another_node(lab, ref):
     assert other.child(ref, "add", {"a": 2, "b": 3}) == {"sum": 5}
     for check in (refusal, long_task, script_task):
         check(other, ref)
+    if ref == "http":
+        silent_server(other, ref)
 
 
 CHECKS = [plain_tools, question_in_script, two_questions, refusal, long_task, script_task, task_that_asks, old_client_on_direct_endpoint,

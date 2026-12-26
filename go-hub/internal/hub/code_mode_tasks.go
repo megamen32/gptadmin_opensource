@@ -329,9 +329,17 @@ func (b *codeModeBridge) followChildTask(r *http.Request, task map[string]any, h
 	if hold {
 		ask = ""
 	}
-	answer, failure := b.continueChildTask(r, child, tool, waiting.ID, ask, timeout)
+	// Another node waits by its own setting, so only the request bounds it. The
+	// margin lets the local path end by its own timeout first.
+	ctx, done := context.WithTimeout(r.Context(), timeout+500*time.Millisecond)
+	defer done()
+	answer, failure := b.continueChildTask(r.WithContext(ctx), child, tool, waiting.ID, ask, timeout)
 	out := cloneMap(task)
-	if strings.HasPrefix(failure, "mcp child: ") {
+	final := strings.HasPrefix(failure, "mcp child: ")
+	if !final && ctx.Err() != nil && b.ctx.Err() == nil {
+		answer, failure = nil, "" // no answer in this time, which is not a failure
+	}
+	if final {
 		// The node's words for the outcome of the work itself.
 		delete(out, "result")
 		out["status"], out["error"] = "failed", map[string]any{"code": -32000, "message": failure}
