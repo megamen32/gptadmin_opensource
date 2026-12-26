@@ -124,7 +124,7 @@ func TestParseEncStringTable(t *testing.T) {
 func TestDecryptVectors(t *testing.T) {
 	cbcKey := Key{kind: keyAES, enc: cbcKeyVector[:32], mac: cbcKeyVector[32:]}
 	cbcString := "2." + b64(cbcIVVector) + "|" + b64(cbcDataVector) + "|" + b64(cbcMacVector)
-	cose := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
+	cose := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
 	tests := []struct {
 		name string
 		key  Key
@@ -149,11 +149,11 @@ func TestDecryptVectors(t *testing.T) {
 
 func TestDecryptRejects(t *testing.T) {
 	cbcKey := Key{kind: keyAES, enc: cbcKeyVector[:32], mac: cbcKeyVector[32:]}
-	cose := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
+	cose := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
 	badMac := "2." + b64(cbcIVVector) + "|" + b64(cbcDataVector) + "|" + b64(flipFirst(cbcMacVector))
 	goodCBC := "2." + b64(cbcIVVector) + "|" + b64(cbcDataVector) + "|" + b64(cbcMacVector)
-	wrongKid := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(1, 17)}
-	wrongAlgorithm := Key{kind: keyXChaCha, enc: seq(0, 32)}
+	wrongKid := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(1, 17)}
+	wrongAlgorithm := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32)}
 	tests := []struct {
 		name    string
 		key     Key
@@ -178,7 +178,7 @@ func TestDecryptRejects(t *testing.T) {
 
 func TestEncryptRoundTrip(t *testing.T) {
 	legacy := Key{kind: keyAES, enc: seq(0, 32), mac: seq(32, 64)}
-	cose := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
+	cose := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
 	for _, tt := range []struct {
 		name string
 		key  Key
@@ -208,7 +208,7 @@ func TestEncryptRoundTrip(t *testing.T) {
 
 func TestEncryptRejectsShortRandom(t *testing.T) {
 	legacy := Key{kind: keyAES, enc: seq(0, 32), mac: seq(32, 64)}
-	cose := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
+	cose := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
 	for _, key := range []Key{legacy, cose} {
 		if _, err := Encrypt(key, []byte("x"), bytes.NewReader(make([]byte, 4))); !errors.Is(err, errRandom) {
 			t.Errorf("short random source: err = %v", err)

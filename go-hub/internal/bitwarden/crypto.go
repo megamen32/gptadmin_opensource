@@ -73,10 +73,11 @@ type Kdf struct {
 	Parallelism int
 }
 
-// Key is a symmetric key: a legacy AES-256-CBC and HMAC-SHA256 pair, or an
-// XChaCha20-Poly1305 key with its key id. The key bytes are never printed.
+// Key is a symmetric key: a legacy AES-256-CBC and HMAC-SHA256 pair, or a COSE
+// key (XChaCha20-Poly1305 or XAES-256-GCM) with its key id. The key bytes are never printed.
 type Key struct {
 	kind keyKind
+	alg  int64 // COSE algorithm, COSE keys only
 	enc  []byte
 	mac  []byte
 	kid  []byte
@@ -86,7 +87,7 @@ type keyKind int
 
 const (
 	keyAES keyKind = iota + 1
-	keyXChaCha
+	keyCOSE
 )
 
 // String hides the key material.
@@ -150,7 +151,7 @@ func StretchMasterKey(master []byte) (Key, error) {
 }
 
 // ParseKey reads a key from its bytes: 64 bytes is a legacy AES key pair; a
-// longer value is a padded COSE_Key with an XChaCha20-Poly1305 key.
+// longer value is a padded COSE_Key.
 func ParseKey(raw []byte) (Key, error) {
 	switch {
 	case len(raw) == legacyKeyLen:
@@ -222,7 +223,7 @@ func decodeB64(s string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(s)
 }
 
-// Decrypt opens a "2." (with a legacy key) or a "7." (with an XChaCha20 key)
+// Decrypt opens a "2." (with a legacy key) or a "7." (with a COSE key)
 // string. The MAC of "2." is checked in constant time before any decryption.
 func Decrypt(key Key, enc string) ([]byte, error) {
 	parsed, err := parseEncString(enc)
@@ -236,7 +237,7 @@ func Decrypt(key Key, enc string) ([]byte, error) {
 		}
 		return openCBCHMAC(key, parsed)
 	case "7":
-		if key.kind != keyXChaCha {
+		if key.kind != keyCOSE {
 			return nil, errKeyType
 		}
 		return openCOSE(key, parsed.data)
@@ -261,8 +262,8 @@ func openCBCHMAC(key Key, p encString) ([]byte, error) {
 	return unpadPKCS7(plain, aesBlock)
 }
 
-// Encrypt makes a "2." string with a legacy key, or a "7." string with an
-// XChaCha20 key. The IV or nonce is read from rand.
+// Encrypt makes a "2." string with a legacy key, or a "7." string with a
+// COSE key. The IV or nonce is read from rand.
 func Encrypt(key Key, plaintext []byte, rand io.Reader) (string, error) {
 	switch key.kind {
 	case keyAES:
@@ -283,7 +284,7 @@ func Encrypt(key Key, plaintext []byte, rand io.Reader) (string, error) {
 		return "2." + base64.StdEncoding.EncodeToString(iv) + "|" +
 			base64.StdEncoding.EncodeToString(data) + "|" +
 			base64.StdEncoding.EncodeToString(h.Sum(nil)), nil
-	case keyXChaCha:
+	case keyCOSE:
 		return sealCOSE(key, plaintext, true, rand)
 	default:
 		return "", errKeyType

@@ -2,6 +2,7 @@ package bitwarden
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -9,12 +10,14 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-// COSE parts of Bitwarden's XChaCha20-Poly1305 format: a COSE_Encrypt0 message
+// COSE parts of Bitwarden's newer format: a COSE_Encrypt0 message, encrypted with
+// XChaCha20-Poly1305 or XAES-256-GCM
 // (optionally tagged 16), with the nonce in the unprotected header (label 5),
 // and a COSE_Key for symmetric keys.
 
 const (
 	coseAlgXChaCha         = -70000
+	coseAlgXAES            = -70010
 	coseKeyTypeSymmetric   = 4
 	coseLabelAlg           = 1
 	coseLabelContentType   = 3
@@ -44,6 +47,7 @@ var (
 // since the authenticated data is built from them.
 type coseMessage struct {
 	protected []byte
+	alg       int64
 	kid       []byte
 	padded    bool
 	nonce     []byte
@@ -78,14 +82,14 @@ func parseCOSEEncrypt0(data []byte) (coseMessage, error) {
 		return coseMessage{}, err
 	}
 	alg, ok := header[coseLabelAlg]
-	if !ok || alg.major != cborNeg || alg.num != coseAlgXChaCha {
+	if !ok || !knownCOSEAlg(alg) {
 		return coseMessage{}, errCOSEAlg
 	}
 	kid, ok := header[coseLabelKeyID]
 	if !ok || kid.major != cborBytes || len(kid.bytes) != keyIDLen {
 		return coseMessage{}, errCOSE
 	}
-	msg := coseMessage{protected: prot.bytes, kid: kid.bytes, body: body.bytes}
+	msg := coseMessage{protected: prot.bytes, alg: alg.num, kid: kid.bytes, body: body.bytes}
 	if ct, ok := header[coseLabelContentType]; ok && ct.major == cborText && ct.text == contentTypePaddedUTF8 {
 		msg.padded = true
 	}
@@ -116,9 +120,12 @@ func openCOSE(key Key, data []byte) ([]byte, error) {
 	if !bytes.Equal(msg.kid, key.kid) {
 		return nil, errKeyID
 	}
-	aead, err := chacha20poly1305.NewX(key.enc)
+	if msg.alg != key.alg {
+		return nil, errKeyType
+	}
+	aead, err := coseCipher(key)
 	if err != nil {
-		return nil, errKeyFormat
+		return nil, err
 	}
 	plain, err := aead.Open(nil, msg.nonce, msg.body, coseAAD(msg.protected))
 	if err != nil {
@@ -133,7 +140,7 @@ func openCOSE(key Key, data []byte) ([]byte, error) {
 // sealCOSE writes a "7." string. Text is padded to 32-byte blocks and labelled
 // as padded text, as the Bitwarden clients do.
 func sealCOSE(key Key, plaintext []byte, text bool, rand io.Reader) (string, error) {
-	if key.kind != keyXChaCha {
+	if key.kind != keyCOSE {
 		return "", errKeyType
 	}
 	body := plaintext
@@ -143,7 +150,7 @@ func sealCOSE(key Key, plaintext []byte, text bool, rand io.Reader) (string, err
 		content = cborTextItem(contentTypePaddedUTF8)
 	}
 	protected := encodeCBOR(cborMapItem(
-		pair(coseLabelAlg, cborInt(coseAlgXChaCha)),
+		pair(coseLabelAlg, cborInt(key.alg)),
 		pair(coseLabelContentType, content),
 		pair(coseLabelKeyID, cborBytesItem(key.kid)),
 	))
@@ -151,9 +158,9 @@ func sealCOSE(key Key, plaintext []byte, text bool, rand io.Reader) (string, err
 	if _, err := io.ReadFull(rand, nonce); err != nil {
 		return "", errRandom
 	}
-	aead, err := chacha20poly1305.NewX(key.enc)
+	aead, err := coseCipher(key)
 	if err != nil {
-		return "", errKeyFormat
+		return "", err
 	}
 	sealed := aead.Seal(nil, nonce, body, coseAAD(protected))
 	msg := encodeCBOR(cborArrayItem(
@@ -164,7 +171,24 @@ func sealCOSE(key Key, plaintext []byte, text bool, rand io.Reader) (string, err
 	return "7." + base64.StdEncoding.EncodeToString(msg), nil
 }
 
-// parseCOSEKey reads an unpadded COSE_Key: symmetric, XChaCha20-Poly1305, a
+// knownCOSEAlg is true for the two algorithms Bitwarden uses for account keys.
+func knownCOSEAlg(alg cborItem) bool {
+	return alg.major == cborNeg && (alg.num == coseAlgXChaCha || alg.num == coseAlgXAES)
+}
+
+// coseCipher returns the cipher of a COSE key. Both take a 24-byte nonce.
+func coseCipher(key Key) (cipher.AEAD, error) {
+	if key.alg == coseAlgXAES {
+		return newXAES256GCM(key.enc)
+	}
+	aead, err := chacha20poly1305.NewX(key.enc)
+	if err != nil {
+		return nil, errKeyFormat
+	}
+	return aead, nil
+}
+
+// parseCOSEKey reads an unpadded COSE_Key: symmetric, a known algorithm, a
 // 16-byte key id and a 32-byte key.
 func parseCOSEKey(raw []byte) (Key, error) {
 	root, err := decodeCBOR(raw)
@@ -181,13 +205,14 @@ func parseCOSEKey(raw []byte) (Key, error) {
 	value, okValue := fields[coseKeyLabelValue]
 	if !okKty || !okKid || !okAlg || !okValue ||
 		kty.major != cborUint || kty.num != coseKeyTypeSymmetric ||
-		alg.major != cborNeg || alg.num != coseAlgXChaCha ||
+		!knownCOSEAlg(alg) ||
 		kid.major != cborBytes || len(kid.bytes) != keyIDLen ||
 		value.major != cborBytes || len(value.bytes) != xchachaKeyLen {
 		return Key{}, errCOSEKey
 	}
 	return Key{
-		kind: keyXChaCha,
+		kind: keyCOSE,
+		alg:  alg.num,
 		enc:  append([]byte{}, value.bytes...),
 		kid:  append([]byte{}, kid.bytes...),
 	}, nil

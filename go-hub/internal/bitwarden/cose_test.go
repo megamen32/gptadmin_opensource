@@ -70,7 +70,7 @@ func TestParseCOSEEncrypt0Table(t *testing.T) {
 }
 
 func TestOpenCOSESealRoundTrip(t *testing.T) {
-	key := Key{kind: keyXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
+	key := Key{kind: keyCOSE, alg: coseAlgXChaCha, enc: seq(0, 32), kid: seq(0, 16)}
 	for _, text := range []bool{false, true} {
 		enc, err := sealCOSE(key, []byte("hello"), text, bytes.NewReader(make([]byte, 24)))
 		if err != nil {
