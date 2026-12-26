@@ -48,11 +48,14 @@ type historyRead struct {
 	name  string
 	offer map[string]any
 	reply chan historyReply
+	// calls is set instead of reply for a page of the call journal.
+	calls chan callsReply
 	busy  bool
 }
 type historyReply struct {
 	ID     string
 	Failed bool
+	Calls  *callsPage
 	Rows   []struct {
 		Cancelled bool
 		ID        string
@@ -65,9 +68,14 @@ type historyReply struct {
 	}
 }
 
-func (s *Server) offerHistoryLocked(w http.ResponseWriter, name string) bool {
+func (s *Server) offerHistoryLocked(w http.ResponseWriter, r *http.Request, name string) bool {
 	for _, read := range s.historyReads {
 		if read.name == name && read.offer != nil {
+			if read.calls != nil && r.URL.Query().Get("call_journal") != "1" {
+				read.offer = nil
+				read.calls <- callsReply{Problem: callsUnsupported}
+				continue
+			}
 			writeJSON(w, http.StatusOK, read.offer)
 			read.offer = nil
 			return true
@@ -90,7 +98,15 @@ func (s *Server) receiveHistory(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	delete(s.historyReads, reply.ID)
-	read.reply <- reply
+	if read.calls != nil {
+		answer := callsReply{Problem: callsNoAnswer}
+		if reply.Calls != nil {
+			answer = callsReply{Page: *reply.Calls}
+		}
+		read.calls <- answer
+	} else {
+		read.reply <- reply
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -146,11 +162,7 @@ func (s *Server) historySources(r *http.Request, id string) []string {
 }
 
 func (s *Server) requestHistory(r *http.Request, name, id string, cursor *taskListCursor, limit int) ([]shellJob, bool) {
-	scope := historyScope(taskCallerFromRequest(r))
-	adminPage := scope == "" && strings.HasPrefix(r.URL.Path, "/admin/api/") && cookieAdminSessionPresent(r, s)
-	if _, bound := AccessProfileFromRequest(r); !bound && (adminPage || s.requestHasAdminRole(r) || s.cfg.CtlToken != "" && tokenMatches(r, s.cfg.CtlToken)) {
-		scope = "*"
-	}
+	scope := s.historyReadScope(r)
 	if scope == "" {
 		return nil, false
 	}

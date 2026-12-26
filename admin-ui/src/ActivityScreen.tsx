@@ -432,7 +432,7 @@ export default function ActivityScreen({ mode = "timeline" }: { mode?: "timeline
           {detailLoading ? <span>Загрузка…</span> : detailError ? <p role="alert">{detailError}</p> : <pre>{displayValue(jobDetail)}</pre>}
           <a className="text-button" href="#jobs">Открыть задачи</a>
         </div>}
-        {!isJobId(selected.jobId) && <p className="muted-help">В журнале сохранён отпечаток аргументов, но не их исходное содержимое. Отдельной задачи для этого события нет.</p>}
+        {!isJobId(selected.jobId) && <p className="muted-help">Здесь сохранён только отпечаток аргументов. Сами команды смотрите в разделе <a href="#calls">«Команды»</a>.</p>}
       </aside>}
     </div>
     <p className="activity-note">Выбор клиентов сохраняется в этом браузере. Если источник не передаёт идентификатор клиента, он показывается как «Без установленного клиента». Журнал не является трассировщиком каждого внутреннего шага.</p>

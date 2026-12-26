@@ -186,6 +186,21 @@ For a Full installation, the installer normalizes the internal `HUB_URL` to `htt
 
 `LOG_LIMIT_B` is per Client agent. It controls the local `/exec` result tail and does not replace hub/client response budgets; the hub may still apply different response budgets for ChatGPT Actions, Claude, or other MCP clients.
 
+### Журнал вызовов
+
+Что это и как читать, описано в [справке об исполнителе](components/SHELL_MCP.md).
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SHELLMCP_CALL_JOURNAL` | Server setting `call_journal_enabled` (on) | `off` stops recording; existing files stay |
+| `SHELLMCP_CALL_JOURNAL_DIR` | `calls` in the identity directory | Folder for the compressed files, for example on a large slow disk |
+| `SHELLMCP_CALL_JOURNAL_MAX_MB` | Server setting `call_journal_max_mb` (0 = 250 MB, or 2.5% of a small disk) | Size limit; the oldest files go first |
+| `SHELLMCP_CALL_JOURNAL_REQUEST_KB` | 32 | Longest request kept whole; longer ones are shortened and marked |
+
+20 GB on a separate disk: `SHELLMCP_CALL_JOURNAL_DIR=/mnt/hdd/calls` and
+`SHELLMCP_CALL_JOURNAL_MAX_MB=20480`. The service user needs write access to
+the folder. One call takes about 150 to 500 bytes compressed.
+
 ## SSH command backend
 
 A separate standalone Client instance can execute shell commands over SSH.
