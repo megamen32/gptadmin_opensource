@@ -34,8 +34,8 @@ type detachedWorkerIntent struct {
 	HasUmask             bool
 	Limits               map[string][2]uint64 `json:",omitempty"`
 	// LocalOutput: the Node that started the command masks its output itself.
-	LocalOutput bool     `json:",omitempty"`
-	Attached    []string `json:",omitempty"`
+	LocalOutput bool            `json:",omitempty"`
+	StartMask   json.RawMessage `json:",omitempty"`
 }
 
 func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdentity, req shell.Request, origin map[string]any) error {
@@ -70,8 +70,13 @@ func (s *Server) stageDetachedWorkerIntent(root *os.Root, planned workerRunIdent
 		SealedStreamLimit: req.SealedStreamLimit, WithholdOutput: req.WithholdOutput, ReceiptRedaction: req.ReceiptRedaction, Origin: origin, Confinement: workerConfinement()}
 	p.Umask, p.HasUmask = currentUmask()
 	p.Limits = commandResourceLimits()
-	if p.LocalOutput = s.masksLocally(req); p.LocalOutput && s.cfg.OutputSecrets != nil {
-		p.Attached = s.cfg.OutputSecrets(planned.Job)
+	if p.LocalOutput = s.masksLocally(req); p.LocalOutput {
+		// Without its mask the output is not readable later. The ordinary path
+		// refuses such a command before it starts.
+		if p.StartMask, err = s.localOutputStart(planned.Job); err != nil {
+			return err
+		}
+		defer clear(p.StartMask)
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {

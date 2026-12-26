@@ -68,12 +68,20 @@ func TestDetachedOutputEqualsOrdinaryOutput(t *testing.T) {
 			known := true
 			cfg := Config{Name: "fixture", IdentityDir: filepath.Join(d, "identity"), OutboxDir: filepath.Join(d, "out"), SpillDir: filepath.Join(d, "spill"), LogLimit: limit}
 			node := cfg
-			node.OutputSecrets = func(string) []string { return []string{attached} }
-			node.OutputFilter = func(id string, kept ...string) (func(string, bool) (string, int), func(any) (any, error), error) {
-				if known {
-					kept = append(kept, attached)
+			node.OutputSecrets = func(string) ([]byte, error) { return json.Marshal(attached) }
+			node.OutputFilter = func(id string, start ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) {
+				values := []string{vault}
+				for _, raw := range start {
+					var value string
+					if err := json.Unmarshal(raw, &value); err != nil {
+						return nil, nil, err
+					}
+					values = append(values, value)
 				}
-				chunk, value := streamMask(append(kept, vault)...)
+				if known {
+					values = append(values, attached)
+				}
+				chunk, value := streamMask(values...)
 				return chunk, value, nil
 			}
 			daemon, worker := New(node), New(cfg)
@@ -165,7 +173,7 @@ func TestDetachedOutputKeepsReceiptPolicy(t *testing.T) {
 	d := t.TempDir()
 	cfg := Config{Name: "fixture", IdentityDir: filepath.Join(d, "identity"), OutboxDir: filepath.Join(d, "out"), SpillDir: filepath.Join(d, "spill"), LogLimit: 1024}
 	node := cfg
-	node.OutputFilter = func(string, ...string) (func(string, bool) (string, int), func(any) (any, error), error) {
+	node.OutputFilter = func(string, ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) {
 		return nil, nil, nil
 	}
 	daemon, worker := New(node), New(cfg)

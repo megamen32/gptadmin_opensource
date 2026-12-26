@@ -51,10 +51,10 @@ type Config struct {
 	// ConnectionRightsKey is the pinned public key that signs access decisions
 	// for ordinary queued commands. Empty keeps the previous admission.
 	ConnectionRightsKey string
-	// OutputFilter masks what the containing Hub knows as secret. The values that
-	// OutputSecrets named at the start of a command are passed back to it.
-	OutputFilter       func(jobID string, attached ...string) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
-	OutputSecrets      func(jobID string) []string                                                                              `json:"-"`
+	// OutputFilter masks what the containing Hub knows as secret, and what it knew
+	// when the command started: OutputSecrets recorded that, in the Hub's own form.
+	OutputFilter       func(jobID string, start ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) `json:"-"`
+	OutputSecrets      func(jobID string) ([]byte, error)                                                                    `json:"-"`
 	outputLimitInvalid bool
 	childLimitInvalid  bool
 	// Embedded executors are updated only with their containing node binary.

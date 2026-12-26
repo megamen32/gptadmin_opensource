@@ -55,6 +55,22 @@ type outputMask struct {
 	total      int
 	count      int
 	standalone bool
+	literals   []maskLiteral
+	kept       map[string]bool // values already here from the start of the command
+}
+
+// maskLiteral is one value as it was registered, before its escaped variants.
+type maskLiteral struct {
+	Value       []byte `json:"v"` // may be binary
+	Replacement string `json:"r"`
+	Short       bool   `json:"s,omitempty"`
+}
+
+// startMask is what a mask knew when a command started. The vault may forget or
+// replace a value before the command ends, and this process may be gone.
+type startMask struct {
+	Literals []maskLiteral     `json:"l,omitempty"`
+	Labels   map[string]string `json:"e,omitempty"`
 }
 
 // addLiteral registers a value and its escaped variants under the global budget.
@@ -69,6 +85,10 @@ func (m *outputMask) addStrictLiteral(value, replacement string) error {
 }
 
 func (m *outputMask) add(value, replacement string, short bool) error {
+	if m.kept[value] {
+		return nil
+	}
+	m.literals = append(m.literals, maskLiteral{[]byte(value), replacement, short})
 	for _, v := range outputVariants(value) {
 		m.total += len(v)
 		m.count++
@@ -100,13 +120,13 @@ func (s *Server) outputMask(r *http.Request, internal bool) (*outputMask, error)
 	return m, nil
 }
 
-func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []string, echoLabels map[string]string) (*outputMask, error) {
+func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []string, echoLabels map[string]string, start ...maskLiteral) (*outputMask, error) {
 	if s.secretStoreErr != nil {
 		return nil, errOutputUnavailable
 	}
 	m := &outputMask{internal: internal, patterns: map[byte][]outputPattern{}, names: map[string]string{}, labels: map[string]string{}}
 	store := s.secretStore
-	if store == nil && len(attached) == 0 {
+	if store == nil && len(attached) == 0 && len(start) == 0 {
 		return m, nil
 	}
 	if store == nil {
@@ -121,6 +141,17 @@ func (s *Server) buildOutputMask(canInspect, internal, logOnly bool, attached []
 	}
 	defer store.mu.Unlock()
 	add := m.addLiteral
+	for _, l := range start {
+		if err := m.add(string(l.Value), l.Replacement, l.Short); err != nil {
+			return nil, err
+		}
+	}
+	if len(start) > 0 {
+		m.kept = make(map[string]bool, len(start))
+		for _, l := range start {
+			m.kept[string(l.Value)] = true
+		}
+	}
 	// Resolve retires single-use records before execution. Retain the job's
 	// existing dictionary for capture only; a retired ID is no longer visible.
 	for _, value := range attached {
@@ -377,19 +408,10 @@ func (m *outputMask) value(v any) (any, error) {
 
 // LocalOutputFilter gives the embedded executor only an in-process filter.
 // Neither the dictionary nor an endpoint is exposed to shell commands.
-// kept are the values LocalOutputSecrets named when the command started.
-func (s *Server) LocalOutputFilter(jobID string, kept ...string) (func(string, bool) (string, int), func(any) (any, error), error) {
-	attached := slices.Clone(kept)
-	var echoLabels map[string]string
-	if jobID != "" {
-		s.mu.Lock()
-		if job := s.shellJobs[jobID]; job != nil {
-			attached = append(attached, job.SecretValues...)
-			echoLabels = maps.Clone(job.echoLabels)
-		}
-		s.mu.Unlock()
-	}
-	m, err := s.buildOutputMask(false, jobID != "", false, attached, echoLabels)
+// start is what LocalOutputSecrets returned when the command started: its values
+// stay masked although the vault or this process has forgotten them since.
+func (s *Server) LocalOutputFilter(jobID string, start ...[]byte) (func(string, bool) (string, int), func(any) (any, error), error) {
+	m, _, err := s.localOutputMask(jobID, start...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -399,16 +421,42 @@ func (s *Server) LocalOutputFilter(jobID string, kept ...string) (func(string, b
 	return m.chunk, m.value, nil
 }
 
-// LocalOutputSecrets names the values attached to one command. The embedded
-// executor seals them beside the command, so its output is masked the same way
-// when this process is gone before the command ends.
-func (s *Server) LocalOutputSecrets(jobID string) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if job := s.shellJobs[jobID]; job != nil {
-		return slices.Clone(job.SecretValues)
+func (s *Server) localOutputMask(jobID string, start ...[]byte) (*outputMask, map[string]string, error) {
+	var attached []string
+	labels := map[string]string{}
+	var literals []maskLiteral
+	for _, raw := range start {
+		if len(raw) == 0 {
+			continue
+		}
+		var known startMask
+		if json.Unmarshal(raw, &known) != nil {
+			return nil, nil, errOutputUnavailable
+		}
+		literals = append(literals, known.Literals...)
+		maps.Copy(labels, known.Labels)
 	}
-	return nil
+	if jobID != "" {
+		s.mu.Lock()
+		if job := s.shellJobs[jobID]; job != nil {
+			attached = slices.Clone(job.SecretValues)
+			maps.Copy(labels, job.echoLabels)
+		}
+		s.mu.Unlock()
+	}
+	m, err := s.buildOutputMask(false, jobID != "", false, attached, labels, literals...)
+	return m, labels, err
+}
+
+// LocalOutputSecrets records what the mask of one command knows now, for
+// LocalOutputFilter. It holds secret values: the embedded executor keeps it only
+// in the encrypted record of the command.
+func (s *Server) LocalOutputSecrets(jobID string) ([]byte, error) {
+	m, labels, err := s.localOutputMask(jobID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(startMask{m.literals, labels})
 }
 
 func (s *Server) maskOutput(r *http.Request, v any, internal bool) any {

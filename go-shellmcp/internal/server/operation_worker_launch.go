@@ -105,13 +105,6 @@ func (s *Server) runDetachedShellCallback(ctx context.Context, op, job string, r
 		s.validateDetachedWorkerPayload(req) != nil || shell.CheckSelfServiceControl(req) != nil {
 		return out, false
 	}
-	if s.masksLocally(req) {
-		// Without its mask the output is not readable later. The ordinary path
-		// refuses such a command before it starts.
-		if _, _, err := s.cfg.OutputFilter(job); err != nil {
-			return out, false
-		}
-	}
 	// The encrypted durable offer is needed by the existing queue recovery
 	// loop and the authenticated cancellation path after this daemon exits.
 	offer, err := s.readOffer(filepath.Join(s.cfg.OutboxDir, ".handoff", job+".json"), job)

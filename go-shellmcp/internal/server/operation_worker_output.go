@@ -21,6 +21,14 @@ func (s *Server) masksLocally(req shell.Request) bool {
 	return s.cfg.OutputFilter != nil && !req.WithholdOutput && len(req.OutputKey) == 0
 }
 
+func (s *Server) localOutputStart(job string) ([]byte, error) {
+	if s.cfg.OutputSecrets == nil {
+		_, _, err := s.cfg.OutputFilter(job)
+		return nil, err
+	}
+	return s.cfg.OutputSecrets(job)
+}
+
 // openLocalOutput gives a finished command the receipt it would have had
 // without the separate process: masked, with the tail and the whole long stream
 // in the ordinary spill directory. Repeating it writes the same files.
@@ -33,7 +41,7 @@ func (s *Server) openLocalOutput(root *os.Root, a cipher.AEAD, id workerRunIdent
 	if err != nil || s.cfg.OutputFilter == nil {
 		return withheld()
 	}
-	chunk, value, err := s.cfg.OutputFilter(id.Job, p.Attached...)
+	chunk, value, err := s.cfg.OutputFilter(id.Job, p.StartMask)
 	if err != nil {
 		return withheld()
 	}
