@@ -222,7 +222,7 @@ func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.S
 			delete(state.Rights, other)
 		}
 	}
-	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects {
+	if _, exists := state.Rights[key]; !exists && len(state.Rights) >= maxSubjects && !forgetIdleGrant(state) {
 		return errConnectionCapacity
 	}
 	prior, existed := state.Rights[key]
@@ -245,6 +245,32 @@ func (c *ConnectionRights) merge(state v06RightsDisk, carried originalenvelope.S
 		return err
 	}
 	return decision
+}
+
+// forgetIdleGrant drops the grant that ends first. Its connection brings a
+// decision with its next command; revocations are never dropped this way.
+func forgetIdleGrant(state v06RightsDisk) bool {
+	idle := ""
+	for key, record := range state.Rights {
+		if !record.Conflict && len(record.Record.Allow) > 0 && record.Record.NotAfter != nil &&
+			(idle == "" || record.Record.NotAfter.Before(*state.Rights[idle].Record.NotAfter)) {
+			idle = key
+		}
+	}
+	delete(state.Rights, idle)
+	return idle != ""
+}
+
+// RevokedAfter reports whether a revocation newer than version is known. An
+// unreadable memory answers no: the caller asks its own store as well.
+func (c *ConnectionRights) RevokedAfter(subject originalenvelope.PublicKey, version uint64) bool {
+	revoked := false
+	_ = c.read(func(state v06RightsDisk) error {
+		installed, known := state.Rights[subjectIndex(subject)]
+		revoked = known && len(installed.Record.Allow) == 0 && installed.CurrentVersion > version
+		return nil
+	})
+	return revoked
 }
 
 func (c *ConnectionRights) statePath() string { return filepath.Join(c.store.files.dir, stateName) }

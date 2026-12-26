@@ -16,7 +16,7 @@ Full environment-variable reference, auth model, and OAuth setup.
 | `GPTADMIN_RELAX_AUTH_CHECKS` | emergency only | `0` | Set to `1` only during a bounded ingress/auth-state recovery. Keeps signature/key matching but temporarily skips token claim/expiry and OAuth PKCE checks; return to `0` after recovery. |
 | `DEBUG_VERIFY_WORK_LOW_SECURITY_MODE` | bounded developer recovery | `0` | Set to `1` only for a temporary, explicitly authorized developer canary. Enables the tested relaxed OAuth path and automatically completes a correctly signed Client enrollment after the `ADMIN_PASSWORD` step. It keeps bearer signature/key matching and enrollment signatures, never exposes credentials in the browser, and must be returned to `0` immediately after the canary. |
 | `GPTADMIN_AUTH_RATE_LIMIT` | optional | `60` per client per minute | Maximum failed admin/control/MCP authentication attempts from one client before a temporary `429` response. Successful authentication does not consume the budget. |
-| `SHELLMCP_CONNECTION_RIGHTS_KEY` | optional | — | Public key that makes an executor check [signed connection decisions](./CONNECTION_RIGHTS.md) itself. Empty keeps the previous admission. |
+| `SHELLMCP_CONNECTION_RIGHTS_KEY` | optional | — | Public key that makes a separate executor check [signed connection decisions](./CONNECTION_RIGHTS.md) itself. A node checks without it and ignores it. Empty keeps the previous admission. |
 
 ### Network
 

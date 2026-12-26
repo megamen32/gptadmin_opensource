@@ -104,22 +104,37 @@ func TestTwoDecisionsOfOneVersionStopTheConnection(t *testing.T) {
 	}
 }
 
-func TestExpiredConnectionsMakeRoom(t *testing.T) {
+func TestFullMemoryKeepsRevocationsAndAdmitsConnections(t *testing.T) {
 	f := newRightsStoreFixture(t)
 	store := f.open()
 	records := make([]originalenvelope.SignedRights, maxSubjects)
 	for i := range records {
 		records[i] = f.record(fmt.Sprint(i), 1, time.Hour, "*")
 	}
+	records[7] = f.record("7", 1, time.Hour)
 	if err := store.Store(records, f.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); !errors.Is(err, errConnectionCapacity) {
-		t.Fatalf("over capacity: %v", err)
+	for i := range 2 * maxSubjects {
+		if err := f.admit(store, f.record(fmt.Sprint("late ", i), 1, 2*time.Hour, "*")); err != nil {
+			t.Fatalf("a permitted connection is refused by a full memory: %v", err)
+		}
 	}
-	f.now = f.now.Add(2 * time.Hour)
+	if err := f.admit(store, f.record("7", 1, time.Hour)); err == nil {
+		t.Fatal("a full memory lost a revocation")
+	}
+	for i := range maxSubjects {
+		records[i] = f.record(fmt.Sprint("gone ", i), 1, 3*time.Hour)
+	}
+	if err := store.Store(records[:maxSubjects-1], f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); !errors.Is(err, errConnectionCapacity) {
+		t.Fatalf("revocations gave way to a new connection: %v", err)
+	}
+	f.now = f.now.Add(4 * time.Hour)
 	if err := f.admit(store, f.record("one more", 1, 48*time.Hour, "*")); err != nil {
-		t.Fatalf("ended connections still take the room: %v", err)
+		t.Fatalf("ended decisions still take the room: %v", err)
 	}
 }
 

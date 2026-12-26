@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,8 @@ type rightsFixture struct {
 	dir     string
 	signer  ed25519.PrivateKey
 	subject connectionrights.Subject
+	source  func() string // the Hub of the same node, when there is one
+	server  *Server
 }
 
 func newRightsFixture(t *testing.T) *rightsFixture {
@@ -106,7 +109,8 @@ func (f *rightsFixture) start(key string) (stop func()) {
 	state := filepath.Join(f.dir, "state")
 	s := New(Config{Name: "machine-a", HubURL: f.hub.server.URL, QueueEnabled: true, QueueTimeout: 1, ExecTimeout: 10, LogLimit: 4096,
 		IdentityDir: state, SpillDir: filepath.Join(f.dir, "spill"), OutboxDir: filepath.Join(f.dir, "outbox"),
-		DefaultCwd: f.dir, DefaultHome: f.dir, DisableSelfUpdate: true, ConnectionRightsKey: key})
+		DefaultCwd: f.dir, DefaultHome: f.dir, DisableSelfUpdate: true, ConnectionRightsKey: key, ConnectionRightsSource: f.source})
+	f.server = s
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); s.queueLoop(ctx) }()
@@ -260,4 +264,69 @@ func TestParallelCommandsDoNotRefuseEachOther(t *testing.T) {
 		}()
 	}
 	wait.Wait()
+}
+
+// changeSecret makes the leader sign with another key from now on.
+func (f *rightsFixture) changeSecret(secret string) {
+	f.t.Helper()
+	signer, err := connectionrights.SigningKey(secret)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.signer = signer
+}
+
+// Changing OAUTH_CLIENT_SECRET changes the signing key. The executor of a node
+// follows its own Hub, so commands queued before, during and after the change
+// all run, and a revocation holds on both sides of it.
+func TestNodeExecutorFollowsChangedKeyUnderLoad(t *testing.T) {
+	f := newRightsFixture(t)
+	var held atomic.Value
+	held.Store("")
+	f.source = func() string { return held.Load().(string) }
+	f.start("")
+	f.expect("job-0001", true, nil, "") // The Hub has no signed decisions yet.
+	held.Store(f.key())
+	f.expect("job-0002", true, nil, "access_rights_missing")
+
+	const workers, each = 4, 12
+	var mu sync.Mutex // guards the signer, as the Hub's own lock does
+	var wait sync.WaitGroup
+	for worker := range workers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for i := range each {
+				id := fmt.Sprintf("job-%02x%02x", 16+worker, i)
+				mu.Lock()
+				record := f.record(uint64(time.Now().UnixNano()), time.Hour, "machine-a")
+				mu.Unlock()
+				result := f.hub.offer(id, map[string]any{"cmd": "true", connectionrights.Field: record,
+					"operation_id": strings.Repeat("2", 60) + id[len(id)-4:], "durable_offer": true})
+				if failure, _ := result["error"].(map[string]any); failure != nil {
+					t.Errorf("%s refused while the secret changes: %v", id, failure)
+				}
+			}
+		}()
+	}
+	for _, secret := range []string{"second secret", "third secret"} {
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		f.changeSecret(secret)
+		held.Store(f.key())
+		mu.Unlock()
+	}
+	wait.Wait()
+
+	queued := f.record(uint64(time.Now().UnixNano()), time.Hour, "machine-a")
+	f.changeSecret("fourth secret")
+	held.Store(f.key())
+	f.expect("job-0003", true, queued, "")
+	f.expect("job-0004", true, f.record(uint64(time.Now().UnixNano()), time.Hour), "access_revoked")
+	f.expect("job-0005", true, queued, "access_revoked")
+	f.server.connectionAccess.mu.Lock()
+	f.server.connectionAccess.now = func() time.Time { return time.Now().Add(2 * connectionKeyOverlap) }
+	f.server.connectionAccess.mu.Unlock()
+	f.expect("job-0006", true, queued, "access_rights_invalid")
+	f.expect("job-0007", true, f.record(uint64(time.Now().UnixNano()), time.Hour, "machine-a"), "")
 }
