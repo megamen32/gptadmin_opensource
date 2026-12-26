@@ -55,6 +55,6 @@ the bin, and items the hub cannot decrypt (those stay as they are).
 ## Limits
 
 - A full read happens when the account revision changes, a local value differs,
-  an item went missing, or 30 minutes passed. A failed write is retried every minute.
+  an item went missing, or 5 minutes passed. A failed write is retried every minute.
 - While the last round failed, `secret_status` shows `bitwarden_sync` with the error.
 - Whoever holds the agents account can change its logins; keep it to the collection.

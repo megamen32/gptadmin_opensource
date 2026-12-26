@@ -43,8 +43,8 @@ func TestNeedFullSync(t *testing.T) {
 		{"revision changed", func(s *fullSyncState) { s.Revision = 11 }, true},
 		{"local value differs", func(s *fullSyncState) { s.LocalChanged = true }, true},
 		{"an item is missing once", func(s *fullSyncState) { s.MissingPending = true }, true},
-		{"29 minutes passed", func(s *fullSyncState) { s.Now = t0.Add(29 * time.Minute) }, false},
-		{"30 minutes passed", func(s *fullSyncState) { s.Now = t0.Add(30 * time.Minute) }, true},
+		{"4 minutes passed", func(s *fullSyncState) { s.Now = t0.Add(4 * time.Minute) }, false},
+		{"5 minutes passed", func(s *fullSyncState) { s.Now = t0.Add(5 * time.Minute) }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

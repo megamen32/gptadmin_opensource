@@ -14,7 +14,7 @@ import (
 // when a full read is due, and the retry delay.
 
 const (
-	bitwardenFullEvery  = 30 * time.Minute
+	bitwardenFullEvery  = 5 * time.Minute // a permanent delete does not change the revision
 	bitwardenMinBackoff = 2 * time.Minute
 	bitwardenMaxBackoff = 60 * time.Minute
 	bitwardenKeyLabel   = "gptadmin bitwarden sync v1"
