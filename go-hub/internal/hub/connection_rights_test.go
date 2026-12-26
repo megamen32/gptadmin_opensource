@@ -393,6 +393,23 @@ func TestRevocationIsAnnouncedToIdleExecutors(t *testing.T) {
 	}
 }
 
+// revokeBulkConnections issues that many connections and then revokes them all.
+func revokeBulkConnections(t *testing.T, writer *Server, name string, count int) {
+	t.Helper()
+	for _, revoked := range []bool{false, true} {
+		writer.mu.Lock()
+		for i := range count {
+			writer.oauthClients[fmt.Sprintf("%s-%d", name, i)] = oauthClientMetadata{CreatedAt: time.Now().Unix(), ProfileID: "fixture", Revoked: revoked}
+		}
+		err := writer.saveOAuthClientsStateLocked()
+		writer.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer.updateConnectionRights()
+	}
+}
+
 // Revoking many connections at once must leave the room for the command. An
 // executor of 1277 refuses an offer above 16 KB.
 func TestManyRevocationsDoNotGrowCommands(t *testing.T) {
@@ -408,28 +425,7 @@ func TestManyRevocationsDoNotGrowCommands(t *testing.T) {
 		return len(raw)
 	}
 	before := size()
-	writer.mu.Lock()
-	for i := range 65 {
-		writer.oauthClients[fmt.Sprintf("bulk-%d", i)] = oauthClientMetadata{CreatedAt: time.Now().Unix(), ProfileID: "fixture"}
-	}
-	err := writer.saveOAuthClientsStateLocked()
-	writer.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.updateConnectionRights()
-	writer.mu.Lock()
-	for i := range 65 {
-		client := writer.oauthClients[fmt.Sprintf("bulk-%d", i)]
-		client.Revoked = true
-		writer.oauthClients[fmt.Sprintf("bulk-%d", i)] = client
-	}
-	err = writer.saveOAuthClientsStateLocked()
-	writer.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer.updateConnectionRights()
+	revokeBulkConnections(t, writer, "bulk", 65)
 	if announced := len(writer.connectionRights.revocations()); announced != connectionRightsMaxUpdates {
 		t.Fatalf("%d revocations are announced", announced)
 	}

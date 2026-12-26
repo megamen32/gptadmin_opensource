@@ -74,11 +74,11 @@ func newSignedFleet(t *testing.T, key string) *signedFleet {
 
 // run sends one marker command through the reader and returns the answer and
 // whether the command had an effect.
-func (f *signedFleet) run(marker string) (string, bool) {
+func (f *signedFleet) run(marker string, comment ...string) (string, bool) {
 	f.t.Helper()
 	path := filepath.Join(f.dir, marker)
 	for range 2 {
-		args := map[string]any{"cmd": "echo run >> " + path}
+		args := map[string]any{"cmd": "echo run >> " + path + " #" + strings.Join(comment, " ")}
 		if f.context != "" {
 			args["context"] = f.context
 		}
@@ -103,6 +103,25 @@ func (f *signedFleet) run(marker string) (string, bool) {
 	}
 	f.t.Fatal("the instructions exchange did not finish")
 	return "", false
+}
+
+// awaitExecutorContacts waits until the executor has polled or sent a heartbeat
+// that many times, so that it has seen what its Hub announces.
+func (f *signedFleet) awaitExecutorContacts(count int) {
+	f.t.Helper()
+	var last float64
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		f.member.mu.Lock()
+		seen := f.member.agents["shell:member-a"].LastSeen
+		f.member.mu.Unlock()
+		if seen != last {
+			if last = seen; count == 0 {
+				return
+			}
+			count--
+		}
+	}
+	f.t.Fatal("the executor stopped contacting its Hub")
 }
 
 func (f *signedFleet) tick() {
@@ -136,6 +155,29 @@ func TestExecutorRunsAllowedAndRefusesRevokedWithLeaderOff(t *testing.T) {
 	}
 	if bundle.Revision == revoked.Revision {
 		t.Fatal("a revocation did not change the signed set")
+	}
+}
+
+// Replacing hundreds of keys must not stop a connection that keeps its access:
+// neither by the size of its commands nor by the room in the executor's memory.
+func TestBulkRevocationLeavesOtherConnectionsWorking(t *testing.T) {
+	f := newSignedFleet(t, "")
+	for wave := range 5 {
+		revokeBulkConnections(t, f.writer, fmt.Sprintf("wave-%d", wave), connectionRightsMaxUpdates)
+		f.tick()
+		if announced := len(f.member.connectionRights.revocations()); announced != connectionRightsMaxUpdates {
+			t.Fatalf("the reader announces %d revocations", announced)
+		}
+		f.awaitExecutorContacts(4)
+	}
+	// This is the first command of its connection on this executor.
+	if answer, ran := f.run("allowed", strings.Repeat("x", 3000)); !ran {
+		t.Fatalf("an allowed command stopped after others were revoked: %.500s", answer)
+	}
+	revokeFixtureConnection(t, f.writer)
+	f.tick()
+	if answer, ran := f.run("revoked"); ran || !strings.Contains(answer, "unauthorized") {
+		t.Fatalf("revoked command: %.500s", answer)
 	}
 }
 
