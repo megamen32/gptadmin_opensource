@@ -77,7 +77,9 @@ func TestTheCommandAndItsEndAreReadBack(t *testing.T) {
 	if found := read(t, dir, Query{Scope: "*", Limit: 10, Text: `ECHO <ok>`}); len(found.Calls) != 1 {
 		t.Fatalf("text search: %+v", found.Calls)
 	}
-	// The owner reads the files without BezHands.
+	// The owner reads the files without BezHands. The macOS gzip prints nothing
+	// from a block that is still open, so end it first.
+	j.Close()
 	files, _ := filepath.Glob(filepath.Join(dir, "*.gz"))
 	out, _ := exec.Command("sh", "-c", "gzip -dc "+files[0]+" 2>/dev/null").Output()
 	if !strings.Contains(string(out), "systemctl restart nginx") {
